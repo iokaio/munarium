@@ -22,6 +22,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, TimeDelta, Utc};
+use munarium_store_pg::inference as store;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,6 +33,7 @@ const MATRIX_SETTINGS: &str = "/admin/settings?product=matrix";
 const SERVER_SETTINGS: &str = "/admin/settings";
 const INFERENCE: &str = "/admin/inference";
 const REGISTRY: &str = "/admin/matrix/registry";
+const WITHDRAWN: &str = "/admin/reviews?kind=certification";
 const OFFLINE: &str = "The read did not finish within 2 s.";
 
 /// This module's console routes, merged into the console router.
@@ -48,7 +50,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
     let local_checks = async {
         let (counts, providers) = tokio::join!(
             reports_api::op_control_plane_counts(&state, tenant),
-            crate::providers_api::op_list_providers(&state, tenant),
+            crate::providers_api::op_list_providers(&state.providers, tenant),
         );
         attention_checks(&state, tenant, &counts, &providers).await
     };
@@ -67,10 +69,12 @@ pub(super) async fn products(state: &Arc<AppState>, admin: &AdminCtx) -> (String
         (matrix_tile, matrix_checks),
         (inference_tile, inference_checks, plain_endpoints),
         collections,
+        withdrawn,
     ) = tokio::join!(
         matrix(state, admin),
         inference(state, admin),
-        reports_api::op_collection_ops(state, &admin.tenant.tenant_id, None)
+        reports_api::op_collection_ops(state, &admin.tenant.tenant_id, None),
+        withdrawn_answers(state, admin)
     );
     let mut checks = vec![
         Check::new(
@@ -146,9 +150,42 @@ pub(super) async fn products(state: &Arc<AppState>, admin: &AdminCtx) -> (String
             Ok(1),
         ));
     }
+    checks.extend(withdrawn);
     checks.extend(matrix_checks);
     checks.extend(inference_checks);
     (format!("{matrix_tile}{inference_tile}"), checks)
+}
+
+/// Whether this person may work on the review queue. `read_only` does not
+/// answer that here, because for a custom role it speaks of the open page.
+pub(super) fn may_review(admin: &AdminCtx) -> bool {
+    !admin.tenant.disabled_mode
+        && !admin.view_only
+        && admin
+            .operator
+            .as_ref()
+            .is_none_or(|op| op.role.allows_action("review.change"))
+}
+
+/// Certified answers that wait for a reviewer because their evidence changed.
+/// Anybody who may not review them gets no entry, not even one with zero.
+async fn withdrawn_answers(state: &AppState, admin: &AdminCtx) -> Option<Check> {
+    let pool = state.pg_pool().filter(|_| may_review(admin))?;
+    let read = munarium_store_pg::certified_notices::waiting(pool, &admin.tenant.tenant_id);
+    let waiting = match tokio::time::timeout(BUDGET, read).await {
+        Ok(Ok(waiting)) => Ok(waiting),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "withdrawn certified answers could not be counted");
+            Err("Could not read certified answers.".into())
+        }
+        Err(_) => Err(OFFLINE.into()),
+    };
+    Some(Check::new(
+        "Certified answers withdrawn because their evidence changed",
+        WITHDRAWN,
+        Tone::Warn,
+        waiting,
+    ))
 }
 
 pub(super) async fn server_tile(state: &AppState) -> String {
@@ -565,31 +602,11 @@ async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> (String, Vec<Chec
     };
     let tenant = &admin.tenant.tenant_id;
     let deadline = tokio::time::Instant::now() + BUDGET;
-    let configs = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id = $1 ORDER BY name",
-    )
-    .bind(tenant)
-    .fetch_all(pool);
     let mut checks = Vec::new();
-    let mut configs_available = true;
-    let configs: Vec<_> = match tokio::time::timeout_at(deadline, configs).await {
-        Ok(Ok(rows)) => rows
-            .iter()
-            .filter_map(
-                |(yaml, changed)| match LoadedConfig::parse(yaml, *changed) {
-                    Ok(config) => Some(config),
-                    Err("config_kind") => None,
-                    Err(_) => {
-                        configs_available = false;
-                        None
-                    }
-                },
-            )
-            .collect(),
-        _ => {
-            configs_available = false;
-            Vec::new()
-        }
+    let configs = crate::inference::load_configs(pool, tenant);
+    let (configs, configs_available) = match tokio::time::timeout_at(deadline, configs).await {
+        Ok(Ok((configs, unreadable))) => (configs, unreadable == 0),
+        _ => (Vec::new(), false),
     };
     if !configs_available {
         checks.push(Check::new(
@@ -608,13 +625,7 @@ async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> (String, Vec<Chec
             to: Some(now + TimeDelta::minutes(1)),
         },
     );
-    let fallbacks = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM inference_stage_events
-         WHERE tenant_id = $1 AND outcome = 'fallback' AND recorded_at >= $2",
-    )
-    .bind(tenant)
-    .bind(now - TimeDelta::hours(1))
-    .fetch_one(pool);
+    let fallbacks = store::fallbacks(pool, tenant, now - TimeDelta::hours(1));
     let (report, fallbacks, observations, probes) = tokio::join!(
         tokio::time::timeout_at(deadline, report),
         tokio::time::timeout_at(deadline, fallbacks),
@@ -767,8 +778,8 @@ async fn observe_inference(
         let state = Arc::clone(state);
         let tenant = tenant.to_owned();
         let config = config.clone();
-        live.spawn(async move {
-            let status = inference_status_for_config(&state, &tenant, &config)
+        live.spawn(munarium_providers::request_context::inherit(async move {
+            let status = inference_status_for_config(&state.inference, &tenant, &config)
                 .await
                 .ok()?;
             Some((
@@ -778,7 +789,7 @@ async fn observe_inference(
                     .console_status
                     .record(&tenant, &config, &status),
             ))
-        });
+        }));
     }
     while let Ok(Some(result)) = tokio::time::timeout_at(deadline, live.join_next()).await {
         if let Ok(Some((name, observation))) = result {
@@ -792,28 +803,15 @@ async fn probe_checks(
     pool: &sqlx::PgPool,
     tenant: &str,
     configs: &[LoadedConfig],
-) -> Result<Vec<Check>, sqlx::Error> {
-    let enrolled: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT provider_config, count(*) FROM collection_inference_bindings
-         WHERE tenant_id = $1 AND state = 'enrolled' GROUP BY provider_config ORDER BY provider_config",
-    ).bind(tenant).fetch_all(pool).await?;
+) -> munarium_core::Result<Vec<Check>> {
+    let enrolled = store::enrolled(pool, tenant).await?;
     let mut checks = Vec::new();
     for (name, count) in enrolled {
         let current =
             if let Some(config) = configs.iter().find(|item| item.doc.metadata.name == name) {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT passed FROM inference_probes
-                 WHERE tenant_id = $1 AND provider_config = $2 AND config_hash = $3
-                   AND probed_at > $4
-                 ORDER BY probed_at DESC, probe_id DESC LIMIT 1",
-                )
-                .bind(tenant)
-                .bind(&name)
-                .bind(&config.hash)
-                .bind(config.text_changed_at)
-                .fetch_optional(pool)
-                .await?
-                .unwrap_or(false)
+                store::current_probe(pool, tenant, &name, &config.hash, config.text_changed_at)
+                    .await?
+                    .is_some_and(|(_, passed)| passed)
             } else {
                 false
             };

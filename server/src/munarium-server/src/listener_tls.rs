@@ -26,11 +26,12 @@
 //! `server/docs/design/unified-console-1.6.0/integration.md`, "Listeners" and
 //! "The console over HTTPS and over plain HTTP".
 
+use crate::rest_socket::RestSocket;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_rustls::{rustls, server::TlsStream, TlsAcceptor};
 
 pub const TLS: &str = "MUNARIUM_TLS";
@@ -359,11 +360,11 @@ impl LoadedTls {
 pub struct TlsListener {
     listener: TcpListener,
     tls: TlsAcceptor,
-    pending: tokio::task::JoinSet<Option<(TlsStream<TcpStream>, std::net::SocketAddr)>>,
+    pending: tokio::task::JoinSet<Option<(TlsStream<RestSocket>, std::net::SocketAddr)>>,
 }
 
 impl axum::serve::Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = TlsStream<RestSocket>;
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -373,7 +374,7 @@ impl axum::serve::Listener for TlsListener {
                     if let Ok((stream, addr)) = connection {
                         let tls = self.tls.clone();
                         self.pending.spawn(async move {
-                            let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream))
+                            let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(RestSocket::new(stream)))
                                 .await
                                 .ok()?
                                 .ok()?;

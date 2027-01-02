@@ -285,6 +285,14 @@ pub(super) async fn attention_checks(
             Ok(i64::from(proxy.mapping.reload_failed().await)),
         ));
     }
+    if let Some(undecided) = crate::sign_in_settings::undecided(state).await {
+        checks.push(Check::new(
+            "sign-in settings of this replica that two people have not approved",
+            "/admin/approvals",
+            Tone::Warn,
+            undecided.map_err(|e| err(&e)),
+        ));
+    }
     checks
 }
 
@@ -296,7 +304,7 @@ pub(crate) async fn tenant_attention(
 ) -> Vec<(&'static str, Option<i64>)> {
     let (counts, providers) = tokio::join!(
         reports_api::op_control_plane_counts(state, tenant),
-        crate::providers_api::op_list_providers(state, tenant)
+        crate::providers_api::op_list_providers(&state.providers, tenant)
     );
     attention_checks(state, tenant, &counts, &providers)
         .await
@@ -326,7 +334,7 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
     let local = async {
         let (shapes, providers, counts, traffic, sessions) = tokio::join!(
             crate::runbooks_api::op_list_shapes(&state, tenant),
-            crate::providers_api::op_list_providers(&state, tenant),
+            crate::providers_api::op_list_providers(&state.providers, tenant),
             reports_api::op_control_plane_counts(&state, tenant),
             reports_api::op_timeseries(&state, tenant, "24h", None),
             reports_api::op_sessions_report(&state, tenant, "24h"),
@@ -477,8 +485,22 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
             },
         ],
     );
+    let approvals = if admin
+        .operator
+        .as_ref()
+        .is_some_and(|op| op.role.can_read("/admin/approvals"))
+        && state
+            .console
+            .proxy
+            .as_ref()
+            .is_some_and(|p| !p.mapping.approvals.is_empty())
+    {
+        r#"<p><a href="/admin/approvals">Two-person approval</a></p>"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"{attention}{products}<h2>control plane</h2>{inventory}
+        r#"{attention}{products}{approvals}<h2>control plane</h2>{inventory}
 <h2>traffic · 24h</h2><div class="tiles">{}{}{}{}{}</div>{}
 <h2>requests (24h)</h2><div class="card">{spark}</div>
 <h2>latency (24h)</h2><div class="card">{lat}</div>"#,
@@ -799,7 +821,27 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
     let counter = |metric: &str, needle: &str| {
         charts::esc(&state.metrics.counter_sum(metric, needle).to_string())
     };
+    let coverage = if state.pg_pool().is_none() {
+        "memory store"
+    } else if crate::interactions::ranges::short(&state.metrics) {
+        "warning, fewer than two days prepared"
+    } else {
+        "at least two days prepared"
+    };
     let mcp = kv(&[
+        ("audit ranges", coverage.into()),
+        (
+            "oldest overdue audit range ends",
+            match state
+                .metrics
+                .audit_overdue
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                0 => "none".into(),
+                t => chrono::DateTime::from_timestamp(t as i64, 0)
+                    .map_or_else(|| "unavailable".into(), |v| v.to_rfc3339()),
+            },
+        ),
         (
             "audit admission refusals",
             counter("munarium_mcp_audit_refusals_total", ""),
@@ -1010,6 +1052,7 @@ mod tests {
             p95_latency_ms: Some(40.0),
         };
         let html = endpoints_body(&munarium_api_types::EndpointsResponse {
+            next_cursor: None,
             window: "24h".into(),
             rows: vec![
                 row("GET /v1/sessions/{id}", 2),
@@ -1025,6 +1068,7 @@ mod tests {
         assert!(!html.contains("1 requests"), "{html}");
 
         let empty = endpoints_body(&munarium_api_types::EndpointsResponse {
+            next_cursor: None,
             window: "1h".into(),
             rows: vec![],
         });
@@ -1036,6 +1080,7 @@ mod tests {
     #[test]
     fn usage_counts_name_their_units() {
         let row = |key: &str, interactions: i64, turns: i64| munarium_api_types::UsageRow {
+            certified_answers: None,
             key: key.into(),
             interactions,
             turns,

@@ -15,6 +15,9 @@ munarium-datastore = { path = "../munarium-datastore" }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 object_store = { workspace = true }
+bytes = { workspace = true }
+sha2 = { workspace = true }
+uuid = { workspace = true }
 # object_store's cloud clients ride reqwest 0.13 (a separate line from the
 # workspace's 0.12), whose `rustls` feature would hard-wire aws-lc-rs and its
 # cmake requirement into the alpine musl build. `rustls-no-provider` +
@@ -27,5 +30,5 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 tempfile = "3"

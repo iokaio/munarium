@@ -42,6 +42,14 @@
       "streaming": false
     },
     {
+      "name": "set_certified_answers",
+      "rpc": "SetCertifiedAnswers",
+      "method": "PUT",
+      "path": "/v1.2/collections/{id}/certified-answers",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "get_collection_governance",
       "rpc": "GetCollectionGovernance",
       "method": "GET",
@@ -182,6 +190,14 @@
       "rpc": "CreateAnswerFeedback",
       "method": "POST",
       "path": "/v1/answer-feedback",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "manage_application_grants",
+      "rpc": "ManageApplicationGrants",
+      "method": "POST",
+      "path": "/v1/application-grants",
       "content_type": "application/json",
       "streaming": false
     },
@@ -330,6 +346,38 @@
       "streaming": false
     },
     {
+      "name": "list_certified_answers",
+      "rpc": "ListCertifiedAnswers",
+      "method": "GET",
+      "path": "/v1/certified-answers",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "certify_answer",
+      "rpc": "CertifyAnswer",
+      "method": "POST",
+      "path": "/v1/certified-answers",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "get_certified_answer",
+      "rpc": "GetCertifiedAnswer",
+      "method": "GET",
+      "path": "/v1/certified-answers/{id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "withdraw_certified_answer",
+      "rpc": "WithdrawCertifiedAnswer",
+      "method": "POST",
+      "path": "/v1/certified-answers/{id}/withdraw",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "apply_rules",
       "rpc": "ApplyRules",
       "method": "POST",
@@ -438,6 +486,22 @@
       "rpc": "CommandRecoveryReceipt",
       "method": "GET",
       "path": "/v1/command-recovery/receipt",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "list_evaluations",
+      "rpc": "ListEvaluations",
+      "method": "GET",
+      "path": "/v1/evaluations",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "get_evaluation",
+      "rpc": "GetEvaluation",
+      "method": "GET",
+      "path": "/v1/evaluations/{id}",
       "content_type": "application/json",
       "streaming": false
     },
@@ -650,10 +714,26 @@
       "streaming": false
     },
     {
+      "name": "bulk_manifest",
+      "rpc": "BulkManifest",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/manifest",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "bulk_status",
       "rpc": "BulkStatus",
       "method": "GET",
       "path": "/v1/ingest/bulk/{bulk_id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_cancel",
+      "rpc": "BulkCancel",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/{bulk_id}/cancel",
       "content_type": "application/json",
       "streaming": false
     },
@@ -670,6 +750,30 @@
       "rpc": "BulkComplete",
       "method": "POST",
       "path": "/v1/ingest/bulk/{bulk_id}/complete",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_needed",
+      "rpc": "BulkNeeded",
+      "method": "GET",
+      "path": "/v1/ingest/bulk/{bulk_id}/needed",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_parts",
+      "rpc": "BulkParts",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/{bulk_id}/parts",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_seal",
+      "rpc": "BulkSeal",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/{bulk_id}/seal",
       "content_type": "application/json",
       "streaming": false
     },
@@ -814,6 +918,22 @@
       "rpc": "InferenceStatus",
       "method": "GET",
       "path": "/v1/providers/{name}/inference-status",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "get_quotas",
+      "rpc": "GetQuotas",
+      "method": "GET",
+      "path": "/v1/quotas",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "set_quota",
+      "rpc": "SetQuota",
+      "method": "PUT",
+      "path": "/v1/quotas",
       "content_type": "application/json",
       "streaming": false
     },
@@ -1062,6 +1182,22 @@
       "rpc": "HybridSearch",
       "method": "POST",
       "path": "/v1/search",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "list_session_holds",
+      "rpc": "ListSessionHolds",
+      "method": "GET",
+      "path": "/v1/session-holds",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "change_session_hold",
+      "rpc": "ChangeSessionHold",
+      "method": "POST",
+      "path": "/v1/session-holds",
       "content_type": "application/json",
       "streaming": false
     },

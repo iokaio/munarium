@@ -358,7 +358,7 @@ async fn wire_provider_ceilings_must_fit_the_signed_limit() {
         ] {
             let tenant = format!("configured-limit-{tier}-{amount}");
             let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  models: {{ fast: fixture }}\n  budgets:\n    dailyTokens: {{ {tier}: {amount} }}\n");
-            let applied = state.providers.apply(&state, &tenant, &yaml).await;
+            let applied = state.providers.apply(&tenant, &yaml).await;
             let rows = crate::reports_api::op_budgets(&state, &tenant)
                 .await
                 .unwrap();

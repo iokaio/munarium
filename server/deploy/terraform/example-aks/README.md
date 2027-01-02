@@ -48,6 +48,15 @@ This is the third rung, and most people should not start here.
 Rung 1 is the whole evaluation. Nothing here is needed to decide whether Munarium does what you
 want.
 
+## Envoy Gateway version
+
+The module installs Envoy Gateway 1.10.1, the version the
+[Munarium chart](../../helm/munarium/README.md#gateway) was tested with. Earlier copies of the module
+took the newest version at the time. If yours installed another one, `terraform plan` shows a change of
+`helm_release.envoy_gateway`. Helm does not update resource definitions, so apply those of 1.10.1 first,
+as Envoy Gateway's upgrade notes describe. If your version is newer, set it in `main.tf` instead of
+going back.
+
 ## What it creates
 
 A resource group, an AKS cluster with a system pool and a user pool, a user-assigned managed

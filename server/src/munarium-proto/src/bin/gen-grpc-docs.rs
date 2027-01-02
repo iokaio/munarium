@@ -62,14 +62,6 @@ fn run() -> Result<(), String> {
         if !name.starts_with("mmp/") {
             continue; // google well-known imports
         }
-        if name.ends_with("admin.proto") {
-            out.push_str(
-                "\n## mmp/v1/admin.proto\n\n**Reserved — declared, not served.** No server \
-                 routes exist for `AdminService`; it is excluded from client libraries and this \
-                 reference until it ships.\n",
-            );
-            continue;
-        }
         render_file(&mut out, file);
     }
 

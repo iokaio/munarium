@@ -67,6 +67,7 @@ public final class Problems {
             case "unauthenticated" -> new UnauthenticatedException(detail);
             case "forbidden" -> new ForbiddenException(detail);
             case "rate-limited" -> new RateLimitedException(detail, retryAfter);
+            case "quota-exceeded" -> new QuotaExceededException(detail, ext.optText("quota"), retryAfter);
             case "overloaded" -> new OverloadedException(detail);
             case "storage-error" -> new StorageException(detail);
             case "provider-error" -> new ProviderException(detail);

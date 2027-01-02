@@ -2177,6 +2177,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "uuid",
+ "webpki-roots 1.0.12",
  "zeroize",
 ]
 

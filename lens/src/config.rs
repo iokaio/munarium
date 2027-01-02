@@ -62,11 +62,13 @@ pub struct Limits {
     pub max_input_tokens: usize,
     /// Most tokens across one request.
     pub max_batch_tokens: usize,
+    /// Maximum padded token positions in a single model call.
+    pub max_call_tokens: usize,
     /// Concurrent executions per stage.
     pub max_in_flight: usize,
-    /// Requests allowed to wait for an execution slot per stage.
+    /// Requests allowed to wait in each of the two queues per stage.
     pub max_queue: usize,
-    /// Longest a request waits for an execution slot.
+    /// Longest wait in each queue.
     pub queue_timeout: Duration,
 }
 
@@ -77,6 +79,7 @@ impl Default for Limits {
             max_items: 64,
             max_input_tokens: 512,
             max_batch_tokens: 16_384,
+            max_call_tokens: 512,
             max_in_flight: 4,
             max_queue: 16,
             queue_timeout: Duration::from_millis(1_000),
@@ -109,6 +112,8 @@ pub struct Config {
     pub reranking: StageBackend,
     /// Requested execution device.
     pub device: Device,
+    /// Processor threads available to each configured model session.
+    pub model_threads: usize,
     /// Dimension of the reference embedding backend.
     pub reference_dimensions: usize,
     /// Artifacts of a model-backed embedding stage.
@@ -130,6 +135,7 @@ impl Default for Config {
             embedding: StageBackend::Disabled,
             reranking: StageBackend::Disabled,
             device: Device::Auto,
+            model_threads: 1,
             reference_dimensions: 1024,
             embedding_artifacts: None,
             reranking_artifacts: None,
@@ -360,12 +366,42 @@ impl Config {
                 });
             }
         };
+        let max_input_tokens = number(
+            &get,
+            "LENS_MAX_INPUT_TOKENS",
+            1,
+            1_048_576,
+            "an integer from 1 to 1048576",
+            limits.max_input_tokens,
+        )?;
+        let max_batch_tokens = number(
+            &get,
+            "LENS_MAX_BATCH_TOKENS",
+            1,
+            16_777_216,
+            "an integer from 1 to 16777216",
+            limits.max_batch_tokens,
+        )?;
+        let longest = max_input_tokens.min(max_batch_tokens);
         let default_backend = |variable: &str| {
             get(variable).or_else(|| bundled_models.as_ref().map(|_| "gte".to_owned()))
         };
         let embedding = backend(&default_backend, "LENS_EMBEDDING_BACKEND")?;
         let reranking = backend(&default_backend, "LENS_RERANKING_BACKEND")?;
+        let sessions = [embedding, reranking]
+            .into_iter()
+            .filter(|s| is_model_backed(*s))
+            .count();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
         Ok(Self {
+            model_threads: number(
+                &get,
+                "LENS_MODEL_THREADS",
+                1,
+                1024,
+                "an integer from 1 to 1024",
+                threads.checked_div(sessions).unwrap_or(1).clamp(1, 1024),
+            )?,
             // The range check above keeps the port within u16.
             listen: SocketAddr::new(host, port as u16),
             tls,
@@ -412,21 +448,15 @@ impl Config {
                     "an integer from 1 to 4096",
                     limits.max_items,
                 )?,
-                max_input_tokens: number(
+                max_input_tokens,
+                max_batch_tokens,
+                max_call_tokens: number(
                     &get,
-                    "LENS_MAX_INPUT_TOKENS",
-                    1,
-                    1_048_576,
-                    "an integer from 1 to 1048576",
-                    limits.max_input_tokens,
-                )?,
-                max_batch_tokens: number(
-                    &get,
-                    "LENS_MAX_BATCH_TOKENS",
-                    1,
-                    16_777_216,
-                    "an integer from 1 to 16777216",
-                    limits.max_batch_tokens,
+                    "LENS_MAX_CALL_TOKENS",
+                    longest,
+                    max_batch_tokens,
+                    "at least the smaller input or request limit and at most the request limit",
+                    longest,
                 )?,
                 max_in_flight: number(
                     &get,
@@ -477,6 +507,44 @@ mod tests {
         let mut pairs = pairs.to_vec();
         pairs.push(("LENS_TLS", "disabled"));
         lookup_exact(&pairs)
+    }
+
+    #[test]
+    fn model_threads_are_positive_and_bounded() {
+        assert!(lookup(&[]).unwrap().model_threads >= 1);
+        assert_eq!(
+            lookup(&[("LENS_MODEL_THREADS", "3")])
+                .unwrap()
+                .model_threads,
+            3
+        );
+        for n in ["0", "1025"] {
+            assert_eq!(
+                lookup(&[("LENS_MODEL_THREADS", n)]).unwrap_err().variable,
+                "LENS_MODEL_THREADS"
+            );
+        }
+    }
+
+    #[test]
+    fn call_token_limits_cover_every_legal_single_row() {
+        let mut vars = vec![
+            ("LENS_MAX_INPUT_TOKENS", "9"),
+            ("LENS_MAX_BATCH_TOKENS", "22"),
+        ];
+        assert_eq!(lookup(&vars).unwrap().limits.max_call_tokens, 9);
+        for (value, ok) in [("8", false), ("9", true), ("22", true), ("23", false)] {
+            vars.push(("LENS_MAX_CALL_TOKENS", value));
+            assert_eq!(lookup(&vars).is_ok(), ok);
+            vars.pop();
+        }
+        assert_eq!(
+            lookup(&[("LENS_MAX_BATCH_TOKENS", "7")])
+                .unwrap()
+                .limits
+                .max_call_tokens,
+            7
+        );
     }
 
     #[test]

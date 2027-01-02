@@ -6,22 +6,110 @@ image:
 
 replicas: 2
 
-# MUNARIUM_REPLICA_COUNT, the provider rate-limit divisor that also arms the
-# cluster startup checks (scale-out.md, SCALE-1). Left out here on purpose:
-# omitted, the chart renders no MUNARIUM_REPLICA_COUNT, exactly as v1.4 did.
-# Each pod then enforces the full provider RPM/TPM and the cluster checks stay
-# off, and a count supplied by a post-render or `kubectl set env` override
-# keeps its effect. `auto` renders `replicas`; a positive integer renders that
-# fixed divisor. The production profile (values-production.yaml) sets `auto`;
-# keep it in the release values on every upgrade. With the builder group
-# enabled, `auto` renders `replicas + builder.replicas` on every pod.
+# MUNARIUM_REPLICA_COUNT: the most Server processes that may share the
+# database. Above 1 Server refuses to start with a store that lives in one
+# process. Omitted or `auto`, the chart renders `replicas`, or the maximum of
+# the autoscaler, plus `builder.replicas` when that group is enabled. A
+# positive integer renders that fixed number. Provider limits do not depend on
+# it.
 # providerReplicaCount: auto
 
-# Deployment update strategy, rendered verbatim when set. Empty keeps the
-# Kubernetes default (RollingUpdate with 25% surge) that v1.4 used. Surge pods
-# each take a full provider share; `rollingUpdate: {maxSurge: 0}` bounds the
-# live processes at `replicas`. platform-v1 requires `type: Recreate`.
+# PgBouncer in transaction mode in front of PostgreSQL (1.7.0). Name a Secret
+# that holds the connection URI of PgBouncer. Server then uses the URI of the
+# database cluster only for migrations. See "Connect through PgBouncer" in the
+# README for what PgBouncer and the database role need.
+database:
+  poolerSecretName: ""
+  poolerSecretKey: uri
+  # Optional physical standby or its own transaction pooler. Use a separate
+  # read-only login. The empty connection limit inherits the primary pool size.
+  replicaSecretName: ""
+  replicaSecretKey: uri
+  replicaReceiver: replica_ops.receiver
+  replicaMaxConns: ""
+
+# An empty strategy uses one surge pod and zero unavailable in queue mode.
+# Otherwise it keeps the Kubernetes default (25% surge). Surge pods
+# need database connections of their own; `rollingUpdate: {maxSurge: 0}` bounds
+# the live processes at `replicas`. platform-v1 requires `type: Recreate`.
 strategy: {}
+
+# Seconds between the stop signal of a serving or search pod and the close of
+# its listeners. /readyz reports 503 from the signal on. Kubernetes needs a few
+# seconds to stop sending requests to a pod that it ends, and the default is one
+# period of the readiness probe. The pod's termination grace grows by the same
+# time. 0 closes the listeners at once. The builders answer no requests and
+# have no delay.
+shutdownDelaySecs: 10
+
+# A job that brings the database to the schema of the new image before
+# `helm upgrade` replaces a pod (1.7.0). See "The database in an upgrade" in the
+# README. Turn it off for the first installation with Argo CD.
+migrateJob:
+  enabled: true
+  # Allow migration 0142 without preparing a large interaction history.
+  # This can block requests for a long time. Use only in a maintenance window.
+  unprepared: false
+  # Empty: the resources of the serving pods.
+  resources: {}
+  nodeSelector: {}
+
+# A pod that has not started after periodSeconds x failureThreshold, here 10
+# minutes, starts again. Until then the other probes wait.
+startupProbe:
+  periodSeconds: 5
+  failureThreshold: 120
+
+# More serving pods (1.7.0). All of this is optional, and the production
+# profile sets it. See "More serving pods" in the README.
+#
+# Container resources of the serving pods, rendered verbatim. Server sizes its
+# memory pool from the memory limit: half of it, but at least 1 GiB. The
+# program and its caches come on top, so set a limit of 2Gi or more.
+resources: {}
+# Adds and removes serving pods between the two numbers. `replicas` has no
+# effect while this is enabled. Needs a metrics server in the cluster, and
+# resources.requests.cpu for the processor target.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  # Each pod has its own PostgreSQL connections. The notes after an install
+  # include three extra primary clients per serving pod with compute enabled.
+  maxReplicas: 6
+  # Percent of the requested processor time. 0 turns it off. A Server that
+  # waits for the database does not use the processor, so add a metric for
+  # waiting requests when the database limits you.
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 0
+  # More metrics (autoscaling/v2), rendered verbatim.
+  metrics: []
+  # Speed of scaling (autoscaling/v2), rendered verbatim.
+  behavior: {}
+# How many serving pods a planned disruption, such as a node drain, may stop
+# at the same time. Set one of maxUnavailable and minAvailable; to use
+# minAvailable, set maxUnavailable to null.
+podDisruptionBudget:
+  enabled: false
+  maxUnavailable: 1
+  minAvailable: null
+# Spread of the serving pods over nodes or zones, rendered verbatim. An entry
+# without a labelSelector gets the one of the serving pods.
+topologySpreadConstraints: []
+
+# Opt into cross-zone placement and synchronous replication after checking
+# the disks, eligible nodes and remaining capacity. See README, Losing a zone.
+zones:
+  enabled: false
+
+# Disk of the node that the uploads and downloads of one Server pod may take
+# at the same time, in bytes (MUNARIUM_DOWNLOAD_DISK_BYTES). Raw evidence
+# uploads and original downloads pass through a file in /tmp. A transfer that
+# does not fit gets 503 `overloaded`. Only this budget protects the node from
+# them: the chart mounts a disk-backed emptyDir at /tmp with a limit 1 GiB
+# higher, but Kubernetes normally does not count these files, because they have
+# no name. 16 GiB is room for 64 transfers of the largest size, 256 MiB.
+# Server's own default, 128 GiB, is more than an ordinary node has free.
+downloadDiskBytes: 17179869184
 
 # Trusted MCP generation policy (version 1 JSON object rendered from values).
 # Set only with a Server image that supports the policy. This mounts the file
@@ -37,7 +125,8 @@ mcp:
 # Its pods are labelled `app: munarium-builder`, so no Service or gateway route
 # selects them; they report plane `builder` to the fleet table and run no
 # direct gRPC listener. The serving group is unchanged: it builds only if an
-# override enables the worker there. On SIGTERM a builder stops claiming and
+# override enables the worker there. searchServers.enabled needs this group and
+# staging.sizeLimit all the same. On SIGTERM a builder stops claiming and
 # finishes or releases its claim within `shutdownGraceSecs`, which must stay
 # below `terminationGracePeriodSeconds`. Not supported with platform-v1, which
 # requires exactly one Server process.
@@ -56,10 +145,130 @@ builder:
   shutdownGraceSecs: 20
   terminationGracePeriodSeconds: 30
   # A size such as 64Gi mounts disk-backed emptyDir volumes for the build
-  # workspace (MUNARIUM_DATASTORE_STAGING_ROOT) and /tmp scratch. Empty mounts
-  # none: the root filesystem is read-only.
+  # workspace (MUNARIUM_DATASTORE_STAGING_ROOT) and adds the same amount to
+  # /tmp for scratch. Empty mounts no build workspace, and a build that writes
+  # artifacts fails: the root filesystem is read-only.
   staging:
     sizeLimit: ""
+
+# Optional compute worker for Code Mode (1.7.0). Off by default, which renders
+# no object and no Server setting for it. Enabled, a separate
+# `munarium-compute` Deployment runs client programs on sealed evidence, each
+# in a process of its own, and the serving pods get the four
+# MUNARIUM_COMPUTE_* settings. Default Server 1.7 builds include the tool.
+# The tool stays off until an operator turns it on for a tenant.
+compute:
+  enabled: false
+  # The worker image, built from server/compute/Dockerfile. An empty
+  # repository fails the render. An empty tag means the chart's appVersion,
+  # because the worker must match Server. `digest` (sha256:...) replaces the tag.
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+  # Enable only for identical worker budgets after verifying the external
+  # metrics adapter. Set a maximum for this pool before enabling.
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: null
+  # With compute enabled every worker uses the queue. The database policy
+  # separately controls admission. Names and connections apply to both ends.
+  queue:
+    # Keep the existing installation ID. Changing it separates builder and
+    # serving heartbeats from the prior console fleet and node history.
+    environment: local
+    name: default
+    # Raise with policy changes. Quote to preserve all 64-bit digits.
+    policyRevision: "1"
+    # Floor for both endpoints. The chart reserves at least two connections
+    # per serving pod at maximum scale including rollout surge.
+    connections: 16
+    # Zero derives length from live Servers and MCP concurrency. Auto tenant
+    # and token limits each take a quarter of their parent, at least one.
+    length: 0
+    tenant: 0
+    tokenRuns: 0
+    waitMs: 30000
+    callDeadlineSecs: 300
+    standardMillicores: 500
+    largeMillicores: 1000
+    # Optional lower ceiling on concurrent runs. By default use the budget.
+    parallelism: null
+    excludeTickets: 8
+    excludeMs: 3000
+  replicas: 1
+  # `true` also allows tables of up to 1,000,000 rows and 256 MiB, on the
+  # worker and on Server together. Allow at least 1600Mi and
+  # 1250m of CPU limit for one large run and 60 seconds for termination.
+  # Read
+  # "Large tables" in docs/ops/code-mode.md before you turn it on.
+  large: false
+  # Mutual TLS. Both Secrets carry `ca.crt`, `tls.crt` and `tls.key` and must
+  # exist before the install. `secretName` is the worker's own pair, for the
+  # Service name munarium-compute. `clientSecretName` is the pair with which
+  # Server identifies itself; `serverName` is the exact DNS name in that
+  # certificate, and the worker refuses every other caller.
+  tls:
+    secretName: munarium-compute-tls
+    clientSecretName: munarium-compute-client-tls
+    serverName: munarium-server
+  # Set finite limits. The chart requires at least one CPU (request and
+  # limit) and 768Mi of memory. The worker reserves 256Mi and 250m for
+  # the parent before charging per-run and additional connection costs.
+  # Write memory in Mi or Gi.
+  resources:
+    requests: { cpu: "1", memory: 1Gi }
+    limits: { cpu: "2", memory: 1Gi }
+  # Defaults to 60 seconds.
+  terminationGracePeriodSeconds: null
+  # Only AMD64 is tested.
+  nodeSelector:
+    kubernetes.io/os: linux
+    kubernetes.io/arch: amd64
+
+# Separate Servers that hold the search indexes (1.7.0). Off by default: each
+# Server opens the indexes itself. Enabled, a StatefulSet `munarium-search`
+# keeps them on its own disks, the serving and builder pods ask it over mutual
+# TLS, and Server runs with MUNARIUM_RETRIEVAL_MODE=datastore. Read
+# docs/ops/search-servers.md before you turn it on.
+searchServers:
+  enabled: false
+  # Each one holds all indexes. Choose the resources so that one alone can
+  # answer all searches of the busiest time.
+  replicas: 2
+  # Divide the parts of every index over groups, if all indexes are too large
+  # for one machine. Each group gets `replicas` of its own, and disk and
+  # resources are for each one of them. Give a changed list a new name:
+  #   groups: { name: 2027-02, members: [{ name: a }, { name: b, replicas: 3 }] }
+  groups: null
+  # The groups that the release runs now, while `groups` has others. Use
+  # `{ all: true }` if it runs search Servers without groups. They answer until
+  # the new groups have every part open.
+  groupsBefore: null
+  # Container or bucket that keeps the indexes, next to the one of
+  # sourceStore (MUNARIUM_DATASTORE_ARTIFACT_CONTAINER). Required.
+  artifactStore: ""
+  # Disk of each one. Required: room for every index that searches use, and
+  # for the new version of an index beside the old one.
+  disk:
+    size: ""
+    storageClassName: ""
+  resources: {}
+  # MUNARIUM_MAX_CONCURRENCY: searches at the same time on each one.
+  concurrency: null
+  # Both Secrets carry `ca.crt`, `tls.crt` and `tls.key`. The certificate in
+  # `secretName` lists munarium-search-0.munarium-search,
+  # munarium-search-1.munarium-search and so on. The one in `clientSecretName`
+  # lists `clientName`, and a search Server refuses every other caller.
+  tls:
+    secretName: munarium-search-tls
+    clientSecretName: munarium-search-client-tls
+    clientName: munarium-serving
+  # null spreads them over machines, and over zones where possible. A list
+  # replaces that, rendered verbatim.
+  topologySpreadConstraints: null
+  nodeSelector: {}
 
 # HTTPS on Server's REST listener (API, MCP, console) and direct gRPC
 # listener: MUNARIUM_TLS, 1.6.0. Enabled is the default and the recommended
@@ -124,12 +333,22 @@ workloadIdentity:
 # Where raw document bytes live. With an account set, the pod uses workload
 # identity against Blob; without one it falls back to bytes-in-Postgres, which
 # is what keeps a plain `helm install` working with no Azure at all.
-# s3 | gcs | file backends also exist (munarium-store-objects) but have no
-# first-class values yet — set MUNARIUM_SOURCE_STORE and its MUNARIUM_S3_*/
+# For S3 or a compatible store set s3.bucket and leave account empty.
+# gcs | file backends also exist (munarium-store-objects) but have no
+# first-class values yet — set MUNARIUM_SOURCE_STORE and its
 # MUNARIUM_GCS_*/MUNARIUM_FILE_ROOT vars via extra env overrides (README table).
 sourceStore:
   account: ""
   container: "sources"
+  s3:
+    bucket: ""
+    # Required unless endpoint is set.
+    region: ""
+    # An S3-compatible store, for example https://minio.example:9000.
+    endpoint: ""
+    # Secret with the keys access-key-id and secret-access-key. Empty: the
+    # AWS credential chain of the pod, for example the role of the node.
+    secretName: ""
 
 # Document-intelligence escalation for scans local extraction cannot read.
 # Empty provider = OFF, which is the product default: it is a paid,
@@ -179,6 +398,19 @@ gateway:
   tls:
     enabled: true
     secretName: munarium-gateway-tls
+  # The longest time for one request or stream through the gateway, counted from
+  # the arrival of the complete request to the end of the answer. "0s" sets no
+  # limit. That is the default because Server has no overall limit for index
+  # builds, batches of uploaded files and session turns, and ends other work
+  # itself. Set a limit here only if no client may wait longer than that.
+  requestTimeout: "0s"
+  # How long a request or stream may stay open while no byte moves in either
+  # direction. This ends calls whose client has gone without closing the
+  # connection. An index build, or a model answer that is not streamed, is silent
+  # until it is finished, so keep this above the longest of them. A REST turn
+  # stream has a comment every 15 seconds. 3600s is the highest value that
+  # MUNARIUM_MCP_CALL_DEADLINE_SECS accepts. "0s" sets no limit.
+  streamIdleTimeout: "3600s"
 
 directGrpc:
   enabled: true

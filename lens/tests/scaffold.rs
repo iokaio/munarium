@@ -23,6 +23,10 @@ async fn serves_synthetic_requests_and_shuts_down() {
 
         let reply = request(addr, "GET", "/healthz", None).await;
         assert_eq!((reply.status, reply.body.as_str()), (204, ""));
+        let scrape = request(addr, "GET", "/metrics", None).await;
+        assert_eq!(scrape.status, 200);
+        assert!(scrape.head.contains("text/plain; version=0.0.4"));
+        assert!(!scrape.body.contains("stage="));
         let reply = request(addr, "GET", "/readyz", None).await;
         assert_eq!(
             (reply.status, reply.body.as_str()),
@@ -124,6 +128,8 @@ async fn authenticates_before_body_and_model_access() {
         assert_eq!(request(addr, "GET", "/healthz", None).await.status, 204);
         for (method, path, body) in [
             ("GET", "/readyz", None),
+            ("GET", "/metrics", None),
+            ("POST", "/metrics", None),
             ("GET", "/v1/models", None),
             ("POST", "/v1/embeddings", Some("{not json")),
             ("POST", "/v1/rerank", Some("{not json")),
@@ -132,6 +138,13 @@ async fn authenticates_before_body_and_model_access() {
             assert_eq!(reply.status, 401);
             assert_eq!(reply.body, r#"{"code":"service_auth_required"}"#);
             assert!(reply.head.contains("www-authenticate: bearer"));
+            if path == "/metrics" {
+                if method == "POST" {
+                    assert!(reply.head.contains("allow: get,head"));
+                } else {
+                    assert!(!reply.head.contains("allow:"));
+                }
+            }
         }
         let correct = format!("Bearer {secret}");
         let wrong = format!("Bearer {}", "10".repeat(32));
@@ -150,6 +163,13 @@ async fn authenticates_before_body_and_model_access() {
             );
         }
         let headers = [("Authorization", correct.as_str())];
+        let scrape = request_with_headers(addr, "GET", "/metrics", None, &headers).await;
+        assert_eq!(scrape.status, 200);
+        assert!(scrape.body.contains("stage=\"embedding\""));
+        assert!(!scrape.body.contains("stage=\"reranking\""));
+        let wrong_method = request_with_headers(addr, "POST", "/metrics", None, &headers).await;
+        assert_eq!(wrong_method.status, 405);
+        assert!(wrong_method.head.contains("allow: get,head"));
         assert_eq!(
             request_with_headers(addr, "GET", "/readyz", None, &headers)
                 .await

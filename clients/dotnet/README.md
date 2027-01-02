@@ -11,8 +11,20 @@ Official .NET client for munarium-server: the full ten-plane surface
 `Sessions`, `Tokens`, `Reports`, `Authoring`). net10.0, async-only
 (`CancellationToken` everywhere), both transports, typed exceptions, the
 head-conflict write loop built in. See the
-[clients front door](../README.md) for the invariants, the transport-gap
+[clients front door](https://github.com/iokaio/munarium/blob/main/clients/README.md) for the invariants, the transport-gap
 ledger, and guides.
+
+## OpenAPI models in this checkout
+
+`Ioka.Munarium.Client.Generated` contains separate OpenAPI records and
+the source-generated `OpenApiJsonContext`. For example, pass
+`OpenApiJsonContext.Default.ClaimDto` to `JsonSerializer.Deserialize` to
+keep new labels as strings and additional fields in `AdditionalFields`.
+The facade continues to use [the released types](https://github.com/iokaio/munarium/blob/main/clients/dotnet/models_kept.txt).
+
+Run `python tools/gate_catalog.py regenerate --only models` from `server/` to
+refresh the views. The [drift check](https://github.com/iokaio/munarium/blob/main/server/docs/guides/validation.md#regenerate-the-server-api-files)
+covers them.
 
 ## Install
 
@@ -36,7 +48,7 @@ application's project file:
 ```
 
 Published versions are recorded in the
-[clients front door](../README.md#installation-and-publication).
+[clients front door](https://github.com/iokaio/munarium/blob/main/clients/README.md#installation-and-publication).
 
 When building from source, the gRPC stubs compile from the normative protos
 under `server/proto/mmp/v1/` using Grpc.Tools. The NuGet package includes the

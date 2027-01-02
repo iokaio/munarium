@@ -32,6 +32,7 @@ use axum::Json;
 use munarium_api_types as dto;
 use munarium_authoring::{bundle, catalog, interview, materialize, setcheck};
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::authoring_drafts::{Change, Draft, Drafts, NewDraft};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -160,137 +161,29 @@ async fn validate_documents(
 // draft persistence
 // ---------------------------------------------------------------------------
 
-struct DraftRow {
-    draft_id: String,
-    name: String,
-    pattern_id: Option<String>,
-    state: String,
-    answers: serde_json::Value,
-    documents: BTreeMap<String, String>,
-    findings: Option<serde_json::Value>,
-    assist_note: Option<String>,
-    created_by: String,
-    created_at: String,
-    updated_at: String,
-}
-
-impl DraftRow {
-    fn pattern(&self) -> Option<&'static catalog::PatternEntry> {
-        self.pattern_id.as_deref().and_then(catalog::pattern)
-    }
-}
-
-/// The raw `authoring_drafts` row tuple: (name, pattern_id, state, answers,
-/// documents, findings, assist_note, created_by, created_at, updated_at).
-type DraftTuple = (
-    String,
-    Option<String>,
-    String,
-    serde_json::Value,
-    serde_json::Value,
-    Option<serde_json::Value>,
-    Option<String>,
-    String,
-    String,
-    String,
-);
-
-async fn load_draft(state: &AppState, tenant: &str, draft_id: &str) -> Result<DraftRow> {
-    let row: Option<DraftTuple> = sqlx::query_as(
-        "SELECT name, pattern_id, state, answers, documents, findings, assist_note,
-                created_by, created_at::text, updated_at::text
-           FROM authoring_drafts
-          WHERE tenant_id = $1 AND draft_id = $2 AND status = 'active'",
-    )
-    .bind(tenant)
-    .bind(draft_id)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (
-        name,
-        pattern_id,
-        draft_state,
-        answers,
-        documents,
-        findings,
-        assist_note,
-        created_by,
-        created_at,
-        updated_at,
-    ) = row.ok_or_else(|| KernelError::NotFound {
-        kind: "draft",
-        id: draft_id.to_string(),
-    })?;
-    Ok(DraftRow {
-        draft_id: draft_id.to_string(),
-        name,
-        pattern_id,
-        state: draft_state,
-        answers,
-        documents: docs_from_json(&documents),
-        findings,
-        assist_note,
-        created_by,
-        created_at,
-        updated_at,
+fn drafts<'a>(state: &'a AppState, tenant: &'a str) -> Result<Drafts<'a>> {
+    Ok(Drafts {
+        pool: pool(state)?,
+        tenant,
     })
 }
 
-fn docs_from_json(v: &serde_json::Value) -> BTreeMap<String, String> {
-    v.as_object()
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
+fn pattern_of(draft: &Draft) -> Option<&'static catalog::PatternEntry> {
+    draft.pattern_id.as_deref().and_then(catalog::pattern)
+}
+
+async fn load_draft(state: &AppState, tenant: &str, draft_id: &str) -> Result<Draft> {
+    drafts(state, tenant)?
+        .find(draft_id)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "draft",
+            id: draft_id.to_string(),
         })
-        .unwrap_or_default()
-}
-
-fn docs_to_json(docs: &BTreeMap<String, String>) -> serde_json::Value {
-    serde_json::Value::Object(
-        docs.iter()
-            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-            .collect(),
-    )
-}
-
-async fn store_draft_update(
-    state: &AppState,
-    tenant: &str,
-    draft_id: &str,
-    draft_state: &str,
-    answers: Option<serde_json::Value>,
-    documents: Option<&BTreeMap<String, String>>,
-    findings: Option<serde_json::Value>,
-    assist_note: Option<Option<&str>>,
-) -> Result<()> {
-    sqlx::query(
-        "UPDATE authoring_drafts
-            SET state = $3,
-                answers = COALESCE($4, answers),
-                documents = COALESCE($5, documents),
-                findings = COALESCE($6, findings),
-                assist_note = CASE WHEN $7 THEN $8 ELSE assist_note END,
-                updated_at = now()
-          WHERE tenant_id = $1 AND draft_id = $2 AND status = 'active'",
-    )
-    .bind(tenant)
-    .bind(draft_id)
-    .bind(draft_state)
-    .bind(answers)
-    .bind(documents.map(docs_to_json))
-    .bind(findings)
-    .bind(assist_note.is_some())
-    .bind(assist_note.flatten())
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(())
 }
 
 fn draft_response(
-    row: DraftRow,
+    row: Draft,
     validation: Option<dto::DraftValidationResponse>,
 ) -> dto::DraftResponse {
     let todos = validation
@@ -303,7 +196,7 @@ fn draft_response(
         state: row.state.clone(),
         pattern_id: row.pattern_id.clone(),
         answers: row.answers.clone(),
-        interview: interview_dto(interview::interview(row.pattern())),
+        interview: interview_dto(interview::interview(pattern_of(&row))),
         documents: document_dtos(&row.documents),
         validation,
         todos,
@@ -314,7 +207,7 @@ fn draft_response(
     }
 }
 
-fn stored_validation(row: &DraftRow) -> Option<dto::DraftValidationResponse> {
+fn stored_validation(row: &Draft) -> Option<dto::DraftValidationResponse> {
     row.findings
         .as_ref()
         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -367,21 +260,15 @@ pub(crate) async fn op_create_draft(
         (BTreeMap::new(), "interview")
     };
     let draft_id = format!("draft-{}", uuid_suffix());
-    sqlx::query(
-        "INSERT INTO authoring_drafts
-             (tenant_id, draft_id, name, pattern_id, state, documents, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(tenant)
-    .bind(&draft_id)
-    .bind(&req.name)
-    .bind(&req.pattern_id)
-    .bind(draft_state)
-    .bind(docs_to_json(&documents))
-    .bind(created_by)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let new = NewDraft {
+        draft_id: &draft_id,
+        name: &req.name,
+        pattern_id: req.pattern_id.as_deref(),
+        state: draft_state,
+        documents: &documents,
+        created_by,
+    };
+    drafts(state, tenant)?.create(new).await?;
     Ok(DraftRowResponse { draft_id })
 }
 
@@ -421,19 +308,11 @@ pub(crate) async fn op_update_answers(
                     .join(", ")
             ))
         })?),
-        None => row.pattern(),
+        None => pattern_of(&row),
     };
     if answered_pattern.is_some() && answered_pattern != row.pattern_id.as_deref() {
-        sqlx::query(
-            "UPDATE authoring_drafts SET pattern_id = $3, updated_at = now()
-              WHERE tenant_id = $1 AND draft_id = $2 AND status = 'active'",
-        )
-        .bind(tenant)
-        .bind(draft_id)
-        .bind(answered_pattern)
-        .execute(pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let drafts = drafts(state, tenant)?;
+        drafts.set_pattern(draft_id, answered_pattern).await?;
     }
     let (documents, validation, draft_state) = if req.materialize {
         let m = materialize::build_documents(&row.name, pattern, &req.answers)
@@ -447,17 +326,14 @@ pub(crate) async fn op_update_answers(
         .as_ref()
         .map(|v| crate::error::to_json(v, "draft validation"))
         .transpose()?;
-    store_draft_update(
-        state,
-        tenant,
-        draft_id,
-        &draft_state,
-        Some(req.answers.clone()),
-        documents.as_ref(),
-        findings_json,
-        None,
-    )
-    .await?;
+    let change = Change {
+        state: &draft_state,
+        answers: Some(req.answers.clone()),
+        documents: documents.as_ref(),
+        findings: findings_json,
+        assist_note: None,
+    };
+    drafts(state, tenant)?.update(draft_id, change).await?;
     let row = load_draft(state, tenant, draft_id).await?;
     Ok(draft_response(row, validation))
 }
@@ -482,17 +358,14 @@ pub(crate) async fn op_validate_draft(
     } else {
         "drafted"
     };
-    store_draft_update(
-        state,
-        tenant,
-        draft_id,
-        draft_state,
-        None,
-        None,
-        Some(crate::error::to_json(&validation, "draft validation")?),
-        None,
-    )
-    .await?;
+    let change = Change {
+        state: draft_state,
+        answers: None,
+        documents: None,
+        findings: Some(crate::error::to_json(&validation, "draft validation")?),
+        assist_note: None,
+    };
+    drafts(state, tenant)?.update(draft_id, change).await?;
     Ok(validation)
 }
 
@@ -501,7 +374,7 @@ pub(crate) async fn op_validate_draft(
 async fn require_exportable(
     state: &AppState,
     tenant: &str,
-    row: &DraftRow,
+    row: &Draft,
 ) -> ApiResult<dto::DraftValidationResponse> {
     let todos = stored_validation(row).map(|v| v.todos).unwrap_or_default();
     let validation = validate_documents(state, tenant, &row.documents, todos).await?;
@@ -639,39 +512,30 @@ pub async fn create_draft(
 pub async fn list_drafts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::DraftsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let ctx = rest_auth(&state, &headers)?;
-    Ok(Json(dto::DraftsResponse {
+    let reply = dto::DraftsResponse {
         drafts: op_list_drafts(&state, &ctx.tenant_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 pub(crate) async fn op_list_drafts(
     state: &AppState,
     tenant: &str,
 ) -> Result<Vec<dto::DraftSummaryDto>> {
-    let rows: Vec<(String, String, String, Option<String>, String, String)> = sqlx::query_as(
-        "SELECT draft_id, name, state, pattern_id, created_by, updated_at::text
-           FROM authoring_drafts
-          WHERE tenant_id = $1 AND status = 'active'
-          ORDER BY updated_at DESC",
-    )
-    .bind(tenant)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
+    Ok(drafts(state, tenant)?
+        .list()
+        .await?
         .into_iter()
-        .map(
-            |(draft_id, name, state, pattern_id, created_by, updated_at)| dto::DraftSummaryDto {
-                draft_id,
-                name,
-                state,
-                pattern_id,
-                created_by,
-                updated_at,
-            },
-        )
+        .map(|d| dto::DraftSummaryDto {
+            draft_id: d.draft_id,
+            name: d.name,
+            state: d.state,
+            pattern_id: d.pattern_id,
+            created_by: d.created_by,
+            updated_at: d.updated_at,
+        })
         .collect())
 }
 
@@ -712,16 +576,7 @@ pub async fn delete_draft(
 ) -> ApiResult<Json<dto::DraftDeleteResponse>> {
     let ctx = rest_auth(&state, &headers)?;
     ctx.require_rw()?;
-    let updated = sqlx::query(
-        "UPDATE authoring_drafts SET status = 'deleted', updated_at = now()
-          WHERE tenant_id = $1 AND draft_id = $2 AND status = 'active'",
-    )
-    .bind(&ctx.tenant_id)
-    .bind(&draft_id)
-    .execute(pool(&state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    if updated.rows_affected() == 0 {
+    if !drafts(&state, &ctx.tenant_id)?.delete(&draft_id).await? {
         return Err(KernelError::NotFound {
             kind: "draft",
             id: draft_id,
@@ -816,17 +671,14 @@ pub(crate) async fn op_export_draft(
         &row.documents,
         summary,
     );
-    store_draft_update(
-        state,
-        tenant,
-        draft_id,
-        "exported",
-        None,
-        None,
-        Some(crate::error::to_json(&validation, "draft validation")?),
-        None,
-    )
-    .await?;
+    let change = Change {
+        state: "exported",
+        answers: None,
+        documents: None,
+        findings: Some(crate::error::to_json(&validation, "draft validation")?),
+        assist_note: None,
+    };
+    drafts(state, tenant)?.update(draft_id, change).await?;
     Ok(bundle_dto(b))
 }
 
@@ -916,7 +768,7 @@ pub async fn assist_draft(
     // A blank draft has nothing to refine: materialize placeholders first so
     // the model edits a valid skeleton instead of inventing the file layout.
     let base_docs = if row.documents.is_empty() {
-        materialize::build_documents(&row.name, row.pattern(), &row.answers)
+        materialize::build_documents(&row.name, pattern_of(&row), &row.answers)
             .map_err(KernelError::InvalidInput)?
             .documents
     } else {
@@ -948,17 +800,15 @@ pub async fn assist_draft(
     let final_docs = documents.unwrap_or(base_docs);
     let changed = final_docs != row.documents;
     let validation = validate_documents(&state, &ctx.tenant_id, &final_docs, todos).await?;
-    store_draft_update(
-        &state,
-        &ctx.tenant_id,
-        &draft_id,
-        if changed { "drafted" } else { &row.state },
-        None,
-        changed.then_some(&final_docs),
-        Some(crate::error::to_json(&validation, "draft validation")?),
-        Some(note.as_deref()),
-    )
-    .await?;
+    let change = Change {
+        state: if changed { "drafted" } else { &row.state },
+        answers: None,
+        documents: changed.then_some(&final_docs),
+        findings: Some(crate::error::to_json(&validation, "draft validation")?),
+        assist_note: Some(note.as_deref()),
+    };
+    let drafts = drafts(&state, &ctx.tenant_id)?;
+    drafts.update(&draft_id, change).await?;
     Ok(Json(dto::AssistDraftResponse {
         documents: document_dtos(&final_docs),
         suggestions,
@@ -982,7 +832,7 @@ struct AssistOutcome {
 async fn run_assist(
     state: &AppState,
     tenant: &str,
-    row: &DraftRow,
+    row: &Draft,
     req: &dto::AssistDraftRequest,
     docs: &BTreeMap<String, String>,
     validation: &dto::DraftValidationResponse,
@@ -1043,9 +893,9 @@ async fn run_assist(
          documents object with suggestions alone is a valid answer."
     );
     let provider_name = req.provider.clone().unwrap_or_else(|| "default".into());
-    let budgets = state.max_tokens.effective(state, tenant).await?;
+    let budgets = state.max_tokens.effective(tenant).await?;
     let resp = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &provider_name,

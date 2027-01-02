@@ -45,7 +45,7 @@ async fn daily_inference_totals() {
     .execute(pool)
     .await
     .unwrap();
-    let report = crate::inference::describe(&state, &tenant, "books")
+    let report = crate::inference::describe(&state.inference_for(&tenant).unwrap(), "books")
         .await
         .unwrap();
     let rows = serde_json::to_value(report.usage).unwrap();

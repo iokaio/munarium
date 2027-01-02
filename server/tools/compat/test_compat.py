@@ -6,6 +6,8 @@ Run from the repository root: ``py -m unittest discover -s server/tools/compat``
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import sys
 import unittest
@@ -13,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import check_original  # noqa: E402
 import compat_local  # noqa: E402
 import compat_wire as cw  # noqa: E402
 import count_stub  # noqa: E402
@@ -270,6 +273,23 @@ class PdfTests(unittest.TestCase):
             off = int(row[:10])
             self.assertTrue(pdf[off:].startswith(f"{n} 0 obj".encode()), n)
         self.assertIn(b"(a \\(b\\)) Tj", pdf)
+
+
+class OriginalTests(unittest.TestCase):
+    def test_only_the_complete_pinned_original_passes(self) -> None:
+        data = b"abc" * 30000
+        digest = hashlib.sha256(data).hexdigest()
+        check_original.verify(200, io.BytesIO(data), digest)
+        for status, body in [
+            (410, b""),
+            (206, data),
+            (200, data[:-1]),
+            (200, data + b"x"),
+            (200, b"x" + data[1:]),
+        ]:
+            with self.subTest(status=status, length=len(body)):
+                with self.assertRaises(check_original.VerificationError):
+                    check_original.verify(status, io.BytesIO(body), digest)
 
 
 if __name__ == "__main__":

@@ -4,26 +4,25 @@
 //! Semantics contract: identical to `munarium-store-mem`'s — the store-parity
 //! tests run the same scenarios against both.
 //!
-//! The reserve path is the Matrix budget mechanism verbatim, window renamed
-//! from hour to UTC day:
+//! One row of `token_budget_days` (migration `0148_token_budget_days`) has the
+//! counted tokens of a budget and UTC day, so the time of a reservation does not
+//! grow with the reservations of its day:
 //!
-//! - A single `INSERT ... SELECT ... WHERE (SELECT sum(units)) + n <= limit`
-//!   LOOKS atomic and is not: under READ COMMITTED each statement takes its
-//!   own snapshot and cannot see other transactions' uncommitted inserts.
-//!   Matrix measured the failure — limit 10, ten concurrent requests for 2
-//!   units, six granted. The fix is `pg_advisory_xact_lock` on the
-//!   `(tenant, config, tier)` scope at the top of the transaction:
-//!   transaction-scoped, so COMMIT/ROLLBACK/client-death all release it.
-//! - The transaction COMMITS before the outcome is reported — an uncommitted
-//!   grant is invisible to the next caller, which is the race the lock exists
-//!   to close.
-//! - `sum(bigint)` is NUMERIC in Postgres and can be larger than `BIGINT`, so a
-//!   `::bigint` cast fails with 22003 exactly when the budget is most overspent.
-//!   Sums are read as text into 128 bits instead ([`token_total`]).
+//! - Triggers change that row in the transaction of every reservation,
+//!   settlement, release and correction, also for an older Server that runs
+//!   beside this one and does not know the row.
+//! - The database function `token_budget_reserve` takes `pg_advisory_xact_lock`
+//!   on the `(tenant, config, tier)` scope, compares the row with the limit and
+//!   inserts the reservation. The lock lasts for this one call. Without it,
+//!   concurrent calls could all see the same remaining tokens. The first
+//!   reservation of a day makes the row from the reservations that exist.
+//! - The transaction COMMITS before the outcome is reported.
+//! - A sum of `bigint` amounts can be larger than `BIGINT`, so the row is
+//!   NUMERIC and sums are read as text into 128 bits ([`token_total`]).
 
 use async_trait::async_trait;
 use munarium_core::budget::{
-    tokens_fit, tokens_left, BudgetAdjustment, BudgetCorrection, BudgetEvidence, BudgetLedgerRow,
+    tokens_left, BudgetAdjustment, BudgetCorrection, BudgetEvidence, BudgetLedgerRow,
     BudgetOutcome, BudgetReservation, BudgetStore, MAX_TOKEN_ALLOWANCE,
 };
 use munarium_core::Result;
@@ -70,14 +69,6 @@ pub fn token_total(sum: &str) -> Result<u128> {
     Ok(total.max(0) as u128)
 }
 
-/// Active (non-released) units for a scope's current UTC day. Every reader
-/// and the enforcer share this one expression for the window, so the report
-/// can never disagree with the ceiling about which day it is.
-const ACTIVE_SUM: &str = "SELECT COALESCE(SUM(units), 0)::text FROM token_budget_reservations
-     WHERE tenant_id = $1 AND config_name = $2 AND tier = $3
-       AND day = (now() AT TIME ZONE 'utc')::date
-       AND state <> 'released'";
-
 #[async_trait]
 impl BudgetStore for PgBudgetStore {
     async fn reserve(
@@ -117,54 +108,33 @@ impl BudgetStore for PgBudgetStore {
         let stored_units = i64::try_from(units).map_err(|_| {
             munarium_core::KernelError::Storage("budget units exceed PostgreSQL BIGINT".into())
         })?;
-        let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        // Serialize per scope; the scope IS the rationed resource, so this is
-        // exactly the contention we want and no more.
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2 || '/' || $3, 0))",
-        )
-        .bind(tenant)
-        .bind(config)
-        .bind(tier)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
-        let active: String = sqlx::query_scalar(ACTIVE_SUM)
-            .bind(tenant)
-            .bind(config)
-            .bind(tier)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-        let active = token_total(&active)?;
-        if !tokens_fit(active, units, limit) {
-            // Nothing was written; commit only ends the lock's transaction.
-            tx.commit().await.map_err(storage_err)?;
-            return Ok(BudgetOutcome::Exhausted {
-                requested: units,
-                remaining: tokens_left(active, limit),
-                limit,
-            });
-        }
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let day: String = sqlx::query_scalar(
-            "INSERT INTO token_budget_reservations
-                (id, tenant_id, config_name, tier, day, units, state, original_units, estimator_revision)
-             VALUES ($1, $2, $3, $4, (now() AT TIME ZONE 'utc')::date, $5, 'held', $5, $6)
-             RETURNING day::text",
+        // fetch_all reads to the end of the statement, which is after its
+        // commit. fetch_one stops at the row and could hide a failed commit.
+        let rows: Vec<(bool, String, String)> = sqlx::query_as(
+            "SELECT granted, used, reserved_day
+               FROM token_budget_reserve($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(&id)
         .bind(tenant)
         .bind(config)
         .bind(tier)
         .bind(stored_units)
+        .bind(limit as i64)
         .bind(estimate.revision)
-        .fetch_one(&mut *tx)
+        .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
-        // Commit BEFORE reporting the grant: an uncommitted reservation is
-        // invisible to the next caller's sum.
-        tx.commit().await.map_err(storage_err)?;
+        let Some((granted, used, day)) = rows.into_iter().next() else {
+            return Err(storage_err(sqlx::Error::RowNotFound));
+        };
+        if !granted {
+            return Ok(BudgetOutcome::Exhausted {
+                requested: units,
+                remaining: tokens_left(token_total(&used)?, limit),
+                limit,
+            });
+        }
         Ok(BudgetOutcome::Granted(BudgetReservation {
             id,
             tenant: tenant.to_string(),
@@ -292,13 +262,34 @@ impl BudgetStore for PgBudgetStore {
     }
 
     async fn evidence_for_day(&self, tenant: &str, day: &str) -> Result<Vec<BudgetEvidence>> {
-        let rows = sqlx::query("SELECT *, day::text AS original_day FROM token_budget_reservations WHERE tenant_id = $1 AND day = $2::text::date ORDER BY id LIMIT 10001")
-            .bind(tenant).bind(day).fetch_all(&self.pool).await.map_err(storage_err)?;
+        let rows = self.evidence_page(tenant, day, None, 10001).await?;
         if rows.len() > 10000 {
             return Err(munarium_core::KernelError::InvalidInput(
                 "budget report exceeds 10000 reservations".into(),
             ));
         }
+        Ok(rows)
+    }
+
+    async fn evidence_page(
+        &self,
+        tenant: &str,
+        day: &str,
+        after: Option<&str>,
+        fetch: usize,
+    ) -> Result<Vec<BudgetEvidence>> {
+        let rows = sqlx::query(
+            "SELECT *, day::text AS original_day FROM token_budget_reservations
+            WHERE tenant_id=$1 AND day=$2::text::date AND ($3::text IS NULL OR id>$3)
+            ORDER BY id LIMIT $4",
+        )
+        .bind(tenant)
+        .bind(day)
+        .bind(after)
+        .bind(fetch.min(10001) as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?;
         Ok(rows.iter().map(evidence_row).collect())
     }
 

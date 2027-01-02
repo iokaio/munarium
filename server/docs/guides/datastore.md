@@ -1,10 +1,15 @@
 # Deploying and operating Munarium Datastore
 
 For [document filters](../api/rest.md#document-filters), PostgreSQL and
-the datastore resolve sources from the same pinned index metadata. The
-datastore restricts lexical candidates and exact vector scans before each
-limit. An index that cannot apply the restriction, including an approximate
-vector index without filtered search, refuses the request. A collection
+the datastore resolve sources from the same pinned index metadata: path,
+media type and document date. A new artifact carries this metadata, so the
+datastore needs no list of documents from PostgreSQL. For an artifact without
+it, PostgreSQL supplies the list. The datastore restricts lexical and vector
+candidates before each limit. An approximate vector index compares every
+permitted passage when the filter keeps few of them, and otherwise follows its
+graph until it has found enough permitted passages. It returns as many
+candidates as an exact vector index. An index that cannot apply the
+restriction refuses the request. A collection
 selected for datastore serving never falls back to PostgreSQL on refusal.
 
 Munarium Datastore serves retrieval from immutable search artifacts. PostgreSQL
@@ -63,6 +68,10 @@ After a scope is selected for Datastore, a missing/unusable serving artifact
 causes a refusal, not a silent query against PostgreSQL. `/readyz` reflects the
 replica's ability to serve its required scopes; `/healthz` only shows liveness.
 
+In `datastore` mode, a replica waits for a successful selection check before it
+reports ready. An empty selection passes. Otherwise the replica must first open
+the required serving artifacts. Staged prewarming can continue in the background.
+
 ## 3. Complete environment reference
 
 The following tables list all 22 `MUNARIUM_DATASTORE_*` variables read by the
@@ -76,18 +85,41 @@ on malformed input. Environment changes require container recreation.
 | Variable | Default | Meaning and constraints |
 |---|---|---|
 | `MUNARIUM_RETRIEVAL_MODE` | `postgres` | `postgres`, `mirror`, `shadow` or `datastore`; see mode table |
-| `MUNARIUM_DATASTORE_LOCAL_ROOT` | Unset | Writable local base directory, required outside PostgreSQL mode. L1 is stored beneath `<root>/l1` |
+| `MUNARIUM_DATASTORE_LOCAL_ROOT` | Unset | Writable local base directory, required outside PostgreSQL mode, for one Server process only. L1 is stored beneath `<root>/l1` |
 | `MUNARIUM_DATASTORE_ARTIFACT_STORE` | Unset in capability detection | Set explicitly to `file`, `az`, `s3` or `gcs`. The factory defaults an omitted value to `file`, but capability detection treats omission as unavailable. `pg` is not implemented by the artifact factory |
 | `MUNARIUM_DATASTORE_ARTIFACT_CONTAINER` | `indexes` | Separate artifact container/bucket for cloud storage; provision it and grant access |
 | `MUNARIUM_DATASTORE_ARTIFACT_PREFIX` | `v1` | Object-key prefix for published artifacts; keep consistent across readers and builders |
 | `MUNARIUM_DATASTORE_ARTIFACT_ROOT` | `<LOCAL_ROOT>/l2` | Durable directory for the `file` artifact store; explicit value allows a separate volume |
-| `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage |
-| `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | Direct builds with vectors select DiskANN when the chunk count is **at least** this threshold and `vector-diskann` is compiled in. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts or the mirror build's physical plan |
+| `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage. Only a process that builds needs it |
+| `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `500000` | A direct build or a copy of a PostgreSQL index (backfill, rebuild) with vectors selects DiskANN when the **version** has at least this many passages and `vector-diskann` is compiled in; below it the vectors are exact. A version that is divided into parts is counted whole, also where one part holds few passages. A part that is kept from an earlier version keeps its vector index. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts. A version that already has an exact copy keeps it. See [exact or approximate vectors](#exact-or-approximate-vectors) |
+| `MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST` | `200` | Search list that a new DiskANN index records: how many candidates a search keeps while it walks the graph. A longer list finds more and costs processor time. A value that is not a positive number warns and keeps 200. An artifact keeps the list that it was built with, 100 for one built before 1.7.0. A search of a file-backed artifact walks at least twice the candidates that it asks for, so a shorter list changes nothing there. It asks for the runbook's `session.candidate_n`, 50 by default, which makes that floor 100. Neither length goes beyond the number of passages of the part. A filtered search sizes its list from the share of permitted passages, and compares them all where they are few |
+| `MUNARIUM_DATASTORE_PART_PASSAGES` | `500000` | Largest number of passages in one part of an [index in parts](#indexes-in-parts). `off` gives every new version one complete artifact. A value that is neither a positive number nor `off` makes the build fail |
 
 The `file` artifact store is a useful single-machine choice. Keep L2 separate
 from `<LOCAL_ROOT>/l1`; do not point durable artifacts at an eviction directory.
 Separate sibling directories on a persistent volume are sufficient for the local
 walkthrough. Keep enough free space for L2, L1 and staging together.
+
+Put `<LOCAL_ROOT>` on a volume that outlives the container if indexes are large.
+After a restart, Server then uses the artifacts in L1 again instead of fetching
+all of them from L2. It compares every byte of an artifact with its manifest
+before the first use. One that was changed or cannot be read is removed and
+fetched again, and the log says how many there were. Artifacts that no search
+or readiness check asked for are removed when an hour has passed without a
+request for any of them.
+
+[Search Servers](../ops/search-servers.md) can hold the indexes for the Servers
+that answer requests. Those then need no `<LOCAL_ROOT>` to search.
+
+Each Server process needs its own `<LOCAL_ROOT>`. A second process on the same
+directory does not start in Datastore mode, and its message names the directory.
+In shadow mode it starts without comparisons. Therefore stop a container on a
+persistent volume before you start its successor. In Kubernetes, give each
+replica its own volume with a StatefulSet, or keep `emptyDir`. Releases before
+this one do not hold the directory, so stop them yourself before an update. The
+file system of `<LOCAL_ROOT>` must support file locks. Replicas can share the
+artifact store and its directory `MUNARIUM_DATASTORE_ARTIFACT_ROOT`, which this
+rule does not concern.
 
 Cloud artifacts reuse the source-store configuration's account/region/endpoint
 and credential mechanism, replacing its container/bucket with the artifact
@@ -155,10 +187,12 @@ the dependent checks are `not_run`, never inferred passes.
 |---|---|---|
 | `MUNARIUM_DATASTORE_L1_HIGH_WATERMARK` | `8589934592` (8 GiB) | L1 byte budget that triggers eviction; not a total-volume budget |
 | `MUNARIUM_DATASTORE_L1_LOW_WATERMARK` | `6442450944` (6 GiB) | Target after eviction; must be strictly below the high watermark |
-| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `8` | Maximum cached open shards; size for concurrent collection/version use and process memory |
+| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `1000` | Maximum cached open indexes. An index in parts counts once, and versions that share a part open it once. Each artifact maps about ten files, and Linux lets a process map 65,530 |
+| `MUNARIUM_DATASTORE_L0_BYTES` | One quarter of `MUNARIUM_REQUEST_MEMORY_BYTES`, at least 256 MiB | Memory for the open indexes, see [memory of open indexes](#memory-of-open-indexes). The index used longest ago is closed first. One index that is larger alone stays open |
 | `MUNARIUM_DATASTORE_PIN_HORIZON` | Derived | Seconds a deactivated version remains serving-required; the derived minimum is `max(session_idle_ttl_secs, 1) + 21600` today |
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | `false` | Only case-insensitive `true` bypasses the minimum-horizon check; accepts the possibility that a supported session outlives artifact retention |
-| `MUNARIUM_DATASTORE_RETIRED_RETENTION` | Twice the **derived** horizon | Seconds; validation requires it to be at least the configured pin horizon. Raising an explicit horizon does not automatically raise this default |
+| `MUNARIUM_DATASTORE_RETIRED_RETENTION` | Twice the **derived** horizon | Seconds that a version which is not in use stays searchable before its [files are given up](#removal-of-unused-index-files); validation requires it to be at least the configured pin horizon. Raising an explicit horizon does not automatically raise this default |
+| `MUNARIUM_DATASTORE_REMOVALS` | One per processor | Unused artifacts whose files one Server removes at the same time |
 
 There is no separately configurable runbook TTL or recovery-margin variable in
 this code; the derivation uses the session TTL for both lifetimes and adds six
@@ -197,9 +231,71 @@ builder from starting.
 
 | Variable | Default when enabled | Limit |
 |---|---|---|
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | `2` | Source slots per attempt, from 1 to 32. Completed extractions keep their slot until the builder writes them in source order |
-| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | `268435456` (256 MiB) | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | `8589934592` (8 GiB) | Maximum spool bytes per attempt, including record framing. Must be positive |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | One per processor, as far as each gets 128 MiB of the preparation bytes. At least 2 where they fit | Source slots per attempt, from 1 to 32. Completed extractions keep their slot until the builder writes them in source order |
+| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | One quarter of the request memory, at most 1 GiB. At least 256 MiB, or half of the request memory if that is less | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | One quarter of the free staging disk, at least 8 GiB where that fits. Half of the free disk if less than 8 GiB is free | Maximum spool bytes per attempt, including record framing. Must be positive |
+
+A value that you set is used as it is. If you set only the preparation bytes,
+Server prepares 2 sources at once, as in earlier releases, so that the largest
+document that fits does not change. The free disk is read when an attempt
+starts, without the space that running attempts still need. `GET /v1/limits`
+shows the present values and where they come from: `default`, `request_memory`,
+`processors`, `free_disk` or `environment`.
+
+**Size the process first.** A builder loop runs one job at a time. Before
+claiming a spooled direct job, it reserves the entire preparation budget
+from the [process pool](../ops/admission.md#memory-for-large-requests-and-replies).
+All such attempts together can use at most half the pool, rounded down.
+Server refuses startup if one attempt cannot fit. If other work holds the
+bytes, the job waits without consuming a claim or a tenant scheduling turn.
+Another replica can still take it. The next waiting build has priority over
+new large requests for its share as earlier buffers are released.
+
+For example, on a builder with 8 GiB of memory, if the rest of the process
+and operating system fit in 6 GiB, allocate 2 GiB to the pool. The following
+settings allow eight sources, each with the same 128 MiB slot as the default
+pair. A source can occupy 32 MiB plus its extraction copy. The other 64 MiB
+covers retained text and metadata. Allow extra memory outside the pool for
+the source inventory, database buffers, overlapping frames and sealing.
+[Isolated PDF extraction](document-intelligence.md#isolated-pdf-extraction)
+and cache access draw from the same process pool as preparation, with
+separate reservations. Upgraded databases keep two workers with a 512 MiB
+address space limit each until adoption. Fresh or adopted deployments
+default to one worker per available CPU, up to 16 and subject to memory.
+With no explicit worker limits the 2 GiB pool in this example selects
+the smaller 512 MiB child limit at startup. The larger defaults need
+2,816 MiB plus 8 KiB for one full PDF including its input and buffers.
+Allow room for both preparation and extraction when sizing the pool.
+The ordinary seal collects all chunks.
+Measure peak memory with your own extractors and documents before rollout.
+
+```sh
+MUNARIUM_DATASTORE_BUILDER=enabled
+MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled
+MUNARIUM_REQUEST_MEMORY_BYTES=2147483648
+MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES=8
+MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES=1073741824
+MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES=68719476736
+MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES=17179869184
+# Bounded sealing writes exact vectors only, also for a large version.
+MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off
+```
+
+This example needs at least 80 GiB free before extraction (64 GiB for
+the spool and 16 GiB for the bounded seal), plus headroom for other writes.
+On Linux and Windows the builder checks caller-available space under the
+spool root lock. For each live attempt sharing that root it adds the unwritten
+spool allowance and the full seal allowance, since seal files can be replaced.
+On a shared volume, drain older builders before upgrading. A live spool with
+no quota record prevents admission until its owner finishes. An unlocked
+leftover has no future writes and its existing bytes already reduce free space.
+
+A shortfall fails the job with [`staging_space`](../api/errors.md#job-failure-staging_space)
+before the first source read or document intelligence call. The log gives
+the required and available bytes. Free space can still change after this
+check. If the reading fails, the builder warns once per process and continues.
+A later write failure still reports `storage_error`. See the
+[build counters](../observability.md#direct-build-capacity) on each replica.
 
 Use protected, non-serving staging storage that supports exclusive file locks.
 The builder creates a private `direct-spool-v1` directory under
@@ -330,7 +426,7 @@ services:
       MUNARIUM_DATASTORE_STAGING_ROOT: /datastore/staging
       MUNARIUM_DATASTORE_L1_HIGH_WATERMARK: "8589934592"
       MUNARIUM_DATASTORE_L1_LOW_WATERMARK: "6442450944"
-      MUNARIUM_DATASTORE_L0_OPEN_SHARDS: "16"
+      MUNARIUM_DATASTORE_L0_BYTES: "1073741824"
       MUNARIUM_SESSION_IDLE_TTL_SECS: "3600"
       MUNARIUM_DATASTORE_PIN_HORIZON: "43200"
       MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON: "false"
@@ -426,7 +522,7 @@ data:
   MUNARIUM_DATASTORE_STAGING_ROOT: /datastore/staging
   MUNARIUM_DATASTORE_L1_HIGH_WATERMARK: "34359738368"
   MUNARIUM_DATASTORE_L1_LOW_WATERMARK: "25769803776"
-  MUNARIUM_DATASTORE_L0_OPEN_SHARDS: "32"
+  MUNARIUM_DATASTORE_L0_BYTES: "4294967296"
   MUNARIUM_SESSION_IDLE_TTL_SECS: "28800"
   MUNARIUM_DATASTORE_PIN_HORIZON: "86400"
   MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON: "false"
@@ -440,7 +536,6 @@ data:
   MUNARIUM_DATASTORE_SHADOW_SAMPLE_RATE: "100"
   MUNARIUM_DATASTORE_SHADOW_MAX_CONCURRENT: "4"
   MUNARIUM_DATASTORE_QUERY_TIMEOUT_MS: "10000"
-  MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD: "8192"
   MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID: production-us-east-1
   MUNARIUM_DEPLOYMENT_PLANE: rest
   MUNARIUM_DEPLOYMENT_REVISION: datastore-r1
@@ -451,8 +546,10 @@ idle sessions, a twenty-four-hour horizon and forty-eight-hour retention. The
 derived minimum is fourteen hours, so both lifetime constraints hold. The
 five-minute hydration deadline accommodates a larger cold cache; size it from
 measured downloads rather than treating a larger deadline as a repair for failed
-storage access. Direct builds may use approximate vectors at 8192 chunks;
-validate recall before promoting those artifacts. Shadow mode samples 1 in 100
+storage access. A version of 500,000 passages or more gets approximate
+vectors, unless you set another threshold; check what they find with your own
+questions before you promote such an artifact
+([exact or approximate vectors](#exact-or-approximate-vectors)). Shadow mode samples 1 in 100
 eligible turns, up to four concurrent comparisons with a ten-second deadline.
 
 Inject this ConfigMap and private credentials into the Server container using
@@ -812,6 +909,14 @@ value is 400 `invalid-input`; the v1.4 job routes are unchanged.
 
 #### Progress and event history
 
+Before a claim, a pending direct job can show `waiting_memory` on
+`GET /v1/index-build-jobs/{job_id}/progress` and the job detail page.
+It records a builder waiting for preparation memory. A claim or cancellation
+clears the marker. A builder also withdraws its wait when draining or switching
+jobs. If the process stops abruptly or loses its database connection, the
+last reported phase can persist until the next claim or cancellation.
+A lapsed claim retains its last recorded progress until reclaimed.
+
 A queued build records its progress on the job row at the same safe boundaries
 it checks for cancellation (ClearView R9): `phase` (`extracting`, `versions`,
 `sealing`, `publishing` or `uploading`), `units_done` and `units_total` (sources
@@ -922,17 +1027,62 @@ ID and path, and recheck denial for that source and the collection.
 
 The cache is available for PostgreSQL source blobs and uses the same database
 at-rest policy. Admission requires a complete, successful extraction from bytes
-that match the snapshot hash. The cache stores up to 16 MiB of text and 1 MiB
-of encoded coordinates per entry. OCR results and unlocated PDF text stay on the
+that match the snapshot hash. OCR results and unlocated PDF text stay on the
 extraction path because they can omit pages. Shape-only indexes and other source
 backends use the recipe identity and verify fetched bytes without caching.
 
 Successful PostgreSQL deny-and-erase cleanup removes linked cache entries for
 the source's earlier revisions as well as its current one. [Source retention](../ops/source-retention.md)
 
+#### Choose extraction cache sizes
+
+New installations allow 128 MiB of text (`extraction.text_bytes`) and
+16 MiB of encoded coordinates (`extraction.coordinate_bytes`) per entry.
+If either value is too large, the build keeps the extraction, skips the
+write and logs the limit name. A cache hit reserves five times the text
+bytes plus eight times the encoded coordinate bytes for database and
+decoder buffers. The largest old entry needs 92,274,688 bytes (88 MiB).
+The largest new entry needs 805,306,368 bytes (768 MiB). Both fit in the
+default 1 GiB process pool. An explicit `MUNARIUM_REQUEST_MEMORY_BYTES`
+can be as small as one byte. If the entry would exceed the entire pool,
+Server immediately reports `request.memory_bytes` and both byte counts.
+Increase the pool within host capacity before retrying.
+
+A temporary shortage waits within the extraction queue wait (120 seconds
+by default). Cancellation stops the wait. No cache row, source lock,
+transaction or database connection is held during the wait. Server checks
+denial and sizes again before reading. An eviction during this wait permits
+local extraction only when no configured provider supports the media type.
+Otherwise the build defers, avoiding a repeated paid call. An optional
+cache write skips a busy pool and keeps the extraction.
+
+Migration 0125 keeps 16 MiB and 1 MiB on databases with existing sources,
+collections, indexes or cached results. The console and `GET /v1/limits`
+show the active sizes and the new defaults. Allow for up to 127 MiB of
+additional storage per eligible revision before adopting them. This
+decision leaves extraction identities and stored results unchanged.
+
+During a rolling upgrade, keep the old cache sizes while any older binary
+can serve or build. If the database was empty when migration 0125 ran,
+hold new submissions and builds until all replicas have upgraded.
+
+After upgrading every replica and builder, use the
+[database operator's review procedure](document-intelligence.md#review-document-defaults)
+with `--switch larger_cache`. Builds can continue. Restart each process to
+write larger entries. During that restart a capable process still using the
+small write limits checks the stored choice before reading an oversized hit.
+It reserves memory for the full result and defers if the pool cannot admit
+it. The extraction profile and cache key stay the same.
+
+Adoption is one-way. Entries above the previous bounds stay intact until
+normal cleanup or pruning. There is no command to lower the limits or
+delete entries as part of adoption. A binary missing migration 0128 refuses
+startup on this schema. A rollback to such a binary requires a compatible
+database backup. Pruning alone cannot restore schema compatibility.
+
 #### Prune the extraction cache
 
-Each eligible content revision can add a cache row of up to about 17 MiB of
+Each eligible content revision can add a cache row of up to 144 MiB of
 text and coordinates, plus database and index overhead. Old revisions can
 accumulate without a total size limit in a frequently edited collection.
 Automatic eviction is follow-up work. The cache records neither creation nor
@@ -1044,8 +1194,11 @@ each corpus scope; there is no single whole-corpus selector.
 
 Promotion and logical activation differ. This walkthrough keeps the previously
 active logical index, so no activation call is needed. For a **new** logical
-version in a Datastore-routed collection, build, verify and promote it first,
-then `POST /v1/collections/{id}/activate-index` with `index_version_id` and
+version in a Datastore-routed collection, build, verify and promote it first.
+Where an expectation wants the staged artifact open, or
+[search Servers](../ops/search-servers.md#new-versions-of-an-index) answer, the
+first promotion is refused and has the artifact opened: send it again after a
+minute. Then call `POST /v1/collections/{id}/activate-index` with `index_version_id` and
 `expected_active`. The latter is the active logical version you read before the
 change, or null for no active version. Check `activated: true`; a mismatch can
 return HTTP success with `activated: false` and leave the pointer unchanged.
@@ -1106,7 +1259,9 @@ readers need permission to hydrate and open artifacts.
 
 Promotion consults the environment's `retrieval_plane_expectations`: plane,
 deployment revision, required mode, minimum fresh ready nodes and minimum nodes
-with the staged artifact open. The gate uses node and residency snapshots;
+with the staged artifact open. A promotion that is refused because the artifact
+is not open has it opened, so a later one can pass. This needs a collection
+served from the datastore or with `prewarm_staged`. The gate uses node and residency snapshots;
 nodes older than 120 seconds are stale in this implementation. Set accurate
 `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, `MUNARIUM_DEPLOYMENT_PLANE` and
 `MUNARIUM_DEPLOYMENT_REVISION` on the serving fleet.
@@ -1130,8 +1285,349 @@ Size disk for durable artifacts, hydrated active/historical versions and peak
 concurrent build workspace. L1 watermarks do not cap L2 or staging growth. Size
 open-shard capacity from the working set and memory/file-handle measurements;
 increasing it blindly can trade disk thrashing for memory pressure. Changing the
-approximate-vector threshold only affects eligible future direct builds. Validate
+approximate-vector threshold or the search list only affects future builds. Validate
 recall and ranking on held-out queries before promoting their physical artifacts.
+
+### Exact or approximate vectors
+
+An exact search compares the query with every passage of a version and finds
+the nearest ones. The graph of an approximate index (DiskANN) compares a few
+thousand and misses some. How many it misses depends on the vectors:
+
+| Vectors of 768 numbers, made for the measurement | Passages | Of the ten nearest, list 100 | list 200 |
+|---|---:|---:|---:|
+| about 250 passages around each of many centres | 100,000 | 0.99 | 1.00 |
+| 32 free directions in the 768 numbers, and noise | 100,000 | 0.97 | 1.00 |
+| the same | 250,000 | 0.95 | 0.99 |
+| random directions | 100,000 | 0.10 | 0.18 |
+
+Embeddings of real text are not random, and no real embeddings were measured.
+Builds of 1.7.0 record a list of 200 (`MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST`).
+
+An exact search takes processor time for every passage. One search took
+0.018 s of a Server's processor at 100,000 passages, 0.029 s at 250,000 and
+0.042 s at 500,000, and about 0.01 s of the database beside it (768 numbers,
+4 processors, one search at a time). At 500,000 passages its p95 was 62 to
+72 ms, and it found all of the ten nearest passages in 100 questions. The
+graph with a list of 100 took 0.01 s of the Server at 250,000. The operating
+system must keep the vectors in its file cache, about 3 KB for a passage of
+768 numbers: 1.55 GB at 500,000. Below the threshold, 500,000 passages of a
+version by default, a build is exact.
+
+To see what the graph finds with your questions, compare it with exact vectors
+in a second collection. The first collection has a graph only if its version
+reaches the threshold. Ingest the same documents into the second collection and
+build it on a builder started with
+`MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off`. Then
+[promote the artifacts of both collections and select Datastore](#6-prewarm-promote-and-select-datastore-serving)
+for both: until then PostgreSQL answers, which is exact for both. Ask both the
+same questions with `POST /v1/search` and `disclose_execution: true`, check that
+every answer reports `execution.engine` `datastore`, and compare the passages
+by source path and text. Building the same version again does not do this: a
+version whose index is in parts keeps the plan that it was built with.
+
+### Memory of open indexes
+
+An open index keeps in memory what finds a passage: one byte for each number
+of its vector, the graph of an approximate index, and about 40 bytes of
+identifiers. A passage with 1,024 numbers takes about 1.3 KB, with 256 numbers
+about 0.5 KB. Text and full vectors stay in the files of the L1 cache. The
+system reads them when a search needs them and keeps them in free memory. An
+answer has the same distances as before, because the nearest passages are
+compared with their full vectors. An exact search finds the same passages as
+before.
+
+`MUNARIUM_DATASTORE_L0_BYTES` is the memory that a Server gives to open indexes.
+When they need more, the index used longest ago is closed, and its next search
+waits until it is open again. The index in use stays open, also if it is larger
+than the limit. By default the limit is one quarter of the request memory and
+at least 256 MiB, which is also the value without a container limit. For large
+collections, set it to what the indexes in regular use need, and leave room for
+the file cache. `GET /v1/reports/scale` shows the limit and the use as cache
+`l0` and counts them with the other memory of the process.
+
+Use fast local storage for
+`MUNARIUM_DATASTORE_LOCAL_ROOT`: a search of an index whose files are not in
+memory waits for single reads. If the disk cannot read such a file, the Server
+process ends, where before only the search failed. Do not change or shorten the
+files below this directory while Server runs. An artifact that L1 removed uses
+its disk space until its index is closed. On Windows, text and full vectors
+remain in memory.
+
+### Indexes in parts
+
+A new version of a collection usually differs from the active one in a few
+documents. Its build then seals only the documents that changed. The new
+artifact, the head, lists the artifacts of the active version that it keeps,
+and for each of them the documents that no longer count. Search reads the head
+and the kept parts as one index: scores use the statistics of all counted
+passages, and an answer is the same as from one complete artifact when the
+vector search is exact. An approximate search runs in each part, so it can
+find other passages than in one artifact.
+
+A part is written again when more than 30 % of its passages no longer count,
+when it holds a document that was denied since, or when it is small beside the
+new content. The number of parts therefore stays small. All documents are
+sealed again for the first version, for a version with other analysis or
+embeddings, and if the active version has no promoted or staged artifact with a
+table of documents. A shape index without a collection always gets one artifact.
+
+Content of more passages than one part may hold is sealed in several parts, one
+after another and the head last. The build then holds the text and vectors of
+one part at a time, not of the whole collection. A passage of 1,000 characters
+with 256 numbers takes about 2 KB, without the indexes that are made from it.
+Lower `MUNARIUM_DATASTORE_PART_PASSAGES` if a builder has little memory. A direct
+build still prepares the whole collection in memory first, unless
+[`MUNARIUM_DATASTORE_DIRECT_SPOOL`](#postgresql-direct-build-preparation) is
+`enabled`. If a build
+stops, no incomplete index is bound, and the next build of the same version
+keeps the parts that are ready.
+
+Server checks each part like any other artifact. If one part is missing,
+damaged or blocked, the whole index is refused.
+
+Consequences for operation:
+
+- **Keep the objects of every part.** An index of today can need an artifact
+  that was built for a version retired long ago. The table
+  `index_artifact_members` lists the parts of each head. Do not delete
+  artifacts from storage by the age of their version. Server can
+  [remove what nothing uses](#removal-of-unused-index-files).
+- **Updates.** A build makes parts only while every live Server of the
+  deployment reports that it can search them. During a rolling update from
+  1.6.0 each build therefore still makes one complete artifact, and the log
+  says why.
+- **Going back to an older release.** An older Server refuses an index in
+  parts. Before you return, set `MUNARIUM_DATASTORE_PART_PASSAGES=off`, build
+  a new version of each affected collection and promote it, or route the
+  collection to PostgreSQL. This query names the affected versions:
+
+  ```sql
+  SELECT DISTINCT b.tenant_id, b.index_version_id
+    FROM index_artifact_bindings b
+    JOIN index_artifact_members m USING (tenant_id, index_version_id, artifact_id)
+   WHERE b.slot = 'serving';
+  ```
+
+- **Bounded sealing** (`MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES`) always makes one
+  complete artifact.
+
+### Removal of unused index files
+
+Every new version of a collection adds files to the artifact store. Server
+removes the files that nothing uses any more, if you set
+`MUNARIUM_RECOVERY_WINDOW_DAYS`. If sessions never expire
+(`MUNARIUM_SESSION_IDLE_TTL_SECS=0`, the default), you must also set
+`MUNARIUM_DATASTORE_RETIRED_RETENTION`, because a session keeps using the version
+with which it began. Without these settings Server removes nothing, the
+store grows with every version, and every old version stays searchable. With a
+daily change of 1%, the store then grows by about 6% of the index each day
+(calculated, not measured).
+
+The removal has two parts:
+
+1. **An old version is given up.** This happens when it has not been active, and
+   no operator has bound or promoted one of its artifacts, for
+   `MUNARIUM_DATASTORE_RETIRED_RETENTION`. A search that names the version is
+   then refused with the answer that it is no longer kept. If you must search old
+   versions for years, set the retention to years.
+2. **Its files go** when the recovery window has passed after that. So a
+   database that you restore to a time inside the window still finds them. One
+   more window later Server looks at each place again, in case a build that had
+   stood still wrote there.
+
+These versions stay, whatever their age:
+
+- the active version, and the last active version before it, so that you can go
+  back. The last active version goes too if it has passages of a document whose
+  erasure was ordered;
+- a version with an artifact in the slot `shadow`, and one that an inference
+  binding names or that waits for the search Servers;
+- the newest version with a given content of a document that has a hold;
+- each artifact that a version in use lists as a part, whatever its age.
+
+[`munarium-server erased-index-files`](../ops/source-retention.md#index-files-with-erased-passages)
+names the files that still have passages of an erased document.
+
+An open build of a version keeps that version. If you need a version again after
+it was given up and PostgreSQL still has its passages, build its artifact again.
+It gets a new ID.
+
+**Some versions cannot be built again.** PostgreSQL does not have the passages of
+a version that keeps them
+[only in the parts of its index](#passages-only-in-the-parts-of-an-index), and
+the `retireOld` step removes the passages of old versions. The files of such a
+version can be the only copy that Server has of its passages. Server still gives
+it up. It then logs a warning that names the version, and for a version that was
+bound it records this in the `retire` event of `index_artifact_binding_events`.
+Searches and activation of the version tell you to build a new version from the
+originals: give the build a `watermark_seq` that no version of the collection
+has, and activate the new version. It has the documents that the collection has
+now, not those of the old version. If you must search old versions of this kind,
+set the retention to years before you set the recovery window.
+
+Nothing is given up while an older Server is running, or was seen lately and did
+not report this ability. All Servers except search Servers share the removal. Each one
+removes as many artifacts at the same time as `MUNARIUM_DATASTORE_REMOVALS`
+says. The Servers need the right to list and delete objects in the artifact
+store. Mode `postgres` removes nothing.
+
+`munarium_index_artifacts_waiting` and `munarium_index_artifacts_waiting_bytes`
+show what waits for the end of the window. The table `index_artifact_removals`
+has one row for each artifact, with the times. If the object store keeps earlier
+versions of objects, a rule of the bucket must remove them. An incomplete upload
+also needs a rule of the bucket.
+
+### Changed passages in PostgreSQL
+
+PostgreSQL holds the passages of each index version, also in Datastore mode,
+unless they are [only in the parts of the index](#passages-only-in-the-parts-of-an-index).
+From 500,000 passages on, a new version of a collection stores only the
+passages of new and changed documents. It reads all others from an older
+version that has all its passages, its base. Searches, verification, exports
+and certified answers read both, so a version answers as if it were complete.
+A build in PostgreSQL also skips reading the unchanged documents again. A
+direct build still reads them.
+
+`MUNARIUM_INDEX_CHANGED_ROWS_FROM` sets another number of passages, and `off`
+stores every version completely. A build stores a complete version by itself
+when more than 30 % of the documents or passages changed, when the base holds a
+document that was denied since, when the base was read with other settings, and
+for semantic indexes.
+
+- **Retiring.** The `retireOld` step keeps the passages of a base while a
+  version that is not retired reads them. They go with a later run, after a
+  complete version is active.
+- **Updates.** Builds store changes only while every live Server of the
+  deployment reports that it can read them. During a rolling update from 1.6.0
+  each version is therefore complete, and the log says why.
+- **Going back to an older release.** An older Server would find only the
+  changed documents of such a version. Before you return, set
+  `MUNARIUM_INDEX_CHANGED_ROWS_FROM=off` and build each affected collection
+  again. If its documents did not change, this copies the missing passages into
+  the active version. This query names the affected collections:
+
+  ```sql
+  SELECT v.tenant_id, v.collection_id, v.id
+    FROM index_version_bases b
+    JOIN index_versions v ON v.tenant_id = b.tenant_id AND v.id = b.index_version_id
+   WHERE v.active;
+  ```
+
+  The database refuses to delete the passages of a base that is in use, also
+  for a Server of an older release.
+
+### Passages only in the parts of an index
+
+For a very large collection, PostgreSQL can stop holding passages. Set
+`MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM` to a number of passages. A queued direct
+build of that size or above then writes them only to the parts of the index in
+the artifact store. PostgreSQL keeps one row for each document, with the number
+of its passages and a digest over them. Smaller collections do not change. The
+setting is `off` by default.
+
+A build does this only if all of these are true. Otherwise it stores the
+passages in PostgreSQL as before, and the log says why:
+
+- The build prepares its passages in the spool
+  (`MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled`), and the builder does not set
+  `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES`.
+- The parts are in an object store: `MUNARIUM_DATASTORE_ARTIFACT_STORE` is `az`,
+  `s3` or `gcs`.
+- The selector of the collection says `datastore`.
+- Every live Server, also one that only builds, has
+  `MUNARIUM_RETRIEVAL_MODE=datastore` and is of release 1.7.0 or later.
+
+Server does not start with this setting unless `MUNARIUM_RECOVERY_WINDOW_DAYS`
+is set.
+
+A present collection moves with its next queued build. If no document changed,
+give the build a `watermark_seq` that no version of the collection has, for
+example the newest sequence number of the ledger. With the number of an older
+build, Server finds that version and changes nothing:
+
+```sh
+mmctl datastore jobs enqueue direct <collection-id> --watermark <number>
+```
+
+The build keeps the parts of unchanged documents. Questions read the old version
+until you activate the new one. The passages of the old version leave PostgreSQL
+when it is retired.
+
+This build reads every document of the collection again, which takes time. Plan
+it like the first build of the collection.
+
+**It can cost money again.** If a document intelligence service is configured,
+each document that Server cannot read itself, such as a scan, goes to the service
+again and is billed again. The extraction cache never holds such a result. This
+query shows how many documents that is at least. A document for which the service
+found no text is billed too and is missing in the number:
+
+```sql
+SELECT count(*) FROM collection_sources c
+  JOIN sources s ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
+ WHERE c.tenant_id = '<tenant>' AND c.collection_id = '<collection-id>'
+   AND s.extraction_method = 'ocr';
+```
+
+Without such a service the build makes no paid call. Server computes the vectors
+of a direct build itself. Text that Server extracted itself comes from the
+extraction cache only with `MUNARIUM_INDEX_RECIPE=reuse@1` and originals in
+PostgreSQL. Otherwise Server extracts it again, which costs only time.
+
+- **Backup.** The artifact store then holds the only copy of these passages that
+  Server uses. Protect it like the database. Without a part, the collection has
+  to be built again from its originals, as a new version.
+- **Old versions.** With
+  [removal of unused index files](#removal-of-unused-index-files), an old version
+  of this kind cannot be built again after it is given up.
+- **Search.** Only the parts can answer. A search that would read PostgreSQL gets
+  `datastore-unavailable` and never an empty answer. Server activates such a
+  version only if the selector says `datastore` and a verified artifact has the
+  `serving` binding. It refuses to change the selector back to `postgres` while
+  such a version is active.
+- **Certified answers.** They work as before. A certificate also ends when
+  another artifact serves the version, or when Server needs it while a part is
+  reported as damaged or is no longer verified.
+- **Going back.** Set the variable to `off`, build the collection again with a
+  new `watermark_seq` and activate the new version. PostgreSQL then holds its
+  passages. Do this also before you return to an older release.
+  This query names the affected collections:
+
+  ```sql
+  SELECT v.tenant_id, v.collection_id, v.id
+    FROM index_passage_places p
+    JOIN index_versions v ON v.tenant_id = p.tenant_id AND v.id = p.index_version_id
+   WHERE v.active;
+  ```
+
+**Semantic indexes.** A `semantic` job does the same under the same conditions.
+What counts is the size of the active version. The passages and the learned
+vectors are then only in the parts. Promote the staged artifact before you enroll
+the collection, as after a direct build. The builder holds one part in memory.
+With 1,024 dimensions, the vectors of 500,000 passages take 2 GB.
+`MUNARIUM_DATASTORE_PART_PASSAGES` sets the size of a part.
+
+A semantic job pays the embedding endpoint only for passages without a known
+vector:
+
+- The move of a present semantic index pays for no unchanged passage. The job
+  takes its vectors from the semantic index that the collection built last, if
+  that one has the same embedding space.
+- Later jobs keep the parts of unchanged documents. If a part is small or almost
+  a third of it changed, the job builds it again and pays for its passages again.
+- A later release that changes the extraction profile costs money again. The
+  next job seals the documents whose passage records change into new parts. It
+  pays for their passages again, and a document that only a document intelligence
+  service can read goes to that service again. The update to 1.7 is not such a
+  case, because no earlier release keeps passages only in parts.
+- PostgreSQL keeps the vectors of the part that is being built, and finished
+  parts are kept. A job that starts again pays only for the request that was
+  interrupted. A new job with other documents or another `watermark_seq` uses
+  nothing of an unfinished one.
+
+This form was tested with small collections. Its use with many millions of
+passages was not measured.
 
 ### Mixed-version builders: drain before switching
 
@@ -1261,4 +1757,6 @@ PostgreSQL stores 1,024-dimension semantic vectors in
 `semantic_chunk_vectors` and other supported dimensions in
 `semantic_chunk_vectors_any`. Both tables belong in database backups and
 restores. The index manifest records the dimension used for routing; retired
-inactive index vectors are reclaimed with their chunks.
+inactive index vectors are reclaimed with their chunks. Of an index with its
+[passages only in parts](#passages-only-in-the-parts-of-an-index), the tables hold
+only the vectors of the part that is being built.

@@ -29,6 +29,16 @@ impl ApiRequest {
             ..Self::default()
         })
     }
+    /// Replace just the report page, preserving filters and order for REST and gRPC.
+    pub fn with_report_page(mut self, limit: u32, cursor: Option<&str>) -> Self {
+        self.query
+            .retain(|(key, _)| key != "limit" && key != "cursor");
+        self.query.push(("limit".into(), limit.to_string()));
+        if let Some(cursor) = cursor {
+            self.query.push(("cursor".into(), cursor.into()));
+        }
+        self
+    }
     pub fn with_path(mut self, name: &str, value: &str) -> Self {
         self.path.insert(name.into(), value.into());
         self
@@ -41,6 +51,14 @@ pub struct ApiResponse {
     pub body: Vec<u8>,
 }
 impl ApiResponse {
+    /// None means the last page or an older Server without continuations.
+    pub fn next_report_cursor(&self) -> Result<Option<String>> {
+        #[derive(serde::Deserialize)]
+        struct Continuation {
+            next_cursor: Option<String>,
+        }
+        Ok(self.json::<Continuation>()?.next_cursor)
+    }
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_slice(&self.body).map_err(|_| invalid("invalid JSON response"))
     }
@@ -157,7 +175,14 @@ fn uri(template: &str, input: &ApiRequest) -> Result<String> {
 fn record_route(path: &str) -> bool {
     matches!(
         path,
-        "/v1/answer-feedback" | "/v1/vocabulary-proposals" | "/v1/reviews" | "/v1/reviews/{id}"
+        "/v1/answer-feedback"
+            | "/v1/vocabulary-proposals"
+            | "/v1/reviews"
+            | "/v1/reviews/{id}"
+            | "/v1/certified-answers"
+            | "/v1/certified-answers/{id}"
+            | "/v1/certified-answers/{id}/withdraw"
+            | "/v1.2/collections/{id}/certified-answers"
     )
 }
 
@@ -289,7 +314,14 @@ impl ServerApiClient {
             request = request.header("idempotency-key", idem);
         }
         for (name, value) in input.source_headers {
-            if !["x-filename", "x-content-sha256", "x-shape-ref"].contains(&name.as_str()) {
+            if ![
+                "x-filename",
+                "x-content-sha256",
+                "x-shape-ref",
+                "x-document-date",
+            ]
+            .contains(&name.as_str())
+            {
                 return Err(invalid("unsupported source header"));
             }
             request = request.header(name, value);
@@ -515,6 +547,45 @@ impl ServerApiClient {
 #[cfg(all(test, feature = "rest"))]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "rest", feature = "grpc"))]
+    #[test]
+    fn report_pages_preserve_filters_on_both_transports() {
+        let res = ApiResponse {
+            status: 200,
+            content_type: "application/json".into(),
+            body: br#"{"next_cursor":"a_B-2"}"#.to_vec(),
+        };
+        let cursor = res.next_report_cursor().unwrap().unwrap();
+        let req = ApiRequest {
+            query: vec![("window".into(), "1h".into())],
+            ..Default::default()
+        }
+        .with_report_page(1, Some("old"))
+        .with_report_page(1000, Some(&cursor));
+        assert_eq!(
+            uri("/v1/reports/endpoints", &req).unwrap(),
+            "/v1/reports/endpoints?window=1h&limit=1000&cursor=a_B-2"
+        );
+        let client =
+            ServerApiClient::rest(MunariumClientOptions::new("http://127.0.0.1:1")).unwrap();
+        let wire = client.request(req.clone(), "GET").unwrap().into_inner();
+        assert_eq!(
+            wire.query_parameters
+                .into_iter()
+                .map(|p| (p.name, p.value))
+                .collect::<Vec<_>>(),
+            req.query
+        );
+        assert_eq!(req.with_report_page(20, None).query.len(), 2);
+        assert!(ApiResponse {
+            body: b"{}".to_vec(),
+            ..res
+        }
+        .next_report_cursor()
+        .unwrap()
+        .is_none());
+    }
 
     #[tokio::test]
     async fn original_requires_a_complete_verified_stream() {

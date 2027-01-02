@@ -13,6 +13,9 @@ declared ranges. For example, 1.4.0 supports Server 1.4 and 1.3. See the
 [registry versions and package links](../../README.md#installation-and-publication).
 Matrix clients have their own [compatibility policy](../../../matrix/clients/README.md#compatibility).
 
+For new gRPC calls, use [`ServerApiService`](../../../server/docs/api/grpc.md#services).
+The older typed services retain their existing methods and fields.
+
 The complete `ServerApiClient`
 includes operations introduced in Server 1.2 and collection-query and
 publication-governance operations introduced in 1.2.1; see the

@@ -82,7 +82,7 @@ inputs are available. A loop that needs the whole state holds a weak reference
 between iterations. The REST and ops readiness handlers use just the pool,
 drain flag and datastore readiness.
 
-[Listener startup](../../src/munarium-server/src/main.rs) binds REST, optional
+[Listener startup](../../src/munarium-server/src/lib.rs) binds REST, optional
 direct gRPC and then ops. A failed required bind stops earlier workers and
 listeners. An unavailable ops port still allows serving. On a stop request
 or unexpected plane exit, the listeners and optional job builder drain
@@ -94,8 +94,11 @@ background tasks stop at the end of the drain.
 
 ## 3. Rust Workspace
 
-A single Cargo workspace, library-first. The server is a thin shell; the library is the product and the canonical SDK.
-The Rust API promise is narrower than that phrase: `munarium-datastore` is the one supported embedded library,
+The [Server binary](../../src/munarium-server/src/main.rs) handles the isolated PDF child first.
+For all other invocations it calls `munarium_server::run` in the same package.
+This unpublished library owns the process runtime, logging, listeners and command dispatch.
+
+`munarium-datastore` is the one supported embedded library,
 with a declared surface under semantic versioning and a measured minimum compiler. Every other crate is internal,
 and applications integrate through the wire contract and the client libraries ([embedded-support.md](../embedded-support.md)).
 
@@ -114,7 +117,7 @@ server/
 │   ├── munarium-store-pg/        # PostgreSQL StorageBackend (sqlx), partitioning, additive migrations
 │   ├── munarium-azure-auth/      # managed-identity tokens (endpoint/IMDS), expiry-skew cached
 │   ├── munarium-store-objects/   # SourceStore over object_store: S3 / Az Blob / GCS / local file
-│   ├── munarium-extract/         # local DOCX/PDF text extraction; OCR behind the `ocr` feature
+│   ├── munarium-extract/         # local DOCX/PDF text extraction, optional image OCR for library callers only
 │   ├── munarium-docintel-az/     # Azure Document Intelligence: the paid, off-by-default OCR escalation
 │   ├── munarium-retrieval-pg/    # in-Postgres hybrid: tsvector lexical + pgvector ANN, RRF fusion
 │   ├── munarium-retrieval/       # retrieval coordinator: engine selection, query preparation, facade
@@ -123,7 +126,8 @@ server/
 │   ├── munarium-runbooks/        # runbook parser + the checkpointed step machine's types
 │   ├── munarium-authoring/       # guided shape+runbook authoring: pattern catalog, interview, materialization
 │   ├── munarium-providers/       # ModelProvider trait + anthropic / openai / openrouter impls
-│   ├── munarium-server/          # axum binary: REST :8080, direct gRPC :50051, ops :9090
+│   ├── munarium-evaluation/      # question files, grading and measures of frozen evaluations
+│   ├── munarium-server/          # binary and internal library for REST, direct gRPC and ops
 │   └── munarium-cli/             # mmctl: apply/run/approve, authoring, bulk upload, datastore ops
 ├── proto/                     # MMP: protobuf (normative, versioned)
 ├── conformance/               # black-box suite: in-process, pg, REST/gRPC, platform and cluster tiers
@@ -140,10 +144,13 @@ Crate boundaries, from the kernel up:
 | Crate | Depends on | Must never depend on |
 |---|---|---|
 | `munarium-limits` | nothing | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
-| `munarium-core` | only `serde`, `serde_json`, `thiserror`, `uuid`, `sha2`, `hex`, `chrono`, `regex`, `async-trait`, `jsonschema`, `base64`, `ed25519-dalek`, `munarium-limits` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-cli`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-runbooks`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `tokio-postgres`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-evaluation` | only `serde`, `serde_json`, `regex`, `sha2`, `hex` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-core` | only `serde`, `serde_json`, `thiserror`, `uuid`, `sha2`, `hex`, `chrono`, `regex`, `async-trait`, `bytes`, `jsonschema`, `base64`, `ed25519-dalek`, `munarium-limits` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-cli`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-runbooks`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `tokio-postgres`, `axum`, `tonic`, `reqwest`, `utoipa` |
 | `munarium-platform-identity` | only `serde`, `serde_json`, `sha2`, `base64`, `ed25519-dalek` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest` |
 | `munarium-access` | only `serde`, `serde_json`, `jsonwebtoken`, `ring`, `base64`, `thiserror` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
-| `munarium-datastore` | only `serde`, `serde_json`, `sha2`, `hex`, `thiserror`; optional `tantivy`, `rust-stemmers`, `tempfile` (lexical), `diskann`, `diskann-vector` (approximate vectors) | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-datastore` | only `serde`, `serde_json`, `sha2`, `hex`, `thiserror`, `memmap2` (open files on Unix); optional `tantivy`, `rust-stemmers`, `tempfile` (lexical), `diskann`, `diskann-vector` (approximate vectors) | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-compute-wire` | only `prost`, `tonic`, `serde`, `serde_json`, `ryu-js`, `sha2`; test worker adds `hyper-util`, `tokio`, `tokio-stream`, `tower` | `munarium-*`, `sqlx*`, `wasmtime*`, `reqwest` |
+| `munarium-search-wire` | only `prost`, `tonic` | `munarium-*`, `sqlx*`, `reqwest` |
 | `munarium-proto` | only `prost`, `prost-types`, `tonic` | `munarium-*`, `sqlx*`, `utoipa` |
 | `munarium-api-types` | only `serde`, `serde_json`, `utoipa`; optional `munarium-proto` | `munarium-core`, `munarium-store-*`, `munarium-server`, `sqlx*`, `reqwest` |
 | `munarium-api-conv` | only `munarium-core`, `munarium-api-types` | `munarium-store-*`, `munarium-retrieval*`, `munarium-server`, `sqlx*`, `reqwest` |
@@ -159,8 +166,8 @@ Crate boundaries, from the kernel up:
 | `munarium-providers` | `munarium-core` (types only), `reqwest` | `munarium-store-*`, `munarium-retrieval*`, `sqlx*` |
 | `munarium-retrieval-pg` | `munarium-core`, `munarium-store-pg`, `munarium-extract`, `munarium-shapes`, `sqlx`, `pgvector`, `munarium-limits` | `munarium-datastore`, `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
 | `munarium-retrieval` | `munarium-core`, `munarium-retrieval-pg`, `munarium-datastore`, `munarium-store-pg` | `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
-| `munarium-server` | every library crate it wires: `munarium-core`, `munarium-platform-identity`, `munarium-access`, `munarium-datastore`, `munarium-proto`, `munarium-api-types`, `munarium-api-conv`, `munarium-store-mem`, `munarium-store-pg`, `munarium-store-objects`, `munarium-extract`, `munarium-docintel-az`, `munarium-shapes`, `munarium-runbooks`, `munarium-authoring`, `munarium-providers`, `munarium-retrieval-pg` (constructed only in state.rs), `munarium-retrieval`, `munarium-limits` | `munarium-matrix*` (ground rule 1), `munarium-cli`, `mmp-conformance` |
-| `munarium-cli` | `reqwest` | `munarium-*`, `sqlx*`, `axum`, `tonic` |
+| `munarium-server` | every library crate it wires: `munarium-core`, `munarium-platform-identity`, `munarium-access`, `munarium-datastore`, `munarium-proto`, `munarium-api-types`, `munarium-api-conv`, `munarium-store-mem`, `munarium-store-pg`, `munarium-store-objects`, `munarium-extract`, `munarium-docintel-az`, `munarium-shapes`, `munarium-runbooks`, `munarium-authoring`, `munarium-providers`, `munarium-retrieval-pg` (constructed only in state.rs), `munarium-retrieval`, `munarium-limits`, `munarium-evaluation`, `munarium-compute-wire` (Code Mode), `munarium-search-wire` | `munarium-matrix*` (ground rule 1), `munarium-cli`, `mmp-conformance` |
+| `munarium-cli` | `reqwest`, `munarium-evaluation` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-compute-wire`, `munarium-core`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-limits`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-runbooks`, `munarium-search-wire`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `axum`, `tonic` |
 
 `boundaries.crates` in [the gate catalog](../guides/validation.md) reads this table and compares it with `cargo metadata`, over all features and all targets. Every crate under `server/src/` needs one row. Names in backticks are Cargo package names, and `*` ends a prefix. The second column lists every workspace crate that the crate depends on directly. It names the external crates that define the layer, or all of them where it says "only". The third column also covers indirect dependencies. Build and development dependencies are not part of the table.
 
@@ -228,7 +235,7 @@ CREATE TABLE ledger_events (
 
 Range partitioning by `tenant_seq` keeps indexes small, vacuum local, and archival of cold partitions trivial. Migrations are **additive-only**: new columns nullable/defaulted, new tables, new partitions — never destructive DDL against the ledger. CI greps for it. Derived tables (claims-current, retrieval chunks, embeddings) are regenerable and may be rebuilt rather than migrated.
 
-> **Implemented today: N-instance correctness on one database.** Multiple identical `munarium-server` instances against one PostgreSQL are correct and black-box proven (the `-Cluster` conformance tier: registry convergence within `MUNARIUM_REGISTRY_TTL_SECS`, table-backed idempotency across instances, interleaved seq allocation under the `lineage_heads` FOR UPDATE mutex, and advisory-locked single-executor runbook runs). Instances handle SIGTERM with a readiness-drain window; `ledger_events` partition maintenance runs as an advisory-locked daily sweep in every instance; provider rate budgets divide by `MUNARIUM_REPLICA_COUNT`; every audit row carries its instance id. The operator contract is [ops/clustering.md](../ops/clustering.md). **Connection pooling and replica-read routing remain design-only** — each instance pools directly to the primary (`MUNARIUM_DB_MAX_CONNS`). The design is a transaction-pooling proxy with read/write routing, where watermark-satisfied reads (`as_of_seq` ≤ replica replay position) go to replicas and the provenance envelope's event watermark is the read-your-writes proof. The named follow-up for scale-out throughput is moving runbook execution off the request path.
+> **Implemented today: N-instance correctness on one database.** Multiple identical `munarium-server` instances against one PostgreSQL are correct and black-box proven (the `-Cluster` conformance tier: registry convergence within `MUNARIUM_REGISTRY_TTL_SECS`, table-backed idempotency across instances, interleaved seq allocation under the `lineage_heads` FOR UPDATE mutex, and advisory-locked single-executor runbook runs). Instances handle SIGTERM with a readiness-drain window; `ledger_events` partition maintenance runs as an advisory-locked daily sweep in every instance; all instances count the provider rate limits together in PostgreSQL; every audit row carries its instance id. The operator contract is [ops/clustering.md](../ops/clustering.md). **Connection pooling and replica-read routing remain design-only** — each instance pools directly to the primary (`MUNARIUM_DB_MAX_CONNS`). The design is a transaction-pooling proxy with read/write routing, where watermark-satisfied reads (`as_of_seq` ≤ replica replay position) go to replicas and the provenance envelope's event watermark is the read-your-writes proof. The named follow-up for scale-out throughput is moving runbook execution off the request path.
 
 ### 4.3 Durability and recovery
 
@@ -378,7 +385,7 @@ deploy/
 │   └── envoy-cluster.yaml     # compose `cluster` profile: the same, round-robin over two instances
 ├── helm/munarium/             # one release = a CNPG `Cluster` + the server Deployment (N replicas)
 │                              #   + ServiceAccount + Services; optional GatewayClass/Gateway/
-│                              #   HTTPRoute/GRPCRoute (gateway.enabled) and a LoadBalancer on
+│                              #   HTTPRoute (gateway.enabled) and a LoadBalancer on
 │                              #   :50051 (directGrpc.enabled)
 └── terraform/example-aks/     # resource group, AKS (system + user pool), a user-assigned identity
                                #   federated to the `munarium` ServiceAccount, a keyless storage
@@ -525,7 +532,7 @@ Cross-cutting: idempotency keys on all command paths (stateless replicas require
 | Profile | Purpose | Shape |
 |---|---|---|
 | **compose** (default) | evaluation; laptop parity | `docker compose up`: pgvector Postgres + one server; document bytes in Postgres (`MUNARIUM_SOURCE_STORE=pg`) so no object store is needed |
-| **compose `gateway` / `cluster` / `s3`** | exercise the gateway plane, two replicas behind Envoy, the S3 backend against MinIO | `docker compose --profile <name> up` |
+| **compose `gateway` / `cluster` / `s3`** | exercise the gateway plane, two replicas behind Envoy, the S3 backend against SeaweedFS | `docker compose --profile <name> up` |
 | **Helm chart** | a real cluster, no cloud account required | one CNPG cell + N replicas; kind or minikube through a managed Kubernetes |
 | **example-aks** | a cloud deployment with managed identity and blob storage | the Terraform module — illustrative; read its README before relying on it |
 

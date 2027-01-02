@@ -13,7 +13,7 @@ the guide:
   and every report — and NOT the data plane, so a leaked mgmt token cannot
   read your corpus).
 - **Capability JWTs** authenticate *end users*, minted by your API manager
-  through the `tokens` plane. Short-lived (TTL clamped to a 24 h ceiling),
+  through the `tokens` plane. Short-lived (at most 24 hours),
   scoped (`query`, `ingest`, `vocabulary`, `findings`, `evidence`), bounded by an access level +
   need-to-know compartments, and optionally pinned to a runbook allowlist.
 
@@ -45,7 +45,7 @@ let grant = mgmt.tokens.mint(dto::IssueTokenRequest {
     compartments: vec!["finance".into()],
     scopes: vec!["query".into()],       // "query" and/or "ingest"
     runbook_refs: None,                 // None = any runbook the level permits
-    ttl_secs: Some(3600),               // clamped to the 24 h ceiling
+    ttl_secs: Some(3600),               // 1 to 86,400 seconds
 }).await?;
 println!("jti {} expires {}", grant.jti, grant.expires_at);
 ```
@@ -131,6 +131,11 @@ token by `jti`; note `revocation_check_enabled` in the response — the
 deny-list is only consulted when the server runs with
 `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, and the clients surface that fact
 rather than letting you assume a revocation bites when it doesn't.
+
+Server 1.7.0 and later say with `truncated` if more tokens match than they return in one
+list. Rust has it in the answer of `list`. In Python call `list_result`, in .NET
+`ListResultAsync` and in Java `listResult`. If it is true, ask for one `uid` or
+for active tokens only.
 
 **Rust**
 ```rust
@@ -226,6 +231,36 @@ Notes:
   (`None`/`null`) for "any runbook", or mint over REST.
 - `audit.next_before` is present only when the page was full — absence
   means the trail is exhausted, not an error.
+
+## Report pages
+
+Use `ServerApiClient` with Server 1.7.0 for [report pages](../../../server/docs/api/rest.md#report-pages)
+over REST or gRPC. The helpers preserve filters and replace the page size
+and cursor. Check the deployed version first. A missing cursor can also
+mean the replica predates paging.
+
+| Language | Request helper | Response helper |
+|---|---|---|
+| Python | `with_report_page(limit, cursor)` | `next_report_cursor()` |
+| Rust | `with_report_page(limit, cursor.as_deref())` | `next_report_cursor()?` |
+| .NET | `WithReportPage(limit, cursor)` | `NextReportCursor()` |
+| Java | `withReportPage(limit, cursor)` | `nextReportCursor()` |
+
+For example, with a Python management client named `admin` and a one-hour window,
+
+```python
+from munarium_client import ApiRequest
+
+request = ApiRequest(query=[("window", "1h")])
+cursor = None
+while True:
+    page = admin.endpoints(request.with_report_page(1000, cursor))
+    for row in page.json()["rows"]:
+        print(row["method"], row["requests"])
+    cursor = page.next_report_cursor()
+    if cursor is None:
+        break
+```
 
 ## Console actions and inference
 

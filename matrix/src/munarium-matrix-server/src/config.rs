@@ -125,6 +125,8 @@ pub struct Config {
     pub server_url: Option<String>,
     /// Reference to the server token; resolved at call time, never stored.
     pub server_token_ref: Option<String>,
+    /// Maximum canonical CSV size sent to the Server in one request.
+    pub server_inline_seal_bytes: munarium_matrix_server_client::InlineSealBytes,
     /// The server version this build is built against.
     pub target_server_version: String,
     // The four settings below are parsed and validated at startup — so a typo
@@ -164,6 +166,14 @@ pub struct Config {
 const DEFAULT_TARGET_SERVER_VERSION: &str = "1.6.0";
 
 fn process_env(key: &str) -> Option<String> {
+    if key == "LOG_FORMAT" {
+        if let Some(value) = std::env::var("MUNARIUM_LOG_FORMAT")
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
+            return Some(value);
+        }
+    }
     std::env::var(format!("MUNARIUM_MATRIX_{key}"))
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -301,6 +311,11 @@ impl Config {
             static_token_file,
             server_url,
             server_token_ref: env("SERVER_TOKEN_REF"),
+            server_inline_seal_bytes: env_parse(
+                env,
+                "SERVER_INLINE_SEAL_BYTES",
+                Default::default(),
+            )?,
             target_server_version: env_or("TARGET_SERVER_VERSION", DEFAULT_TARGET_SERVER_VERSION),
             promotion_min_identity_precision: env_parse(
                 env,
@@ -415,6 +430,35 @@ pub fn resolve_secret(reference: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_seal_setting_is_checked_at_startup() {
+        let load = |value: Option<&str>| {
+            Config::from_lookup(&|key| match key {
+                "SERVER_INLINE_SEAL_BYTES" => value.map(str::to_owned),
+                "AUTH_MODE" | "TLS" => Some("disabled".into()),
+                "DATABASE_URL" => Some("postgres://localhost/matrix".into()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            load(None).unwrap().server_inline_seal_bytes,
+            "1048576".parse().unwrap()
+        );
+        for valid in ["1048576", "1048577", "8388608"] {
+            assert_eq!(
+                load(Some(valid)).unwrap().server_inline_seal_bytes,
+                valid.parse().unwrap()
+            );
+        }
+        for invalid in ["0", "1048575", "8388609", "invalid"] {
+            let message = load(Some(invalid)).expect_err("invalid seal size accepted");
+            assert!(
+                message.contains("MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES"),
+                "{message}"
+            );
+        }
+    }
 
     #[test]
     fn config_never_reads_the_removed_admin_setting() {

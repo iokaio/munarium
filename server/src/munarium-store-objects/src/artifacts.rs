@@ -22,6 +22,7 @@
 //! thread, so a violation fails loudly at the first call rather than deadlocking
 //! under load — which is the failure mode worth having.
 
+use std::future::poll_fn;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -283,6 +284,27 @@ impl ArtifactStore for ObjectArtifactStore {
             }
         })
     }
+
+    /// A listing compares whole path segments, so an artifact whose path only
+    /// begins with the same letters is not touched.
+    fn remove_all(&self) -> Result<u64, DsError> {
+        self.block(async {
+            let prefix = ObjectPath::from(self.prefix.as_str());
+            let mut listing = self.store.list(Some(&prefix));
+            let mut found = Vec::new();
+            while let Some(object) = poll_fn(|cx| listing.as_mut().poll_next(cx)).await {
+                let object = object.map_err(|e| self.map_err("LIST", "", e))?;
+                found.push(object.location);
+            }
+            for key in &found {
+                match self.store.delete(key).await {
+                    Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+                    Err(e) => return Err(self.map_err("DELETE", key.filename().unwrap_or(""), e)),
+                }
+            }
+            Ok(found.len() as u64)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -316,6 +338,26 @@ mod tests {
                 s.get_component("records/chunks.bin", None).unwrap(),
                 b"hello"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn only_the_files_of_one_artifact_are_removed() {
+        let all: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let store = |id: &str| {
+            ObjectArtifactStore::new(all.clone(), format!("v1/tenant/version/{id}")).unwrap()
+        };
+        let (gone, similar) = (store("art-1"), store("art-10"));
+        blocking(move || {
+            for s in [&gone, &similar] {
+                s.put_component("manifest.json", b"{}").unwrap();
+                s.put_component("records/chunks.bin", b"hello").unwrap();
+            }
+            assert_eq!(gone.remove_all().unwrap(), 2);
+            assert_eq!(gone.remove_all().unwrap(), 0);
+            assert!(!gone.exists("manifest.json").unwrap());
+            assert!(similar.exists("records/chunks.bin").unwrap());
         })
         .await;
     }

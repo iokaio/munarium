@@ -207,6 +207,11 @@ public final class AsyncPlanes {
 
         CompletableFuture<List<Tokens.TokenInfo>> list(Params.TokenListQuery query);
 
+        /** Like {@link #list}, and says whether Server left tokens out. */
+        default CompletableFuture<Tokens.TokenList> listResult(Params.TokenListQuery query) {
+            throw new UnsupportedOperationException("this transport does not say whether a list was cut");
+        }
+
         CompletableFuture<Tokens.RevokeResult> revoke(String jti);
     }
 

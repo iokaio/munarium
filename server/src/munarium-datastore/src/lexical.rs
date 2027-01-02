@@ -29,17 +29,20 @@
 //! the right trade while whole-artifact hydration is the serving path anyway;
 //! the `Directory`-backed range-read path is explicitly a stage 10 experiment.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, STORED, STRING,
 };
 use tantivy::tokenizer::{LowerCaser, RemoveLongFilter, StopWordFilter, TextAnalyzer};
 use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, Term};
 
+use crate::documents::RowSet;
 use crate::records::ChunkRecord;
 use crate::vector::Candidate;
 use crate::Error;
@@ -136,6 +139,21 @@ fn munarium_en() -> TextAnalyzer {
         .build()
 }
 
+/// The words that an index of this release makes of a text. An older index can
+/// make others: [`crate::parts::OpenParts::analyze`] asks the index itself.
+pub fn words_of(text: &str) -> Vec<String> {
+    tokens_of(&mut munarium_en(), text)
+}
+
+fn tokens_of(analyzer: &mut TextAnalyzer, text: &str) -> Vec<String> {
+    let mut stream = analyzer.token_stream(text);
+    let mut out = Vec::new();
+    while stream.advance() {
+        out.push(stream.token().text.clone());
+    }
+    out
+}
+
 /// Register the analyzer on an index. Must be called on BOTH build and open:
 /// the schema stores the tokenizer's NAME, never its definition, so an index
 /// opened without registering it fails at query time rather than at open.
@@ -187,6 +205,150 @@ pub struct Demotion {
     pub multiplier: f32,
 }
 
+impl LexicalPlan {
+    pub(crate) fn words(&self) -> impl Iterator<Item = &PlanTerm> {
+        self.terms.iter().chain(self.phrases.iter().flatten())
+    }
+
+    /// What the demotions make of the score of a passage with this text.
+    pub(crate) fn factor_of(&self) -> impl Fn(&str) -> f32 {
+        // The markers are lowercased once, not once per candidate per rule:
+        // this runs on the request path over the widened candidate pool.
+        let markers: Vec<(String, f32)> = self
+            .demotions
+            .iter()
+            .map(|d| (d.contains.to_lowercase(), d.multiplier))
+            .collect();
+        move |text| {
+            let lower = text.to_lowercase();
+            // The STRONGEST demotion wins (the minimum multiplier), matching the
+            // PostgreSQL path's `MIN(multiplier)` -- so two rules cannot compound
+            // into a penalty neither one expressed.
+            let hit = markers.iter().filter(|(m, _)| lower.contains(m.as_str()));
+            hit.fold(1.0f32, |factor, (_, multiplier)| factor.min(*multiplier))
+        }
+    }
+
+    /// Whether the demotions apply to every passage that matches, and not only
+    /// to a pool of the best. With a filter the number of those is known.
+    pub(crate) fn demotes_all(&self, filtered: bool) -> bool {
+        filtered && !self.demotions.is_empty()
+    }
+
+    /// How many passages to fetch for `limit` results. With `allowed` only that
+    /// many passages are permitted.
+    ///
+    /// Over-fetch when demotions are in play: a demoted hit that would
+    /// have made the top-k must be able to fall out of it, and one just
+    /// below the cut must be able to rise into it. Fetching exactly
+    /// `limit` and demoting afterwards can only reorder WITHIN the top-k,
+    /// which is a no-op on the boundary demotion exists to move — and the
+    /// PostgreSQL path demotes over its whole candidate pool, so anything
+    /// less here is recorded by the shadow comparison as an engine
+    /// difference that is really a truncation.
+    pub(crate) fn pool(&self, limit: usize, allowed: Option<usize>) -> usize {
+        match allowed {
+            _ if self.demotions.is_empty() => limit,
+            Some(permitted) => permitted,
+            None => limit.saturating_mul(4).max(10),
+        }
+    }
+
+    /// Demote within the pool, then cut it to `limit`.
+    pub(crate) fn finish(
+        &self,
+        mut pool: Vec<Candidate>,
+        limit: usize,
+        fetch: usize,
+        record: &dyn Fn(&str) -> Result<Option<ChunkRecord>, Error>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        // Sorts by the changed scores in the engine's order: score descending,
+        // then chunk id.
+        let failed = std::cell::RefCell::new(None);
+        apply_demotions(&mut pool, self, &|id| match record(id) {
+            Ok(record) => record.map(|r| r.text),
+            Err(e) => {
+                failed.replace(Some(e));
+                None
+            }
+        });
+        if let Some(e) = failed.into_inner() {
+            return Err(e);
+        }
+        let fetched = pool.len();
+        pool.truncate(limit);
+        let mut diagnostics =
+            crate::diagnostics::CandidateDiagnostics::returned(limit, fetched, pool.len());
+        diagnostics.candidate_limit = fetch;
+        Ok(crate::diagnostics::CandidateBatch {
+            candidates: pool,
+            diagnostics,
+        })
+    }
+}
+
+/// The figures that BM25 needs about an index. Those of its parts add up to
+/// those of the whole index, wherever the parts are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statistics {
+    /// Passages that count.
+    pub passages: u64,
+    /// The words of all of them.
+    pub tokens: u64,
+    /// For each word of a question, how many passages have it.
+    pub doc_freq: HashMap<String, u64>,
+}
+
+impl Statistics {
+    /// Add the figures of other parts. Both must be about the same words.
+    pub fn add(&mut self, other: &Self) -> Result<(), Error> {
+        let same = self.doc_freq.len() == other.doc_freq.len();
+        if !same
+            || other
+                .doc_freq
+                .keys()
+                .any(|w| !self.doc_freq.contains_key(w))
+        {
+            return Err(Error::Invalid(
+                "two figures of one index are about different words".into(),
+            ));
+        }
+        let sum = |a: u64, b: u64| {
+            a.checked_add(b)
+                .ok_or_else(|| Error::Integrity("the figures of an index are too large".into()))
+        };
+        self.passages = sum(self.passages, other.passages)?;
+        self.tokens = sum(self.tokens, other.tokens)?;
+        for (word, found) in &mut self.doc_freq {
+            *found = sum(*found, other.doc_freq[word])?;
+        }
+        Ok(())
+    }
+
+    /// Whether every word of the plan has its figure.
+    pub fn cover(&self, plan: &LexicalPlan) -> bool {
+        plan.words()
+            .all(|term| self.doc_freq.contains_key(&term.text))
+    }
+}
+
+impl Bm25StatisticsProvider for Statistics {
+    fn total_num_tokens(&self, _field: Field) -> tantivy::Result<u64> {
+        Ok(self.tokens)
+    }
+
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        Ok(self.passages)
+    }
+
+    fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
+        let text = term.value().as_str().and_then(|t| self.doc_freq.get(t));
+        text.copied().ok_or_else(|| {
+            tantivy::TantivyError::InternalError("a term without its frequency".into())
+        })
+    }
+}
+
 /// Produces lexical candidates. Separate from `VectorIndex` so either adapter
 /// can be replaced without touching the other, and so neither can hide fusion.
 pub trait LexicalIndex: Send + Sync {
@@ -195,7 +357,11 @@ pub trait LexicalIndex: Send + Sync {
     fn num_docs(&self) -> u64;
 }
 
-fn schema() -> (Schema, Field, Field) {
+/// A passage's row, for filters. Absent from artifacts of 1.6.0 and earlier,
+/// whose reader ignores it.
+const ROW: &str = "row";
+
+fn schema() -> (Schema, Field, Field, Field) {
     let mut b = Schema::builder();
     // Positions are indexed unconditionally -- see the module header.
     let text_options = TextOptions::default().set_indexing_options(
@@ -205,8 +371,9 @@ fn schema() -> (Schema, Field, Field) {
     );
     let chunk_id = b.add_text_field("chunk_id", STRING | STORED);
     let text = b.add_text_field("text", text_options);
+    let row = b.add_u64_field(ROW, tantivy::schema::FAST);
     let schema = b.build();
-    (schema, chunk_id, text)
+    (schema, chunk_id, text, row)
 }
 
 /// A simple archive: repeated (name length, name, byte length, bytes).
@@ -267,7 +434,8 @@ pub(crate) fn write_archive(dir: &Path, mut out: impl Write) -> Result<(), Error
 /// require corpus-sized working state even if document admission is bounded.
 pub(crate) struct BoundedLexicalWriter {
     writer: tantivy::IndexWriter,
-    fields: (Field, Field),
+    fields: (Field, Field, Field),
+    row: u64,
     queued_bytes: usize,
     queued_docs: usize,
     batches: usize,
@@ -284,7 +452,7 @@ impl BoundedLexicalWriter {
     }
 
     pub(crate) fn new(dir: &Path) -> Result<Self, Error> {
-        let (schema, chunk, text) = schema();
+        let (schema, chunk, text, row) = schema();
         let index = Index::create_in_dir(dir, schema)
             .map_err(|e| Error::Invalid(format!("tantivy index create: {e}")))?;
         register_tokenizer(&index);
@@ -294,7 +462,8 @@ impl BoundedLexicalWriter {
         writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
         Ok(Self {
             writer,
-            fields: (chunk, text),
+            fields: (chunk, text, row),
+            row: 0,
             queued_bytes: 0,
             queued_docs: 0,
             batches: 0,
@@ -311,6 +480,8 @@ impl BoundedLexicalWriter {
         let mut doc = TantivyDocument::default();
         doc.add_text(self.fields.0, &record.chunk_id);
         doc.add_text(self.fields.1, &record.text);
+        doc.add_u64(self.fields.2, self.row);
+        self.row += 1;
         self.writer
             .add_document(doc)
             .map_err(|e| Error::Invalid(format!("tantivy add: {e}")))?;
@@ -390,7 +561,7 @@ fn unarchive(bytes: &[u8], dir: &Path) -> Result<(), Error> {
 /// Build a Tantivy index over the records and return its archived bytes.
 pub fn build(records: &[ChunkRecord]) -> Result<Vec<u8>, Error> {
     let scratch = tempfile::tempdir()?;
-    let (schema, f_chunk, f_text) = schema();
+    let (schema, f_chunk, f_text, f_row) = schema();
     let index = Index::create_in_dir(scratch.path(), schema)
         .map_err(|e| Error::Invalid(format!("tantivy index create: {e}")))?;
     register_tokenizer(&index);
@@ -407,10 +578,11 @@ pub fn build(records: &[ChunkRecord]) -> Result<Vec<u8>, Error> {
     // and every local build had too few segments to trigger a background
     // merge at all).
     writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
-    for r in records {
+    for (row, r) in records.iter().enumerate() {
         let mut doc = TantivyDocument::default();
         doc.add_text(f_chunk, &r.chunk_id);
         doc.add_text(f_text, &r.text);
+        doc.add_u64(f_row, row as u64);
         writer
             .add_document(doc)
             .map_err(|e| Error::Invalid(format!("tantivy add: {e}")))?;
@@ -456,6 +628,7 @@ pub struct TantivyLexicalIndex {
     reader: IndexReader,
     f_chunk: Field,
     f_text: Field,
+    has_rows: bool,
 }
 
 impl std::fmt::Debug for TantivyLexicalIndex {
@@ -491,6 +664,7 @@ impl TantivyLexicalIndex {
             reader,
             f_chunk,
             f_text,
+            has_rows: schema.get_field(ROW).is_ok(),
         })
     }
 
@@ -506,16 +680,32 @@ impl TantivyLexicalIndex {
     }
 
     pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
-        let mut manager = self
+        Ok(self.analyzer()?(text))
+    }
+
+    /// [`Self::analyze`] for many texts.
+    pub(crate) fn analyzer(&self) -> Result<impl FnMut(&str) -> Vec<String>, Error> {
+        let mut analyzer = self
             .index
             .tokenizer_for_field(self.f_text)
             .map_err(|e| Error::Invalid(format!("tokenizer: {e}")))?;
-        let mut stream = manager.token_stream(text);
-        let mut out = Vec::new();
-        while stream.advance() {
-            out.push(stream.token().text.clone());
-        }
-        Ok(out)
+        Ok(move |text: &str| tokens_of(&mut analyzer, text))
+    }
+
+    /// The tokens of all passages.
+    pub(crate) fn tokens(&self) -> Result<u64, Error> {
+        self.reader
+            .searcher()
+            .total_num_tokens(self.f_text)
+            .map_err(|e| Error::Invalid(format!("tantivy statistics: {e}")))
+    }
+
+    /// How many passages hold the term.
+    pub(crate) fn doc_freq(&self, term: &str) -> Result<u64, Error> {
+        self.reader
+            .searcher()
+            .doc_freq(&Term::from_field_text(self.f_text, term))
+            .map_err(|e| Error::Invalid(format!("tantivy statistics: {e}")))
     }
 }
 
@@ -525,7 +715,7 @@ impl LexicalIndex for TantivyLexicalIndex {
         plan: &LexicalPlan,
         limit: usize,
     ) -> Result<Vec<Candidate>, Error> {
-        self.lexical_candidates_in(plan, limit, None)
+        self.lexical_candidates_in(plan, limit, None, None)
     }
 
     fn num_docs(&self) -> u64 {
@@ -533,12 +723,16 @@ impl LexicalIndex for TantivyLexicalIndex {
     }
 }
 
+/// The chunk id of a row.
+pub(crate) type ChunkIdOf<'a> = dyn Fn(usize) -> Result<String, Error> + 'a;
+
 impl TantivyLexicalIndex {
     pub(crate) fn lexical_candidates_in(
         &self,
         plan: &LexicalPlan,
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<(&Arc<RowSet>, &ChunkIdOf<'_>)>,
+        statistics: Option<&Statistics>,
     ) -> Result<Vec<Candidate>, Error> {
         if plan.terms.is_empty() && plan.phrases.is_empty() {
             // A stop-only or empty query matches nothing. Returning an empty
@@ -599,12 +793,15 @@ impl TantivyLexicalIndex {
             clauses.push((Occur::Should, Box::new(PhraseQuery::new(terms))));
         }
         let mut query = BooleanQuery::new(clauses);
-        if let Some(ids) = allowed {
-            if ids.is_empty() {
-                return Ok(Vec::new());
-            }
-            // The id constraint is mandatory but contributes no BM25 score.
-            let terms = ids.iter().map(|id| Term::from_field_text(self.f_chunk, id));
+        if allowed.is_some_and(|(rows, _)| rows.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let by_row = allowed.filter(|_| self.has_rows);
+        if let (Some((rows, chunk_id)), None) = (allowed, by_row) {
+            // An older index knows its passages by id only. The constraint is
+            // mandatory but contributes no BM25 score.
+            let term = |row| Ok(Term::from_field_text(self.f_chunk, &chunk_id(row)?));
+            let terms: Vec<Term> = rows.iter().map(term).collect::<Result<_, Error>>()?;
             let selected = tantivy::query::TermSetQuery::new(terms);
             let filter = tantivy::query::ConstScoreQuery::new(Box::new(selected), 0.0);
             query = BooleanQuery::new(vec![
@@ -621,9 +818,22 @@ impl TantivyLexicalIndex {
         // after applying them. Over-fetching here and truncating before
         // returning, as this once did, made demotion a no-op on exactly the
         // boundary it exists to move.
-        let found = searcher
-            .search(&query, &TopDocs::with_limit(limit.max(1)))
-            .map_err(|e| Error::Invalid(format!("tantivy search: {e}")))?;
+        let top = TopDocs::with_limit(limit.max(1));
+        let own: &dyn Bm25StatisticsProvider = &searcher;
+        let statistics = statistics.map_or(own, |s| s as &dyn Bm25StatisticsProvider);
+        let found = match by_row {
+            // The collector sees permitted passages only, so the limit counts
+            // them alone, and the scores stay those of the whole index.
+            Some((rows, _)) => {
+                let rows = Arc::clone(rows);
+                let permitted = move |row: u64| rows.contains(row as usize);
+                let collector =
+                    tantivy::collector::FilterCollector::new(ROW.to_string(), permitted, top);
+                searcher.search_with_statistics_provider(&query, &collector, statistics)
+            }
+            None => searcher.search_with_statistics_provider(&query, &top, statistics),
+        };
+        let found = found.map_err(|e| Error::Invalid(format!("tantivy search: {e}")))?;
 
         let mut out = Vec::with_capacity(found.len());
         for (score, addr) in found {
@@ -670,28 +880,11 @@ pub fn apply_demotions(
     if plan.demotions.is_empty() {
         return;
     }
-    // The markers are lowercased once, not once per candidate per rule: this
-    // runs on the request path over the widened candidate pool.
-    let markers: Vec<(String, f32)> = plan
-        .demotions
-        .iter()
-        .map(|d| (d.contains.to_lowercase(), d.multiplier))
-        .collect();
+    let factor = plan.factor_of();
     for c in candidates.iter_mut() {
-        let Some(text) = text_of(&c.chunk_id) else {
-            continue;
-        };
-        let lower = text.to_lowercase();
-        // The STRONGEST demotion wins (the minimum multiplier), matching the
-        // PostgreSQL path's `MIN(multiplier)` -- so two rules cannot compound
-        // into a penalty neither one expressed.
-        let mut factor = 1.0f32;
-        for (marker, multiplier) in &markers {
-            if lower.contains(marker.as_str()) {
-                factor = factor.min(*multiplier);
-            }
+        if let Some(text) = text_of(&c.chunk_id) {
+            c.score *= factor(&text);
         }
-        c.score *= factor;
     }
     candidates.sort_by(|a, b| {
         b.score
@@ -747,6 +940,55 @@ mod tests {
 
     fn open() -> TantivyLexicalIndex {
         TantivyLexicalIndex::open(&build(&corpus()).unwrap()).unwrap()
+    }
+
+    /// An index of 1.6.0 or earlier has no rows. Both forms give the permitted
+    /// passages with the scores they have without a filter.
+    #[test]
+    fn a_filter_keeps_scores_and_works_on_an_index_without_rows() {
+        let records = corpus();
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Schema::builder();
+        for field in [schema().1, schema().2] {
+            b.add_field(schema().0.get_field_entry(field).clone());
+        }
+        let index = Index::create_in_dir(dir.path(), b.build()).unwrap();
+        register_tokenizer(&index);
+        let mut writer: tantivy::IndexWriter =
+            index.writer_with_num_threads(1, 50_000_000).unwrap();
+        for r in &records {
+            let mut doc = TantivyDocument::default();
+            doc.add_text(schema().1, &r.chunk_id);
+            doc.add_text(schema().2, &r.text);
+            writer.add_document(doc).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.wait_merging_threads().unwrap();
+        let old = TantivyLexicalIndex::open(&archive(dir.path()).unwrap()).unwrap();
+        assert!(!old.has_rows && open().has_rows);
+        let plan = LexicalPlan {
+            terms: old
+                .analyze("congress")
+                .unwrap()
+                .into_iter()
+                .map(PlanTerm::user)
+                .collect(),
+            ..Default::default()
+        };
+        let mut rows = RowSet::new(records.len());
+        rows.insert(1);
+        rows.insert(2);
+        let rows = Arc::new(rows);
+        let chunk_id = |row: usize| Ok(records[row].chunk_id.clone());
+        for index in [old, open()] {
+            let all = index.lexical_candidates(&plan, 10).unwrap();
+            assert_eq!(all.len(), 2);
+            let want: Vec<_> = all.into_iter().filter(|c| c.chunk_id == "b").collect();
+            let got = index
+                .lexical_candidates_in(&plan, 1, Some((&rows, &chunk_id)), None)
+                .unwrap();
+            assert_eq!(got, want);
+        }
     }
 
     /// A sealed artifact holds ONE segment, however many the multi-threaded

@@ -3,11 +3,7 @@
 //! of fields. Never serialize a management DTO, database error or source label.
 use crate::{
     error::ApiError,
-    inference::{
-        self,
-        report::{op_inference_report, InferenceReportQuery},
-        LoadedConfig, StatusState,
-    },
+    inference::{self, report::inference_window, StatusState},
     mcp_tools::{decode_cursor, encode_cursor, DEFAULT_PAGE},
     reports_api,
     state::AppState,
@@ -15,6 +11,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use munarium_access::AccessCtx;
 use munarium_core::KernelError;
+use munarium_store_pg::reports::{self, Work};
 use serde_json::{json, Map, Value};
 use std::{sync::atomic::Ordering, time::Duration};
 use tokio::time::timeout;
@@ -90,16 +87,31 @@ pub(crate) async fn read(
             .collect();
         return Ok(json!({"state":"observed","items":items,"next_cursor":next}));
     }
-    let start = match after {
-        Some((offset, s)) if s.is_empty() => offset.parse::<usize>().map_err(|_| invalid())?,
-        Some(_) => return Err(invalid().into()),
-        None => 0,
+    // Older report cursors carry only the offset. For inference and
+    // evidence, keep the first page's end in the spare cursor field.
+    let (start, at) = match after {
+        Some((offset, value)) => {
+            let at = if value.is_empty() {
+                None
+            } else if matches!(kind, "inference" | "evidence") {
+                Some(value.parse::<DateTime<Utc>>().map_err(|_| invalid())?)
+            } else {
+                return Err(invalid().into());
+            };
+            (offset.parse::<usize>().map_err(|_| invalid())?, at)
+        }
+        None => (0, None),
     };
-    let Ok(Ok((summary, rows))) = timeout(BUDGET, report(state, tenant, kind, window)).await else {
+    let Ok(Ok((summary, rows, end_at))) =
+        timeout(BUDGET, report(state, tenant, kind, window, at)).await
+    else {
         return Ok(unknown());
     };
     let end = start.saturating_add(limit).min(rows.len());
-    let next = (end < rows.len()).then(|| encode_cursor(&fp, &(end.to_string(), String::new())));
+    let next = (end < rows.len()).then(|| {
+        let at = end_at.map(|at| at.to_rfc3339()).unwrap_or_default();
+        encode_cursor(&fp, &(end.to_string(), at))
+    });
     Ok(
         json!({"state":"observed","window":window,"summary":summary,"items":&rows[start.min(end)..end],"next_cursor":next}),
     )
@@ -135,13 +147,14 @@ fn explain(requested: &str) -> Value {
 const BUDGET: Duration = Duration::from_secs(2);
 
 async fn status(state: &AppState, tenant: &str) -> Value {
-    let (store, scale, inference) = tokio::join!(
+    let (store, scale, inference, matrix) = tokio::join!(
         timeout(BUDGET, state.store_ready()),
         timeout(
             BUDGET,
             crate::scale_diagnostics::op_scale_report(state, tenant)
         ),
         timeout(BUDGET, endpoints(state, tenant)),
+        matrix(state),
     );
     let server = match store {
         Err(_) | Ok(false) => "unknown",
@@ -163,37 +176,41 @@ async fn status(state: &AppState, tenant: &str) -> Value {
         }
         _ => unknown(),
     };
-    // Same circuit facts as the management report. No runbook or view names.
-    let matrix = if state.config.matrix_base_url.is_none() {
-        json!({"state":"not_configured"})
-    } else {
-        json!({"state":if state.matrix.breaker.is_open() {"circuit_open"} else {"circuit_closed"},
-            "consecutive_failures":state.matrix.breaker.consecutive_failures()})
-    };
     json!({"server":{"state":server},"replicas":replicas,"matrix":matrix,"inference":inference.ok().flatten().unwrap_or_else(unknown)})
+}
+
+// Matrix readiness, and next to it the circuit facts of the management report.
+// The circuit counts this replica's session reads and can lag behind Matrix.
+// No addresses, runbook names or view names.
+async fn matrix(state: &AppState) -> Value {
+    let Some(client) = &state.matrix.management else {
+        return json!({"state":"not_configured"});
+    };
+    let serves_queries = state.config.matrix_base_url.is_some();
+    let (control, query) = client.plane_readiness(serves_queries).await;
+    let any = |wanted| control == wanted || query == wanted;
+    let overall = if any("not_ready") {
+        "not_ready"
+    } else if any("unknown") {
+        "unknown"
+    } else {
+        "ready"
+    };
+    let breaker = &state.matrix.breaker;
+    json!({"state":overall,"query":query,"control":control,
+        "circuit":if breaker.is_open() {"open"} else {"closed"},
+        "consecutive_failures":breaker.consecutive_failures()})
 }
 
 // The management status read checks readiness and model inventory only. It
 // cannot submit a prompt or run a probe. Bound total time across all endpoints.
 async fn endpoints(state: &AppState, tenant: &str) -> Option<Value> {
-    let configs = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id=$1 ORDER BY name",
-    )
-    .bind(tenant)
-    .fetch_all(state.pg_pool()?)
-    .await
-    .ok()?;
-    let (mut ready, mut unready, mut missing) = (0, 0, 0);
-    for (yaml, changed) in configs {
-        let config = match LoadedConfig::parse(&yaml, changed) {
-            Ok(c) => c,
-            Err("config_kind") => continue,
-            Err(_) => {
-                missing += 1;
-                continue;
-            }
-        };
-        match inference::inference_status_for_config(state, tenant, &config).await {
+    let (configs, mut missing) = inference::load_configs(state.pg_pool()?, tenant)
+        .await
+        .ok()?;
+    let (mut ready, mut unready) = (0, 0);
+    for config in configs {
+        match inference::inference_status_for_config(&state.inference, tenant, &config).await {
             Ok(v) if matches!(v.readiness.state, StatusState::Ready) => ready += 1,
             Ok(v) if matches!(v.readiness.state, StatusState::NotReady) => unready += 1,
             _ => missing += 1,
@@ -237,52 +254,13 @@ async fn work(
     key: Option<&str>,
     limit: usize,
 ) -> Option<Vec<(DateTime<Utc>, String, i64)>> {
-    // The inclusive time bound lets a prepared plan seek directly to the
-    // cursor. The strict pair comparison then handles ties at that time.
-    // Only fixed SELECTs are interpolated. All inputs remain bound.
-    let page = |source: &str| {
-        format!(
-            "SELECT at,label,count(*) FROM ({source}) AS work
-             WHERE at <= COALESCE($2::timestamptz,'infinity')
-               AND ($2 IS NULL OR (at,label)<($2,$3))
-             GROUP BY at,label ORDER BY at DESC,label DESC LIMIT $4"
-        )
-    };
-    let sql = match kind {
-        "runs" => page(
-            "SELECT created_at AS at,
-                    CASE WHEN state IN ('running','awaiting_approval','done','failed')
-                         THEN state ELSE 'unknown' END AS label
-             FROM runbook_runs WHERE tenant_id=$1",
-        ),
-        "builds" => page(
-            "SELECT updated_at AS at,
-                    CASE WHEN state IN ('pending','running','succeeded','failed','cancelled','superseded')
-                         THEN state ELSE 'unknown' END AS label
-             FROM index_build_jobs WHERE tenant_id=$1",
-        ),
-        "unknown" => {
-            // The two labels are disjoint. No group past the first page of
-            // either input can reach the merged page. Count ties before LIMIT.
-            let commands = page(
-                "SELECT created_at AS at,'unresolved' AS label
-                 FROM command_receipts WHERE tenant_id=$1 AND state='unresolved'",
-            );
-            let operations = page(
-                "SELECT created_at AS at,'unknown' AS label
-                 FROM mcp_operations WHERE tenant_id=$1
-                 AND (state='unknown' OR (state='pending' AND deadline_at<=now()))",
-            );
-            format!("({commands}) UNION ALL ({operations}) ORDER BY at DESC,label DESC LIMIT $4")
-        }
+    let kind = match kind {
+        "runs" => Work::Runs,
+        "builds" => Work::Builds,
+        "unknown" => Work::Unknown,
         _ => return None,
     };
-    sqlx::query_as(&sql)
-        .bind(tenant)
-        .bind(at)
-        .bind(key)
-        .bind(limit as i64 + 1)
-        .fetch_all(state.pg_pool()?)
+    reports::work(state.pg_pool()?, tenant, kind, at, key, limit as i64 + 1)
         .await
         .ok()
 }
@@ -294,7 +272,8 @@ async fn report(
     tenant: &str,
     kind: &str,
     window: &str,
-) -> munarium_core::Result<(Value, Vec<Value>)> {
+    at: Option<DateTime<Utc>>,
+) -> munarium_core::Result<(Value, Vec<Value>, Option<DateTime<Utc>>)> {
     match kind {
         "traffic" => {
             let report = reports_api::op_timeseries(state, tenant, window, None).await?;
@@ -309,7 +288,7 @@ async fn report(
                     })
                 })
                 .collect();
-            Ok((json!({"bucket_seconds":report.bucket_seconds}), rows))
+            Ok((json!({"bucket_seconds":report.bucket_seconds}), rows, None))
         }
         "endpoints" => {
             let report = reports_api::op_endpoints(state, tenant, window, 100).await?;
@@ -324,16 +303,11 @@ async fn report(
                     })
                 })
                 .collect();
-            Ok((json!({"top":100}), rows))
+            Ok((json!({"top":100}), rows, None))
         }
         "inference" => {
-            let to = Utc::now();
             let (seconds, _) = reports_api::parse_window(window)?;
-            let query = InferenceReportQuery {
-                from: Some(to - chrono::Duration::seconds(seconds)),
-                to: Some(to),
-            };
-            let report = op_inference_report(state, tenant, query).await?;
+            let report = inference_window(state, tenant, seconds, at).await?;
             let rows = report
                 .endpoints
                 .into_iter()
@@ -345,10 +319,14 @@ async fn report(
                     })
                 })
                 .collect();
-            Ok((json!({"from":report.from,"to":report.to}), rows))
+            Ok((
+                json!({"from":report.from,"to":report.to}),
+                rows,
+                Some(report.to),
+            ))
         }
         "evidence" => {
-            let report = reports_api::op_evidence_report(state, tenant, window).await?;
+            let (report, end_at) = reports_api::evidence_window(state, tenant, window, at).await?;
             let rows = report
                 .layers
                 .into_iter()
@@ -363,6 +341,7 @@ async fn report(
                 json!({"hierarchy_turns":report.hierarchy_turns,"legacy_turns":report.legacy_turns,
                 "completeness_available":report.completeness_available}),
                 rows,
+                Some(end_at),
             ))
         }
         _ => Err(KernelError::InvalidInput("unknown report kind".into())),

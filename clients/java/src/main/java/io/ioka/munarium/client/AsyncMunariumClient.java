@@ -464,6 +464,11 @@ public final class AsyncMunariumClient implements AutoCloseable {
         }
 
         @Override
+        public CompletableFuture<Tokens.TokenList> listResult(Params.TokenListQuery query) {
+            return supply(() -> sync.tokens.listResult(query));
+        }
+
+        @Override
         public CompletableFuture<Tokens.RevokeResult> revoke(String jti) {
             return supply(() -> sync.tokens.revoke(jti));
         }

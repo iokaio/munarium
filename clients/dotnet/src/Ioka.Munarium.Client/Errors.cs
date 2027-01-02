@@ -109,6 +109,17 @@ public sealed class RateLimitedException(string detail, TimeSpan? retryAfter = n
     public override string? Slug => "rate-limited";
 }
 
+/// <summary>A pre-execution tenant or application quota refusal.</summary>
+public sealed class QuotaExceededException(string detail, string? quota, TimeSpan? delay)
+    : MunariumException(detail)
+{
+    public override string Slug => "quota-exceeded";
+    public string? Quota { get; } = quota;
+    public override TimeSpan? RetryAfter { get; } = delay;
+    public override bool Transient => Quota == "requests_per_minute"
+        && RetryAfter > TimeSpan.Zero && RetryAfter <= TimeSpan.FromMinutes(1);
+}
+
 /// <summary>Load-shed / graceful drain — transient, retried on read paths.</summary>
 public sealed class OverloadedException(string detail) : MunariumException(detail)
 {

@@ -156,7 +156,7 @@ jobs:
         run: |
           docker run -d --name matrix-ci-postgres             -e POSTGRES_USER=matrix -e POSTGRES_PASSWORD=matrix-dev -e POSTGRES_DB=matrix             -p 5434:5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b             postgres -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8
           for i in $(seq 1 40); do
-            if docker exec matrix-ci-postgres pg_isready -U matrix >/dev/null 2>&1; then
+            if docker exec matrix-ci-postgres pg_isready -h 127.0.0.1 -U matrix -d matrix >/dev/null 2>&1; then
               echo "postgres ready after ${i} attempt(s)"; exit 0
             fi
             sleep 2
@@ -274,7 +274,7 @@ jobs:
           POSTGRES_DB: matrix
         ports: ['5434:5432']
         options: >-
-          --health-cmd "pg_isready -U matrix"
+          --health-cmd "pg_isready -h 127.0.0.1 -U matrix -d matrix"
           --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

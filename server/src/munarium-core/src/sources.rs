@@ -20,6 +20,36 @@ use crate::{KernelError, Result};
 use async_trait::async_trait;
 use sha2::Digest as _;
 
+mod write;
+pub use bytes::Bytes;
+pub use write::{
+    buffered, SourceContent, SourceWrite, SourceWriteError, SourceWriteResult, StagedSource,
+    VerifiedWrite,
+};
+
+/// Is this a real calendar day, written `YYYY-MM-DD`, in the years 0001 to
+/// 9999? The fixed width also makes text order equal to date order.
+pub fn is_calendar_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+        && !text.starts_with("0000")
+        && text.parse::<chrono::NaiveDate>().is_ok()
+}
+
+/// The date that a caller states for a document. None was stated is an
+/// ordinary answer. No other time may take its place.
+pub fn validate_document_date(date: Option<&str>) -> Result<()> {
+    match date {
+        Some(text) if !is_calendar_date(text) => Err(KernelError::InvalidInput(
+            "document_date must be a calendar date written YYYY-MM-DD".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Deterministic, stable, and derivable client-side without a round trip:
 /// `"src-" + sha256("{tenant}/{path}")[..16]`.
 pub fn source_id(tenant: &str, path: &str) -> String {
@@ -32,7 +62,7 @@ pub fn source_id(tenant: &str, path: &str) -> String {
 ///
 /// Constructing one validates the path, so every caller that reaches the
 /// object store has already been through the check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceKey {
     pub tenant: String,
     pub path: String,
@@ -68,6 +98,115 @@ impl SourceKey {
 /// Maximum bytes returned by a single original-file read.
 pub const SOURCE_WINDOW: usize = 64 * 1024;
 
+/// A complete read has both facts. An inconsistent read must fail even if
+/// the bytes received so far happen to match a caller's expected digest.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SourceDigest {
+    Complete { bytes_len: u64, sha256: String },
+    Incomplete(u64),
+}
+
+/// Count and hash without retaining the incoming chunks.
+#[derive(Default)]
+pub struct SourceHasher {
+    bytes_len: u64,
+    digest: sha2::Sha256,
+}
+
+impl SourceHasher {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.bytes_len += bytes.len() as u64;
+        self.digest.update(bytes);
+    }
+
+    pub fn finish(self, total: u64) -> SourceDigest {
+        if self.bytes_len != total {
+            return SourceDigest::Incomplete(self.bytes_len);
+        }
+        SourceDigest::Complete {
+            bytes_len: total,
+            sha256: hex::encode(self.digest.finalize()),
+        }
+    }
+}
+
+/// Compatibility path for stores that only support bounded window reads.
+pub async fn digest_windows(
+    store: &(impl SourceStore + ?Sized),
+    key: &SourceKey,
+) -> Result<SourceDigest> {
+    let mut hash = SourceHasher::default();
+    let mut length = None;
+    loop {
+        let offset = hash.bytes_len;
+        let (total, data) = store.read_window(key, offset).await?;
+        if total != *length.get_or_insert(total) {
+            return Ok(SourceDigest::Incomplete(total));
+        }
+        if data.len() as u64 != (total - offset).min(SOURCE_WINDOW as u64) {
+            return Ok(SourceDigest::Incomplete(
+                offset.saturating_add(data.len() as u64),
+            ));
+        }
+        hash.update(&data);
+        if hash.bytes_len == total {
+            return Ok(hash.finish(total));
+        }
+    }
+}
+
+/// Maximum size of an expanded PostgreSQL original. Larger originals need
+/// an object store even when the upload protocol grows.
+pub const POSTGRES_SOURCE_LIMIT: u64 = munarium_limits::Limit::UploadBytes.max();
+/// The largest document that an operator can permit.
+pub const DOCUMENT_LIMIT: u64 = munarium_limits::Limit::DocumentBytes.max();
+// A future upload increase must keep the PostgreSQL ceiling independent.
+const _: () = assert!(POSTGRES_SOURCE_LIMIT == 256 * 1024 * 1024);
+
+/// A private sink for original bytes. Nothing it receives may be released
+/// until the complete read, digest check and authorization checks succeed.
+/// The one exception is the compute worker. It gets earlier windows while the
+/// read goes on, checks length and digest itself before it starts a program,
+/// and never gets the last window of a table that failed these checks here.
+#[async_trait]
+pub trait SourceReceiver: Send {
+    async fn receive(&mut self, offset: u64, bytes: Vec<u8>) -> Result<()>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SourceReadError {
+    #[error(transparent)]
+    Store(#[from] KernelError),
+    #[error("inconsistent source window")]
+    Integrity,
+    #[error("source reader at capacity")]
+    Busy,
+    #[error("source staging timed out")]
+    StageTimeout,
+}
+
+pub type SourceReadResult = std::result::Result<(), SourceReadError>;
+
+/// Check a fixed-size window before passing it to a receiver. Only the empty
+/// document has a zero-byte window. Callers must also reject a missing tail.
+pub fn check_source_window(
+    len: u64,
+    next: u64,
+    total: u64,
+    offset: u64,
+    size: usize,
+) -> SourceReadResult {
+    if len != total
+        || next != offset
+        || offset > len
+        || (offset == len && len != 0)
+        || size as u64 != (len - offset).min(SOURCE_WINDOW as u64)
+    {
+        return Err(SourceReadError::Integrity);
+    }
+    Ok(())
+}
+
 /// Where document bytes actually live.
 ///
 /// Deliberately narrow: bytes in, bytes out, addressed by logical path. The
@@ -80,7 +219,59 @@ pub trait SourceStore: Send + Sync {
     /// Returns the backend-resolved URI recorded on the source row.
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String>;
 
+    /// Start a private write. The default collects up to the declared length,
+    /// borrows a single complete chunk for put, and publishes only on finish.
+    async fn begin_write<'a>(
+        &'a self,
+        key: &'a SourceKey,
+        media_type: &'a str,
+        expected: usize,
+        limit: usize,
+    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+        buffered(self, key, media_type, expected, limit)
+    }
+
+    /// The most bytes of a write of this length that the store wants at once.
+    /// A store that returns less than `len` keeps them outside memory until
+    /// `finish`. Its caller passes pieces of this size, except for the last,
+    /// and never needs the whole value.
+    fn write_piece(&self, len: usize) -> usize {
+        len
+    }
+
+    /// The size of the largest original that this store takes.
+    fn largest(&self) -> u64 {
+        POSTGRES_SOURCE_LIMIT
+    }
+
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;
+
+    /// Measure the actual stored revision, independently of the key's hash.
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        digest_windows(self, key).await
+    }
+
+    /// Stage a complete original with bounded, ordered chunks. Single-read
+    /// backends can override this fallback without changing range semantics.
+    async fn read_to(
+        &self,
+        key: &SourceKey,
+        len: u64,
+        sink: &mut dyn SourceReceiver,
+    ) -> SourceReadResult {
+        let mut offset = 0;
+        loop {
+            let (total, bytes) = self.read_window(key, offset).await?;
+            check_source_window(len, offset, total, offset, bytes.len())?;
+            let next = offset + bytes.len() as u64;
+            sink.receive(offset, bytes).await?;
+            if next == len {
+                return Ok(());
+            }
+            offset = next;
+        }
+    }
+
     /// Report the full stored length and copy at most SOURCE_WINDOW bytes
     /// starting at offset. An empty slice at EOF still verifies existence.
     /// Never fall back to an unbounded get for an external implementation.
@@ -106,6 +297,11 @@ pub trait SourceStore: Send + Sync {
     /// `az` | `pg` | `mem` — recorded on the source row so an operator can
     /// tell where a document's bytes went without guessing.
     fn backend_id(&self) -> &'static str;
+
+    /// Credential-free location identifier for fencing writes across a store move.
+    fn store_identity(&self) -> &str {
+        self.backend_id()
+    }
 }
 
 /// Refuse a DOCUMENT path under the reserved evidence keyspace.
@@ -238,6 +434,35 @@ mod tests {
                 SourceKey::new("demo", good, "h").is_ok(),
                 "expected acceptance for {good:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn reject_inconsistent_windows_before_staging() {
+        let w = SOURCE_WINDOW as u64;
+        assert!(check_source_window(0, 0, 0, 0, 0).is_ok());
+        assert!(check_source_window(w + 1, 0, w + 1, 0, SOURCE_WINDOW).is_ok());
+        assert!(check_source_window(w + 1, w, w + 1, w, 1).is_ok());
+        for (next, total, at, size) in [
+            (0, w, 0, SOURCE_WINDOW),
+            (0, w + 1, 1, SOURCE_WINDOW),
+            (0, w + 1, 0, SOURCE_WINDOW - 1),
+            (0, w + 1, 0, SOURCE_WINDOW + 1),
+            (w, w + 1, w, 0),
+            (w, w + 1, w, 2),
+            (w, w + 1, 0, 1),
+            (w + 1, w + 1, w + 1, 0),
+            (w + 2, w + 1, w + 2, 1),
+        ] {
+            assert!(matches!(
+                check_source_window(w + 1, next, total, at, size),
+                Err(SourceReadError::Integrity)
+            ));
         }
     }
 }

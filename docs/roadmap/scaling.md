@@ -10,6 +10,18 @@ Nothing on this page is decided. Recommendations, priorities and S/M/L sizes
 are engineering judgments, not measured capacity or delivery commitments.
 Accepted decisions in the linked roadmaps remain in force.
 
+**Server 1.7.** The Server sections below review 1.6. What Server 1.7 does
+for scale is in [the scaling levels](../../server/docs/scaling/README.md):
+four levels from small to extra large, what each runs on, the state of the
+work and how a level is proved. Where this page and those pages differ on
+Server 1.7, those pages govern. Matrix and the suite-wide units stay as
+proposed here. The Lens section describes the snapshot named below; since
+then Lens groups the compatible inputs of one request on a graphics
+processor where its FP16 graph passes the check at startup, reserves
+capacity for small requests and bounds its tokenizer queue. That is the
+first step of SC11; session pools (SC10) and batching across requests
+remain proposed.
+
 **Revisions read.** The current-state review used Server
 `a488f94e689e66dfacb32093c41898da9d485490`, Matrix
 [`6c8468c50235b74212408c44ecb193dc8b8a7e1d`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/README.md)
@@ -46,7 +58,7 @@ their implementation.
 | Database connections | Default pool maximum is 10 per process, minimum 2. Runbook lock connections sit outside that pool. There is no separate read-replica route in the documented cluster deployment | [Configuration](../../server/src/munarium-server/src/config.rs), [clustering](../../server/docs/ops/clustering.md) |
 | Request admission | The default ceiling is 512 per plane per process. Admission sheds immediately rather than queuing. Optional heavy-work limits and a control reserve divide that capacity. The native gRPC bridge consumes REST admission; MCP has an additional bound within REST admission | [Admission and its limits](../../server/docs/ops/admission.md), [admission code](../../server/src/munarium-server/src/admission.rs), [MCP operations](../../server/docs/ops/mcp.md) |
 | Builds and workers | An opt-in durable build queue has leases, claim generations, bounded retries and drain handling. Each enabled builder loop executes one claimed job at a time. The chart can run builders separately from serving replicas. FIFO is the default; tenant-fair claiming is opt-in. This does not move every inline runbook operation into the queue | [Builder loop](../../server/src/munarium-server/src/datastore_jobs.rs), [job store](../../server/src/munarium-store-pg/src/jobs.rs), [builder deployment](../../server/deploy/helm/munarium/README.md#builder-group), [inline work classes](../../server/docs/ops/admission.md#classification) |
-| Caches and replicas | Registry caches refresh after a default 15-second TTL. Provider embedding caches and admission are per process. Console sessions use PostgreSQL when available. Provider rate windows are divided by the configured replica count, with restart and uneven-balancing approximations | [State](../../server/src/munarium-server/src/state.rs), [console sessions](../../server/src/munarium-server/src/console_sessions.rs), [cluster staleness contract](../../server/docs/ops/clustering.md) |
+| Caches and replicas | Registry caches refresh after a default 15-second TTL. Provider embedding caches and admission are per process. Console sessions use PostgreSQL when available. All replicas count the provider rate windows together in PostgreSQL | [State](../../server/src/munarium-server/src/state.rs), [console sessions](../../server/src/munarium-server/src/console_sessions.rs), [cluster staleness contract](../../server/docs/ops/clustering.md) |
 | Retrieval and partitions | Collection chunks are partitioned by collection, with hash-vector and lexical indexes. Learned semantic vectors are different: supported dimensions are 64–4,096, and their search scans one index version exactly. The ledger also has time partitions. Neither arrangement routes tenants to independent databases | [Server capability record](../../server/README.md#what-is-built-and-what-is-not), [semantic implementation](../../server/src/munarium-retrieval-pg/src/semantic.rs), [ledger partitions](../../server/src/munarium-store-pg/src/partitions.rs) |
 | Datastore | Immutable derived artifacts can move eligible search work out of PostgreSQL. Durable artifacts are L2; local hydrated files are L1; open shards are L0. The catalog remains in PostgreSQL. Serving requires verified bindings and retained versions. Learned semantic indexes are not served in Datastore mode | [Datastore guide](../../server/docs/guides/datastore.md), [capabilities](../../server/src/munarium-retrieval/src/capabilities.rs), [inference limitations](../../server/docs/guides/inference-endpoints.md#limitations) |
 | Storage growth | Sources, retained index versions, audit and evidence have different lifetimes. The extraction reuse cache has per-entry bounds but no automatic total-size eviction. More history therefore needs storage as well as CPU | [Retention inventory](../../server/docs/ops/retention-inventory.md), [extraction cache and pruning](../../server/docs/guides/datastore.md#prune-the-extraction-cache) |
@@ -67,10 +79,12 @@ collection or document count is established here.
   and a consistent `MUNARIUM_REPLICA_COUNT`. Keep
   `MUNARIUM_REGISTRY_TTL_SECS` positive. Budget all serving and builder
   pools, runbook lock connections and rollout surge against database capacity.
-  The chart's `providerReplicaCount: auto` includes its builder group; its
+  The chart's replica count includes its builder group; its
   bare default omits that setting. Follow the
   [replica-count rules](../../server/deploy/helm/munarium/README.md#replica-count-and-provider-limits).
-- **Size admission with the database.** Tune `MUNARIUM_DB_MAX_CONNS`,
+- **Size admission with the database.** Server derives defaults from its processors,
+  its memory and what the database permits, and reports whether all planned
+  Servers fit. Tune `MUNARIUM_DB_MAX_CONNS`,
   `MUNARIUM_MAX_CONCURRENCY`, `MUNARIUM_HEAVY_CONCURRENCY` and
   `MUNARIUM_CONTROL_RESERVE` from measured waits and memory. Raising them
   together without a connection budget can move overload into PostgreSQL.
@@ -104,9 +118,7 @@ collection or document count is established here.
 **SC1 — Replica coordination and independent worker capacity (M).** Extend
 `munarium-server` startup, fleet reporting and `munarium-providers` rate
 accounting, following architecture Server items 1, 3 and 5. Describe which
-state is durable, cached or local for each feature. Replace configured-count
-rate division with bounded shared reservations where exact cluster limits
-are needed. Keep daily accounting distinct from minute-rate admission.
+state is durable, cached or local for each feature. Keep daily accounting distinct from minute-rate admission.
 Check rollout overlap and process loss before permitting automatic replica
 changes. Durable sessions, idempotency, revocations and audit must behave
 the same on the next replica. Depends on SC12 measurements and the typed
@@ -121,8 +133,8 @@ reservations and current authorization stay on the primary. A historical
 read may use a replica only after it has reached the required commit and
 contains the pinned version. Current access and source-denial checks still
 run. Wait within a bound or use the primary when freshness cannot be proven;
-never return an older result as current. Account for all pools and test any
-external pooler with the session-scoped runbook locks. Depends on SC1,
+never return an older result as current. Account for all pools, also behind
+a [connection pooler](../../server/docs/ops/connection-pooler.md). Depends on SC1,
 SC12 and the store-trait refactor. Accept when lag and failover tests preserve
 read-after-write, pin resolution and access checks.
 
@@ -415,7 +427,9 @@ cost authority and expiry; this plan authorizes no such run.
 
 These are planning stages, not licensed tiers or supported numerical limits.
 SC12 supplies numerical thresholds only after measurement. Each selected unit
-also needs the prerequisites in the work table.
+also needs the prerequisites in the work table. For Server 1.7 the
+[scaling levels](../../server/docs/scaling/README.md) give each level its
+sizes and rates as targets; they are not measured capacity either.
 
 | Stage | Typical pressure | Deployment/configuration now | Proposed work to select |
 |---|---|---|---|
@@ -457,19 +471,25 @@ feature code at the boundaries the architecture plan names.
 
 ## Decisions needed
 
-1. **First scale target.** Use the [named Server workloads](../../server/tools/capacity.json)
+1. **First scale target.** For Server 1.7 the targets are the four
+   [scaling levels](../../server/docs/scaling/README.md) and their
+   [tests](../../server/docs/scaling/tests.md); the older, smaller workloads
+   that follow remain for comparison between releases.
+   Use the [named Server workloads](../../server/tools/capacity.json)
    and [receipt guide](../../server/docs/guides/measuring-performance.md#13-run-a-named-server-workload).
    The small, medium and large cases respectively use 1/3/10 tenants,
    10/100/1,000 users, 5/25/100 collections and 2,000/50,000/500,000
    documents with ten chunks each. Offer 1/10/50 retrievals per second.
-   Reserve 2/10/50 Matrix sources for later measurement.
+   Use 2/10/50 Matrix sources in the [local suite](../../server/docs/guides/measuring-performance.md#run-the-local-suite).
    Require model-free retrieval p95 at most 500/500/1,000 ms, p99 at most
    two seconds, unexpected errors at most 0.1%, typed overload refusals,
    one new document searchable within five minutes excluding human approval,
    and each small neighbor's p95 at most 1.5 times its solo p95.
    Require intact access boundaries, history, pins, provenance and audit.
    Report answer time with a local stand-in without a threshold.
-   Smoke checks the procedure only. SC12 still needs quiet-machine measurements
+   Smoke checks the procedure only. The suite exercises local Matrix sync,
+   a reference Lens model, process-cold and warm searches, tenant quotas
+   and a single Server restart. SC12 still needs quiet-machine measurements
    including misses, cold and warm comparisons, sealed-result checks, Matrix
    and Lens load, source throttling, rolling replacement, the remaining
    workload dimensions and missing telemetry. SL8 and published sizing remain open.

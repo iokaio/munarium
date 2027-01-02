@@ -18,6 +18,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn compose_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1.2/answers", "application/json").await
     }
+    async fn set_certified_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1.2/collections/{id}/certified-answers", "application/json").await
+    }
     async fn get_collection_governance(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1.2/collections/{id}/governance", "application/json").await
     }
@@ -73,6 +76,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn create_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/answer-feedback", "application/json").await
     }
+    async fn manage_application_grants(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/application-grants", "application/json").await
+    }
     async fn exchange_application_key(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/application-tokens", "application/json").await
     }
@@ -127,6 +133,18 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn get_capabilities(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/capabilities", "application/json").await
     }
+    async fn list_certified_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/certified-answers", "application/json").await
+    }
+    async fn certify_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/certified-answers", "application/json").await
+    }
+    async fn get_certified_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/certified-answers/{id}", "application/json").await
+    }
+    async fn withdraw_certified_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/certified-answers/{id}/withdraw", "application/json").await
+    }
     async fn apply_rules(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/chronology-rules", "text/yaml").await
     }
@@ -168,6 +186,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn command_recovery_receipt(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/command-recovery/receipt", "application/json").await
+    }
+    async fn list_evaluations(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/evaluations", "application/json").await
+    }
+    async fn get_evaluation(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/evaluations/{id}", "application/json").await
     }
     async fn seal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/evidence", "application/json").await
@@ -247,14 +271,29 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn bulk_open(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk", "application/json").await
     }
+    async fn bulk_manifest(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/manifest", "application/json").await
+    }
     async fn bulk_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/ingest/bulk/{bulk_id}", "application/json").await
+    }
+    async fn bulk_cancel(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json").await
     }
     async fn bulk_chunk(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json").await
     }
     async fn bulk_complete(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json").await
+    }
+    async fn bulk_needed(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json").await
+    }
+    async fn bulk_parts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json").await
+    }
+    async fn bulk_seal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json").await
     }
     async fn get_limits(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/limits", "application/json").await
@@ -309,6 +348,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn inference_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/providers/{name}/inference-status", "application/json").await
+    }
+    async fn get_quotas(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/quotas", "application/json").await
+    }
+    async fn set_quota(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1/quotas", "application/json").await
     }
     async fn audit(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/audit", "application/json").await
@@ -402,6 +447,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn hybrid_search(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/search", "application/json").await
+    }
+    async fn list_session_holds(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/session-holds", "application/json").await
+    }
+    async fn change_session_hold(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/session-holds", "application/json").await
     }
     async fn get_session(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/sessions/{id}", "application/json").await
@@ -505,6 +556,7 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "OpenapiJson" => Some(("GET", "/openapi.json")),
         "Readyz" => Some(("GET", "/readyz")),
         "ComposeAnswer" => Some(("POST", "/v1.2/answers")),
+        "SetCertifiedAnswers" => Some(("PUT", "/v1.2/collections/{id}/certified-answers")),
         "GetCollectionGovernance" => Some(("GET", "/v1.2/collections/{id}/governance")),
         "ReplaceCollectionGovernance" => Some(("PUT", "/v1.2/collections/{id}/governance")),
         "DownloadOriginal" => Some(("GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}")),
@@ -523,6 +575,7 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "RevokeToken" => Some(("POST", "/v1/access-tokens/{jti}/revoke")),
         "ListAnswerFeedback" => Some(("GET", "/v1/answer-feedback")),
         "CreateAnswerFeedback" => Some(("POST", "/v1/answer-feedback")),
+        "ManageApplicationGrants" => Some(("POST", "/v1/application-grants")),
         "ExchangeApplicationKey" => Some(("POST", "/v1/application-tokens")),
         "ManageApplication" => Some(("POST", "/v1/applications")),
         "TraceAnswer" => Some(("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}")),
@@ -541,6 +594,10 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "ReconcileBudget" => Some(("POST", "/v1/budgets/{id}/adjustments")),
         "BudgetEvidence" => Some(("GET", "/v1/budgets/{id}/evidence")),
         "GetCapabilities" => Some(("GET", "/v1/capabilities")),
+        "ListCertifiedAnswers" => Some(("GET", "/v1/certified-answers")),
+        "CertifyAnswer" => Some(("POST", "/v1/certified-answers")),
+        "GetCertifiedAnswer" => Some(("GET", "/v1/certified-answers/{id}")),
+        "WithdrawCertifiedAnswer" => Some(("POST", "/v1/certified-answers/{id}/withdraw")),
         "ApplyRules" => Some(("POST", "/v1/chronology-rules")),
         "GetRules" => Some(("GET", "/v1/chronology-rules/{name}")),
         "GetClaim" => Some(("GET", "/v1/claims/{claim_id}")),
@@ -555,6 +612,8 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "CommandRecoveryPolicy" => Some(("GET", "/v1/command-recovery")),
         "EnableCommandRecovery" => Some(("POST", "/v1/command-recovery")),
         "CommandRecoveryReceipt" => Some(("GET", "/v1/command-recovery/receipt")),
+        "ListEvaluations" => Some(("GET", "/v1/evaluations")),
+        "GetEvaluation" => Some(("GET", "/v1/evaluations/{id}")),
         "Seal" => Some(("POST", "/v1/evidence")),
         "Purge" => Some(("DELETE", "/v1/evidence/{evidence_id}")),
         "GetManifest" => Some(("GET", "/v1/evidence/{evidence_id}")),
@@ -581,9 +640,14 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "IngestFile" => Some(("POST", "/v1/ingest")),
         "IngestBatch" => Some(("POST", "/v1/ingest/batch")),
         "BulkOpen" => Some(("POST", "/v1/ingest/bulk")),
+        "BulkManifest" => Some(("POST", "/v1/ingest/bulk/manifest")),
         "BulkStatus" => Some(("GET", "/v1/ingest/bulk/{bulk_id}")),
+        "BulkCancel" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/cancel")),
         "BulkChunk" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/chunk")),
         "BulkComplete" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/complete")),
+        "BulkNeeded" => Some(("GET", "/v1/ingest/bulk/{bulk_id}/needed")),
+        "BulkParts" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/parts")),
+        "BulkSeal" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/seal")),
         "GetLimits" => Some(("GET", "/v1/limits")),
         "GetMaxTokens" => Some(("GET", "/v1/max-tokens")),
         "ReplaceMaxTokens" => Some(("POST", "/v1/max-tokens")),
@@ -602,6 +666,8 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "ProviderHealth" => Some(("GET", "/v1/providers/{name}/health")),
         "ProbeProvider" => Some(("POST", "/v1/providers/{name}/inference-probe")),
         "InferenceStatus" => Some(("GET", "/v1/providers/{name}/inference-status")),
+        "GetQuotas" => Some(("GET", "/v1/quotas")),
+        "SetQuota" => Some(("PUT", "/v1/quotas")),
         "Audit" => Some(("GET", "/v1/reports/audit")),
         "BudgetUsageReport" => Some(("GET", "/v1/reports/budget-usage")),
         "Budgets" => Some(("GET", "/v1/reports/budgets")),
@@ -633,6 +699,8 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "GetRun" => Some(("GET", "/v1/runs/{run_id}")),
         "ApproveStep" => Some(("POST", "/v1/runs/{run_id}/steps/{ordinal}/approve")),
         "HybridSearch" => Some(("POST", "/v1/search")),
+        "ListSessionHolds" => Some(("GET", "/v1/session-holds")),
+        "ChangeSessionHold" => Some(("POST", "/v1/session-holds")),
         "GetSession" => Some(("GET", "/v1/sessions/{id}")),
         "CloseSession" => Some(("POST", "/v1/sessions/{id}/close")),
         "Turn" => Some(("POST", "/v1/sessions/{id}/turns")),

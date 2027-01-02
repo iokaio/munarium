@@ -15,8 +15,9 @@ The content hash is still verified and still travels with the source, but as
 
 | You upload | Result |
 |---|---|
-| same path, same bytes | idempotent replay — `already_existed: true` |
+| same path, same bytes, same document date or none both times | idempotent replay — `already_existed: true` |
 | same path, new bytes | an **update** in place — `already_existed: false`, a rebuild is owed |
+| same path, same bytes, another or no document date | an **update** in place — `already_existed: false`, a rebuild is owed |
 | different path, same bytes | two **separate** sources, bound and retired independently |
 
 That last row is the one to notice: the same document staged under
@@ -46,6 +47,7 @@ let resp = client.ingest.put_source(
         media_type: Some("text/plain".into()),
         filename: Some("ticket-1.txt".into()),
         shape_ref: Some("support-tickets@1".into()),
+        document_date: None,
     },
     chunks_from_vec(chunks),   // replayable: rebuilt per attempt
 ).await?;
@@ -86,6 +88,32 @@ var resp = client.ingest.putSource(
 client.ingest.recordIngest(v, resp.contentHash(), "support-tickets@1");
 ```
 
+## Document dates
+
+State the calendar date of a document to [filter searches by date](../../../server/docs/api/rest.md#document-dates).
+Write it as `YYYY-MM-DD`. The clients send it as you state it, and the server
+refuses anything else.
+
+```rust
+let meta = SourceMeta { document_date: Some("2026-03-31".into()), ..meta };
+```
+```python
+client.ingest.put_source(data, filename="ticket-1.txt", document_date="2026-03-31")
+```
+```csharp
+await client.Ingest.PutSourceAsync(Chunks.FromBytes(content),
+    new SourceMeta { Filename = "ticket-1.txt", DocumentDate = "2026-03-31" });
+```
+```java
+client.ingest.putSource(data, Params.SourceMeta.of("ticket-1.txt", "text/plain")
+        .withDocumentDate("2026-03-31"));
+```
+
+**An upload without a date removes an earlier date of the same path.** The
+result then says `document_date_removed`. A client from before this field
+removes the date without mentioning it. Check the returned `document_date`:
+an older server ignores the field and returns none.
+
 Notes:
 
 - Uploads stream in constant memory on both transports and are **exempt from
@@ -94,13 +122,15 @@ Notes:
 - The ingest event lands in the ledger as a `source-<hash12>.ingested` claim
   — auditable like every other fact.
 - Transient upload failures ARE auto-retried (bounded by `read_retries`):
-  the chunk source is rebuilt per attempt, and re-sending the same bytes to
-  the same path is idempotent — it just returns `already_existed: true`.
+  the chunk source is rebuilt per attempt, and re-sending the same bytes
+  and document date to the same path is idempotent — it just returns
+  `already_existed: true`.
 - A one-shot iterator is REJECTED with a typed invalid-input error. It would
   be exhausted by the first attempt, so the retry would upload zero bytes —
   and without a declared hash the server would store the empty content and
   report `already_existed: true`. Pass bytes or a factory.
-- Size: REST accepts up to 256 MiB per source; the helpers frame at 1 MiB so
+- Size: Server accepts up to `document.bytes` of `GET /v1/limits` per source,
+  256 MiB before Server 1.7.3; the helpers frame at 1 MiB so
   no single gRPC message approaches the transport's message limit.
 - gRPC-specific: the Python sync stubs can't drive an async iterator — pass
   bytes or a callable returning a sync iterable there (typed error, never a

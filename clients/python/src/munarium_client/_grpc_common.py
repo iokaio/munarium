@@ -374,6 +374,7 @@ def source_chunks(
     filename: str | None,
     shape_ref: str | None,
     chunk_size: int = 64 * 1024,
+    document_date: str | None = None,
 ) -> Any:
     """Header-then-chunks message iterator for the client-streaming upload.
     Iterables stream through in O(chunk) memory; oversized chunks re-slice."""
@@ -383,6 +384,7 @@ def source_chunks(
             media_type=media_type or "",
             filename=filename or "",
             shape_ref=shape_ref or "",
+            document_date=document_date or "",
         )
     )
     pieces: Iterable[bytes] = [data] if isinstance(data, bytes) else data
@@ -587,6 +589,11 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             )
         context = c.model_context
         completion = m.TurnCompletion(
+            certification=(
+                m.Certification(id=c.certification.id, reviewed_at=c.certification.reviewed_at)
+                if c.HasField("certification")
+                else None
+            ),
             model_context=(
                 m.ModelContext(
                     window=context.window,
@@ -727,6 +734,7 @@ def prepare_ingest_files(files: list[m.IngestFile]) -> list[Any | m.IngestResult
                 media_type=f.media_type,
                 content=content,
                 sha256=f.sha256 or "",
+                document_date=f.document_date or "",
                 collections=f.collections or [],
             )
         )
@@ -739,6 +747,8 @@ def parse_ingest_result(r: Any) -> m.IngestResult:
         source_id=_opt(r.source_id),
         sha256=_opt(r.sha256),
         existed=r.existed,
+        document_date=_opt(r.document_date),
+        document_date_removed=r.document_date_removed,
         bound_to=list(r.bound_to),
         error=_opt(r.error),
     )

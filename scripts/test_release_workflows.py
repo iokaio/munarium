@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from check_release_workflows import Loader, REQUIRED_UPGRADE_CHECKS, inspect, inspect_upgrade_evidence
+from check_release_workflows import Loader, REQUIRED_UPGRADE_CHECKS, WORKER_RELEASE, inspect, inspect_upgrade_evidence, inspect_worker_release
 
 BASE = """name: release
 on:
@@ -115,15 +115,19 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def test_server_release_keeps_required_job_dependencies(self):
         path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
         jobs = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)['jobs']
-        self.assertEqual(set(jobs), {'plan', 'gates', 'build', 'assemble', 'certify', 'evidence', 'publish-candidate', 'verify-pulled', 'promote'})
+        self.assertEqual(set(jobs), {'plan', 'gates', 'build', 'assemble', 'certify', 'evidence', 'publish-candidate', 'verify-pulled', 'promote',
+                                     'build-worker', 'certify-worker', 'verify-pulled-worker'})
         for name, required in {
             'build': {'plan', 'gates'},
             'assemble': {'plan', 'build'},
             'certify': {'plan', 'assemble'},
             'evidence': {'plan', 'assemble', 'certify'},
-            'publish-candidate': {'plan', 'assemble', 'evidence'},
+            'build-worker': {'plan', 'gates'},
+            'certify-worker': {'plan', 'assemble', 'build-worker'},
+            'publish-candidate': {'plan', 'assemble', 'evidence', 'certify-worker'},
             'verify-pulled': {'plan', 'assemble', 'evidence', 'publish-candidate'},
-            'promote': {'plan', 'assemble', 'evidence', 'publish-candidate', 'verify-pulled'},
+            'verify-pulled-worker': {'plan', 'assemble', 'certify-worker', 'publish-candidate'},
+            'promote': {'plan', 'assemble', 'evidence', 'certify-worker', 'publish-candidate', 'verify-pulled', 'verify-pulled-worker'},
         }.items():
             self.assertEqual(set(jobs[name]['needs']), required)
         self.assertNotIn('if', jobs['plan'])
@@ -132,8 +136,53 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertLess(command.index('cosign sign'), command.index('registry.py tag-signed'))
         self.assertEqual(jobs['publish-candidate']['environment'], 'release')
         self.assertEqual(jobs['promote']['environment'], 'release')
+        self.assertEqual(jobs['build-worker']['if'], jobs['build']['if'])
         self.assertIn("needs.plan.outputs.source_ci_passed == 'true'", jobs['build']['if'])
         self.assertIn("needs.gates.result == 'skipped'", jobs['build']['if'])
+
+    def check_worker(self, text):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'server-release.yml'
+            path.write_text(text, encoding='utf-8')
+            inspect_worker_release(path, root / 'server/deploy/publication/worker.py')
+
+    def test_worker_release_needs_every_command(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / '.github/workflows/server-release.yml').read_text(encoding='utf-8')
+        self.check_worker(source)
+        # A job's text ends where the next job begins.
+        blocks = re.split(r'(?m)^(?=  [\w-]+:\n)', source)
+        jobs = {block.split(':', 1)[0].strip(): i for i, block in enumerate(blocks)}
+        for name, required in WORKER_RELEASE.items():
+            block = blocks[jobs[name]]
+            for command in required:
+                # The first words identify the line; the rest may continue on the next one.
+                line = next(x for x in block.splitlines(True)
+                            if command.split(' "{image}')[0].strip()[:60] in ' '.join(x.split())
+                            and ('munarium-compute' in x or 'cosign' not in x))
+                for changed in (block.replace(line, '', 1),
+                                block.replace(line, '          # ' + line.lstrip(), 1)):
+                    with self.subTest(job=name, command=command), self.assertRaises(ValueError):
+                        self.check_worker(''.join(blocks[:jobs[name]] + [changed] + blocks[jobs[name] + 1:]))
+            with self.subTest(job=name, removed=True), self.assertRaises(ValueError):
+                self.check_worker(''.join(blocks[:jobs[name]] + blocks[jobs[name] + 1:]))
+
+    def test_worker_release_cannot_be_skipped_or_ignored(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / '.github/workflows/server-release.yml').read_text(encoding='utf-8')
+        for before, after in (
+            ('      - name: Certify the worker image natively\n', '      - name: Certify the worker image natively\n        if: false\n'),
+            ('      - name: Certify the worker image natively\n', '      - name: Certify the worker image natively\n        continue-on-error: true\n'),
+            ('  certify-worker:\n', '  certify-worker:\n    continue-on-error: true\n'),
+            ('cosign sign --yes "docker.io/iokaio/munarium-compute@$digest"', 'cosign sign --yes "docker.io/iokaio/munarium-compute@$digest" || true'),
+            ('cosign sign --yes "docker.io/iokaio/munarium-compute@$digest"', 'cosign sign --yes "docker.io/iokaio/munarium@$digest"'),
+            ('"BUILD_VERSION=$VERSION" \\\n            --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max \\\n            --output "type=oci,dest=native-worker', '"BUILD_VERSION=1.0.0" \\\n            --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max \\\n            --output "type=oci,dest=native-worker'),
+            (', evidence, certify-worker]', ', evidence]'),
+        ):
+            self.assertEqual(source.count(before), 1, before)
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                self.check_worker(source.replace(before, after))
 
     def test_credentialed_jobs_reject_other_environments(self):
         path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
@@ -153,7 +202,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
         source = path.read_text(encoding='utf-8')
         jobs = yaml.load(source, Loader=Loader)['jobs']
-        for name in ('assemble', 'certify', 'evidence', 'publish-candidate', 'verify-pulled', 'promote'):
+        for name in ('assemble', 'certify', 'certify-worker', 'evidence', 'publish-candidate', 'verify-pulled', 'verify-pulled-worker', 'promote'):
             condition = jobs[name]['if']
             direct = jobs[name]['needs']
             self.assertTrue(condition.startswith('${{ !cancelled() && '), name)
@@ -186,7 +235,9 @@ class ReleaseWorkflowTest(unittest.TestCase):
         for name in ('Validate tag, reviewed baseline and exact source CI',
                      'Recheck source, archive and complete certification',
                      'Import unchanged, sign and verify the candidate',
+                     'Import the worker unchanged, sign and verify it',
                      'Recheck source and evidence before authentication',
+                     'Reverify the worker and move its release tags',
                      'Reverify and move release tags'):
             start = text.index('      - name: ' + name)
             end = text.find('\n      - ', start + 1)

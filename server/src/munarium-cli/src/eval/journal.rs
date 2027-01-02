@@ -2,12 +2,13 @@
 //! A plan exists before session creation. A durable start marker precedes every
 //! turn POST. Only an ordinal with neither a marker nor a row can spend.
 use super::{
-    grade, questions, read,
-    records::{digest, save, seal, verified},
-    report, required,
-    server::{self, Server},
+    digest, grade, questions,
+    records::{save, verified},
+    required, seal,
+    server::Server,
     Result,
 };
+use munarium_evaluation::{bound, invalidates, report, turn};
 use serde_json::{json, Value};
 use std::{fs, path::Path, time::Instant};
 
@@ -71,11 +72,7 @@ fn settings(
 }
 
 fn check_bound(logical: u64, max: u64, extra: u64, n: u64) -> Result<u64> {
-    let bound = logical
-        .checked_mul(3)
-        .and_then(|v| v.checked_add(extra))
-        .and_then(|v| v.checked_mul(n))
-        .ok_or("calls overflow")?;
+    let bound = bound(logical, extra, n).ok_or("calls overflow")?;
     eprintln!("Up to {bound} model calls: {n} questions × ({logical} logical calls × 3 attempts + {extra} externally bounded extra calls including statement support).");
     if max < bound {
         return Err("require --max-calls covering every planned call".into());
@@ -205,12 +202,13 @@ fn execute(
             dir.join(format!("{i}.started")),
             &seal(json!({"schema_version":1,"kind":"start","manifest":manifest["id"],"ordinal":i})),
         )?;
+        eprintln!("Question {} of {}", i + 1, cases.len());
         let start = Instant::now();
         let raw = client.turn(&session, required(&case["ask"])?);
         let elapsed = start.elapsed().as_millis();
         let mut stop = String::new();
         let mut row = match raw {
-            Ok(raw) => match server::project(
+            Ok(raw) => match turn::project(
                 &session,
                 &pins,
                 &raw,
@@ -219,26 +217,22 @@ fn execute(
             ) {
                 Ok(row) => row,
                 Err(e) => {
-                    if e.contains("changed") {
+                    if invalidates(&e) {
                         stop = e.clone();
                     }
                     json!({"id":case["id"],"status":"failed","reason":e})
                 }
             },
             Err(e) => {
-                let status = if e == "statement-support-refused" {
-                    "abstained"
-                } else if e.starts_with("HTTP ") && !matches!(e.as_str(), "HTTP 401" | "HTTP 403") {
-                    "failed"
-                } else {
+                let (status, ends) = turn::failure(&e);
+                if ends {
                     stop = e.clone();
-                    "interrupted"
-                };
+                }
                 json!({"id":case["id"],"status":status,"reason":e})
             }
         };
         row["elapsed_ms"] = json!(elapsed);
-        if row["reason"] == "statement-support-refused" && row["turn"].is_null() {
+        if row["reason"] == turn::REFUSED && row["turn"].is_null() {
             row["score"] = grade::score(case, &row)?;
         }
         match client.pins(book, &session) {
@@ -267,12 +261,11 @@ fn execute(
 }
 
 pub(super) fn run(
-    key: &str,
+    set: &Value,
     output: &str,
     invocation: Option<(&str, &[String], bool)>,
 ) -> Result<Value> {
-    let set = read(key)?;
-    let cases = questions(&set, true)?;
+    let cases = questions(set, true)?;
     let dir = Path::new(output);
     let plan_path = dir.join("plan.json");
     let path = dir.join("result.json");
@@ -300,7 +293,7 @@ pub(super) fn run(
         fs::create_dir(dir).map_err(|_| "run directory must be new")?;
         let plan = seal(
             json!({"kind":"plan","schema_version":1,"run_id":uuid::Uuid::new_v4().to_string(),
-            "questions":digest(&set),"settings":settings,"started_unix":std::time::SystemTime::now()
+            "questions":digest(set),"settings":settings,"started_unix":std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map_err(|_|"invalid clock")?.as_secs()}),
         );
         fs::File::create_new(dir.join("run.lock")).map_err(|_| "cannot create lock")?;
@@ -309,8 +302,7 @@ pub(super) fn run(
     let lock = fs::File::open(dir.join("run.lock")).map_err(|_| "missing run plan")?;
     lock.try_lock().map_err(|_| "run is busy")?;
     let plan = verified(&plan_path, "plan")?;
-    if plan["questions"] != digest(&set)
-        || settings.as_ref().is_some_and(|s| s != &plan["settings"])
+    if plan["questions"] != digest(set) || settings.as_ref().is_some_and(|s| s != &plan["settings"])
     {
         return Err("question set or settings changed".into());
     }
@@ -325,7 +317,7 @@ pub(super) fn run(
     let changed = rows
         .iter()
         .filter_map(|r| r["stop"].as_str())
-        .find(|s| s.contains("changed"))
+        .find(|s| invalidates(s))
         .map(str::to_owned);
     let stop = if let Some(e) = preflight_error {
         pause(&mut rows, e)
@@ -338,9 +330,7 @@ pub(super) fn run(
     };
     let result = report::build(&plan, &manifest, cases, &mut rows, &stop)?;
     if invocation.is_some() {
-        if result["stop"]
-            .as_str()
-            .is_some_and(|s| s.contains("changed"))
+        if result["stop"].as_str().is_some_and(invalidates)
             || rows.iter().all(|r| r["status"] != "unexecuted")
         {
             save(path, &result)?;

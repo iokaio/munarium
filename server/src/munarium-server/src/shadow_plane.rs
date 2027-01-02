@@ -261,6 +261,7 @@ impl ShadowPlane {
                         tracing::debug!(%version, %reason, "shadow candidate refused");
                         ShadowResult::Refused
                     }
+                    ExecutionOutcome::Busy => ShadowResult::Refused,
                     ExecutionOutcome::Failed(reason) => {
                         tracing::warn!(%version, %reason, "shadow candidate failed");
                         ShadowResult::Failed

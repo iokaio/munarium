@@ -11,11 +11,15 @@
 use sha2::{Digest, Sha256};
 
 use crate::canonical::canonical_bytes;
+use crate::documents::{
+    DocumentFacts, DocumentRestriction, DocumentTable, DocumentTableBuilder, RowSet,
+};
 use crate::fusion::{fuse, FusedHit, FusionWeights};
 use crate::model::*;
-use crate::records::{read_records, write_records, ChunkRecord, RecordsBlob};
+use crate::parts::{PartList, PartRef, FEATURE_BIT, PART_LIST};
+use crate::records::{write_records, ChunkRecord, Records, RecordsBlob};
 use crate::store::ArtifactStore;
-use crate::vector::{Candidate, FlatVectorIndex, VectorIndex};
+use crate::vector::{Candidate, FileVectorIndex, FlatVectorIndex, VectorIndex};
 use crate::verify::{validate_manifest, verify_component, Limits, ReaderCapabilities};
 use crate::{Error, PreparedChunk};
 
@@ -26,6 +30,7 @@ pub const RECORDS_INDEX: &str = "records/chunks.idx";
 pub const VECTOR_DATA: &str = "vector/flat.bin";
 pub const VECTOR_DISKANN_DATA: &str = "vector/diskann.bin";
 pub const LEXICAL_INDEX: &str = "lexical/index.bin";
+pub const DOCUMENTS: &str = "filters/documents.bin";
 pub const BUILD_SPEC: &str = "build-spec.canonical.json";
 pub const ARTIFACT_PLAN: &str = "artifact-plan.canonical.json";
 pub const MANIFEST: &str = "manifest.json";
@@ -36,6 +41,8 @@ pub struct ShardWriter {
     records: Vec<ChunkRecord>,
     vectors: Option<FlatVectorIndex>,
     seen: std::collections::HashSet<String>,
+    documents: Option<DocumentTableBuilder>,
+    parts: Option<PartList>,
 }
 
 impl ShardWriter {
@@ -45,7 +52,30 @@ impl ShardWriter {
             records: Vec::new(),
             vectors: dimensions.map(FlatVectorIndex::new),
             seen: std::collections::HashSet::new(),
+            documents: None,
+            parts: None,
         }
+    }
+
+    /// Seal the head of an index whose other parts are these. `passages`
+    /// counts the whole index without the excluded documents. The plan must
+    /// carry [`crate::parts::FEATURE_BIT`].
+    pub fn with_parts(mut self, parts: Vec<PartRef>, passages: u64) -> Self {
+        self.parts = Some(PartList::new(parts, passages));
+        self
+    }
+
+    /// Write a table of these documents, so that a reader can apply document
+    /// filters inside the artifact. It must name the document of every chunk.
+    /// Call it before the first `add`.
+    pub fn with_documents(mut self, documents: Vec<DocumentFacts>) -> Result<Self, Error> {
+        if !self.records.is_empty() {
+            return Err(Error::Invalid(
+                "the documents come before the chunks".into(),
+            ));
+        }
+        self.documents = Some(DocumentTableBuilder::new(documents)?);
+        Ok(self)
     }
 
     /// Add one prepared chunk.
@@ -88,6 +118,9 @@ impl ShardWriter {
                 )))
             }
             (None, None) => {}
+        }
+        if let Some(documents) = &mut self.documents {
+            documents.add(&chunk.source_id)?;
         }
         self.records.push(ChunkRecord {
             chunk_id: chunk.chunk_id,
@@ -137,6 +170,17 @@ impl ShardWriter {
             ));
         }
 
+        let heads = plan
+            .envelope
+            .feature_bits
+            .iter()
+            .any(|bit| bit == FEATURE_BIT);
+        if heads != self.parts.is_some() {
+            return Err(Error::Invalid(
+                "the plan and the writer disagree about other parts".into(),
+            ));
+        }
+
         let mut components = Vec::new();
         let mut put = |path: &str, purpose: ComponentPurpose, bytes: &[u8], required: bool| {
             store.put_component(path, bytes)?;
@@ -178,6 +222,14 @@ impl ShardWriter {
         // `lexical_component`.
         let lexical = lexical_component(&self.records, plan)?;
         put(LEXICAL_INDEX, ComponentPurpose::Lexical, &lexical, true)?;
+        if let Some(documents) = self.documents {
+            let bytes = documents.finish().to_bytes();
+            put(DOCUMENTS, ComponentPurpose::Filters, &bytes, false)?;
+        }
+        if let Some(list) = &self.parts {
+            let bytes = crate::parts::to_bytes(list)?;
+            put(PART_LIST, ComponentPurpose::ManifestSidecar, &bytes, true)?;
+        }
 
         let mut engines = vec![EngineRef {
             role: EngineRole::Records,
@@ -439,6 +491,7 @@ mod bounded {
         lexical: BoundedLexicalWriter,
         chunks: HashSet<Box<str>>,
         sources: HashSet<Box<str>>,
+        documents: Option<DocumentTableBuilder>,
         id_bytes: usize,
         body_bytes: u64,
         staged_bytes: u64,
@@ -475,7 +528,7 @@ mod bounded {
             }
             let scratch = tempfile::tempdir_in(staging.root())?;
             let path = scratch.path();
-            for dir in ["records", "lexical", "vector", "tantivy"] {
+            for dir in ["records", "lexical", "vector", "filters", "tantivy"] {
                 fs::create_dir(path.join(dir))?;
             }
             let create = |name| -> Result<BufWriter<File>, Error> {
@@ -506,6 +559,7 @@ mod bounded {
                 lexical_bytes: directory_bytes(&path.join("tantivy"))?,
                 chunks: HashSet::new(),
                 sources: HashSet::new(),
+                documents: None,
                 id_bytes: 0,
                 body_bytes: 0,
                 byte_limit,
@@ -517,6 +571,17 @@ mod bounded {
             };
             initial.room(0)?;
             Ok(initial)
+        }
+
+        /// As [`ShardWriter::with_documents`].
+        pub fn with_documents(mut self, documents: Vec<DocumentFacts>) -> Result<Self, Error> {
+            if !self.chunks.is_empty() {
+                return Err(Error::Invalid(
+                    "the documents come before the chunks".into(),
+                ));
+            }
+            self.documents = Some(DocumentTableBuilder::new(documents)?);
+            Ok(self)
         }
 
         /// Consume one record and its embedding. At most one serialized record
@@ -597,6 +662,9 @@ mod bounded {
                     flat.values.write_all(&v.to_le_bytes())?;
                 }
             }
+            if let Some(documents) = &mut self.documents {
+                documents.add(&record.source_id)?;
+            }
             self.body_bytes += frame.len() as u64;
             self.staged_bytes += bytes;
             self.id_bytes += id_bytes;
@@ -659,6 +727,16 @@ mod bounded {
                     ))
                 }
             }
+            if plan
+                .envelope
+                .feature_bits
+                .iter()
+                .any(|bit| bit == FEATURE_BIT)
+            {
+                return Err(Error::Unsupported(
+                    "bounded seal holds the whole index version".into(),
+                ));
+            }
             let chunks = self.chunks.len() as u64;
             let documents = self.sources.len() as u64;
             // Release the admission tables before finishing the engines.
@@ -674,6 +752,12 @@ mod bounded {
             let sidecar_bytes = (spec_bytes.len() + plan_bytes.len()) as u64;
             self.room(sidecar_bytes)?;
             self.staged_bytes += sidecar_bytes;
+            let documents_bytes = self.documents.take().map(|d| d.finish().to_bytes());
+            if let Some(bytes) = &documents_bytes {
+                self.room(bytes.len() as u64)?;
+                self.staged_bytes += bytes.len() as u64;
+                fs::write(self.scratch.path().join(DOCUMENTS), bytes)?;
+            }
             let scratch = self.scratch.path();
             let lexical = scratch.join("tantivy");
             let segments = self.lexical.finish()?;
@@ -720,6 +804,9 @@ mod bounded {
                 (RECORDS_INDEX, ComponentPurpose::Records, true),
                 (LEXICAL_INDEX, ComponentPurpose::Lexical, true),
             ];
+            if documents_bytes.is_some() {
+                files.push((DOCUMENTS, ComponentPurpose::Filters, false));
+            }
             let mut engines = vec![
                 EngineRef {
                     role: EngineRole::Records,
@@ -1114,15 +1201,25 @@ impl SealedArtifact {
 pub struct OpenShard {
     pub artifact_id: String,
     pub manifest: ArtifactManifest,
-    records: Vec<ChunkRecord>,
-    /// `chunk_id` → position in `records`. `record` sits on the per-query
-    /// path (once per fused hit, and once per candidate when demotions are
-    /// on), and a linear scan over a 100k-chunk shard there was millions of
-    /// string compares per query per shard.
-    record_index: std::collections::HashMap<String, usize>,
+    records: Records,
     vectors: Option<Box<dyn VectorIndex + Send + Sync>>,
+    /// Absent from older artifacts.
+    documents: Option<DocumentTable>,
+    parts: Option<PartList>,
+    // All builds read the build specification. Only multipart lexical search compares it.
+    #[cfg_attr(not(feature = "lexical-tantivy"), allow(dead_code))]
+    reading: Option<Reading>,
     #[cfg(feature = "lexical-tantivy")]
     lexical: Option<crate::lexical::TantivyLexicalIndex>,
+    resident_bytes: u64,
+}
+
+/// How a build read its text: the part of the build specification that every
+/// part of an index must share.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Reading {
+    lexical_analysis: LexicalAnalysis,
+    embedder: Option<Embedder>,
 }
 
 impl std::fmt::Debug for OpenShard {
@@ -1156,10 +1253,13 @@ impl OpenShard {
             .map_err(|e| Error::Invalid(format!("manifest does not parse: {e}")))?;
         validate_manifest(&manifest, reader, limits)?;
 
-        let mut records = Vec::new();
-        let mut vectors = None;
+        let mut records = Records::default();
+        let mut vectors: Option<Box<dyn VectorIndex + Send + Sync>> = None;
         let mut body = None;
         let mut index = None;
+        let mut documents = None;
+        let mut parts = None;
+        let mut reading = None;
         #[cfg(feature = "lexical-tantivy")]
         let mut lexical = None;
 
@@ -1176,22 +1276,35 @@ impl OpenShard {
                 }
                 continue;
             }
-            let got = store.get_component(&c.path, None)?;
+            let got = store.open_bytes(&c.path)?;
             verify_component(c, &got)?;
             match c.path.as_str() {
                 RECORDS_BODY => body = Some(got),
                 RECORDS_INDEX => index = Some(got),
-                VECTOR_DATA => {
-                    vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)
-                        as Box<dyn VectorIndex + Send + Sync>)
+                DOCUMENTS => {
+                    documents = match DocumentTable::from_bytes(&got) {
+                        Ok(table) => Some(table),
+                        // Optional: a later format leaves the caller's list.
+                        Err(Error::Unsupported(_)) => None,
+                        Err(e) => return Err(e),
+                    }
                 }
+                PART_LIST => parts = Some(crate::parts::from_bytes(&got)?),
+                // Only an index in parts compares it.
+                BUILD_SPEC => reading = serde_json::from_slice(&got).ok(),
+                VECTOR_DATA if got.is_mapped() => {
+                    vectors = Some(Box::new(FileVectorIndex::open(got)?))
+                }
+                VECTOR_DATA => vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)),
                 VECTOR_DISKANN_DATA => {
                     #[cfg(feature = "vector-diskann")]
                     {
-                        vectors = Some(Box::new(
-                            crate::vector_diskann::DiskAnnVectorIndex::from_bytes(&got)?,
-                        )
-                            as Box<dyn VectorIndex + Send + Sync>);
+                        use crate::vector_diskann::DiskAnnVectorIndex;
+                        vectors = Some(Box::new(if got.is_mapped() {
+                            DiskAnnVectorIndex::open(got)?
+                        } else {
+                            DiskAnnVectorIndex::from_bytes(&got)?
+                        }));
                     }
                     // Same rule as the lexical arm: refuse rather than serve
                     // the artifact vector-blind. In practice the envelope
@@ -1226,8 +1339,14 @@ impl OpenShard {
             }
         }
 
+        // The vector index must have the order of the records.
+        let mut same_order = true;
         if let (Some(b), Some(i)) = (body, index) {
-            records = read_records(&b, &i)?;
+            let vectors = vectors.as_deref();
+            records = Records::open(b, i, |row, record| {
+                let named = vectors.map(|ix| ix.chunk_id(row));
+                same_order &= named.is_none_or(|id| id == Some(record.chunk_id.as_str()));
+            })?;
         }
         if records.len() as u64 != manifest.counts.chunks {
             return Err(Error::Integrity(format!(
@@ -1236,12 +1355,24 @@ impl OpenShard {
                 records.len()
             )));
         }
+        // A filter selects rows. A table or a vector index in another order
+        // than the records would filter by the wrong documents.
+        if documents.as_ref().is_some_and(|t| !t.agrees_with(&records)) {
+            return Err(Error::Integrity(
+                "the document table disagrees with the records".into(),
+            ));
+        }
         // The vector leg is cross-checked against `counts` the way the
         // records are: a component that verified byte-for-byte can still be
         // the wrong component if the manifest's counts say something else,
         // and a leg holding fewer vectors than declared would answer vector
         // queries over a silently partial index.
         if let Some(ix) = vectors.as_ref() {
+            if !same_order {
+                return Err(Error::Integrity(
+                    "the vector index names other passages than the records".into(),
+                ));
+            }
             if let Some(declared) = manifest.counts.vectors {
                 if ix.len() as u64 != declared {
                     return Err(Error::Integrity(format!(
@@ -1260,19 +1391,20 @@ impl OpenShard {
             }
         }
 
-        let record_index = records
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.chunk_id.clone(), i))
-            .collect();
+        let held = vectors.as_ref().map_or(0, |v| v.resident_bytes())
+            + documents.as_ref().map_or(0, |d| d.resident_bytes())
+            + records.resident_bytes();
         let shard = Self {
             artifact_id: expected_artifact_id.to_string(),
             manifest,
             records,
-            record_index,
             vectors,
+            documents,
+            parts,
+            reading,
             #[cfg(feature = "lexical-tantivy")]
             lexical,
+            resident_bytes: held,
         };
         shard.run_probes()?;
         Ok(shard)
@@ -1285,7 +1417,7 @@ impl OpenShard {
             match probe.kind {
                 ProbeKind::Record if probe.id == EMPTY_RETENTION_PROBE => {
                     if !probe.expect.chunk_ids.is_empty()
-                        || !self.records.is_empty()
+                        || self.records.len() != 0
                         || self.vectors.is_some()
                     {
                         return Err(Error::Integrity(
@@ -1305,7 +1437,7 @@ impl OpenShard {
                 }
                 ProbeKind::Record => {
                     for want in &probe.expect.chunk_ids {
-                        if self.record(want).is_none() {
+                        if self.record(want)?.is_none() {
                             return Err(Error::Integrity(format!(
                                 "probe {:?} expects chunk {want:?}, which the artifact does not hold",
                                 probe.id
@@ -1365,65 +1497,67 @@ impl OpenShard {
         self.lexical_candidates_in(plan, limit, None)
     }
 
-    /// Restrict the engine query to eligible chunk IDs before its candidate cut.
+    /// The rows that `restriction` permits, or `None` if this artifact has no
+    /// table of documents. Then use [`Self::rows_of`] with a list.
+    pub fn select(&self, restriction: &DocumentRestriction) -> Option<RowSet> {
+        self.documents.as_ref().map(|t| t.select(restriction))
+    }
+
+    /// The rows of the documents with these ids.
+    pub fn rows_of(&self, source_ids: &std::collections::HashSet<String>) -> RowSet {
+        self.records.rows_of(source_ids)
+    }
+
+    /// Restrict the engine query to these rows before its candidate cut.
     #[cfg(feature = "lexical-tantivy")]
     pub fn lexical_candidates_in(
         &self,
         plan: &crate::lexical::LexicalPlan,
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<&std::sync::Arc<RowSet>>,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
-        let Some(ix) = self.lexical.as_ref() else {
-            return Err(Error::Unsupported(
-                "this artifact carries no lexical index".into(),
-            ));
-        };
-        // Over-fetch when demotions are in play: a demoted hit that would
-        // have made the top-k must be able to fall out of it, and one just
-        // below the cut must be able to rise into it. Fetching exactly
-        // `limit` and demoting afterwards can only reorder WITHIN the top-k,
-        // which is a no-op on the boundary demotion exists to move — and the
-        // PostgreSQL path demotes over its whole candidate pool, so anything
-        // less here is recorded by the shadow comparison as an engine
-        // difference that is really a truncation.
-        let fetch = if plan.demotions.is_empty() {
-            limit
-        } else {
-            limit.saturating_mul(4).max(10)
-        };
-        let fetch = if let Some(ids) = allowed {
-            if plan.demotions.is_empty() {
-                limit
-            } else {
-                ids.len()
-            }
-        } else {
-            fetch
-        };
-        let mut candidates = ix.lexical_candidates_in(plan, fetch, allowed)?;
-        if !plan.demotions.is_empty() {
-            crate::lexical::apply_demotions(&mut candidates, plan, &|id| {
-                self.record(id).map(|r| r.text.clone())
-            });
-            // Scores changed; the engine's order no longer holds. Same
-            // deterministic order the engine uses: score descending, then
-            // chunk id.
-            candidates.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-            });
-        }
-        let fetched = candidates.len();
-        candidates.truncate(limit);
-        let mut diagnostics =
-            crate::diagnostics::CandidateDiagnostics::returned(limit, fetched, candidates.len());
-        diagnostics.candidate_limit = fetch;
-        Ok(crate::diagnostics::CandidateBatch {
-            candidates,
-            diagnostics,
-        })
+        self.whole()?;
+        let fetch = plan.pool(limit, allowed.map(|rows| rows.len()));
+        let found = self.ranked(plan, fetch, allowed, None)?;
+        plan.finish(found, limit, fetch, &|id| self.record(id))
+    }
+
+    /// The engine's best passages among `allowed`, without demotions.
+    /// `statistics` replaces this artifact's own figures in the scores.
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn ranked(
+        &self,
+        plan: &crate::lexical::LexicalPlan,
+        limit: usize,
+        allowed: Option<&std::sync::Arc<RowSet>>,
+        statistics: Option<&crate::lexical::Statistics>,
+    ) -> Result<Vec<Candidate>, Error> {
+        let chunk_id = |row| Ok(self.records.get(row)?.chunk_id);
+        let allowed = allowed.map(|rows| (rows, &chunk_id as &crate::lexical::ChunkIdOf));
+        self.lexical_index()?
+            .lexical_candidates_in(plan, limit, allowed, statistics)
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    fn lexical_index(&self) -> Result<&crate::lexical::TantivyLexicalIndex, Error> {
+        self.lexical
+            .as_ref()
+            .ok_or_else(|| Error::Unsupported("this artifact carries no lexical index".into()))
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn analyzer(&self) -> Result<impl FnMut(&str) -> Vec<String>, Error> {
+        self.lexical_index()?.analyzer()
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn lexical_tokens(&self) -> Result<u64, Error> {
+        self.lexical_index()?.tokens()
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn doc_freq(&self, term: &str) -> Result<u64, Error> {
+        self.lexical_index()?.doc_freq(term)
     }
 
     /// Analyze text through this artifact's OWN lexical analyzer.
@@ -1435,22 +1569,65 @@ impl OpenShard {
     /// query STRING the reference searched.
     #[cfg(feature = "lexical-tantivy")]
     pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
-        let Some(ix) = self.lexical.as_ref() else {
-            return Err(Error::Unsupported(
-                "this artifact carries no lexical index to analyze with".into(),
-            ));
-        };
-        ix.analyze(text)
+        self.lexical_index()?.analyze(text)
     }
 
-    pub fn record(&self, chunk_id: &str) -> Option<&ChunkRecord> {
-        self.record_index
-            .get(chunk_id)
-            .and_then(|&i| self.records.get(i))
+    /// The passage with this id, read from the artifact.
+    pub fn record(&self, chunk_id: &str) -> Result<Option<ChunkRecord>, Error> {
+        Ok(self.row(chunk_id)?.map(|(_, record)| record))
     }
 
-    pub fn records(&self) -> &[ChunkRecord] {
+    pub(crate) fn row(&self, chunk_id: &str) -> Result<Option<(usize, ChunkRecord)>, Error> {
+        self.records.find(chunk_id)
+    }
+
+    /// The other artifacts of the index that this one heads. If there are any,
+    /// this artifact alone holds only some of the passages. Its own searches
+    /// then refuse: search the index through [`crate::parts::OpenParts`].
+    pub fn parts(&self) -> &[PartRef] {
+        self.parts.as_ref().map_or(&[], |list| &list.parts)
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Passages of the whole index that this artifact heads.
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn index_passages(&self) -> Option<u64> {
+        self.parts.as_ref().map(|list| list.passages)
+    }
+
+    fn whole(&self) -> Result<(), Error> {
+        match self.parts {
+            None => Ok(()),
+            Some(_) => Err(Error::Invalid(
+                "this artifact is one part of an index; search all its parts".into(),
+            )),
+        }
+    }
+
+    /// Every passage in the order of the rows, read one at a time.
+    pub fn records(&self) -> impl ExactSizeIterator<Item = Result<ChunkRecord, Error>> + '_ {
+        (0..self.records.len()).map(|row| self.records.get(row))
+    }
+
+    /// The number of passages.
+    pub fn passages(&self) -> usize {
+        self.records.len()
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn table(&self) -> &Records {
         &self.records
+    }
+
+    /// About how much memory the open artifact uses. Mapped files are not
+    /// counted: the system can drop them and read them again. Measured once,
+    /// when the artifact was opened.
+    pub fn resident_bytes(&self) -> u64 {
+        self.resident_bytes
     }
 
     /// Vector candidates, or an empty list when the artifact has no vector leg.
@@ -1476,12 +1653,24 @@ impl OpenShard {
         self.vector_candidates_in(embedding, limit, None)
     }
 
-    /// Exact restricted scan, or an explicit refusal from the physical engine.
+    /// Search restricted to the rows in `allowed` before the limit, or an explicit refusal
+    /// from the physical engine.
     pub fn vector_candidates_in(
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<&RowSet>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        self.whole()?;
+        self.nearest(embedding, limit, allowed)
+    }
+
+    /// The nearest passages in this artifact, also if it is one of several.
+    pub(crate) fn nearest(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        allowed: Option<&RowSet>,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         match &self.vectors {
             None => Ok(crate::diagnostics::CandidateBatch {
@@ -1501,7 +1690,7 @@ impl OpenShard {
                     ));
                 }
                 match allowed {
-                    Some(ids) => ix.vector_candidates_in(embedding, limit, ids),
+                    Some(rows) => ix.vector_candidates_in(embedding, limit, rows),
                     None => ix.vector_candidates_diagnosed(embedding, limit),
                 }
             }

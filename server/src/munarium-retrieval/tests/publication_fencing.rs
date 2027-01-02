@@ -120,6 +120,7 @@ async fn fixture(tag: &str, docs: usize, build_pg: bool) -> Fixture {
 impl Fixture {
     fn ctx(&self, fence: Option<&JobFence>, faults: Option<FaultHook>) -> MirrorContext {
         MirrorContext {
+            part_passages: None,
             catalog: ArtifactCatalog::new(self.pool.clone(), &self.tenant),
             attempts: BuildAttempts::new(self.pool.clone(), &self.tenant),
             stores: Arc::new(LocalStoreFactory::new(self.artifacts.path())),
@@ -131,6 +132,7 @@ impl Fixture {
             observer: None,
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: fence.cloned(),
             job_signal: None,

@@ -30,6 +30,7 @@ head are identical.
 | Flagged answer | `confirm` | None |
 | Vocabulary proposal | `accept` | The current revision of that collection, newer than the proposed base |
 | Disputed claim | `resolve` | The ID of a claim that directly supersedes the disputed claim |
+| [Invalidated answer](certified-answers.md) | `acknowledge` | None |
 | Gate finding | `acknowledge` | None |
 
 Use `dismiss` for any kind when no follow-up is needed. Leave result
@@ -54,15 +55,16 @@ your current permissions can disappear entirely, including their history.
 
 ## Who can review
 
-A management operator can review all four kinds. A view-only console
+A management operator can review all five kinds. A view-only console
 session can read the queue. A static `mgmt` credential can also use the
 [review API](../api/rest.md#review-queue). Static `rw` and `ro` credentials
 and installations with authentication disabled have no queue access.
 
 Management can issue a named person a capability token with the explicit
 `review` scope. [Application credentials](application-credentials.md) cannot
-obtain it. The holder can review flags and proposals within current
-clearance. No capability token can read a lineage today, so these reviewers
+obtain it. The holder can review flags, proposals and invalidated answers within
+current clearance. An invalidation notice names its certifier as the author.
+It contains no evidence or answer text. No capability token can read a lineage today, so these reviewers
 cannot see or work on disputed claims or gate findings. An assignment
 does not preserve access after clearance or collection requirements change.
 

@@ -46,12 +46,22 @@ field and run the last two commands without `--prepare`. Installation pins
 follow `published_image`. Change that field only after verifying publication.
 Keep dated evidence and digest pins with the releases they describe.
 
+The Code Mode worker is released with Server and has a
+[record of its own](../server/compute/release-versions.json). Its
+`prepared_source` must equal Server's. It can also name the next patch, minor or
+major release while the worker is ahead of Server. Preparing Server raises a
+worker that is behind. If the worker is ahead of the version that you prepare,
+the command stops, because a release needs one version for Server, its chart and
+the worker. `published_image` is `null` until the first worker image is
+published, and then equals Server's.
+
 Review the proposed file and line changes. Both update modes list work that
 belongs to another tool or release owner. A successful update can still have
 pending owner work. The checker never runs those commands. Follow these steps.
 
 1. Refresh the affected product's local packages with
-   `cargo update --workspace --offline` in its directory. Check the lock diff.
+   `cargo update --workspace --offline` in its directory, and for Server also in
+   `server/compute`. Check the lock diff.
 2. Regenerate OpenAPI from the affected Server or Matrix binary using the
    printed command. After Server OpenAPI changes, run
    `python scripts/generate_server_api.py` at the root.

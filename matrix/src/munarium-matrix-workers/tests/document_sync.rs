@@ -20,7 +20,9 @@ use munarium_matrix_docsource::{
 use munarium_matrix_server_client::{MockServer, ServerClient, ServerError};
 use munarium_matrix_store::{
     document_sources::{DocumentEnumerationPage, DocumentMeter, DocumentSourceKey},
-    new_id, MatrixStore,
+    new_id,
+    query_documents::StagedQueryDocument,
+    session, BudgetOutcome, MatrixStore,
 };
 use munarium_matrix_types::{parse_asset, Asset};
 use munarium_matrix_workers::document_sync::run_document_sync;
@@ -270,6 +272,83 @@ async fn store() -> MatrixStore {
         .await
         .expect("document-source migrations apply");
     store
+}
+
+/// The limit for a silent transaction, as a new connection reports it.
+async fn idle_limit(url: &str) -> String {
+    let store = MatrixStore::connect(url, 1).await.unwrap();
+    sqlx::query_scalar("SHOW idle_in_transaction_session_timeout")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires an opt-in disposable PostgreSQL database"]
+async fn a_silent_client_loses_its_locks_but_waiting_work_keeps_them() {
+    let store = store().await;
+    let url = std::env::var("MUNARIUM_MATRIX_DOCSOURCE_TEST_DATABASE_URL").unwrap();
+    assert_eq!(idle_limit(&url).await, "1min");
+    // A shorter limit of the operator stays. A longer one does not.
+    for (own, expected) in [(2_000, "2s"), (600_000, "1min")] {
+        let mark = if url.contains('?') { '&' } else { '?' };
+        let own = format!("{url}{mark}options=-c%20idle_in_transaction_session_timeout%3D{own}");
+        assert_eq!(idle_limit(&own).await, expected);
+    }
+
+    // The same with one second instead of 60.
+    let limited = session::pool_options(std::time::Duration::from_secs(1))
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .unwrap();
+    let tenant = new_id("silent-test");
+    let mut silent = limited.begin().await.unwrap();
+    // The lock of `reserve_budget`.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))")
+        .bind(&tenant)
+        .bind("ledger")
+        .execute(&mut *silent)
+        .await
+        .unwrap();
+    let granted = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        store.reserve_budget(&tenant, "ledger", 1, Some(10)),
+    )
+    .await
+    .expect("a silent client must not keep the budget of a source")
+    .unwrap();
+    assert!(matches!(granted, BudgetOutcome::Granted(_)));
+    assert!(sqlx::query("SELECT 1").execute(&mut *silent).await.is_err());
+    drop(silent);
+
+    // A page may wait longer for its source, and a query document for Server.
+    let key = DocumentSourceKey {
+        tenant: tenant.clone(),
+        asset_ref: "manuals@1".into(),
+    };
+    let limited = MatrixStore::from_pool(limited);
+    let mut page = limited
+        .begin_document_sync_page(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    let document = limited
+        .reserve_query_document(&StagedQueryDocument {
+            path: format!("{tenant}/report.md"),
+            tenant,
+            document_ref: "report@1".into(),
+            slice: Utc::now().date_naive(),
+            fingerprint: "fixture".into(),
+            body: b"fixture".to_vec(),
+            metadata: serde_json::json!([]),
+            published: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    page.record_skip("empty.md", "empty").await.unwrap();
+    document.mark_published().await.unwrap();
 }
 
 #[tokio::test]

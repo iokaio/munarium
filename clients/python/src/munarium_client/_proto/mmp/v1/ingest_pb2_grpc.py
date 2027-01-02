@@ -26,7 +26,9 @@ if _version_not_supported:
 
 
 class IngestServiceStub:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -52,7 +54,9 @@ class IngestServiceStub:
 
 
 class IngestServiceServicer:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def PutSource(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
@@ -100,7 +104,9 @@ def add_IngestServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class IngestService:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     @staticmethod
     def PutSource(request_iterator,

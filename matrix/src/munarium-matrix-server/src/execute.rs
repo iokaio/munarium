@@ -737,8 +737,16 @@ pub(crate) async fn refuse_early(
 }
 
 async fn journal(state: &AppState, caller: &Caller, rec: JournalRecord) {
+    // REST emits the refusal when it maps the problem to an HTTP response.
+    if let Some(code) = rec
+        .refusal_code
+        .as_deref()
+        .filter(|_| rec.via.as_deref() != Some(crate::rest::VIA_API))
+    {
+        tracing::info!(target: "munarium_refusals", {event.name = crate::logging::PROBLEM, error.code = code, tenant = %caller.tenant, request_id = rec.request_id.as_deref()}, "execution refused");
+    }
     if let Err(e) = state.store.journal(&caller.tenant, caller.stamp(rec)).await {
-        tracing::warn!(error = %e, tenant = %caller.tenant, "journal write failed");
+        tracing::warn!(event.name = crate::logging::JOURNAL, error = %e, tenant = %caller.tenant, "journal write failed");
     }
 }
 
@@ -863,6 +871,7 @@ mod verification_tests {
             auth: crate::config::AuthMode::Disabled,
             server_url: None,
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "1.5.2".into(),
             max_concurrency: 1,
             egress_default_deny: true,

@@ -189,7 +189,16 @@ async fn serve_exchange(
         body.len()
     );
     stream.write_all(response.as_bytes()).await.unwrap();
-    stream.shutdown().await.unwrap();
+    stream.flush().await.unwrap();
+    if let Err(error) = stream.shutdown().await {
+        // Windows can report a reset during TLS close_notify after the CLI
+        // has read the reply and closed. Request checks and the full write
+        // must still succeed, and the caller checks the CLI result below.
+        assert!(
+            cfg!(windows) && error.kind() == std::io::ErrorKind::ConnectionReset,
+            "closing fixture TLS stream: {error}"
+        );
+    }
 }
 
 #[tokio::test]

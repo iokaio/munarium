@@ -9,6 +9,7 @@ use axum::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use munarium_core::{retrieval::CollectionInfo, KernelError, Result};
+use munarium_store_pg::governance;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -114,9 +115,6 @@ pub struct CollectionGovernance {
 fn invalid(s: &str) -> KernelError {
     KernelError::InvalidInput(s.into())
 }
-fn storage(e: sqlx::Error) -> KernelError {
-    KernelError::Storage(e.to_string())
-}
 fn date(s: &str) -> Result<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| invalid("expected ISO calendar date"))
 }
@@ -136,9 +134,7 @@ pub async fn load(
     tenant: &str,
     id: &str,
 ) -> Result<Option<CollectionGovernance>> {
-    let row: Option<(serde_json::Value, i64)> = sqlx::query_as(
-        "SELECT policy,revision FROM collection_governance WHERE tenant_id=$1 AND collection_id=$2 ORDER BY revision DESC LIMIT 1")
-        .bind(tenant).bind(id).fetch_optional(crate::runbooks_api::pool(state)?).await.map_err(storage)?;
+    let row = governance::latest(crate::runbooks_api::pool(state)?, tenant, id).await?;
     row.map(|(v, revision)| {
         let mut policy: CollectionGovernance = serde_json::from_value(v)
             .map_err(|_| KernelError::Storage("invalid stored governance policy".into()))?;
@@ -148,7 +144,10 @@ pub async fn load(
     .transpose()
 }
 
-fn validate(policy: &CollectionGovernance, previous: Option<&CollectionGovernance>) -> Result<()> {
+pub(crate) fn validate(
+    policy: &CollectionGovernance,
+    previous: Option<&CollectionGovernance>,
+) -> Result<()> {
     let q = &policy.query;
     let mut levels = HashSet::new();
     use munarium_limits::Limit;
@@ -389,22 +388,24 @@ pub async fn replace_collection_governance(
                 invalid("member index must be separate and not exceed parent clearance").into(),
             );
         }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM collection_chunks c JOIN index_versions i ON i.tenant_id=c.tenant_id AND i.id=c.index_version_id WHERE c.tenant_id=$1 AND c.index_version_id=$2 AND c.collection_id=$3 AND c.source_id=$4 AND c.source_hash=$5 AND i.activated_at IS NOT NULL)")
-            .bind(&ctx.tenant_id).bind(&p.index_version).bind(&member.id).bind(&p.source_id).bind(&p.source_content_hash).fetch_one(pool).await.map_err(storage)?;
+        let exists = governance::is_indexed(
+            pool,
+            &ctx.tenant_id,
+            &p.index_version,
+            &member.id,
+            &p.source_id,
+            &p.source_content_hash,
+        )
+        .await?;
         if !exists && p.state != "withdrawn" {
             return Err(invalid("publication does not match its indexed source").into());
         }
         p.collection = member.id;
     }
-    let mut tx = pool.begin().await.map_err(storage)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("governance/{}/{}", ctx.tenant_id, info.id))
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
-    let row: Option<(serde_json::Value,i64)> = sqlx::query_as("SELECT policy,revision FROM collection_governance WHERE tenant_id=$1 AND collection_id=$2 ORDER BY revision DESC LIMIT 1")
-        .bind(&ctx.tenant_id).bind(&info.id).fetch_optional(&mut *tx).await.map_err(storage)?;
-    let previous = row
+    let change = governance::Change::begin(pool, &ctx.tenant_id, &info.id).await?;
+    let previous = change
+        .previous
+        .clone()
         .map(|(value, revision)| {
             let mut p: CollectionGovernance = serde_json::from_value(value)
                 .map_err(|_| invalid("invalid stored governance policy"))?;
@@ -422,10 +423,9 @@ pub async fn replace_collection_governance(
     }
     validate(&body, previous.as_ref())?;
     body.revision = actual + 1;
-    sqlx::query("INSERT INTO collection_governance(tenant_id,collection_id,revision,policy,actor_uid) VALUES($1,$2,$3,$4,$5)")
-        .bind(&ctx.tenant_id).bind(&info.id).bind(body.revision).bind(serde_json::to_value(&body).map_err(|_| invalid("invalid policy"))?)
-        .bind(crate::middleware::uid_or_anonymous(uid.as_ref())).execute(&mut *tx).await.map_err(storage)?;
-    tx.commit().await.map_err(storage)?;
+    let policy = serde_json::to_value(&body).map_err(|_| invalid("invalid policy"))?;
+    let actor = crate::middleware::uid_or_anonymous(uid.as_ref());
+    change.add(body.revision, &policy, &actor).await?;
     Ok(Json(body))
 }
 

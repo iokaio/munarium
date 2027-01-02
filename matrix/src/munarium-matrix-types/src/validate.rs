@@ -1153,13 +1153,11 @@ pub fn validate_query_contract(doc: &QueryContractDoc) -> Vec<Finding> {
     }
 
     if spec.limits.max_bytes > 1024 * 1024 {
-        // Not an error: a bigger artifact simply cannot use the one-round-trip
-        // inline seal. Saying so at apply time beats discovering it in a p95.
         f.push(Finding::new(
             "limits.above-inline-seal",
             "spec.limits.maxBytes",
-            "maxBytes is above the 1 MiB inline-seal ceiling, so results will seal in three \
-             round-trips instead of one",
+            "Results over 1 MiB require a higher Server seal limit and a higher Matrix \
+             MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES setting. Matrix cannot seal results over 8 MiB.",
         ));
     }
 

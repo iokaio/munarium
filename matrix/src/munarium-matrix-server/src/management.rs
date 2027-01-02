@@ -490,7 +490,10 @@ fn is_set(name: &str) -> bool {
 }
 
 fn source_of(name: &str) -> String {
-    if is_set(name) {
+    if is_set(name)
+        || (matches!(name, "LOG" | "LOG_FORMAT")
+            && std::env::var_os(format!("MUNARIUM_{name}")).is_some())
+    {
         "environment"
     } else {
         "default"
@@ -878,7 +881,7 @@ async fn effective_config(
     ));
     settings.push(deploy(
         "LOG",
-        Some(env_value("LOG").unwrap_or_else(|| "info".into())),
+        Some(crate::logging::filter_setting()),
         Some("info"),
     ));
     settings.push(deploy(

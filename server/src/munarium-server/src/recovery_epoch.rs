@@ -2,10 +2,11 @@
 //! Installation-wide recovery witness. Only the offline operator command
 //! changes it. The outside copy must live beyond the restored database.
 use crate::config::StoreKind;
+use munarium_store_pg::installation;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(crate) type Witness = (Uuid, i64);
+pub(crate) use installation::Witness;
 
 pub(crate) enum Installation {
     Memory(Uuid),
@@ -43,20 +44,11 @@ impl Command {
         }
     }
 
-    async fn execute(&self, conn: &mut PgConnection) -> sqlx::Result<Witness> {
-        // Each update locks and rechecks the same row. A wrong installation,
-        // missing row or bigint overflow leaves the previous pair untouched.
+    async fn execute(&self, conn: &mut PgConnection) -> munarium_core::Result<Witness> {
         match *self {
-            Self::Show => sqlx::query_as("SELECT installation_id, recovery_epoch FROM server_installation")
-                .fetch_one(conn).await,
-            Self::Advance((id, previous)) => sqlx::query_as(
-                "UPDATE server_installation SET recovery_epoch = GREATEST(recovery_epoch, $2) + 1
-                 WHERE installation_id = $1 RETURNING installation_id, recovery_epoch")
-                .bind(id).bind(previous).fetch_one(conn).await,
-            Self::Clone(id) => sqlx::query_as(
-                "UPDATE server_installation SET installation_id = gen_random_uuid(), recovery_epoch = 0
-                 WHERE installation_id = $1 RETURNING installation_id, recovery_epoch")
-                .bind(id).fetch_one(conn).await,
+            Self::Show => installation::show(conn).await,
+            Self::Advance((id, previous)) => installation::advance(conn, id, previous).await,
+            Self::Clone(id) => installation::separate(conn, id).await,
         }
     }
 }
@@ -66,7 +58,8 @@ pub(crate) async fn run(args: &[String]) -> i32 {
         eprintln!("usage: recovery-epoch show | advance UUID:LAST_EPOCH | clone UUID");
         return 2;
     };
-    let url = crate::settings::DATABASE_URL.text();
+    let url = crate::settings::direct_database_url()
+        .unwrap_or_else(|| crate::settings::DATABASE_URL.text());
     if crate::settings::STORE.text() != "postgres"
         || url == crate::settings::UNSET
         || url.trim().is_empty()
@@ -111,7 +104,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires disposable MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn operator_commands_bind_identity_and_advance_above_both_epochs() {
         use sqlx::Connection;
         let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap();

@@ -259,11 +259,7 @@ async fn fan(url: String) -> Fan {
         "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: lens}}\nspec:\n  provider: openai-compatible\n  endpoint: {}\n  models:\n    embed: [{EMBED_MODEL}]\n    rerank: [{RERANK_MODEL}, {RERANK_B}]\n  inference: {{embedDimensions: {DIMS}, allowTestBackend: true}}\n  budgets: {{dailyTotalTokens: 1000000, shadowDailyTokens: 50000}}\n",
         f.stub.base
     );
-    f.state
-        .providers
-        .apply(&f.state, &f.tenant, &yaml)
-        .await
-        .unwrap();
+    f.state.providers.apply(&f.tenant, &yaml).await.unwrap();
     let (status, probe) = call(
         &f.router,
         "POST",
@@ -583,6 +579,69 @@ async fn group_rerank_keeps_each_group_in_its_fused_positions() {
     assert_eq!(chunks_at(&served, &c), chunks_at(&fused_order, &c));
 }
 
+/// A member whose own binding timeout ends its search statement: the turn
+/// fails without an availability policy and under `require`; under `report`
+/// the member is a gap and contributes nothing.
+#[tokio::test]
+async fn a_member_that_meets_its_binding_timeout_is_a_gap_under_report() {
+    let Some(url) = db_url("fanout_timeout") else {
+        return;
+    };
+    let f = fan(url).await;
+    f.enroll("beta", "Query: ", RERANK_B, "require").await;
+    let pool = f.state.pg_pool().unwrap().clone();
+    sqlx::query("UPDATE collection_inference_bindings SET timeout_ms = 900 WHERE tenant_id = $1")
+        .bind(&f.tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let session = f.session("abc").await;
+
+    // The lock outlasts beta's timeout. alpha and gamma have no deadline over
+    // REST, so their statements wait for it and then answer.
+    let turn = |extra: Value| {
+        let (f, pool, session) = (&f, &pool, &session);
+        async move {
+            let mut holder = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE collection_chunks IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *holder)
+                .await
+                .unwrap();
+            let (reply, ()) = tokio::join!(f.turn(session, extra), async {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                holder.rollback().await.unwrap();
+            });
+            (reply.0, reply.1)
+        }
+    };
+
+    let (status, body) = turn(json!({})).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body["detail"].as_str().unwrap().contains("reason=deadline"),
+        "{body}"
+    );
+
+    let (status, body) = turn(json!({"collection_availability": "require"})).await;
+    assert_eq!(status, 424, "{body}");
+    assert!(body.to_string().contains("binding_timeout"), "{body}");
+
+    let (status, body) = turn(json!({"collection_availability": "report"})).await;
+    assert_eq!(status, 200, "{body}");
+    let served = order(&body);
+    assert!(positions(&served, "beta").is_empty(), "{body}");
+    assert!(!positions(&served, "alpha").is_empty(), "{body}");
+    assert_eq!(body["coverage"]["complete"], false, "{body}");
+    let beta = body["coverage"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["collection"] == "beta")
+        .unwrap();
+    assert_eq!(beta["outcome"], "unavailable", "{body}");
+    assert_eq!(beta["reason"], "binding_timeout", "{body}");
+}
+
 /// I1 per group: B (`require`) down refuses the turn, or under an explicit
 /// availability policy withdraws only B's evidence; A (`prefer`) down keeps
 /// A's fused order with the disclosed fallback while B still reranks.
@@ -872,7 +931,7 @@ impl Fan {
         );
         self.state
             .providers
-            .apply(&self.state, &self.tenant, &yaml)
+            .apply(&self.tenant, &yaml)
             .await
             .unwrap();
         let (status, mut settings) = call(
@@ -1408,7 +1467,9 @@ async fn support_session_with_window(
     let content = answer.to_owned();
     let app = Router::new().route(
         "/api/chat",
-        axum::routing::post(move || {
+        // Read the entire prompt before replying. Otherwise a large request
+        // can still be in flight when the fixture closes the connection.
+        axum::routing::post(move |_: axum::body::Bytes| {
             let content = content.clone();
             async move {
                 axum::Json(json!({"model":"fixed","done":true,"done_reason":"stop",
@@ -1420,7 +1481,7 @@ async fn support_session_with_window(
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let name = format!("fixture-{mode}");
-    f.state.providers.apply(&f.state,&f.tenant,&format!(
+    f.state.providers.apply(&f.tenant,&format!(
         "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: http://{addr}\n  models: {{ complete: [fixed], fast: fixed }}\n{windows}"
     )).await.unwrap();
     let yaml = format!(
@@ -1495,6 +1556,7 @@ async fn statement_support_disclose_and_refuse_before_delivery() {
     };
     let request = |session: &str| {
         let mut req = tonic::Request::new(TurnRequest {
+            decline_certified: false,
             session_id: session.to_owned(),
             query: "orchid nebula".into(),
             complete: true,

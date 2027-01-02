@@ -350,6 +350,9 @@ impl HistoryStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobVersionOutcome {
     pub index_version_id: String,
+    /// Omitted documents in this exact version. Missing or malformed
+    /// manifests do not establish a count.
+    pub deferred_documents: Option<i32>,
     /// Position in the job's selected set, when the job selected it.
     pub selected_ordinal: Option<i32>,
     /// The generation that committed this logical version (a direct build).
@@ -507,6 +510,26 @@ pub async fn set_event_retention(pool: &PgPool, events_per_tenant: i32) -> Resul
     Ok(())
 }
 
+/// Waiting jobs, running jobs and the age in seconds of the oldest waiting
+/// job, for one tenant or for all.
+pub async fn backlog(
+    db: impl sqlx::PgExecutor<'_>,
+    tenant: Option<&str>,
+) -> Result<(i64, i64, Option<f64>)> {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE state = 'pending'),
+                count(*) FILTER (WHERE state = 'running'),
+                EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE state = 'pending'))::float8
+           FROM index_build_jobs
+          WHERE state IN ('pending', 'running')
+            AND ($1::text IS NULL OR tenant_id = $1)",
+    )
+    .bind(tenant)
+    .fetch_one(db)
+    .await
+    .map_err(storage_err)
+}
+
 /// The per-tenant event retention count in force.
 pub async fn event_retention(pool: &PgPool) -> Result<i32> {
     let n: Option<i32> =
@@ -611,11 +634,21 @@ pub enum JobTarget<'a> {
 #[derive(Debug, Clone)]
 pub struct BuildJobs {
     pool: PgPool,
+    running_workers: Option<bool>,
 }
 
 impl BuildJobs {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            running_workers: None,
+        }
+    }
+
+    /// Bind Server's startup snapshot to every claim made by this builder.
+    pub fn with_worker_defaults(mut self, running: bool) -> Self {
+        self.running_workers = Some(running);
+        self
     }
 
     /// Enqueue a job, deduplicating against open jobs for the same target.
@@ -735,10 +768,30 @@ impl BuildJobs {
         max_attempts: i32,
         policy: ClaimPolicy,
     ) -> Result<Option<BuildJob>> {
+        self.claim_next_with_memory(node_id, lease_secs, max_attempts, policy, |_, _, _| true)
+            .await
+    }
+
+    /// Try to reserve preparation memory only for the selected job, if it is a
+    /// direct or a semantic one.
+    /// The callback must not block. A miss spends neither a generation nor
+    /// a tenant turn. The caller waits outside the transaction and retries
+    /// normal selection, so another replica remains free to take the job.
+    pub async fn claim_next_with_memory(
+        &self,
+        node_id: &str,
+        lease_secs: i64,
+        max_attempts: i32,
+        policy: ClaimPolicy,
+        admit: impl FnOnce(JobKind, &str, &str) -> bool,
+    ) -> Result<Option<BuildJob>> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if let Some(running) = self.running_workers {
+            crate::document_defaults::guard_build(&mut tx, running).await?;
+        }
         let select = match policy {
             ClaimPolicy::Fifo => {
-                "SELECT tenant_id, job_id FROM index_build_jobs
+                "SELECT tenant_id, job_id, kind FROM index_build_jobs
                   WHERE (state = 'pending'
                          OR (state = 'running'
                              AND claimed_at < now() - make_interval(secs => $1)
@@ -748,7 +801,7 @@ impl BuildJobs {
                   LIMIT 1"
             }
             ClaimPolicy::TenantFair => {
-                "SELECT j.tenant_id, j.job_id
+                "SELECT j.tenant_id, j.job_id, j.kind
                    FROM index_build_jobs j
                    JOIN index_build_tenant_turns t ON t.tenant_id = j.tenant_id
                   WHERE (j.state = 'pending'
@@ -771,6 +824,25 @@ impl BuildJobs {
         };
         let tenant: String = row.get("tenant_id");
         let job_id: String = row.get("job_id");
+        let kind = JobKind::parse(row.get("kind"))?;
+        let prepares = matches!(kind, JobKind::Direct | JobKind::Semantic);
+        if prepares && !admit(kind, &tenant, &job_id) {
+            // Never replace an expired holder's progress or refresh its lease.
+            // Repeated polls must not fill the tenant's event history.
+            sqlx::query(
+                "UPDATE index_build_jobs
+                    SET progress_phase = 'waiting_memory', progress_advanced_at = now()
+                  WHERE tenant_id = $1 AND job_id = $2 AND state = 'pending'
+                    AND progress_phase IS DISTINCT FROM 'waiting_memory'",
+            )
+            .bind(&tenant)
+            .bind(&job_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+            tx.commit().await.map_err(storage_err)?;
+            return Ok(None);
+        }
         let claimed = sqlx::query(
             "UPDATE index_build_jobs
                 SET state = 'running', claimed_by = $3, claimed_at = now(),
@@ -805,6 +877,23 @@ impl BuildJobs {
         }
         tx.commit().await.map_err(storage_err)?;
         Ok(Some(job))
+    }
+
+    /// Withdraw a pre-claim wait when a builder drains or changes candidates.
+    /// A claim, cancellation or any other phase makes this a no-op.
+    pub async fn clear_memory_wait(&self, tenant: &str, job_id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE index_build_jobs
+                SET progress_phase = NULL, progress_advanced_at = NULL
+              WHERE tenant_id = $1 AND job_id = $2 AND state = 'pending'
+                AND progress_phase = 'waiting_memory'",
+        )
+        .bind(tenant)
+        .bind(job_id)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
     }
 
     /// Move expired FINAL claims to `failed` and release their targets.
@@ -1077,7 +1166,10 @@ impl BuildJobs {
     pub async fn cancel(&self, tenant_id: &str, job_id: &str) -> Result<bool> {
         let updated = sqlx::query(
             "UPDATE index_build_jobs
-                SET state = 'cancelled', updated_at = now()
+                SET state = 'cancelled', updated_at = now(),
+                    progress_phase = NULLIF(progress_phase, 'waiting_memory'),
+                    progress_advanced_at = CASE WHEN progress_phase = 'waiting_memory'
+                        THEN NULL ELSE progress_advanced_at END
               WHERE tenant_id = $1 AND job_id = $2 AND state IN ('pending','running')",
         )
         .bind(tenant_id)
@@ -1158,25 +1250,27 @@ impl BuildJobs {
     /// A job's recorded progress. Tenant-scoped; `None` for no such job.
     pub async fn progress(&self, tenant_id: &str, job_id: &JobId) -> Result<Option<JobProgress>> {
         let job_id = job_id.as_str();
-        let Some(job) = self.get(tenant_id, job_id).await? else {
-            return Ok(None);
-        };
+        // Read the claim and its progress from the same snapshot. A claim
+        // can replace a pending memory wait at any moment.
         let row = sqlx::query(
-            "SELECT progress_phase, progress_units_done, progress_units_total,
+            "SELECT tenant_id, job_id, kind, scope_kind, scope_id, index_version_id,
+                    params, state, attempt_ids, correlation_id, claimed_by, attempts,
+                    result, error, error_code, requested_by, created_at::text AS created_at_text,
+                    progress_phase, progress_units_done, progress_units_total,
                     progress_advanced_at::text AS advanced
                FROM index_build_jobs WHERE tenant_id = $1 AND job_id = $2",
         )
         .bind(tenant_id)
         .bind(job_id)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(Some(JobProgress {
-            job,
+        Ok(row.map(|row| JobProgress {
             phase: row.get("progress_phase"),
             units_done: row.get("progress_units_done"),
             units_total: row.get("progress_units_total"),
             last_advance_at: row.get("advanced"),
+            job: row_to_job(row),
         }))
     }
 
@@ -1333,6 +1427,12 @@ impl BuildJobs {
              SELECT v.index_version_id,
                     sel.ordinal, sel.disposition,
                     c.job_generation AS committed_generation,
+                    CASE
+                      WHEN jsonb_typeof(doc.manifest) IS DISTINCT FROM 'object' THEN NULL
+                      WHEN NOT (doc.manifest ? 'deferred_sources') THEN 0
+                      WHEN jsonb_typeof(doc.manifest->'deferred_sources') = 'array'
+                        THEN jsonb_array_length(doc.manifest->'deferred_sources')
+                    END AS deferred_documents,
                     (SELECT count(*) FROM index_build_attempt_jobs n
                       WHERE n.tenant_id = $1 AND n.job_id = $2
                         AND n.index_version_id = v.index_version_id) AS attempt_count,
@@ -1342,6 +1442,8 @@ impl BuildJobs {
                     art.state AS artifact_state,
                     COALESCE(b.artifact_id = i.artifact_id, false) AS staged_bound
                FROM v
+               LEFT JOIN index_versions doc
+                 ON doc.tenant_id = $1 AND doc.id = v.index_version_id
                LEFT JOIN index_build_job_versions sel
                  ON sel.tenant_id = $1 AND sel.job_id = $2
                 AND sel.index_version_id = v.index_version_id
@@ -1379,6 +1481,7 @@ impl BuildJobs {
             .into_iter()
             .map(|r| JobVersionOutcome {
                 index_version_id: r.get("index_version_id"),
+                deferred_documents: r.get("deferred_documents"),
                 selected_ordinal: r.get("ordinal"),
                 committed_generation: r.get("committed_generation"),
                 disposition: r.get("disposition"),

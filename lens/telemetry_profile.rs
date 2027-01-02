@@ -28,7 +28,19 @@ pub fn verify(product: &str, group: &str, observed: &[(&str, bool)]) {
     .unwrap();
     let expected: std::collections::BTreeMap<_, _> = rules
         .iter()
-        .filter(|(name, _)| group == "server_only" || name.starts_with(&format!("{group}.")))
+        .filter(|(name, _)| {
+            if product != "lens" && name.as_str() == "log.trace" {
+                return group == "trace_fields";
+            }
+            // Startup has no tenant or client problem. Observe these fields on
+            // a captured event in telemetry_profile_tenant_and_problem instead.
+            if product != "lens"
+                && matches!(name.as_str(), "log.redact" | "log.tenant" | "log.error")
+            {
+                return group == "request_fields";
+            }
+            group == "server_only" || name.starts_with(&format!("{group}."))
+        })
         .map(|(name, state)| {
             let status = if group == "server_only" {
                 state

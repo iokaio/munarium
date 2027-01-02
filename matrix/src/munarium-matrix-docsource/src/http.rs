@@ -440,6 +440,7 @@ impl HttpClient {
                             });
                             let error = if status == StatusCode::TOO_MANY_REQUESTS || hint.is_some()
                             {
+                                crate::record_http_status(read_only, status.as_u16());
                                 DocError::Throttled { retry_after }
                             } else {
                                 DocError::Unavailable

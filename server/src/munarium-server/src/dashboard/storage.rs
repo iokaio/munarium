@@ -31,7 +31,7 @@ use axum::response::Response;
 
 use super::{admin_auth, html_table, kv, render, state_badge, store_note};
 use crate::state::AppState;
-use crate::storage_api::{self, SettingsView, StorageSnapshot, STALE_AFTER_SECS};
+use crate::storage_api::{self, SettingsView, StorageSnapshot, MAX_ROWS, STALE_AFTER_SECS};
 
 pub(super) async fn storage(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let admin = match admin_auth(&state, &headers).await {
@@ -277,6 +277,14 @@ fn tier_cards(s: &StorageSnapshot) -> String {
     )
 }
 
+/// Says that a table is at its length, so more rows may exist.
+fn at_most(shown: usize, what: &str) -> String {
+    if (shown as i64) < MAX_ROWS {
+        return String::new();
+    }
+    format!(r#"<p class="muted">Only the first {MAX_ROWS} {what}.</p>"#)
+}
+
 fn expectations_table(s: &StorageSnapshot) -> String {
     if s.expectations.is_empty() {
         return r#"<h2>Deployment expectations</h2>
@@ -328,8 +336,9 @@ fn expectations_table(s: &StorageSnapshot) -> String {
         })
         .collect();
     format!(
-        "<h2>Deployment expectations</h2><div class=\"card\">{}</div>",
-        html_table(&headers, &rows)
+        "<h2>Deployment expectations</h2><div class=\"card\">{}{}</div>",
+        html_table(&headers, &rows),
+        at_most(rows.len(), "expectations are shown")
     )
 }
 
@@ -376,8 +385,12 @@ fn nodes_table(s: &StorageSnapshot) -> String {
         })
         .collect();
     format!(
-        "<h2>Nodes</h2><div class=\"card\">{}</div>",
-        html_table(&headers, &rows)
+        "<h2>Nodes</h2><div class=\"card\">{}{}</div>",
+        html_table(&headers, &rows),
+        at_most(
+            rows.len(),
+            "nodes, by plane and name, are shown, and the observed counts above cover only these"
+        )
     )
 }
 
@@ -412,8 +425,9 @@ fn rollout_table(s: &StorageSnapshot) -> String {
         })
         .collect();
     format!(
-        "<h2>Rollout selector</h2><div class=\"card\">{}</div>",
-        html_table(&headers, &rows)
+        "<h2>Rollout selector</h2><div class=\"card\">{}{}</div>",
+        html_table(&headers, &rows),
+        at_most(rows.len(), "scopes are shown")
     )
 }
 
@@ -469,7 +483,7 @@ fn ratio(used: Option<i64>, budget: Option<i64>) -> String {
     }
 }
 
-fn human_bytes(n: i64) -> String {
+pub(crate) fn human_bytes(n: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut i = 0;
@@ -686,6 +700,17 @@ mod tests {
         let paragraphs = r#"<div class="legend"><p><strong>x</strong> y</p><p>z</p></div>"#;
         assert!(split_legends(swatches).is_empty());
         assert!(split_legends(paragraphs).is_empty());
+    }
+
+    #[test]
+    fn a_full_table_says_that_more_rows_may_exist() {
+        let mut s = snapshot("datastore");
+        let row = s.rollout.remove(0);
+        for (rows, full) in [(MAX_ROWS - 1, false), (MAX_ROWS, true)] {
+            s.rollout = vec![row.clone(); rows as usize];
+            let html = render_body(&s);
+            assert_eq!(html.contains("Only the first 200 scopes"), full);
+        }
     }
 
     #[test]

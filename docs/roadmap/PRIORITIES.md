@@ -6,6 +6,10 @@ is part of 1.7. A new release ships every two to four weeks. The next four
 releases are numbered 1.7.0, 1.7.1, 1.7.2 and 1.7.3, and everything else waits
 for more detailed planning after them.
 
+**Since 1 January 2027 there is one release, 1.7.0, with the work of all four.**
+1.7.1, 1.7.2 and 1.7.3 are internal stages and not versions to install. The
+plan below keeps their numbers, and with them the codes of the features.
+
 The rest of this page is a recommendation built on those points. It places the
 most important work in the four 1.7.x releases and lists everything else under
 [For Future Consideration](#for-future-consideration). It also allows for
@@ -139,7 +143,7 @@ Future Consideration is still accepted. It waits for the planning after
 
 - **Evidence pages** that are faster, larger and correct, client libraries that refuse an incomplete page, and a count of how often agents read whole tables (UX11 to UX13).
 - **MCP tool sets:** a versioned tool catalog, routes and set claims, and the console Tool sets page (C1, C1a).
-- **Code Mode, standard profile:** the `compute_evidence` tool for tables of up to 100,000 rows, in a separate compute worker. It is off by default (CM1 to CM7).
+- **Code Mode, standard profile:** the `compute_evidence` tool for tables of up to 100,000 rows, in a separate compute worker. The default Server build includes the tool and its connection to the worker. Tenants start with the tool off (CM1 to CM7).
 - **Groundwork for 1.7.1:** typed Server settings, and the benchmark corpus with its answer keys and grader (QA1).
 
 **Lane A.** Server: the evidence API, the MCP endpoint and the console.
@@ -168,8 +172,8 @@ Future Consideration is still accepted. It waits for the planning after
 **Release checks**
 
 - The acceptance checks for [evidence row reads](application-apis.md#u7-evidence-row-reads) and [tool sets](core.md#work-units) pass.
-- The Code Mode [acceptance tests](codemode.md#acceptance-tests) pass. The tool cannot be enabled in a release until the containment review (CM4) and the accuracy evaluation (CM7) pass.
-- Code Mode is the reason for this release, so this page recommends that 1.7.0 waits for CM4 and CM7. Shipping 1.7.0 without the tool instead is the maintainer's decision.
+- The Code Mode [acceptance tests](codemode.md#acceptance-tests) pass. The final image must pass the containment review (CM4), the second safety review and the accuracy evaluation (CM7).
+- Code Mode is the reason for this release, so this page recommends waiting for both reviews and CM7. Shipping 1.7.0 without the tool instead is the maintainer's decision.
 
 Code Mode ships before tenant quotas exist. In 1.7.0 one credential may run one program at a time. Quotas count every attempt from 1.7.2.
 
@@ -205,7 +209,7 @@ Code Mode ships before tenant quotas exist. In 1.7.0 one credential may run one 
 |---|---|---|---:|
 | 1.7.1-B1 | [Baseline retrieval comparison](quality.md#work-units)<br>`QA2` · S | 1.7.0-A7 | 1 |
 | 1.7.1-B2 | [Lens/Server golden wire fixtures (Lens item 1)](architecture.md#1-the-wire-profile-has-no-machine-checked-contract)<br>Unnumbered · M | — | 2 |
-| 1.7.1-B3 | [Statement support, reranker evaluation first; conditional Lens support stage](core.md#work-units)<br>`C11` · M; optional Lens stage M<br>**Optional extra stage only if frozen results require it** | 1.7.0-A7, 1.7.1-B2 | 2 |
+| 1.7.1-B3 | [Statement support with a measured reranker](core.md#work-units)<br>`C11` · M<br>**The reranker missed the frozen criteria. The guide warns; the Lens stage is not built in 1.7** | 1.7.0-A7, 1.7.1-B2 | 2 |
 | 1.7.1-B4 | [Feedback and proposal records](core.md#work-units)<br>`C5` · S | — | 1 |
 | 1.7.1-B5 | [Repair crate layering and retrieval abstraction (Server item 6)](architecture.md#6-crate-dependencies-do-not-match-the-documented-layering)<br>Unnumbered · S | — | 1 |
 | 1.7.1-B6 | [Metadata retrieval filters](core.md#work-units)<br>`C13` · M | 1.7.1-B5 | 2 |
@@ -297,7 +301,7 @@ Code Mode ships before tenant quotas exist. In 1.7.0 one credential may run one 
 | 1.7.3-B1 | [Capacity measurements, load scenarios and sizing receipts; the initial baseline uses existing tools](scaling.md#work-units)<br>`SC12` · M<br>**D: workloads and objectives; E for any paid baseline** | — | 2 |
 | 1.7.3-B2 | [One version source per product and suite compatibility checks](architecture.md#problems-shared-by-all-three)<br>Include the [machine-readable compatibility record](lifecycle.md#release-evidence-for-independent-consumers).<br>Unnumbered · S per product | — | 3 |
 | 1.7.3-B3 | [Support policy and public interface boundary](lifecycle.md#support-and-version-policy)<br>Define [release checks for contracts, SDKs and independent clients](lifecycle.md#release-evidence-for-independent-consumers).<br>Unnumbered · S + S<br>[Edition boundary](lifecycle.md#edition-and-licensing-boundary)<br>**D: maintainer/business decisions** | 1.7.3-B2 | 2 |
-| 1.7.3-B4 | [One API regeneration command, typed SDK models, canonical gRPC and CLI client (Server item 4)](architecture.md#4-one-endpoint-change-touches-about-24-files-across-three-api-surfaces)<br>Unnumbered · S + M + S + S<br>**D: compatibility decision before freezing older gRPC methods** | — | 5 |
+| 1.7.3-B4 | [One API regeneration command, typed SDK models, canonical gRPC and CLI client (Server item 4)](architecture.md#4-one-endpoint-change-touches-about-24-files-across-three-api-surfaces)<br>Unnumbered · S + M + S + S<br>Older gRPC methods are frozen and remain supported. | — | 5 |
 | 1.7.3-B5 | [Durable audit export to security monitoring](compliance.md#audit-export-to-security-monitoring)<br>Unnumbered · M | 1.7.2-B5 | 2 |
 
 **Release checks**
@@ -425,12 +429,12 @@ stated by a source page. This plan drops them:
 | 1.7.1 | How Server learns a model's context window | [Server limits](limits.md#decisions-needed) | 1.7.1-A6 |
 | 1.7.1 | The capability identifiers, and what each status means | [Operations](operations.md#capability-definitions-and-verification) | 1.7.1-A4 |
 | 1.7.1 | Which delegation proofs are acceptable, and the longest enforcement delay when the directory cannot be reached | [Identity](identity.md#delegated-access-and-scheduled-work) | 1.7.1-B8 |
-| 1.7.1 | Whether the optional Lens support stage is needed. Decide from the frozen results | [Core](core.md#work-units) | 1.7.1-B3 |
+| 1.7.1 | Decided: the reranker missed the frozen criteria. 1.7 keeps the warning; the Lens support stage is for a later release | [Core](core.md#work-units) | 1.7.1-B3 |
 | 1.7.2 | Certified answers match exact or normalized questions first. Semantic matching needs evidence | [Learning](learning.md#decisions-needed) | 1.7.2-B2 |
 | 1.7.3 | Whether PostgreSQL stores documents larger than 256 MiB | [Server limits](limits.md#decisions-needed) | 1.7.3-A1 |
 | 1.7.3 | Which customer sizes the load tests use, and the workloads and objectives for the baseline. A paid baseline needs cost authority | [Server limits](limits.md#decisions-needed), [scaling](scaling.md#decisions-needed) | 1.7.3-B1, 1.7.3-A4 |
 | 1.7.3 | The support policy and the edition boundary. These are maintainer and business decisions | [Lifecycle](lifecycle.md#support-and-version-policy) | 1.7.3-B3 |
-| 1.7.3 | Compatibility of the older gRPC methods before they are frozen | [Architecture](architecture.md#suggested-order) | 1.7.3-B4 |
+| 1.7.3 | **Decided.** Keep the older methods and fields. Add new RPCs to `ServerApiService`. | [Architecture](architecture.md#suggested-order) | 1.7.3-B4 |
 
 ## Coverage
 
@@ -829,7 +833,7 @@ item does not authorize a publication, a paid run or a hosted service.
 
 | Decision source | What changes in the order or scope |
 |---|---|
-| [Architecture boundaries](architecture.md#suggested-order) | Older gRPC compatibility affects 1.7.3-B4; contract version/grace rules affect F82. Non-exhaustive adapter enums wait for a major interface. A separate console process stays deferred. |
+| [Architecture boundaries](architecture.md#suggested-order) | Contract version and grace rules affect F82. Non-exhaustive adapter enums wait for a major interface. A separate console process stays deferred. |
 | [Core semantics](core.md#work-units) and [agent D9](agentic.md#2-decisions) | Record/export agreed semantics before 1.7.0-A2 and F144 consume them. This is contract preparation, not reopening accepted authority decisions. |
 | [Support policy](lifecycle.md#support-and-version-policy) and [edition boundary](lifecycle.md#edition-and-licensing-boundary) | Set support, deprecation and open/separate boundaries at 1.7.3-B3, with 1.7.3, before compatibility promises, framework packages and backend support claims. |
 | [Erasure design](data-protection.md#data-residency-legal-hold-and-erasure) | Key scope, historical reads and backups govern encryption through tenant deletion. A regulated buyer can advance that chain; unresolved erasure keeps deletion deferred. |

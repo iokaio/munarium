@@ -49,7 +49,7 @@ message IssueAccessTokenRequest {
   repeated string scopes = 4; // "query" and/or "ingest"
   // Runbook NAME allowlist; empty = any runbook the level permits.
   repeated string runbook_refs = 5;
-  uint64 ttl_secs = 6;     // 0 = server default; clamped to the 24 h ceiling
+  uint64 ttl_secs = 6;     // 0 = server default; at most 86400. Server 1.7 uses the nearest permitted value with a notice, 1.8 refuses others
   // Complete list of MCP tool set names the token may enter. Each name has
   // 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most
   // 16 entries with no duplicates. Absent or empty means "research" only.
@@ -84,6 +84,8 @@ message AccessTokenInfo {
 }
 message ListAccessTokensResponse {
   repeated AccessTokenInfo tokens = 1;
+  // More tokens match than the newest 500 in this list.
+  bool truncated = 2;
 }
 
 message RevokeAccessTokenRequest {
@@ -96,10 +98,14 @@ message RevokeAccessTokenResponse {
   bool revocation_check_enabled = 3;
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service AdminService {
-  // Tenant lifecycle: declared, UNIMPLEMENTED (see header).
+  // Returns UNIMPLEMENTED. Provision tenants outside the API.
   rpc CreateTenant(CreateTenantRequest) returns (CreateTenantResponse);
+  // Returns UNIMPLEMENTED.
   rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+  // Returns UNIMPLEMENTED.
   rpc Usage(UsageRequest) returns (UsageResponse);
   // Access tokens: SERVED.
   rpc IssueAccessToken(IssueAccessTokenRequest) returns (IssueAccessTokenResponse);

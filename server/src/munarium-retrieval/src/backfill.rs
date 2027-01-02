@@ -20,14 +20,20 @@
 //! whoever reads it.
 
 use munarium_core::{KernelError, Result};
+use munarium_datastore::model::{ArtifactBuildPlan, BuildSpec, Param};
+use munarium_retrieval_pg::export::VersionFacts;
 use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 use munarium_retrieval_pg::PgRetrieval;
+use munarium_store_pg::artifacts::ArtifactState;
 use munarium_store_pg::jobs::ProgressPhase;
 use munarium_store_pg::source_retention::DENIED_PREFIX;
 
 use crate::mirror::{
-    mirror_index, mirror_plan, reconstructed_spec, MirrorContext, MirrorOutcome, MirrorTarget,
+    direct_plan, mirror_index, mirror_index_in, mirror_plan, name_space, reconstructed_spec,
+    MirrorContext, MirrorOutcome, MirrorTarget,
 };
+
+use crate::parts::{divide, existing_plan, sealed_part, Division};
 
 /// What one version's backfill did.
 #[derive(Debug, Clone, PartialEq)]
@@ -187,6 +193,18 @@ pub async fn backfill_one(
     index_version_id: &str,
 ) -> Result<MirrorOutcome> {
     let facts = pg.version_facts(index_version_id).await?;
+    if pg.in_parts(index_version_id).await? {
+        // There are no rows to build it from.
+        return match crate::parts::usable(ctx, index_version_id, false).await? {
+            Some(head) => Ok(MirrorOutcome::AlreadyBuilt {
+                artifact_id: head.artifact_id,
+            }),
+            None => Err(KernelError::InvalidInput(format!(
+                "the passages of index {index_version_id} are only in the parts of its index, \
+                 and these cannot be used. Build the collection again"
+            ))),
+        };
+    }
     match target {
         MirrorTarget::Collection { collection_id } => {
             pg.assert_collection_version_readable(collection_id, index_version_id)
@@ -203,6 +221,18 @@ pub async fn backfill_one(
         MirrorTarget::LegacyShape { .. } => pg.exported_legacy_sources(index_version_id).await?,
     };
 
+    if let (MirrorTarget::Collection { collection_id }, Some(_)) = (target, &facts.semantic) {
+        let coverage = pg
+            .semantic_coverage(collection_id, index_version_id)
+            .await?;
+        if coverage.chunks != coverage.vectors {
+            return Err(KernelError::InvalidInput(format!(
+                "semantic index {index_version_id} has vectors for {} of {} chunks. Finish its \
+                 build first",
+                coverage.vectors, coverage.chunks
+            )));
+        }
+    }
     let dims = facts
         .embedded
         .then_some(munarium_retrieval_pg::EMBED_DIMS as u32);
@@ -221,12 +251,16 @@ pub async fn backfill_one(
             .as_deref()
             .unwrap_or("unknown"),
     );
+    if let (Some(embedder), Some((space, dimensions))) = (&mut spec.embedder, &facts.semantic) {
+        embedder.model = space.clone();
+        embedder.dimensions = *dimensions as u32;
+    }
     if let MirrorTarget::Collection { collection_id } = target {
         if let Some(exclusions) = pg
             .retention_empty_exclusions(index_version_id, Some(collection_id))
             .await?
         {
-            use munarium_datastore::model::{Param, RETENTION_EXCLUSIONS_SHA256};
+            use munarium_datastore::model::RETENTION_EXCLUSIONS_SHA256;
             use sha2::Digest as _;
             spec.extractor.config.insert(
                 RETENTION_EXCLUSIONS_SHA256.into(),
@@ -234,7 +268,6 @@ pub async fn backfill_one(
             );
         }
     }
-    let plan = mirror_plan(facts.embedded);
     // ClearView R6: a queued rebuild selects its one version; inside a
     // backfill the set is already recorded and this is a no-op.
     if let Some(fence) = &ctx.job_fence {
@@ -246,7 +279,92 @@ pub async fn backfill_one(
             return Err(fence.stale());
         }
     }
+    let existing = match target {
+        MirrorTarget::Collection { .. } => existing_plan(ctx, index_version_id).await?,
+        MirrorTarget::LegacyShape { .. } => None,
+    };
+    if let Some(plan) = existing {
+        return mirror_index(ctx, pg, target, index_version_id, &spec, &plan).await;
+    }
+    let mut division = match target {
+        MirrorTarget::Collection { collection_id } => {
+            divide(
+                ctx,
+                pg,
+                collection_id,
+                index_version_id,
+                &spec,
+                facts.chunks,
+                None,
+            )
+            .await?
+        }
+        MirrorTarget::LegacyShape { .. } => None,
+    };
+    if let Some(whole) = &mut division {
+        while let Some(part) = whole.next_part() {
+            let built = seal_division(ctx, pg, target, index_version_id, &spec, &facts, &part);
+            match sealed_part(built.await?) {
+                Ok(artifact_id) => whole.add_part(&part, index_version_id, &artifact_id),
+                Err(elsewhere) => return Ok(elsewhere),
+            }
+        }
+        return seal_division(ctx, pg, target, index_version_id, &spec, &facts, whole).await;
+    }
+    let plan = copy_plan(ctx, index_version_id, &facts, facts.chunks).await?;
     mirror_index(ctx, pg, target, index_version_id, &spec, &plan).await
+}
+
+/// Seal the documents that `division` leaves to this artifact.
+async fn seal_division(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    target: MirrorTarget<'_>,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    facts: &VersionFacts,
+    division: &Division,
+) -> Result<MirrorOutcome> {
+    // Counted whole: an exact search reads every part of the version.
+    let mut plan = copy_plan(ctx, index_version_id, facts, division.passages).await?;
+    division.record(&mut plan)?;
+    let division = Some(division);
+    mirror_index_in(ctx, pg, target, index_version_id, spec, &plan, division).await
+}
+
+/// The plan for a copy of a version that PostgreSQL holds.
+///
+/// Above the threshold the copy gets the approximate vector index, like a
+/// direct build. A version that already has an exact copy keeps it: a second
+/// one would be built and never be bound.
+async fn copy_plan(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    facts: &VersionFacts,
+    passages: u64,
+) -> Result<ArtifactBuildPlan> {
+    let has_vectors = facts.embedded;
+    let named = |mut plan: ArtifactBuildPlan| {
+        if let Some((space, _)) = facts.semantic.as_ref().filter(|_| has_vectors) {
+            name_space(&mut plan, space);
+        }
+        plan
+    };
+    let exact = named(mirror_plan(has_vectors));
+    if !has_vectors || !ctx.vector_policy.wants_approximate(passages) {
+        return Ok(exact);
+    }
+    let exact_hash = exact
+        .plan_sha256()
+        .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+    let existing = ctx.catalog.artifacts_for_version(index_version_id).await?;
+    let kept = existing
+        .iter()
+        .any(|a| a.artifact_plan_sha256 == exact_hash && a.state == ArtifactState::Verified);
+    Ok(match kept {
+        true => exact,
+        false => named(direct_plan(true, passages, &ctx.vector_policy)),
+    })
 }
 
 #[cfg(test)]

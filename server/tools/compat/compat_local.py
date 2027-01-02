@@ -213,7 +213,7 @@ def step_up(run: Run) -> None:
         "-e", "POSTGRES_USER=munarium", "-e", f"POSTGRES_PASSWORD={PG_PASSWORD}", "-e", "POSTGRES_DB=postgres",
         "-v", f"{run.name('pgdata')}:/var/lib/postgresql/data", PG_IMAGE])
     for _ in range(60):
-        if sh(["docker", "exec", pg, "pg_isready", "-U", "munarium"], check=False).returncode == 0:
+        if sh(["docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "munarium"], check=False).returncode == 0:
             break
         time.sleep(1)
     time.sleep(2)

@@ -3,7 +3,7 @@
 
 use super::{section, MatrixPage};
 use crate::charts::esc;
-use crate::console_audit::{self, Completion, ServerAction};
+use crate::console_audit::{Completion, ServerAction};
 use crate::dashboard::{
     path_segment, shell_word,
     states::{self, Cli, FormRefusal, Review},
@@ -324,7 +324,8 @@ impl Available<'_> {
     pub(super) fn target(&self, target: &str) -> String {
         let mut html = String::new();
         for &action in self.actions {
-            if (action.tier() == Tier::C && !self.conditional)
+            if !self.admin.custom_action_allowed(action.key())
+                || (action.tier() == Tier::C && !self.conditional)
                 || (action.decision() && !self.decision_ids)
             {
                 continue;
@@ -631,6 +632,9 @@ pub(super) async fn submit(
         Ok(page) => page,
         Err(response) => return response,
     };
+    if !page.admin.custom_action_allowed(action.key()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let sign_in = page.admin.operator.as_ref().map_or(
         if page.admin.bootstrap {
             SignInKind::Bootstrap
@@ -656,19 +660,20 @@ pub(super) async fn submit(
             (!form.reason.trim().is_empty()).then_some(form.reason.as_str()),
         )
     });
-    let attempt = match console_audit::begin(
-        &state,
-        &page.admin.tenant,
-        page.admin.session.as_deref(),
-        sign_in,
-        page.admin.operator.as_ref(),
-        ServerAction::Matrix {
-            action: action.key(),
-            target: &audit_target,
-            decision,
-        },
-    )
-    .await
+    let attempt = match state
+        .console_audit
+        .begin(
+            &page.admin.tenant,
+            page.admin.session.as_deref(),
+            sign_in,
+            page.admin.operator.as_ref(),
+            ServerAction::Matrix {
+                action: action.key(),
+                target: &audit_target,
+                decision,
+            },
+        )
+        .await
     {
         Ok(attempt) => attempt,
         Err(_) => {
@@ -681,7 +686,9 @@ pub(super) async fn submit(
     };
     page.request_id = attempt.id().to_string();
     let (outcome, response) = execute(&page, action, &target, form, slice).await;
-    attempt.finish_response(&state, outcome, response).await
+    attempt
+        .finish_response(&state.console_audit, outcome, response)
+        .await
 }
 
 async fn refusal(

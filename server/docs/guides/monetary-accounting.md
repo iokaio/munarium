@@ -45,9 +45,11 @@ Bodies are UTF-8 JSON on both transports.
 | `GET /v1/reports/money?from=...&to=...` | `MonetaryReport` | Submission-window report with coverage and attempt detail |
 
 `from` and `to` are required RFC 3339 instants, inclusive/exclusive respectively.
-An empty window is rejected. Windows over 10,000 attempts are rejected rather
-than silently truncated; narrow the window. Reports read one PostgreSQL statement
-snapshot and select the latest observation per attempt. Returned revision/price
+An empty window is rejected. For more than 10,000 attempts, narrow the
+window or request [pages](../api/rest.md#report-pages). In paged mode
+`totals_scope` is `page`. Coverage and subtotals apply to that page only.
+Each page reads one PostgreSQL statement snapshot and selects the latest
+observation per attempt. Returned revision/price
 IDs identify that calculation; corrections do not erase original observations.
 Authorized database audit readers can inspect all `monetary_observations` rows.
 

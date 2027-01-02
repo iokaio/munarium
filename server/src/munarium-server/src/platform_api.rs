@@ -258,7 +258,7 @@ impl PlatformRuntime {
         let mut records = BTreeMap::new();
         for (tenant, enrollment) in &config.tenants {
             let store: Arc<dyn AuthorityStore> = match postgres {
-                Some(pg) => Arc::new(PgAuthorityStore::new(pg.with_tenant(tenant).await?)),
+                Some(pg) => Arc::new(PgAuthorityStore::new(pg.with_tenant(tenant))),
                 None => Arc::new(MemAuthorityStore::new(tenant)),
             };
             let state = store.enroll(enrollment.authority.clone()).await?;
@@ -307,7 +307,7 @@ pub async fn initialize_checkpoints(
     config.validate()?;
     for (tenant, enrollment) in &config.tenants {
         let store: Arc<dyn AuthorityStore> = match postgres {
-            Some(pg) => Arc::new(PgAuthorityStore::new(pg.with_tenant(tenant).await?)),
+            Some(pg) => Arc::new(PgAuthorityStore::new(pg.with_tenant(tenant))),
             None => Arc::new(MemAuthorityStore::new(tenant)),
         };
         let state = store.enroll(enrollment.authority.clone()).await?;

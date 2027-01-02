@@ -7,6 +7,223 @@ use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn document_limits_report_the_active_profile_and_the_word_bound() {
+    use munarium_extract::IsolatedPdfLimits;
+    for (larger, profile, ocr) in [
+        (false, IsolatedPdfLimits::LEGACY_PROFILE, 50),
+        (true, IsolatedPdfLimits::DEFAULT_PROFILE, 1000),
+    ] {
+        let mut state = test_state_with_auth(
+            None,
+            AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]),
+        )
+        .await;
+        let extraction = &mut std::sync::Arc::get_mut(&mut state).unwrap().extraction;
+        extraction.larger_workers = larger;
+        extraction.pdf_extraction =
+            crate::config::PdfExtractionConfig::Isolated(profile, Default::default());
+        let (status, body) = fetch(&crate::rest::router(state), Some("read")).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = body["limits"].as_array().unwrap();
+        for (key, expected) in [
+            ("pdf.memory_bytes", profile.memory_bytes),
+            ("pdf.cpu_seconds", profile.cpu_seconds),
+            ("pdf.wall_ms", profile.wall_clock.as_millis() as u64),
+            ("pdf.output_bytes", profile.max_output_bytes as u64),
+            ("pdf.workers", profile.max_concurrent as u64),
+            ("ocr.pages", ocr),
+            ("docx.xml_bytes", 536_870_912),
+        ] {
+            let row = rows.iter().find(|row| row["name"] == key).unwrap();
+            assert_eq!(row["value"], expected, "{key}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn spreadsheet_limits_match_the_report_and_uploads_stay_unchanged() {
+    let state = test_state_with_auth(
+        None,
+        AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]),
+    )
+    .await;
+    let (_, body) = fetch(&crate::rest::router(state), Some("read")).await;
+    for (name, bound) in [
+        ("workbook.cells", 10_000_000),
+        ("workbook.text_bytes", 67_108_864),
+        ("workbook.xls_bytes", 134_217_728),
+        ("workbook.archive_bytes", 1_073_741_824),
+        ("upload.bytes", 268_435_456),
+    ] {
+        let row = body["limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap();
+        for field in ["value", "default", "maximum"] {
+            assert_eq!(row[field], bound, "{name} {field}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn parallel_spreadsheet_builds_wait_and_publish_both_documents() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let state = test_state_with_auth(Some(url), AuthMode::Disabled).await;
+    let tenant = format!("lake-{}", uuid::Uuid::new_v4());
+    let pg = state.retrieval_for(&tenant).unwrap().with_exact_spans(64);
+    let mut collections = Vec::new();
+    // On every platform use two real CSV documents and the same default
+    // process pool as the isolated workbook worker. Sparse padding leaves
+    // only two values but each reservation exceeds half the default pool.
+    for name in ["Pier", "Bay"] {
+        let col = pg
+            .ensure_collection(name, "para", 0, &[], None)
+            .await
+            .unwrap()
+            .id;
+        let data = format!("{name},Open\n{}", " ".repeat(44 * 1024 * 1024));
+        let (id, _, _) = pg
+            .put_source(
+                "",
+                "text/csv",
+                &format!("{name}.csv"),
+                Some("para"),
+                data.as_bytes(),
+            )
+            .await
+            .unwrap();
+        pg.bind_source(&col, &id, None).await.unwrap();
+        collections.push((col, id, name));
+    }
+    let memory = crate::body_budget::Budget::new(None, None).unwrap();
+    let held = memory.reserve(memory.limit as usize).unwrap();
+    let waiting = [
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    ];
+    let builders = waiting.each_ref().map(|notify| {
+        let notify = notify.clone();
+        let pool = memory.extraction_pool();
+        pg.reference().clone().with_extraction_budget(move |size| {
+            let result = pool.reserve(size);
+            if result.is_err() {
+                notify.notify_one();
+            }
+            result
+        })
+    });
+    let build = |i: usize| builders[i].build_collection_index(&collections[i].0, 400, 7, false);
+    let both = async { tokio::join!(build(0), build(1)) };
+    tokio::pin!(both);
+    // Neither should publish a version missing its source under pressure.
+    tokio::select! {
+        _ = async {tokio::join!(waiting[0].notified(), waiting[1].notified());} => (),
+        result = &mut both => panic!("published while full: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(60)) => panic!("builds did not both wait"),
+    }
+    drop(held);
+    let (first, second) = tokio::time::timeout(Duration::from_secs(60), both)
+        .await
+        .unwrap();
+    for ((col, id, name), version) in collections.iter().zip([first.unwrap(), second.unwrap()]) {
+        assert!(version.manifest.get("deferred_sources").is_none());
+        assert_eq!(
+            pg.source_info(id)
+                .await
+                .unwrap()
+                .extraction_status
+                .as_deref(),
+            Some("ok")
+        );
+        let mut chunks = Vec::new();
+        pg.reference()
+            .export_collection_chunks(col, &version.id, |chunk| {
+                chunks.push(chunk.text);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(chunks, [*name, "Open"]);
+    }
+    assert_eq!(memory.current.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn spreadsheet_extraction_defers_under_memory_pressure_and_retries() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let state = test_state_with_auth(Some(url), AuthMode::Disabled).await;
+    let tenant = format!("lake-{}", uuid::Uuid::new_v4());
+    let worker = munarium_extract::IsolatedPdfExtractor::new(
+        "unused".into(),
+        munarium_extract::IsolatedPdfLimits {
+            queue_wait: std::time::Duration::ZERO,
+            ..munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE
+        },
+    )
+    .unwrap();
+    let pg = state
+        .retrieval_for(&tenant)
+        .unwrap()
+        .reference()
+        .clone()
+        .with_extractors(std::sync::Arc::new(
+            munarium_extract::ExtractorRegistry::new().with_isolated_pdf(worker),
+        ))
+        .with_exact_spans(64);
+    let col = pg
+        .ensure_collection("lake", "para", 0, &[], None)
+        .await
+        .unwrap()
+        .id;
+    let data = format!("Lake{}Open\n", ",".repeat(100_000));
+    let (id, _, _) = pg
+        .put_source("", "text/csv", "lake.csv", Some("para"), data.as_bytes())
+        .await
+        .unwrap();
+    pg.bind_source(&col, &id, None).await.unwrap();
+    let held = state.memory.reserve(state.memory.limit as usize).unwrap();
+    let attempt = pg.build_collection_index(&col, 400, 7, false).await;
+    assert!(
+        state
+            .memory
+            .refusals
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+    );
+    assert!(attempt.unwrap().manifest.get("deferred_sources").is_some());
+    drop(held);
+    let retry = pg
+        .build_collection_index(&col, 400, 7, false)
+        .await
+        .unwrap();
+    assert!(retry.manifest.get("deferred_sources").is_none());
+    assert_eq!(
+        pg.source_info(&id)
+            .await
+            .unwrap()
+            .extraction_status
+            .as_deref(),
+        Some("ok")
+    );
+    assert_eq!(
+        state
+            .memory
+            .current
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
 async fn fetch(router: &axum::Router, token: Option<&str>) -> (StatusCode, Value) {
     let mut request = Request::get("/v1/limits").header("x-munarium-uid", "test");
     if let Some(t) = token {
@@ -49,11 +266,7 @@ async fn limits_follow_the_callers_budget() {
     .await;
     let mut budgets = state.config.max_tokens;
     budgets.turn_completion = 3456;
-    state
-        .max_tokens
-        .replace(&state, &tenant, budgets)
-        .await
-        .unwrap();
+    state.max_tokens.replace(&tenant, budgets).await.unwrap();
     let router = crate::rest::router(state.clone());
     for (token, expected, source) in [("read", 3456, "tenant"), ("other", 2048, "environment")] {
         let (status, body) = fetch(&router, Some(token)).await;
@@ -64,6 +277,20 @@ async fn limits_follow_the_callers_budget() {
         assert_eq!(row("tokens.turn_completion")["value"], expected);
         assert_eq!(row("tokens.turn_completion")["source"], source);
         assert_eq!(row("upload.bytes")["value"], 268435456);
+        for (name, previous, current) in [
+            ("extraction.text_bytes", 16_777_216, 134_217_728),
+            ("extraction.coordinate_bytes", 1_048_576, 16_777_216),
+        ] {
+            let effective = if state.extraction.larger_cache {
+                current
+            } else {
+                previous
+            };
+            assert_eq!(row(name)["value"], effective);
+            assert_eq!(row(name)["maximum"], effective);
+            assert_eq!(row(name)["default"], current);
+            assert_eq!(row(name)["owner"], "deployment operator");
+        }
         for (name, setting, default, maximum) in [
             ("answer.sources", "MUNARIUM_ANSWER_MAX_SOURCES", 32, 200),
             (
@@ -108,6 +335,98 @@ async fn limits_follow_the_callers_budget() {
     }
 }
 
+/// Compare the raw PUT and the whole JSON request, framing included.
+/// A rejected replacement must leave the original object intact.
+#[tokio::test]
+#[ignore = "256 MiB uploads and a disposable PostgreSQL database"]
+async fn upload_at_the_document_limit() {
+    use base64::Engine as _;
+    use munarium_core::sources::SourceKey;
+    use sha2::{Digest, Sha256};
+
+    let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("private database");
+    for framed in [false, true] {
+        let tenant = format!("upload-{}", uuid::Uuid::new_v4());
+        let auth = AuthMode::Static(vec![("write".into(), tenant.clone(), StaticRole::Rw)]);
+        let state = test_state_with_auth(Some(url.clone()), auth).await;
+        let router = crate::rest::router(state.clone());
+        // Leave 96 bytes of the request for JSON and trailing whitespace.
+        let length = if framed { 201_326_520 } else { 268_435_456 };
+        let mut stored = None;
+        for size in [268_435_456, 268_435_457] {
+            let mut file = vec![b'x'; if framed { length } else { size }];
+            file[0] = if size == 268_435_456 { b'a' } else { b'b' };
+            let end = file.len();
+            file[end - 6..].copy_from_slice(b"Harbor");
+            let digest = format!("{:x}", Sha256::digest(&file));
+            let (request, payload) = if framed {
+                let mut json = String::with_capacity(size);
+                json.push_str(
+                    r#"{"filename":"lake.txt","media_type":"text/plain","content_base64":""#,
+                );
+                base64::engine::general_purpose::STANDARD.encode_string(&file, &mut json);
+                drop(file);
+                json.push_str("\"}");
+                let mut bytes = json.into_bytes();
+                assert!(bytes.len() <= size);
+                bytes.resize(size, b' ');
+                (
+                    Request::post("/v1/ingest").header("content-type", "application/json"),
+                    bytes,
+                )
+            } else {
+                (
+                    Request::put("/v1/sources")
+                        .header("x-filename", "lake.txt")
+                        .header("content-type", "text/plain")
+                        .header("x-content-sha256", &digest),
+                    file,
+                )
+            };
+            let response = router
+                .clone()
+                .oneshot(
+                    request
+                        .header("authorization", "Bearer write")
+                        .header("x-munarium-uid", "writer")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            eprintln!("framed={framed} body={size} status={status}");
+            if size == 268_435_456 {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                if framed {
+                    assert_eq!(body["sha256"], digest);
+                } else {
+                    assert_eq!(body["bytes_len"], size);
+                    assert_eq!(body["content_hash"], digest);
+                }
+                stored = Some(SourceKey::new(&tenant, "lake.txt", &digest).unwrap());
+            } else {
+                assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+                for expected in ["upload.bytes", "268435456", "268435457"] {
+                    assert!(
+                        body["detail"].as_str().unwrap().contains(expected),
+                        "{body}"
+                    );
+                }
+            }
+        }
+        let key = stored.unwrap();
+        let bytes = state.source_store().get(&key).await.unwrap();
+        assert_eq!(bytes.len(), length);
+        assert!(bytes.ends_with(b"Harbor"));
+        let pg = state.retrieval_for(&tenant).unwrap();
+        let info = pg.source_info(&key.source_id()).await.unwrap();
+        assert_eq!(info.content_hash, format!("{:x}", Sha256::digest(&bytes)));
+    }
+}
+
 #[tokio::test]
 async fn limits_table_reports_the_body_limit_the_handler_enforces() {
     let state = test_state_with_auth(
@@ -116,7 +435,7 @@ async fn limits_table_reports_the_body_limit_the_handler_enforces() {
     )
     .await;
     let router = crate::rest::router(state);
-    let cap = 2_097_152;
+    let cap = 8_388_608;
     for size in [cap - 1, cap, cap + 1] {
         let response = router
             .clone()
@@ -144,7 +463,7 @@ async fn limits_table_reports_the_body_limit_the_handler_enforces() {
             let problem: LegacyProblem = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(problem.status, 413);
             assert!(problem.kind.ends_with("/invalid-input"));
-            for expected in ["request.bytes", "2097152", "2097153"] {
+            for expected in ["request.bytes", "8388608", "8388609"] {
                 assert!(problem.detail.contains(expected), "{}", problem.detail);
             }
         }
@@ -223,9 +542,18 @@ async fn named_rpc_and_rest_return_the_same_limits_and_refusals() {
     );
     let limit = munarium_limits::Limit::RequestBytes;
     let before = limit.refusals();
-    let err = service.get_limits(request(2_097_153)).await.unwrap_err();
+    assert_eq!(
+        service
+            .get_limits(request(8_388_608))
+            .await
+            .unwrap()
+            .into_inner()
+            .status,
+        200
+    );
+    let err = service.get_limits(request(8_388_609)).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::ResourceExhausted);
-    for expected in ["request.bytes", "2097152", "2097153"] {
+    for expected in ["request.bytes", "8388608", "8388609"] {
         assert!(err.message().contains(expected), "{err}");
     }
     assert!(limit.refusals() > before);
@@ -330,4 +658,32 @@ async fn changed_admission_bounds_move_the_report_and_the_refusal_together() {
                 .contains("requests.heavy")
         );
     }
+}
+
+#[tokio::test]
+async fn download_disk_limit_reports_process_capacity() {
+    let state = test_state_with_auth(
+        None,
+        AuthMode::Static(vec![("read".into(), "t".into(), StaticRole::Ro)]),
+    )
+    .await;
+    let mut state = std::sync::Arc::into_inner(state).unwrap();
+    state.download_disk = crate::body_budget::Budget::disk(Some("65537")).unwrap();
+    let (status, body) = fetch(
+        &crate::rest::router(std::sync::Arc::new(state)),
+        Some("read"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "download.disk_bytes")
+        .expect("disk setting absent");
+    assert_eq!(row["value"], 65_537);
+    assert_eq!(row["source"], "environment");
+    assert_eq!(row["default"], 137_438_953_472_u64);
+    assert_eq!(row["minimum"], 1);
+    assert_eq!(row["scope"], "deployment");
 }

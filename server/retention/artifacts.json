@@ -110,7 +110,7 @@
     "operational_logs": {
       "description": "Operator diagnostic sinks may contain errors/identifiers; do not presume logs are content-free or erased with SQL.",
       "origins": [
-        "src/munarium-server/src/main.rs"
+        "src/munarium-server/src/lib.rs"
       ]
     },
     "memory_backend": {
@@ -131,6 +131,18 @@
       "origins": [
         "src/munarium-core/src/platform.rs",
         "src/munarium-server/src/platform_records.rs"
+      ]
+    },
+    "audit_body_objects": {
+      "description": "Verbatim approved audit JSON grouped by tenant and range, including unreferenced uploads. Delete only after verified retirement and the recovery window.",
+      "origins": [
+        "src/munarium-store-objects/src/audit_bodies.rs"
+      ]
+    },
+    "audit_archive_objects": {
+      "description": "Verified range copies with their complete audit bodies, independent of live range expiry. Retained by the archive operator.",
+      "origins": [
+        "src/munarium-server/src/interactions/archive.rs"
       ]
     }
   }

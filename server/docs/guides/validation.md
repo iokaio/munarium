@@ -36,6 +36,9 @@ of PostgreSQL coverage. The `ux13_` tests in `munarium-server` are reported as
 ignored when they are built without the URL. The JSON qualification database tests use explicit
 `--ignored` selection and require a URL rather than returning early.
 
+The [release checks](../../tools/release_checks/README.md) start several Server processes on a disposable
+PostgreSQL. They check updates from 1.6.0, real waiting times and a restore.
+
 ## Regenerate the Server API files
 
 After changing a REST endpoint, a proto or a Server setting, run the first
@@ -56,7 +59,7 @@ The command reads working files, including unstaged edits to tracked inputs.
 It builds in a temporary copy. An absolute `CARGO_TARGET_DIR` outside the
 checkout can cache dependencies between runs.
 
-The [inventory](../../tools/regenerate.py) lists all 46 tracked outputs.
+The [inventory](../../tools/regenerate.py) lists all 51 tracked outputs.
 Pass `--only NAME` to either command to run one row using the upstream files
 already on disk. For example, `--only api` reads the existing OpenAPI document
 and leaves both proto consumers to run. The command labels later steps that
@@ -65,16 +68,26 @@ depend on the selection and those that can run independently.
 | Name | Input and generator | Files under the repository root |
 |---|---|---|
 | `openapi` | Server route annotations, schemas and `openapi.rs` via the Server's `openapi` command | `server/docs/api/openapi.json` |
-| `api` | OpenAPI operations and version via [generate_server_api.py](../../../scripts/generate_server_api.py) | `server/proto/mmp/v1/server_api.proto`, `server/src/munarium-server/src/grpc_api_generated.rs`, `clients/server-api.json` and the Python, Rust, .NET and Java Server API methods |
+| `api` | OpenAPI operations and version via [generate_server_api.py](../../../scripts/generate_server_api.py) | `server/proto/mmp/v1/server_api.proto`, `server/src/munarium-server/src/grpc_api_generated.rs`, `clients/server-api.json`, the blocking Rust client for `mmctl` and the Python, Rust, .NET and Java Server API methods |
+| `models` | OpenAPI schemas via [generate_client_models.py](../../../scripts/generate_client_models.py) | `clients/python/src/munarium_client/models_generated.py`, `clients/rust/munarium-client/src/models_generated.rs`, `clients/dotnet/src/Ioka.Munarium.Client/Models.Generated.cs`, `clients/java/src/main/java/io/ioka/munarium/client/model/OpenApiModels.java` |
 | `grpc` | The compiled descriptor and comments from all eleven Server protos via `gen-grpc-docs` | `server/docs/api/grpc-reference.md` |
 | `python` | The same eleven protos via [gen_protos.py](../../../clients/python/scripts/gen_protos.py) | Three package markers and eleven sets of `*_pb2.py`, `*_pb2.pyi` and `*_pb2_grpc.py` under `clients/python/src/munarium_client/_proto/` |
 | `settings` | The settings registry via the Server's `settings-reference` command | `server/docs/reference/settings.md` |
+
+The `models` step runs offline with the standard library. It generates typed
+views for object schemas, flattens `allOf` and exposes fields shared by every
+`oneOf` variant as required only when all variants require them. Other variant
+fields are optional. Enum labels stay open to new strings. These views do not
+enforce variant exclusivity or supply request defaults. The client facades
+keep their released types and request validation. The
+[client guides](../../../clients/README.md#development) explain how each
+client decodes new response labels.
 
 The Server needs its generated Rust bridge and proto to compile. The temporary
 build starts with those two files from `HEAD`, so a broken local output can
 still be checked. The full chain replaces both before generating the reference
 and Python stubs. Rust builds use `--locked`, including the vendored protoc.
-The command verifies Cargo, rustc, the Python stub compiler and both Python
+The command verifies Cargo, rustc, the Python stub compiler and the Python
 generator scripts before generation. Review the output inventory and update
 the script's LF SHA-256 pin when changing a generator.
 
@@ -90,8 +103,10 @@ Appendix F in sync by hand. The route index script suggests rows but does
 not preserve the guide's curated chapter links. Rust, Java and .NET compile
 their protobuf bindings at build time. Contract publication is separate.
 
-Run `python -m unittest discover -s tools -p test_regenerate.py` for the fast
-checks. After a clean comparison, `python -B tools/check_regeneration.py`
+Run `python tools/gate_catalog.py regenerate.regression` for the fast tests.
+Both `gates.ps1` and the Server CI formatting step run the full
+`tools.test_regenerate` module. The gate checks the generation command
+without rewriting tracked outputs. After a clean comparison, `python -B tools/check_regeneration.py`
 exercises real builds in disposable copies. It changes one byte in each
 output, then checks the exact files affected by an endpoint, a proto field
 and a setting in separate copies.
@@ -106,6 +121,11 @@ invoke [gate_catalog.py](../../tools/gate_catalog.py). Python uses its running
 interpreter; PowerShell uses `py`. Neither constructs shell command strings.
 The local gate profile now includes the Matrix publisher self-test, DiskANN
 clippy/tests and all-features cargo-deny coverage that CI already required.
+
+The local validation and compatibility runners and both Server CI PostgreSQL
+services check readiness over TCP at `127.0.0.1` inside the container. The
+temporary server used during initialization accepts socket connections
+before the database is ready for TCP clients.
 
 Database provisioning, database-scoped test environments, server ownership,
 document comparisons, notices snapshots, and the embedded consumer remain explicit
@@ -202,6 +222,66 @@ Its Git tree is identical to the reviewed Matrix integration publisher.
 The [merged Matrix Q-01 DNS follow-up](https://github.com/iokaio/munarium-matrix/commit/3cd27aee64954b9b799a0664513cde3c0f0ff1ef)
 tests verified-TLS issuer discovery and keys with both address families.
 The generated Server pin and CI checkout select the merged revision.
+
+The default Server build includes `code-mode`. In `lint-test`, the workspace
+tests exercise that build. The next step runs three required commands.
+`inventory.code-mode` compares the library test lists for the default build
+and explicit `--features code-mode`. It also checks that both the enabled and
+disabled builds have tests unique to them, that none of those tests is
+ignored and that `MUNARIUM_TEST_DATABASE_URL` is set.
+`tests.code-mode` runs the explicit library suite. `tests.without-code-mode`
+runs `cargo test --locked -p munarium-server --no-default-features`, including
+the binary and integration tests. `clippy.without-code-mode` checks all Server
+targets both without defaults and with only `vector-diskann`. The local
+`gates.ps1` uses the same commands and its own PostgreSQL instance.
+
+The new job `compute` covers the worker workspace `server/compute`: format,
+Clippy, and the tests with the embedded engine and with the stand-in for process
+failures. It also runs the private protocol tests, which need the feature
+`test-worker`, and checks the worker's third-party notices. It builds the AMD64
+image and runs `compute/worker/tests/image.sh` on it under the limits of the
+Helm chart, with two tables of the largest size at once. It has read access to
+the contents, no secret and no service. Its image pulls are anonymous: the Rust
+image and the Dockerfile syntax come from `mirror.gcr.io`, and the base image
+comes from `gcr.io`. Cargo succeeds even when it runs no tests. The stand-in
+log must show all eleven named tests in `worker/tests/queue.rs` and
+`thousand_runs` passing. The embedded run must show `two_full_tables` passing.
+The protocol run must show `service::cancel_releases_slot` passing.
+`cargo-deny` checks the worker's own lock file with
+the rules of `server/deny.toml`. Negative controls reject removing or weakening
+each part. ARM64 coverage needs a separate runner.
+
+For the two worker suites, Cargo uses `sudo -n systemd-run` to start each
+test program as the runner user in its own cgroup with 4 GiB and two CPUs.
+This keeps the compiler and CI runner out of the worker's capacity reading.
+Tests run one at a time within a program. Each test still runs its concurrent
+clients and workers together. In `full_large_table` the client builds its
+256 MiB upload buffer after admission and releases it after sending. This
+keeps the worker's 1,600 MiB budget and the full table size.
+
+For [large tables](../ops/code-mode.md#large-tables) the job `compute` also runs
+30 of the 31 large engine cases, one table of the largest size through the worker
+and through its image, and `docker compose config` with
+`docker-compose.code-mode-large.yml`. The cases run one at a time, each in a child
+of at most 1 GiB. On 1 January 2027 they took 108 seconds in a container with four
+processors of a Threadripper PRO 5975WX. Together with the other engine and worker
+tests they stayed below 2.5 GiB. A hosted runner for a public repository has four
+processors and 16 GB, and the job may take 60 minutes. The job had not yet run on
+a hosted runner at that time.
+
+Known gap: the large case `full reads` is not in CI. It must reach the work limit
+before the time limit of 30 seconds, and it took 21.8 seconds on the processor
+named above. A hosted runner may be slower, so the case could fail there without a
+fault in the engine. Run all 31 cases by hand on Linux with at least one free
+processor when the engine, its limits or Wasmtime change:
+
+```sh
+cd server/compute
+cargo test --locked --release -p engine --test trial -- large
+```
+
+On Linux, run the parts of the `compute` job with the commands in the
+[workflow](../../../.github/workflows/server-ci.yml). The image check needs Docker.
 
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
@@ -353,13 +433,13 @@ for the pages, action reviews and transport notices covered by the full run.
 
 The console page harness renders every console page in each state it can
 be in and applies one set of rules to every rendering. It is a unit test
-of the Server binary, so `./test.ps1` and the default Cargo test run
+of the Server library, so `./test.ps1` and the default Cargo test run
 include it, and it needs no database, network or Docker. Run it alone
 from `server/`:
 
 ```powershell
-cargo test -p munarium-server --bin munarium-server page_harness
-cargo test -p munarium-server --bin munarium-server test_support
+cargo test -p munarium-server --lib page_harness
+cargo test -p munarium-server --lib test_support
 ```
 
 Each case in the table in
@@ -430,6 +510,11 @@ envelopes, evidence discriminators, real datastore build/seal/reopen tests and
 both directions of artifact exchange in separate Cargo test processes. With
 `-Postgres`, it also runs validated ledger writes, version/evidence JSONB reads,
 runbook result writers/readers, and session turns read through a new state/pool.
+The same switch adds a separate `json.arbitrary.compute` step to the receipt.
+It runs the Server library tests matching `compute` with `code-mode` and
+`json-arbitrary-precision`. The step fails if no tests pass, any are ignored,
+or the test of quoted replies and literal keys on both MCP revisions does
+not report success.
 The authoring suite also runs in each configuration: JSON numeric values must
 become YAML numbers when generating shapes and runbooks.
 No paid model or remote service is needed.

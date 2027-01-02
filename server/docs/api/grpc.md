@@ -20,11 +20,21 @@ See [admission](../ops/admission.md) for the shared process budget.
 
 ## Services
 
+`mmp.v1.ServerApiService` is the canonical gRPC surface. Add new operations
+to the REST API and [regenerate the named RPCs](../guides/validation.md#regenerate-the-server-api-files).
+
+The eight typed services from `CommandService` through `AdminService` in
+the table below are frozen. They keep their methods and fields, receive
+corrections and gain no new methods. Clients built for 1.6 can continue to
+use them through 1.7.x. No removal date is set.
+
 For [application credentials](../guides/application-credentials.md),
-`ServerApiService.ManageApplication` takes management authorization and
-`ExchangeApplicationKey` takes the application key in bearer metadata.
-The latter needs no `munarium-uid`. Both use the same JSON, operation IDs,
-receipts and refusal slugs as REST.
+`ServerApiService.ManageApplication` takes management authorization.
+`ExchangeApplicationKey` and `ManageApplicationGrants` take the application
+key in bearer metadata and need no `munarium-uid`. Both use the small
+64 KiB frame limit. For a user, pass the identity token only in the
+exchange body's `grant.identity_token` field. The three methods use the same
+JSON, operation IDs, receipts and refusal slugs as REST.
 
 Optional monetary accounting is available through `ServerApiService`:
 `MonetaryPrices`, `AddMonetaryPrice`, `AddMonetaryObservation`, and
@@ -70,18 +80,67 @@ and a `capabilities_read` bearer in the authorization metadata. The
 `ServerApiResponse.body` bytes carry the same [versioned JSON report](capabilities.md)
 as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
 
+## Evaluations
+
+`ServerApiService.ListEvaluations` and `ServerApiService.GetEvaluation` return the
+JSON of [the two REST reads](rest.md#evaluations) and need the management role.
+
 ## Limits
+
+`ServerApiService.GetQuotas` and `ServerApiService.SetQuota` accept the
+usual management bearer and UID metadata. Use the [quota guide](../ops/quotas.md)
+for the application query parameter and JSON change body. An exhausted
+quota returns `RESOURCE_EXHAUSTED` with `ErrorInfo.reason` set to
+`quota-exceeded`, a `quota` metadata field and `RetryInfo`.
 
 `ServerApiService.GetLimits` takes an empty `ServerApiRequest` and the usual
 bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
 JSON. Older replicas can return `UNIMPLEMENTED`.
 
+A call that [Server 1.8 will refuse](rest.md#requests-that-server-18-refuses)
+carries `x-munarium-limit-notice` in its initial response metadata, with the
+same text as the REST header.
+
 `QueryCollections`, `ComposeAnswer` and `SearchCollection` carry the
 [REST response fields](rest.md#questions-passages-and-citations) in their JSON
 bodies. For a typed session turn, read `TurnResponse.shortened_stages` and
 `TurnCompletion.model_context` (field 10). Older servers omit this field.
-Field 9 remains `TurnCompletion.multi_collection`.
+Field 9 remains `TurnCompletion.multi_collection`. `QueryCollections` and
+`ComposeAnswer` accept [`multi_collection`](../guides/multi-collection.md#ask-a-single-question)
+in their JSON request and return the report in their JSON reply.
 An absent `window_tokens` means the window is unknown.
+
+For [report pages](rest.md#report-pages), put `limit` and `cursor` in
+`ServerApiRequest.query_parameters` alongside the filters. Read `next_cursor`
+from the JSON reply. REST and the named RPCs accept each other's cursors.
+`Seal` uses the same [JSON envelope and decoded limits](rest.md#upgrading-request-limits)
+as REST. The gRPC message allows another 65,536 bytes for parameters and
+protobuf framing. This allowance does not increase the JSON limit.
+
+## Session transcripts
+
+`GetSession` checks the access token's present permission for every
+collection with stored passages, including hits and provenance envelopes
+on ordinary turns. A search with no passages adds no requirement. If access
+is missing, the whole read returns `PERMISSION_DENIED` without identifying
+the collection. Restoring access restores the original turns. Static control
+and management credentials keep their existing access. To read a part of the
+turns, call `ServerApiService.GetSession` with the query parameters `limit` and
+`after_ordinal`, as in [REST](rest.md#session-transcripts).
+
+`CloseSession` checks the caller before closing and checks the transcript
+afterwards. A `PERMISSION_DENIED` reply can mean the session is closed and
+the turns were withheld. Repeating the close is safe.
+
+## Certified answers
+
+`ServerApiService` exposes `SetCertifiedAnswers`, `ListCertifiedAnswers`,
+`GetCertifiedAnswer`, `CertifyAnswer` and `WithdrawCertifiedAnswer`. Use
+the [REST fields and access rules](rest.md#certified-answers) with `id` in
+`path_parameters`, pagination in `query_parameters` and JSON in `body`.
+A typed session turn accepts `decline_certified` and returns
+`TurnCompletion.certification` on reuse. A replica without these operations
+returns `UNIMPLEMENTED`.
 
 ## Review queue
 
@@ -273,9 +332,10 @@ Deadline expiry arrives as `CANCELLED` ("Timeout expired", from the client's own
 timeout layer) or `DEADLINE_EXCEEDED` (server-side); both are transport
 faults, and neither makes a command safe to re-send.
 
-`IngestService.PutSource` raises its max decoding message size to 256 MiB to
-match the REST body limit; the clients' chunk helpers frame at 1 MiB, so a
-single message never approaches tonic's 4 MiB default.
+`IngestService.PutSource` takes messages of up to 256 MiB. The whole document can
+be larger, up to [`document.bytes`](../ops/admission.md#large-documents). The
+clients' chunk helpers frame at 1 MiB, so a single message never approaches
+tonic's 4 MiB default.
 
 ## Client libraries
 
@@ -326,6 +386,10 @@ as `query_parameters` and send the management bearer and uid as metadata.
   10 and 11 for turns. Each turn collection envelope carries `filter_json`
   on field 3. JSON request RPCs accept the REST `filter` member. Older
   servers can ignore unknown protobuf fields. Verify the response echo.
+- `SourceHeader.document_date` (field 5) and `IngestFile.document_date`
+  (field 6) state the [document date](rest.md#document-dates). Results carry
+  the stored `document_date` and `document_date_removed`. An empty string
+  states no date and removes an earlier one.
 
 Server 1.2 vocabulary CRUD/settings/refresh, explicit vocabulary-scoped search and
 checked narrative answers under `/v1.2/` have native RPCs and methods in all four

@@ -21,18 +21,71 @@ that preserve format-specific coordinates.
 ## Open a cited page
 
 [Download the retained version](../api/rest.md#download-an-original) before
-navigating to the answer reference's optional `page` (one-based). A single
-recorded PDF or OCR page qualifies. Multiple pages, missing spans, a cell
-address or a paragraph ordinal alone leave `page` null. The original
-`metadata.location` still describes the chunk. A missing or null page or
-region means unknown, including on older references.
+navigating to the answer reference's optional `page` (one-based). Each
+reference to an `exact@1` index also says where the passage stands on that
+page, as far as the file records it.
 
-The optional `region` is a rectangle on that page in points (1/72 inch).
-Its `x` and `y` start at the top left of the page media box and increase
-rightward and downward. `width` and `height` use the same unit. Current
-extractors supply no rectangles. Mapping PDF glyph bounds through text
-normalization or paginating an Office document would require a new extraction
-profile. Reading a citation never triggers extraction.
+| Field | Meaning |
+|---|---|
+| `page` | The one page that holds the chunk. Null when it is unknown or the chunk crosses pages. |
+| `page_basis` | `document` for a page of a PDF or a scan. `last_saved_layout` for a Word file: the page when the file was last saved. Another program or printer can paginate it differently. |
+| `page_missing` | Why `page` is null. |
+| `regions` | One rectangle for each cited line, in reading order, at most 200. If the chunk begins or ends within a line, the rectangle covers only the whole words of the chunk. |
+| `region` | The one rectangle around all of them. Set only if it contains no text outside the chunk, so it is often null. In tight text, its edge can overlap a neighboring line by up to a quarter of a line. |
+| `region_missing` | Why `region` is null. `regions` can still be present. |
+
+Highlight `regions` when it is present. Use `region` only if you can draw a
+single rectangle. Never derive a rectangle from a null `region`.
+
+Rectangles are in points (1/72 inch), rounded outward to a tenth. `x` and `y`
+start at the top left of the page media box and increase rightward and
+downward. `width` and `height` use the same unit. A page with a `UserUnit` is
+already converted. The media box is not always what a viewer shows: if the
+page has a smaller crop box, subtract the offset of its top left corner.
+The height of a line comes from the ascent and descent that its font declares
+in the file, or from the published values of the 14 standard PDF fonts.
+Programs divide text into lines differently. A line with a formula in
+particular can have more or fewer rectangles here than another program shows.
+
+| Format | Page | Rectangle |
+|---|---|---|
+| PDF with text | Recorded | Measured for each line, with the exceptions below |
+| Scan with a hidden text layer | Recorded | Measured where the scanning program placed the hidden text |
+| Scan read by the library's OCR profile | Recorded | `not_measured` |
+| Text from a document service | `not_measured` | `not_measured` |
+| DOCX | At the last save, if the file has page breaks from that save and as many pages as it says it has. Else `not_recorded` or `records_disagree`. | `no_fixed_layout` |
+| XLSX, XLS, ODS and CSV | `no_fixed_layout`. The sheet and cell address open the exact place. | `no_fixed_layout` |
+| Markdown, code and plain text | `no_fixed_layout` | `no_fixed_layout` |
+
+An Office file stores no position of a line, so no rectangle exists for it.
+To cite pages and rectangles of an Office document, save it as PDF in the
+program that owns its layout and upload that PDF beside the original.
+
+These reasons also occur in `page_missing` and `region_missing`:
+
+| Reason | Cause |
+|---|---|
+| `several_pages` | The chunk crosses a page break. |
+| `older_extraction` | The index version has no such record. Build it again with `exact@1`. |
+| `not_measured` | Server recorded no position, as for text that OCR or a document service returned, or for an index that is not `exact@1`. |
+| `no_fixed_layout` | The format has no fixed pages or lines. |
+| `not_recorded`, `records_disagree` | A Word file that records no page breaks of its last save, or breaks that do not match its page count. |
+| `part_of_line` | The chunk begins or ends within a line and holds no whole word of it, or the places of that line's words are not certain. That line gets no rectangle. Use `regions` for the others. |
+| `other_text_inside` | One rectangle would also cover text that is not cited, as in two columns or beside the end of a partly cited line. Use `regions`. |
+| `other_text_unplaced` | Some other text of this page has no known place and could lie within the one rectangle. Use `regions`. |
+| `rotated_page`, `rotated_text`, `vertical_text` | The page or the line is not upright. |
+| `font_metrics_missing` | The file does not give the width or height of the characters. |
+| `unsupported_text_operator` | The page shows text with a command that the text reader skips. |
+| `readings_differ` | Two readings of the page found different text. Server then trusts no position on it. |
+| `text_outside_page` | The text lies outside the page or its crop box, or a drawing command hides it. |
+| `clipped_text` | A drawing command hides a part of its text with an outline that is not one upright rectangle. Server cannot say which part. |
+| `too_many_lines` | The chunk has more than 200 lines, or the document has more rectangles than its extraction limit allows. |
+
+One uncertain character leaves the whole chunk without a rectangle. A partial
+highlight would look complete. Search hits carry the same record as text in
+`metadata.location.page`: `lines` holds `x y width height` for each line,
+separated by semicolons. References to older index versions keep their fields
+and values. Reading a citation never triggers extraction.
 
 ## Enable exact document locators
 
@@ -42,7 +95,7 @@ chunk. The chunker always keeps a Unicode scalar intact. The shape's
 `max_chars` applies to runbook and shape builds. Direct and semantic jobs
 record the collection shape's profile at enqueue time, using the job's
 explicit `max_chars` when supplied. The located extraction profile is
-`located@4`. With the separate `reuse@1` recipe opt-in, a direct build
+`located@5`. With the separate `reuse@1` recipe opt-in, a direct build
 also records `exact@1` and its effective limit in `BuildSpec.chunker`.
 Cached coordinates are rebound to the source path and identity in the new
 index. Follow the scope's verification and activation steps to publish new
@@ -56,10 +109,10 @@ extracted text, including for documents stored in binary formats.
 
 | Source | Fields in `metadata.location` | What the coordinates count |
 |---|---|---|
-| DOCX and Markdown | `unit: paragraph`, `numbers` | One-based DOCX extracted paragraphs or Markdown blocks separated by blank lines. A long paragraph can span multiple chunks. |
+| DOCX and Markdown | `unit: paragraph`, `numbers`, for DOCX also `page` or `page_missing` | One-based DOCX extracted paragraphs or Markdown blocks separated by blank lines. A long paragraph can span multiple chunks. |
 | Code | `unit: line`, `line`, `numbers` | Inclusive one-based line ranges. `numbers` carries the endpoints. Multiple chunks from a long line share its line number. |
 | CSV, XLSX, XLS and ODS | `unit: cell`, `cell` | Sheet name, one-based `row` and `column`, and an A1 `address`. CSV uses the logical sheet name `CSV` and counts records, including multiline quoted fields. |
-| PDF text layer and locally extracted OCR with page spans | `unit: page`, `numbers`, `page` | One-based page number and zero-based UTF-8 byte and scalar spans relative to that page's extracted text. |
+| PDF text layer and library OCR results with page spans | `unit: page`, `numbers`, `page` | One-based page number and zero-based UTF-8 byte and scalar spans relative to that page's extracted text. `page.lines` and `page.region_missing` record the rectangles. |
 | Plain text and extraction without format coordinates | `unit: null` | Only the global extracted-text offsets are available. |
 
 The original's indexed hash and source ID pin the file. Workbook cells
@@ -81,6 +134,47 @@ after per-page hard-wrap normalization. Document Intelligence escalation
 can recover text without page boundaries. See the extraction profile
 for format coverage and limits.
 [Extraction guide](../guides/document-intelligence.md#exact-span-extraction)
+
+## Upgrade an exact index for rectangles
+
+The [update guide](../guides/update-1.6-to-1.7.md#what-happens-to-each-kind-of-data)
+says when an index of 1.6 changes and what its first build afterwards does. That
+build makes a new version with rectangles and Word pages. Text, chunk boundaries
+and chunk IDs stay the same.
+
+That build asks no paid service for work that the previous version holds:
+
+- Text that a document service recovered is taken from the previous version,
+  if that version used the same extraction settings and still has its chunks.
+  Its references say `not_measured`.
+- A semantic index copies the vectors of unchanged chunks from one earlier
+  version in the same vector space, the newest one that was in use. This holds
+  for every later build too. The endpoint embeds only the other chunks. An index that keeps its
+  passages only in the parts has
+  [its own rule](../guides/datastore.md#passages-only-in-the-parts-of-an-index).
+
+If you changed extraction settings or removed the previous version, the build
+calls the configured services as it does for a new collection.
+
+Until you request that build, a citation into a PDF keeps its page and says
+`older_extraction` in `region_missing`. A reference that was returned before
+stays as it was.
+
+The builds after that one reuse unchanged documents again.
+
+Rectangles are always recorded for an `exact@1` index of PDFs. They cost:
+
+- **Reading time.** Reading a large PDF takes about twice as long, which is
+  about 0.3 ms more for each page on a current workstation core.
+- **Storage.** The records of the rectangles are about a third to a half of the
+  size of the text.
+- **Cache.** With `reuse@1`, an extraction whose coordinates exceed the limit of
+  an entry is not cached, and the next build reads the document again.
+  Rectangles count toward that limit. By estimate, this concerns PDFs with more
+  than about 12 MB of text on a new installation, and of more than about 500
+  pages on an updated database until the
+  [larger cache](../guides/datastore.md#choose-extraction-cache-sizes) is
+  switched on.
 
 ## Verify locator coverage
 
@@ -104,7 +198,8 @@ check. A legacy hit can still carry its original optional locator.
   unknown. [Offset and block calculation](../../src/munarium-retrieval-pg/src/provenance.rs)
 - Only DOCX extraction and the feature-gated local `OcrExtractor` populate
   `numbers`. DOCX records one-based extracted paragraph numbers with
-  `unit: "paragraph"`. Local OCR records one-based raster page numbers with
+  `unit: "paragraph"`. Server does not register the local OCR extractor.
+  Library callers can use it to record one-based raster page numbers with
   `unit: "page"`. The list contains the blocks that overlap the chunk's span.
   [DOCX extractor](../../src/munarium-extract/src/docx.rs) ·
   [Local OCR extractor](../../src/munarium-extract/src/ocr.rs) ·

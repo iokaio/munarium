@@ -5,17 +5,6 @@ use std::{collections::HashSet, sync::LazyLock};
 
 pub(super) const MAX_BYTES: usize = 262_144;
 
-#[derive(sqlx::FromRow)]
-pub(super) struct Event {
-    pub writer: i64,
-    pub serial: i64,
-    pub source: String,
-    pub tenant_id: Option<String>,
-    pub recorded_at: DateTime<Utc>,
-    pub metadata: Option<Value>,
-    pub destination: Option<String>,
-}
-
 fn known_route(route: &str) -> bool {
     static PATHS: LazyLock<HashSet<String>> =
         LazyLock::new(|| crate::openapi::doc().paths.paths.into_keys().collect());
@@ -27,7 +16,7 @@ fn known_route(route: &str) -> bool {
     })
 }
 
-fn known_grpc(method: &str) -> bool {
+pub(crate) fn known_grpc(method: &str) -> bool {
     // Read names from the same descriptor the Server publishes. Never
     // fall back to an incoming RPC path, even on a successful response.
     static METHODS: LazyLock<HashSet<String>> = LazyLock::new(|| {
@@ -83,7 +72,13 @@ pub(crate) fn known_action(action: &str) -> bool {
             | "token.issue"
             | "token.revoke"
             | "console-session.revoke"
+            | "approval.file"
+            | "approval.approve"
+            | "approval.decline"
             | "review.change"
+            | "evaluation.start"
+            | "evaluation.stop"
+            | "evaluation.delete"
             | "run.step.approve"
             | "inference.check"
             | "inference.enroll"
@@ -114,8 +109,13 @@ pub(crate) fn known_action(action: &str) -> bool {
     )
 }
 
-impl Event {
-    pub fn record(&self) -> Value {
+/// What a destination gets of an event.
+pub(super) trait Record {
+    fn record(&self) -> Value;
+}
+
+impl Record for Event {
+    fn record(&self) -> Value {
         let mut result = json!({"version":1,"source":self.source,"event":self.serial.to_string(),
             "at":self.recorded_at});
         if let Some(t) = &self.tenant_id {
@@ -140,6 +140,7 @@ impl Event {
                 "outcome",
                 "duration_ms",
                 "phase",
+                "approval_id",
             ],
             "mcp_invocations" => &["tool", "form"],
             "capture" if m["gap"] == "capture_off" => &["gap", "start", "end"],
@@ -149,6 +150,14 @@ impl Event {
         for &key in keys {
             let field = &m[key];
             let keep = match key {
+                "approval_id" => {
+                    matches!(
+                        m["action"].as_str(),
+                        Some("approval.file" | "approval.approve" | "approval.decline")
+                    ) && field.as_str().is_some_and(|id| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|key| key.to_string() == id)
+                    })
+                }
                 "route" => field.as_str().is_some_and(known_route),
                 "method" => field.as_str().is_some_and(known_grpc),
                 "action" => field.as_str().is_some_and(known_action),
@@ -175,7 +184,7 @@ pub(super) fn encode(
 ) -> (Vec<u8>, String) {
     let build = |hash: &str| {
         let doc = match form {
-            Form::Https => {
+            Form::Https | Form::Syslog => {
                 json!({"version":1,"number":number,"previous":previous,"hash":hash,"records":records})
             }
             Form::Otlp => {
@@ -224,7 +233,10 @@ pub(super) async fn deliver(
     bytes: &[u8],
     wait: &mut Option<u64>,
 ) -> Result<i64, &'static str> {
-    let auth = dest.credential.read().await?;
+    if let Some(endpoint) = &dest.syslog {
+        return endpoint.send(dest, bytes).await;
+    }
+    let auth = dest.credential.as_ref().ok_or("credential")?.read().await?;
     let mut response = client
         .post(&dest.address)
         .header(reqwest::header::AUTHORIZATION, auth)

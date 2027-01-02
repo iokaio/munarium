@@ -205,6 +205,8 @@ impl MatrixStore {
         if newest.is_some_and(|newest| newest != version) {
             return Ok(None);
         }
+        // The worker lists, downloads and uploads while it holds the page.
+        crate::session::may_wait(&mut tx, None).await?;
         Ok(Some(Self::lock_document_page(tx, key).await?))
     }
 

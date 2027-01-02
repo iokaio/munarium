@@ -74,7 +74,7 @@ def test_lifecycle_409s_map_to_invalid_input(slug: str) -> None:
 
 
 def test_bulk_cap_guard_names_the_surface_and_the_cap() -> None:
-    with pytest.raises(InvalidInputError, match=r"bulk chunk .*500.*\(got 501\)"):
+    with pytest.raises(InvalidInputError, match=r"bulk chunk .*5000.*\(got 5001\)"):
         check_bulk_files("bulk chunk", BULK_MAX_FILES_PER_CHUNK + 1)
     with pytest.raises(InvalidInputError, match=r"batch .*\(got 0\)"):
         check_bulk_files("batch", 0)
@@ -133,3 +133,14 @@ def test_parse_ingest_result_maps_proto3_empties_to_none() -> None:
     )
     r = parse_ingest_result(pb)
     assert r.source_id is None and r.sha256 is None and r.error is None
+    assert r.document_date is None and r.document_date_removed is False
+
+
+def test_a_document_date_reaches_the_grpc_file_and_its_result() -> None:
+    from munarium_client._proto.mmp.v1 import ingest_pb2
+
+    file = _file("a.md", base64.b64encode(b"x").decode())
+    file.document_date = "2026-03-31"
+    assert prepare_ingest_files([file])[0].document_date == "2026-03-31"
+    removed = ingest_pb2.IngestResult(filename="a.md", document_date_removed=True)
+    assert parse_ingest_result(removed).document_date_removed is True

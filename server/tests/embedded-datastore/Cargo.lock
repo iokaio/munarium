@@ -612,6 +612,7 @@ dependencies = [
  "diskann",
  "diskann-vector",
  "hex",
+ "memmap2",
  "rust-stemmers",
  "serde",
  "serde_json",

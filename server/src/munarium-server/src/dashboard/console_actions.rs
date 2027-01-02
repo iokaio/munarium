@@ -74,14 +74,20 @@ pub(super) async fn action_auth(
     if tenant.require_mgmt().is_ok() {
         return Err(response);
     }
-    let Ok(attempt) =
-        console_audit::begin(state, &tenant, None, super::SignInKind::Token, None, action).await
+    let Ok(attempt) = state
+        .console_audit
+        .begin(&tenant, None, super::SignInKind::Token, None, action)
+        .await
     else {
         tracing::error!("could not begin console action refusal audit");
         return Err(response);
     };
     Err(attempt
-        .finish_response(state, Completion::Refused("forbidden"), response)
+        .finish_response(
+            &state.console_audit,
+            Completion::Refused("forbidden"),
+            response,
+        )
         .await)
 }
 
@@ -205,13 +211,10 @@ pub(super) async fn page(
             r#"<p>Request <code>{id}</code> &middot; <a href="{PATH}">All console actions</a></p>"#
         );
     }
-    let (status, panel) = match console_audit::list_matching(
-        &state,
-        &admin.tenant.tenant_id,
-        &query,
-        filter_id,
-    )
-    .await
+    let (status, panel) = match state
+        .console_audit
+        .list_matching(&admin.tenant.tenant_id, &query, filter_id)
+        .await
     {
         Ok(report) if report.rows.is_empty() => (
             StatusCode::OK,
@@ -277,35 +280,36 @@ mod tests {
         }
         let state = AppState::new(config).await.unwrap();
         let tenant = state.authenticate(Some("s10-fixture-a")).unwrap();
-        let attempt = console_audit::begin(
-            &state,
-            &tenant,
-            None,
-            SignInKind::Token,
-            None,
-            ServerAction::SignOut,
-        )
-        .await
-        .unwrap();
-        attempt.finish(&state, Completion::Ok).await.unwrap();
-        let id = console_audit::list(&state, &tenant.tenant_id, &ReportQuery::default())
+        let attempt = state
+            .console_audit
+            .begin(
+                &tenant,
+                None,
+                SignInKind::Token,
+                None,
+                ServerAction::SignOut,
+            )
+            .await
+            .unwrap();
+        attempt
+            .finish(&state.console_audit, Completion::Ok)
+            .await
+            .unwrap();
+        let id = state
+            .console_audit
+            .list(&tenant.tenant_id, &ReportQuery::default())
             .await
             .unwrap()
             .rows[0]
             .id;
-        console_audit::begin(
-            &state,
-            &tenant,
-            None,
-            SignInKind::Token,
-            None,
-            ServerAction::SignIn,
-        )
-        .await
-        .unwrap()
-        .finish(&state, Completion::Ok)
-        .await
-        .unwrap();
+        state
+            .console_audit
+            .begin(&tenant, None, SignInKind::Token, None, ServerAction::SignIn)
+            .await
+            .unwrap()
+            .finish(&state.console_audit, Completion::Ok)
+            .await
+            .unwrap();
 
         let path = format!("{PATH}?request_id={id}");
         for (token, expected) in [("s10-fixture-a", true), ("s10-fixture-b", false)] {
@@ -339,7 +343,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL using MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn s10_request_filter_postgres() {
         request_filter(Some(std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())).await;
     }

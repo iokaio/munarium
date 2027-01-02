@@ -77,6 +77,8 @@ pub struct McpSettings {
     pub enabled: bool,
     /// Enables named sets and per-tenant enablement.
     pub tool_sets_enabled: bool,
+    #[cfg(feature = "code-mode")]
+    pub(crate) compute: Option<crate::mcp_compute::Connection>,
     /// When present, the file is the exclusive source for configured sets.
     pub tool_sets_file: Option<Arc<ToolSetsFile>>,
     /// `MUNARIUM_MCP_ALLOWED_ORIGINS`: exact `Origin` values accepted when a
@@ -131,6 +133,8 @@ impl Default for McpSettings {
         Self {
             enabled: false,
             tool_sets_enabled: false,
+            #[cfg(feature = "code-mode")]
+            compute: None,
             tool_sets_file: None,
             allowed_origins: Vec::new(),
             max_concurrency: munarium_limits::Limit::McpRequests.default_value() as usize,
@@ -149,6 +153,14 @@ impl Default for McpSettings {
 }
 
 impl McpSettings {
+    /// The request memory that every tool call holds for its result.
+    pub(crate) fn reserved(&self) -> usize {
+        match self.result_max_bytes {
+            0..=crate::body_budget::SMALL => 0,
+            bytes => bytes,
+        }
+    }
+
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|k| std::env::var(k).ok())
     }
@@ -242,12 +254,20 @@ impl McpSettings {
                     .map_err(|error| format!("{setting}: cannot read {path}: {error}"))?;
                 let file =
                     ToolSetsFile::parse(&bytes).map_err(|error| format!("{setting}: {error}"))?;
+                #[cfg(feature = "code-mode")]
+                let file = {
+                    let mut file = file;
+                    file.path = Some(path.into());
+                    file
+                };
                 Some(Arc::new(file))
             }
         };
         let s = Self {
             enabled: switch("MUNARIUM_MCP", false)?,
             tool_sets_enabled,
+            #[cfg(feature = "code-mode")]
+            compute: crate::mcp_compute::Connection::from_lookup(get)?,
             tool_sets_file,
             allowed_origins,
             max_concurrency: bounded(
@@ -284,15 +304,13 @@ impl McpSettings {
             )?,
             generation,
             set_policy,
-            whole_table_reads_timeout_secs: number(
+            whole_table_reads_timeout_secs: bounded(
                 "MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS",
-                DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
-                munarium_limits::Limit::WholeTableTimeout
-                    .definition()
-                    .minimum,
-                munarium_limits::Limit::WholeTableTimeout.max(),
-            )?,
+                munarium_limits::Limit::WholeTableTimeout,
+            )? as u64,
         };
+        #[cfg(feature = "code-mode")]
+        crate::mcp_compute::check_reply_size(&s)?;
         if s.key_max_validity_secs <= s.call_deadline_secs {
             return Err(format!(
                 "MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS ({}) must exceed \
@@ -307,6 +325,8 @@ impl McpSettings {
     /// startup with an actionable message; a disabled endpoint checks nothing
     /// here, so the default configuration can never fail on MCP grounds.
     pub fn check_compatible(&self, config: &crate::config::Config) -> Result<(), String> {
+        #[cfg(feature = "code-mode")]
+        crate::mcp_compute::check_reply_size(self)?;
         if !self.enabled {
             return Ok(());
         }
@@ -338,6 +358,8 @@ impl McpSettings {
 
 /// Per-process MCP state held in `AppState`.
 pub struct McpRuntime {
+    #[cfg(feature = "code-mode")]
+    pub(crate) queue: std::sync::OnceLock<crate::mcp_compute::ActiveOwner>,
     pub settings: McpSettings,
     /// The MCP concurrency bound, resolved at startup.
     pub slots: Arc<tokio::sync::Semaphore>,
@@ -363,6 +385,8 @@ impl McpRuntime {
             settings.whole_table_reads_timeout_secs,
         ));
         Self {
+            #[cfg(feature = "code-mode")]
+            queue: Default::default(),
             settings,
             totals,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
@@ -929,6 +953,9 @@ async fn handle(
         count(&state, "(http)", "too-large");
         return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
     }
+    if let Err(e) = crate::quotas::principal(&state, &headers).await {
+        return no_store(e.into_response());
+    }
     // R7 before the body is read: an ordinary REST slot (MCP fits inside the
     // REST ceiling and never takes the control reserve), then the MCP bound.
     let _permit = match state.admission.rest.admit(
@@ -946,13 +973,38 @@ async fn handle(
             CustomError::at_capacity(munarium_limits::Limit::McpRequests, state.mcp.slot_capacity),
         );
     };
-    let bytes = match crate::body_budget::collect(&state.memory, body, received, id, limit).await {
+    let bytes = match crate::body_budget::collect(
+        &state.memory,
+        body,
+        received,
+        id,
+        limit,
+        state.request_idle,
+    )
+    .await
+    {
         Ok(bytes) => bytes,
         Err(e) if e.status == StatusCode::SERVICE_UNAVAILABLE => return shed(&state, "shed", e),
         Err(e) => {
-            count(&state, "(http)", "too-large");
+            // The body stopped, or its length is not the declared one.
+            let incomplete = e.status == StatusCode::BAD_REQUEST;
+            count(
+                &state,
+                "(http)",
+                if incomplete {
+                    "incomplete"
+                } else {
+                    "too-large"
+                },
+            );
             return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
         }
+    };
+    // The collected buffer and parsed request coexist. Reserve the same
+    // parse allowance as REST before allocating the JSON representation.
+    let _parsed = match state.memory.reserve(bytes.len()) {
+        Ok(r) => r,
+        Err(e) => return shed(&state, "shed", e),
     };
     let message = match serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes) {
         Ok(v) => v.0,
@@ -1028,12 +1080,9 @@ async fn handle(
     // and validated strictly; it can never fall through to the legacy
     // dispatch. Only `initialize`, or a request under the legacy header with
     // no modern metadata, is legacy.
-    let meta_version = params
-        .get("_meta")
-        .and_then(|m| m.get(META_VERSION))
-        .and_then(Value::as_str);
+    let meta_version = params.get("_meta").and_then(|m| m.get(META_VERSION));
     let header_version = header_str(&headers, "mcp-protocol-version");
-    let revision = if let Some(v) = meta_version {
+    let revision = if let Some(v) = meta_version.and_then(Value::as_str) {
         if header_version != Some(v) {
             count(&state, method, "header-mismatch");
             return rpc_error(
@@ -1056,6 +1105,17 @@ async fn handle(
         }
         Revision::Modern
     } else if method == "initialize" {
+        // A malformed modern offer must not become a legacy handshake.
+        if meta_version.is_some() {
+            count(&state, method, "invalid");
+            return rpc_error(
+                StatusCode::BAD_REQUEST,
+                id.as_ref(),
+                INVALID_PARAMS,
+                "modern metadata requires a string protocolVersion",
+                None,
+            );
+        }
         Revision::Legacy
     } else {
         match header_version {
@@ -1131,6 +1191,21 @@ async fn handle(
         return no_store((StatusCode::ACCEPTED, "").into_response());
     };
 
+    // A tool may have effects, so the room for its largest result is reserved
+    // before it runs. Results within the working allowance need none.
+    let most = match method {
+        "tools/call" => state.mcp.settings.reserved(),
+        _ => 0,
+    };
+    let smaller = "Lower MUNARIUM_MCP_RESULT_MAX_BYTES, or raise";
+    let room = match state.memory.room(most, smaller) {
+        Ok(room) => room,
+        Err(e) => {
+            let never = e.status == StatusCode::PAYLOAD_TOO_LARGE;
+            count(&state, method, if never { "too-large" } else { "shed" });
+            return problem(e);
+        }
+    };
     let result = match (revision, method) {
         (Revision::Modern, "server/discover") => Ok(json!({
             "supportedVersions": SUPPORTED,
@@ -1138,13 +1213,14 @@ async fn handle(
         })),
         (Revision::Legacy, "initialize") => {
             let requested = params.get("protocolVersion").and_then(Value::as_str);
-            if requested != Some(LEGACY) {
-                count(&state, method, "unsupported-version");
+            // Offer our handshake revision even when the client proposes another.
+            if requested.is_none() {
+                count(&state, method, "invalid");
                 return rpc_error(
                     StatusCode::BAD_REQUEST,
                     Some(&id),
                     INVALID_PARAMS,
-                    "Unsupported protocol version",
+                    "protocolVersion must be a string",
                     Some(json!({"supported": SUPPORTED, "requested": requested})),
                 );
             }
@@ -1155,7 +1231,7 @@ async fn handle(
             }))
         }
         (_, "ping") => Ok(json!({})),
-        (_, "tools/list") => Ok(crate::mcp_tools::list(&state, &caller, &resolved_set)),
+        (_, "tools/list") => Ok(crate::mcp_tools::list(&state, &caller, &resolved_set).await),
         (_, "tools/call") => {
             let request_id = crate::middleware::new_request_id();
             crate::mcp_tools::call(
@@ -1199,6 +1275,7 @@ async fn handle(
                 finalized.status,
                 Body::from(crate::body_budget::delivered(
                     &state.memory,
+                    Some(room),
                     finalized.bytes.into(),
                 )),
             )

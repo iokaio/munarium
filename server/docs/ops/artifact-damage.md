@@ -37,7 +37,7 @@ A fleet block or a clearance counts only observations signed by enrolled, unrevo
        --label <replica name> --actor <your-name>
    ```
 
-   `verifier-public-key --key-file <path>` prints the public key and fingerprint of an existing key file. `list-verifiers` shows every enrolled key and whether it is revoked.
+   `verifier-public-key --key-file <path>` prints the public key and fingerprint of an existing key file. `list-verifiers` shows the enrolled keys and whether each is revoked. It stops after 500, active keys first, and then prints `"truncated": true`.
 4. **Rotate** by generating and enrolling a new key, switching the replica to it, and then revoking the old fingerprint. Observations made with the old key after its revocation count for nothing.
 5. **Revoke** a key that is lost, copied or retired:
 
@@ -80,7 +80,7 @@ List the state for a tenant:
 munarium-server artifact-damage list --tenant <tenant-id>
 ```
 
-The command prints JSON with each pin's generation and state, each incident's object, expected digest, `storage_generation`, both confirming verifiers, and any clearance with its `clear_storage_generation`. It reads `MUNARIUM_DATABASE_URL` and the store settings like the server does.
+The command prints JSON with each pin's generation and state, each incident's object, expected digest, `storage_generation`, both confirming verifiers, and any clearance with its `clear_storage_generation`. It shows at most 500 pins, blocked ones first, and the newest 500 incidents. `"truncated": true` means that more exist. It reads `MUNARIUM_DATABASE_URL` and the store settings like the server does.
 
 ## Repair and clear
 

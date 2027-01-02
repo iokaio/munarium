@@ -18,10 +18,8 @@
 //! production posture (db-per-tenant per cell) swaps the pool router above
 //! this type, not the queries.
 //!
-//! Hardening TODOs: push slice resolution down into SQL
-//! (lineage CTE + pinned anti-join) once `cargo sqlx prepare` offline data is
-//! wired; today reads fetch the lineage's rows and resolve in Rust, which is
-//! correct at demo scale and provably agrees with the reference semantics.
+//! Facts are resolved in SQL for a read with a scope or a limit and in Rust for
+//! a read of all facts (`visible_claims`). Both give the same result.
 
 // Production code returns typed errors instead of panicking; tests are exempt.
 // The policy, its two exemptions and the per-site record are in
@@ -39,36 +37,128 @@
 )]
 
 use async_trait::async_trait;
+use claim_buckets::TABLE_FIRST;
+use claim_values::{known, CLAIM_TYPES, PROVENANCES, STATUSES};
 use munarium_core::ledger::{resolve_slice, FactQuery};
-use munarium_core::promises::status_as_of;
 use munarium_core::storage::{NewClaim, StorageBackend};
 use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
-use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const DEFAULT_TENANT: &str = "tenant-default";
 
 #[cfg(test)]
 mod crash_recovery;
 #[cfg(test)]
+mod fact_reads;
+#[cfg(test)]
+mod gate_reads_tests;
+#[cfg(test)]
 mod integer_boundaries;
+#[cfg(test)]
+mod own_database;
+#[cfg(test)]
+mod tenant_rows;
 
+pub mod access_tokens;
+pub mod application_workloads;
+pub mod applications;
 pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
+pub mod audit_export;
+pub mod audit_reads;
+pub mod audit_refusals;
+pub mod audit_split;
+pub mod authoring_drafts;
 pub mod budget;
+pub mod bulk;
+pub mod capacity;
+pub mod carried;
+pub mod certified_answers;
+pub mod certified_notices;
+pub mod chronology_rules;
+mod claim_buckets;
+pub mod claim_parts;
+pub mod claim_values;
+pub mod cleanup;
+pub mod collections;
+pub mod command_receipts;
+pub mod compute;
+pub mod console_approvals;
+pub mod console_audit;
+pub mod console_bootstrap;
+pub mod console_oidc_attempts;
+pub mod console_sessions;
+pub mod console_sign_in;
+pub mod curation;
+pub mod document_defaults;
+pub mod evaluations;
 pub mod evidence;
+pub mod evidence_reads;
+pub mod fleet;
+pub mod form_key;
+pub mod gate_reads;
+pub mod governance;
+pub mod idempotency;
+pub mod index_removals;
+pub mod inference;
+pub mod installation;
+pub mod interaction_archive;
+pub mod interaction_bodies;
+mod interaction_preflight;
+pub mod interactions;
 pub mod job_failure;
 pub mod jobs;
 pub mod max_tokens;
+pub mod mcp_calls;
+pub mod mcp_token_attempts;
+pub mod mcp_tool_sets;
+pub mod metered;
+pub mod migrate;
 pub mod money;
+pub mod object_check;
+pub mod original_moves;
+pub mod original_reads;
+pub mod original_restore;
+pub mod original_retirement;
+pub mod original_switch;
+pub mod original_writers;
 pub mod partitions;
 pub mod platform_authority;
+pub mod position;
+pub mod prepare;
+pub mod provider_configs;
+pub mod provider_rate;
+pub mod quota;
+pub mod quota_holds;
+pub mod quota_policies;
+pub mod report_windows;
+pub mod reports;
 pub mod rollout;
+pub mod run_leases;
+pub mod runbook_runs;
+pub mod runbooks;
+pub mod search_deadline;
+pub mod search_servers;
+pub mod session;
+pub mod session_ranges;
+pub mod session_removal;
+pub mod session_turns;
+pub mod sessions;
+pub mod shapes;
+mod snapshot;
 pub mod source_retention;
 pub mod sources;
+pub mod storage_report;
+pub mod stored_settings;
+pub mod turn_decisions;
+pub mod upkeep;
+pub mod vocabularies;
+pub mod vocabulary_corpus;
+pub mod vocabulary_turns;
+pub mod warmer;
 pub use artifacts::{ArtifactCatalog, ArtifactState, BindingSlot, InsertOutcome};
 pub use attempts::{AttemptMode, AttemptState, BuildAttempts, ClaimOutcome};
 pub use budget::PgBudgetStore;
@@ -76,6 +166,17 @@ pub use evidence::PgEvidenceStore;
 pub use max_tokens::PgMaxTokensStore;
 pub use rollout::{PlaneExpectations, RolloutSelector};
 pub use sources::PgSourceStore;
+
+/// Start a single-table statement with the tenant bound at $1. Supply
+/// static SQL up to (but excluding) WHERE, then append filters with AND.
+pub(crate) fn tenant_query<'a>(
+    statement: &'static str,
+    tenant: &'a str,
+) -> sqlx::QueryBuilder<'a, Postgres> {
+    let mut query = sqlx::QueryBuilder::new(statement);
+    query.push(" WHERE tenant_id = ").push_bind(tenant);
+    query
+}
 
 pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
     source_retention::storage_or_denied(e)
@@ -89,6 +190,10 @@ fn connect_err(error: sqlx::Error) -> KernelError {
         sqlx::Error::Configuration(_) => "invalid PostgreSQL connection configuration",
         sqlx::Error::PoolTimedOut => "PostgreSQL connection pool timed out",
         sqlx::Error::Tls(_) => "PostgreSQL TLS connection failed",
+        sqlx::Error::Database(e) if e.message().contains("startup parameter") => {
+            "a connection pooler refused the connection; a transaction pooler needs \
+             MUNARIUM_DATABASE_DIRECT_URL with the address of PostgreSQL itself"
+        }
         sqlx::Error::Database(_) => "PostgreSQL rejected the connection",
         sqlx::Error::Io(_) => "PostgreSQL connection I/O failed",
         _ => "PostgreSQL connection failed",
@@ -111,8 +216,9 @@ fn unsigned_bigint(value: i64, field: &str) -> Result<u64> {
         .map_err(|_| KernelError::Storage(format!("negative {field} in PostgreSQL BIGINT")))
 }
 
-fn next_seq(head: Seq) -> Result<i64> {
-    pg_bigint(head, "seq")?
+/// The number after `last`, the highest one given in the lineage.
+fn next_seq(last: Seq) -> Result<i64> {
+    pg_bigint(last, "seq")?
         .checked_add(1)
         .ok_or_else(|| bigint_range_error("seq"))
 }
@@ -123,10 +229,20 @@ fn pg_pin(pin: Option<Seq>) -> Option<i64> {
     pin.map(|value| i64::try_from(value).unwrap_or(i64::MAX))
 }
 
+async fn migrate_pool(pool: &PgPool) -> Result<()> {
+    let mut conn = pool.acquire().await.map_err(storage_err)?;
+    migrate::run(&mut conn, None, false).await?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
     tenant_id: String,
+    gate_reads: gate_reads::GateReads,
+    replicas: Option<std::sync::Arc<position::ReplicaReads>>,
+    claims: std::sync::Arc<claim_buckets::ClaimParts>,
+    meter: Option<std::sync::Arc<dyn metered::RowMeter>>,
 }
 
 impl PgStore {
@@ -135,6 +251,30 @@ impl PgStore {
     /// server passes its configured size via `connect_with_pool_size`.
     pub async fn connect(database_url: &str, tenant_id: &str) -> Result<Self> {
         Self::connect_with_pool_size(database_url, tenant_id, 10).await
+    }
+
+    /// Connects for a command that is not meant to update the database. An
+    /// empty database gets its schema, as at the start of a Server.
+    pub async fn connect_current(database_url: &str, tenant_id: &str) -> Result<Self> {
+        let pool = session::pool_options()
+            .max_connections(10)
+            .connect(database_url)
+            .await
+            .map_err(connect_err)?;
+        let mut conn = pool.acquire().await.map_err(storage_err)?;
+        let status = migrate::status(&mut conn).await?;
+        drop(conn);
+        if status.needs_update() {
+            return Err(KernelError::InvalidInput(format!(
+                "the database is from an earlier release and lacks {} migrations; run \
+                 `munarium-server migrate` first",
+                status.pending.len()
+            )));
+        }
+        if !status.pending.is_empty() {
+            migrate_pool(&pool).await?;
+        }
+        Self::open(pool, tenant_id).await
     }
 
     /// Connects, runs pending migrations, and returns a handle scoped to
@@ -147,24 +287,156 @@ impl PgStore {
         tenant_id: &str,
         max_conns: u32,
     ) -> Result<Self> {
-        let pool = PgPoolOptions::new()
+        Self::connect_with_replica(database_url, tenant_id, max_conns, None).await
+    }
+
+    /// Attach the optional history check to each new primary connection.
+    pub async fn connect_with_replica(
+        database_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+    ) -> Result<Self> {
+        Self::connect_primary(database_url, tenant_id, max_conns, reads, true).await
+    }
+
+    /// The same where the role of `database_url` does not own the database and
+    /// no pooler stands between: migrations run at `owner_url`, which leads to
+    /// the same PostgreSQL. That connection is closed before the pool opens, so
+    /// no request runs with the owner's role.
+    pub async fn connect_beside_owner(
+        database_url: &str,
+        owner_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+    ) -> Result<Self> {
+        let owner = session::pool_options()
+            .max_connections(1)
+            .connect(owner_url)
+            .await
+            .map_err(connect_err)?;
+        migrate_pool(&owner).await?;
+        owner.close().await;
+        Self::connect_primary(database_url, tenant_id, max_conns, reads, false).await
+    }
+
+    async fn connect_primary(
+        database_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+        migrate: bool,
+    ) -> Result<Self> {
+        let options = reads.map_or_else(
+            session::pool_options,
+            position::ReplicaReads::primary_options,
+        );
+        let pool = options
             .max_connections(max_conns)
             .connect(database_url)
             .await
             .map_err(connect_err)?;
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        if migrate {
+            migrate_pool(&pool).await?;
+        }
+        if let Some(reads) = reads {
+            reads.register(&pool).await;
+        }
+        let mut store = Self::open(pool, tenant_id).await?;
+        store.replicas = reads.cloned();
+        Ok(store)
+    }
+
+    /// The same through a transaction pooler. Migrations hold a lock of their
+    /// session, so they run at `direct_url`, which reaches PostgreSQL itself.
+    pub async fn connect_through_pooler(
+        pooler_url: &str,
+        direct_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+    ) -> Result<Self> {
+        Self::connect_through_pooler_with_replica(
+            pooler_url, direct_url, tenant_id, max_conns, None,
+        )
+        .await
+    }
+
+    /// The direct connection owns migrations and registers the writer. Never
+    /// set session options on a connection that a pooler can reassign.
+    pub async fn connect_through_pooler_with_replica(
+        pooler_url: &str,
+        direct_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+    ) -> Result<Self> {
+        let direct = session::pool_options()
+            .max_connections(1)
+            .connect(direct_url)
             .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-        sqlx::query("INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING")
+            .map_err(connect_err)?;
+        let pool = session::connect_pooler(pooler_url, max_conns)
+            .await
+            .map_err(connect_err)?
+            .map_err(KernelError::InvalidInput)?;
+        position::ReplicaReads::check_writer_pair(&direct, &pool, reads.map(AsRef::as_ref)).await?;
+        migrate_pool(&direct).await?;
+        if let Some(reads) = reads {
+            reads.register(&direct).await;
+        }
+        direct.close().await;
+        let mut store = Self::open(pool, tenant_id).await?;
+        store.replicas = reads.cloned();
+        Ok(store)
+    }
+
+    async fn open(pool: PgPool, tenant_id: &str) -> Result<Self> {
+        let add = || {
+            sqlx::query(
+                "INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING",
+            )
             .bind(tenant_id)
             .execute(&pool)
-            .await
-            .map_err(storage_err)?;
+        };
+        // Where two processes add a new tenant at the same moment, the unique
+        // slug can refuse one of them. The other has committed by then, so the
+        // same statement finds the id. An id that is the slug of another tenant
+        // is refused again: the start fails here and not at the first fact.
+        let added = match add().await {
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => add().await,
+            added => added,
+        };
+        added.map_err(storage_err)?;
+        let claims = claim_buckets::ClaimParts::default();
+        claims.learn(&pool).await?;
         Ok(Self {
             pool,
             tenant_id: tenant_id.to_string(),
+            gate_reads: Default::default(),
+            replicas: None,
+            claims: claims.into(),
+            meter: None,
         })
+    }
+
+    /// How appends over this handle, and over those made from it, read for
+    /// their gates.
+    pub fn with_gate_reads(mut self, reads: gate_reads::GateReads) -> Self {
+        self.gate_reads = reads;
+        self
+    }
+
+    /// Counts the rows of facts, findings and views that this handle reads.
+    /// Without room for a row the read fails with `Overloaded`. A handle that
+    /// `with_tenant` makes counts nothing.
+    pub fn with_meter(mut self, meter: std::sync::Arc<dyn metered::RowMeter>) -> Self {
+        self.meter = Some(meter);
+        self
+    }
+
+    fn meter(&self) -> metered::Meter<'_> {
+        self.meter.as_deref()
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -172,23 +444,26 @@ impl PgStore {
     }
 
     /// A handle for another tenant over the SAME pool (the server derives
-    /// per-request handles from one connected base store). Ensures the
-    /// tenant row exists.
-    pub async fn with_tenant(&self, tenant_id: &str) -> Result<Self> {
-        // `ON CONFLICT DO NOTHING` on ANY constraint, not only the id:
-        // `tenants.slug` is UNIQUE too, and a tenant whose id equals another
-        // tenant's slug (the seed row is `('tenant-default', 'default')`)
-        // conflicted on the slug, raised 23505, and turned every request for
-        // that tenant into a 500.
-        sqlx::query("INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT DO NOTHING")
-            .bind(tenant_id)
-            .execute(&self.pool)
-            .await
-            .map_err(storage_err)?;
-        Ok(Self {
+    /// per-request handles from one connected base store). It does not ask the
+    /// database, so a request that only reads writes nothing. The writes that
+    /// need the tenant row make it: the first version of a lineage and the
+    /// enrollment of an authority.
+    pub fn with_tenant(&self, tenant_id: &str) -> Self {
+        Self {
             pool: self.pool.clone(),
             tenant_id: tenant_id.to_string(),
-        })
+            gate_reads: self.gate_reads,
+            replicas: self.replicas.clone(),
+            claims: self.claims.clone(),
+            meter: None,
+        }
+    }
+
+    /// Where the claims of a version are. Ask before a transaction begins.
+    async fn place(&self, version_id: &str) -> Result<claim_buckets::Place> {
+        self.claims
+            .of_version(&self.pool, &self.tenant_id, version_id)
+            .await
     }
 
     /// Append under the ordinary lineage lock without committing. The caller may
@@ -202,171 +477,170 @@ impl PgStore {
         claims: Vec<NewClaim>,
         expected_head: Option<Seq>,
     ) -> Result<(Transaction<'static, Postgres>, Vec<Claim>)> {
+        self.append_in_one_call(version_id, claims, expected_head, None)
+            .await
+    }
+
+    /// The whole batch in one call under the lineage lock (migration 0176):
+    /// every claim lands or none does, with consecutive seqs above every
+    /// number given in the lineage. `findings` belong to gates that ran at
+    /// `expected_head`.
+    async fn append_in_one_call(
+        &self,
+        version_id: &str,
+        claims: Vec<NewClaim>,
+        expected_head: Option<Seq>,
+        findings: Option<&[GateFinding]>,
+    ) -> Result<(Transaction<'static, Postgres>, Vec<Claim>)> {
         if claims.is_empty() {
             return Ok((self.pool.begin().await.map_err(storage_err)?, Vec::new()));
         }
-        // ONE transaction under the lineage lock spans the whole batch:
-        // every claim lands or none does, seqs consecutive from head + 1.
-        let (mut tx, chain, root, head) = self.locked_head(version_id).await?;
-        if let Some(expected) = expected_head {
-            if expected != head {
-                return Err(KernelError::HeadConflict {
-                    expected,
-                    actual: head,
-                });
-            }
-        }
-        // Reject the entire batch before writing, including the case where
-        // its first sequence fits but its final sequence would overflow.
-        let mut seq = pg_bigint(head, "seq")?;
-        seq.checked_add(pg_bigint(claims.len(), "seq")?)
-            .ok_or_else(|| bigint_range_error("seq"))?;
-        // Validate every supersedes_id up front — a mid-batch failure must
-        // reject the batch before any row is written.
-        for claim in &claims {
-            if let Some(sup) = &claim.supersedes_id {
-                let exists = sqlx::query(
-                    "SELECT 1 AS one FROM claims
-                      WHERE tenant_id = $1 AND id = $2 AND version_id = ANY($3)",
-                )
-                .bind(&self.tenant_id)
-                .bind(sup)
-                .bind(&chain)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(storage_err)?;
-                if exists.is_none() {
-                    return Err(KernelError::NotFound {
-                        kind: "claim",
-                        id: sup.clone(),
-                    });
-                }
-            }
-        }
-
-        let policy_meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
-            sqlx::query_scalar(
-                "SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2",
+        // Nothing may acquire a second pool connection while the transaction
+        // holds one, or the pool deadlocks at max_connections concurrent
+        // writers. So read the chain and the policy before it begins.
+        let chain_pairs = self.lineage_chain(version_id).await?;
+        let root = &chain_pairs[0].1;
+        let chain: Vec<&str> = chain_pairs.iter().map(|(id, _)| id.as_str()).collect();
+        let origins = claims
+            .iter()
+            .map(|c| c.origin.as_ref().map(serde_json::to_value).transpose())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| KernelError::Storage(format!("claim origin did not serialize: {e}")))?;
+        for _ in 0..ATTEMPTS {
+            let stored = self.stored_policy(version_id).await?;
+            let place = self.place(version_id).await?;
+            let ids: Vec<String> = claims
+                .iter()
+                .map(|_| claim_buckets::new_id(place.bucket))
+                .collect();
+            let bodies = event_bodies(stored.as_deref(), &ids, &claims, &origins)?;
+            let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            let text = |field: fn(&NewClaim) -> &str| claims.iter().map(field).collect::<Vec<_>>();
+            let optional =
+                |field: fn(&NewClaim) -> Option<&str>| claims.iter().map(field).collect::<Vec<_>>();
+            let found = findings.unwrap_or_default();
+            let result: Appended = sqlx::query_as(
+                "SELECT outcome, head, first_seq, missing_id FROM append_claims_in_parts(
+                     $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
             )
             .bind(&self.tenant_id)
             .bind(version_id)
+            .bind(root)
+            .bind(&chain)
+            // No head is negative, so a value above BIGINT is a conflict.
+            .bind(expected_head.map(|head| i64::try_from(head).unwrap_or(-1)))
+            .bind(&stored)
+            .bind(&place.tables)
+            .bind(&ids)
+            .bind(&bodies)
+            .bind(text(|c| claim_type_str(c.claim_type)))
+            .bind(text(|c| &c.subject))
+            .bind(text(|c| &c.key))
+            .bind(text(|c| &c.value))
+            .bind(optional(|c| c.scope_path.as_deref()))
+            .bind(text(|c| status_str(c.status)))
+            .bind(text(|c| provenance_str(c.provenance)))
+            .bind(optional(|c| c.supersedes_id.as_deref()))
+            .bind(optional(|c| c.entity_id.as_deref()))
+            .bind(
+                claims
+                    .iter()
+                    .map(|c| c.evidence.as_ref().map(sqlx::types::Json))
+                    .collect::<Vec<_>>(),
+            )
+            .bind(claims.iter().map(|c| c.confidence).collect::<Vec<_>>())
+            .bind(optional(|c| c.shape_ref.as_deref()))
+            .bind(&origins)
+            .bind(found.iter().map(|f| &*f.rule_id).collect::<Vec<_>>())
+            .bind(
+                found
+                    .iter()
+                    .map(|f| severity_text(f.severity))
+                    .collect::<Vec<_>>(),
+            )
+            .bind(found.iter().map(|f| &*f.message).collect::<Vec<_>>())
+            .bind(
+                found
+                    .iter()
+                    .map(|f| f.scope_path.as_deref())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(
+                found
+                    .iter()
+                    .map(|f| f.detail.as_ref().map(sqlx::types::Json))
+                    .collect::<Vec<_>>(),
+            )
             .fetch_one(&mut *tx)
             .await
             .map_err(storage_err)?;
-        let policy = munarium_core::governance::GovernancePolicy::from_stored_metadata(
-            policy_meta.as_ref().map(|m| &m.0 .0),
-        )?;
-        let revision = policy.revision()?;
-        let mut out = Vec::with_capacity(claims.len());
-        for claim in claims {
-            seq = seq
-                .checked_add(1)
-                .ok_or_else(|| bigint_range_error("seq"))?;
-            let id = format!("claim-{}", uuid::Uuid::new_v4().simple());
-            let normalized =
-                munarium_core::ledger::normalize_claim(&claim.subject, &claim.key, &claim.value);
-
-            // event + projection in ONE transaction; the projection is regenerable
-            // A serialization failure aborts the append: dropping `tx` rolls
-            // back every claim of this batch rather than storing a null origin.
-            let origin_json: Option<serde_json::Value> = claim
-                .origin
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|e| {
-                    KernelError::Storage(format!("claim origin did not serialize: {e}"))
-                })?;
-            sqlx::query(
-                "INSERT INTO ledger_events (tenant_id, version_id, seq, event_type, body)
-                 VALUES ($1, $2, $3, 'claim.appended', $4)",
-            )
-            .bind(&self.tenant_id)
-            .bind(version_id)
-            .bind(seq)
-            .bind(serde_json::json!({
-                "claim_id": id,
-                "claim_type": claim_type_str(claim.claim_type),
-                "normalized": normalized,
-                "event_schema_version": 2,
-                "subject": claim.subject,
-                "key": claim.key,
-                "value": claim.value,
-                "governance_revision": revision,
-                "governance_policy": policy,
-                "observed_head": head,
-                "scope_path": claim.scope_path,
-                "provenance": provenance_str(claim.provenance),
-                "entity_id": claim.entity_id,
-                "evidence": claim.evidence,
-                "confidence": claim.confidence,
-                "shape_ref": claim.shape_ref,
-                "status": status_str(claim.status),
-                "supersedes_id": claim.supersedes_id,
-                "origin": origin_json,
-            }))
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-
-            sqlx::query(
-                "INSERT INTO claims (tenant_id, id, version_id, seq, claim_type, subject, key, value,
-                                     scope_path, status, provenance, supersedes_id, entity_id,
-                                     evidence, confidence, shape_ref, origin)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
-            )
-            .bind(&self.tenant_id)
-            .bind(&id)
-            .bind(version_id)
-            .bind(seq)
-            .bind(claim_type_str(claim.claim_type))
-            .bind(&claim.subject)
-            .bind(&claim.key)
-            .bind(&claim.value)
-            .bind(&claim.scope_path)
-            .bind(status_str(claim.status))
-            .bind(provenance_str(claim.provenance))
-            .bind(&claim.supersedes_id)
-            .bind(&claim.entity_id)
-            .bind(&claim.evidence)
-            .bind(claim.confidence)
-            .bind(&claim.shape_ref)
-            .bind(origin_json.as_ref())
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-
-            out.push(Claim {
-                id,
-                version_id: version_id.to_string(),
-                seq: unsigned_bigint(seq, "seq")?,
-                claim_type: claim.claim_type,
-                subject: claim.subject,
-                key: claim.key,
-                value: claim.value,
-                scope_path: claim.scope_path,
-                status: claim.status,
-                provenance: claim.provenance,
-                supersedes_id: claim.supersedes_id,
-                entity_id: claim.entity_id,
-                evidence: claim.evidence,
-                confidence: claim.confidence,
-                shape_ref: claim.shape_ref,
-                origin: claim.origin,
-            });
+            if result.outcome == "ok" {
+                let first = result
+                    .first_seq
+                    .ok_or_else(|| KernelError::Storage("an append returned no number".into()))?;
+                let first = unsigned_bigint(first, "seq")?;
+                let out = (first..)
+                    .zip(ids)
+                    .zip(claims)
+                    .map(|((seq, id), claim)| stored_claim(version_id, seq, id, claim))
+                    .collect();
+                return Ok((tx, out));
+            }
+            // Leave no transaction that is marked as a governance writer.
+            tx.rollback().await.map_err(storage_err)?;
+            let actual = unsigned_bigint(result.head.unwrap_or(0), "head")?;
+            match result.outcome.as_str() {
+                "conflict" => {
+                    return Err(KernelError::HeadConflict {
+                        expected: expected_head.unwrap_or(actual),
+                        actual,
+                    })
+                }
+                "no_claim" => {
+                    return Err(KernelError::NotFound {
+                        kind: "claim",
+                        id: result.missing_id.unwrap_or_default(),
+                    })
+                }
+                "range" => return Err(bigint_range_error("seq")),
+                "no_root" => return Err(storage_err(sqlx::Error::RowNotFound)),
+                // Findings made under one policy must not be stored under
+                // another: the command has to run its gates again.
+                "policy" if findings.is_some() => {
+                    return Err(KernelError::HeadConflict {
+                        expected: actual,
+                        actual,
+                    })
+                }
+                "policy" => {}
+                // The next attempt makes IDs and events of the new form.
+                "parts" => self.claims.learn(&self.pool).await?,
+                other => {
+                    return Err(KernelError::Storage(format!(
+                        "unknown append outcome '{other}'"
+                    )))
+                }
+            }
         }
+        Err(KernelError::Storage(
+            "the governance policy or the table changed during the append".into(),
+        ))
+    }
 
-        sqlx::query(
-            "UPDATE lineage_heads SET current_seq = GREATEST(current_seq, $3)
-              WHERE tenant_id = $1 AND lineage_root_id = $2",
+    /// The fields of the version metadata that its policy is read from, as JSON.
+    async fn stored_policy(&self, version_id: &str) -> Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT CASE WHEN metadata->'governance_policy' IS NOT NULL THEN jsonb_build_object(
+                 'governance_policy', metadata->'governance_policy',
+                 'governance_revision', metadata->'governance_revision')::text END
+               FROM memory_versions WHERE tenant_id = $1 AND id = $2",
         )
         .bind(&self.tenant_id)
-        .bind(&root)
-        .bind(seq)
-        .execute(&mut *tx)
+        .bind(version_id)
+        .fetch_one(&self.pool)
         .await
-        .map_err(storage_err)?;
-        Ok((tx, out))
+        .map_err(storage_err)
     }
 
     async fn findings_tx(
@@ -424,30 +698,20 @@ impl PgStore {
         Ok(chain)
     }
 
-    async fn chain_claims(&self, chain: &[String]) -> Result<Vec<Claim>> {
-        let rows = sqlx::query(
-            "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2) ORDER BY seq",
-        )
-        .bind(&self.tenant_id)
-        .bind(chain)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.iter().map(row_to_claim).collect()
-    }
-
     /// Chain head = MAX(seq) across every seq-stamped store, computed inside
     /// the given transaction (so it is stable under the lineage_heads lock).
     async fn chain_head_tx(
         tx: &mut Transaction<'_, Postgres>,
         tenant_id: &str,
+        claims: &str,
         chain: &[String],
     ) -> Result<Seq> {
-        let row = sqlx::query(
+        let row = sqlx::query(&format!(
             r#"
             SELECT GREATEST(
-                COALESCE((SELECT MAX(seq) FROM claims
-                           WHERE tenant_id = $1 AND version_id = ANY($2)), 0),
+                COALESCE((SELECT MAX(n.seq) FROM unnest($2) AS v(id) CROSS JOIN LATERAL (
+                              SELECT MAX(c.seq) AS seq FROM {claims} AS c
+                               WHERE c.tenant_id = $1 AND c.version_id = v.id) AS n), 0),
                 COALESCE((SELECT MAX(seq) FROM anchors
                            WHERE tenant_id = $1 AND version_id = ANY($2)), 0),
                 COALESCE((SELECT MAX(GREATEST(seq, COALESCE(fulfilled_seq, 0))) FROM promises
@@ -455,8 +719,8 @@ impl PgStore {
                 COALESCE((SELECT MAX(seq) FROM mesh_counters
                            WHERE tenant_id = $1 AND version_id = ANY($2)), 0)
             ) AS head
-            "#,
-        )
+            "#
+        ))
         .bind(tenant_id)
         .bind(chain)
         .fetch_one(&mut **tx)
@@ -465,22 +729,19 @@ impl PgStore {
         unsigned_bigint(row.get("head"), "head")
     }
 
-    /// Opens a transaction holding the lineage_heads FOR UPDATE lock and
-    /// returns (tx, chain ids, lineage root, head). The chain and root are
-    /// resolved BEFORE the transaction begins — nothing may acquire a second
-    /// pool connection while the transaction holds one, or the pool deadlocks
-    /// at max_connections concurrent writers.
-    async fn locked_head(
-        &self,
-        version_id: &str,
-    ) -> Result<(Transaction<'static, Postgres>, Vec<String>, String, Seq)> {
+    /// Opens a transaction holding the lineage_heads FOR UPDATE lock. The
+    /// chain and root are resolved BEFORE the transaction begins — nothing may
+    /// acquire a second pool connection while the transaction holds one, or the
+    /// pool deadlocks at max_connections concurrent writers.
+    async fn locked_head(&self, version_id: &str) -> Result<Locked> {
         let chain_pairs = self.lineage_chain(version_id).await?;
         let root = chain_pairs[0].1.clone();
         let chain: Vec<String> = chain_pairs.into_iter().map(|(id, _)| id).collect();
+        let claims = self.place(version_id).await?.source();
 
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        sqlx::query(
-            "SELECT current_seq FROM lineage_heads
+        let given: i64 = sqlx::query_scalar(
+            "SELECT GREATEST(current_seq, other_seq) FROM lineage_heads
               WHERE tenant_id = $1 AND lineage_root_id = $2 FOR UPDATE",
         )
         .bind(&self.tenant_id)
@@ -488,43 +749,367 @@ impl PgStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(storage_err)?;
-        let head = Self::chain_head_tx(&mut tx, &self.tenant_id, &chain).await?;
+        let head = Self::chain_head_tx(&mut tx, &self.tenant_id, &claims, &chain).await?;
         sqlx::query("SELECT set_config('munarium.governance_writer', '1', true)")
             .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
-        Ok((tx, chain, root, head))
+        let last = head.max(unsigned_bigint(given, "current_seq")?);
+        Ok(Locked {
+            tx,
+            claims,
+            chain,
+            root,
+            head,
+            last,
+        })
     }
 }
 
+/// How often an append is tried whose policy changes meanwhile, or whose table is
+/// divided.
+const ATTEMPTS: usize = 4;
+
+/// The result of the database function `append_claims_in_parts`.
+#[derive(sqlx::FromRow)]
+struct Appended {
+    outcome: String,
+    head: Option<i64>,
+    first_seq: Option<i64>,
+    missing_id: Option<String>,
+}
+
+/// One ledger event for each claim. The database adds `observed_head`.
+fn event_bodies(
+    policy: Option<&str>,
+    ids: &[String],
+    claims: &[NewClaim],
+    origins: &[Option<serde_json::Value>],
+) -> Result<Vec<serde_json::Value>> {
+    let metadata: Option<munarium_core::json::LiteralValue> = policy
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| KernelError::Storage(format!("the stored policy did not parse: {e}")))?;
+    let policy = munarium_core::governance::GovernancePolicy::from_stored_metadata(
+        metadata.as_ref().map(|m| &m.0),
+    )?;
+    let revision = policy.revision()?;
+    Ok(ids
+        .iter()
+        .zip(claims)
+        .zip(origins)
+        .map(|((id, claim), origin)| {
+            serde_json::json!({
+                "claim_id": id,
+                "claim_type": claim_type_str(claim.claim_type),
+                "normalized": munarium_core::ledger::normalize_claim(
+                    &claim.subject,
+                    &claim.key,
+                    &claim.value,
+                ),
+                "event_schema_version": 2,
+                "subject": claim.subject,
+                "key": claim.key,
+                "value": claim.value,
+                "governance_revision": revision,
+                "governance_policy": policy,
+                "scope_path": claim.scope_path,
+                "provenance": provenance_str(claim.provenance),
+                "entity_id": claim.entity_id,
+                "evidence": claim.evidence,
+                "confidence": claim.confidence,
+                "shape_ref": claim.shape_ref,
+                "status": status_str(claim.status),
+                "supersedes_id": claim.supersedes_id,
+                "origin": origin,
+            })
+        })
+        .collect())
+}
+
+fn stored_claim(version_id: &str, seq: Seq, id: String, claim: NewClaim) -> Claim {
+    Claim {
+        id,
+        version_id: version_id.to_string(),
+        seq,
+        claim_type: claim.claim_type,
+        subject: claim.subject,
+        key: claim.key,
+        value: claim.value,
+        scope_path: claim.scope_path,
+        status: claim.status,
+        provenance: claim.provenance,
+        supersedes_id: claim.supersedes_id,
+        entity_id: claim.entity_id,
+        evidence: claim.evidence,
+        confidence: claim.confidence,
+        shape_ref: claim.shape_ref,
+        origin: claim.origin,
+    }
+}
+
+/// A lineage under its lock.
+struct Locked {
+    tx: Transaction<'static, Postgres>,
+    /// The tables with its claims.
+    claims: String,
+    /// Version ids, root to leaf.
+    chain: Vec<String>,
+    root: String,
+    /// The highest number that a read of this version sees. `expected_head`
+    /// is compared with it.
+    head: Seq,
+    /// The highest number given in the lineage, also by a version that this
+    /// one does not see. New numbers are above it (migration 0145).
+    last: Seq,
+}
+
+/// The facts of a checked chain that `q` asks for. `claims` are the tables with
+/// its claims, here and below.
+pub(crate) async fn visible_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    claims: &str,
+    chain: &[String],
+    q: &FactQuery,
+    meter: metered::Meter<'_>,
+) -> Result<Vec<Claim>> {
+    let chain: Vec<_> = chain.iter().map(|id| (id.clone(), Seq::MAX)).collect();
+    primary_claims(db, tenant, claims, &chain, q, meter).await
+}
+
+async fn primary_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    claims: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+    meter: metered::Meter<'_>,
+) -> Result<Vec<Claim>> {
+    match facts_up_to(db, tenant, claims, chain, q, meter).await? {
+        Some(facts) => Ok(facts),
+        None => Ok(all_claims(db, tenant, claims, chain, q, meter).await?),
+    }
+}
+
+// Preserve the driver class until the route knows which pool failed.
+#[derive(Debug)]
+pub(crate) enum FactError {
+    Driver(sqlx::Error),
+    Decode(KernelError),
+    /// The meter had no room for the next row.
+    Refused,
+}
+
+impl From<FactError> for KernelError {
+    fn from(error: FactError) -> Self {
+        match error {
+            FactError::Driver(e) => storage_err(e),
+            FactError::Decode(e) => e,
+            FactError::Refused => {
+                KernelError::Overloaded("no memory for the rows of this read".into())
+            }
+        }
+    }
+}
+
+/// The same, where a read sees each version only up to the number beside it, as
+/// if later claims did not exist. Such a claim also replaces no other. A pin in
+/// `q` applies as well. For a standby these are the heads of the versions on the
+/// primary: what it has replayed beyond them is left out.
+///
+/// It sends one statement. `None` says that the claims are not checked in the
+/// database that it asked. Then `visible_claims` can answer with a second
+/// statement, which reads the whole lineage, so send that to the primary.
+///
+/// A read with a scope or a limit uses `part_of_claims`. A read of all facts is
+/// faster with the rule applied here, and its time grows with the lineage.
+///
+/// The numbers of one version differ, but a parent and its child can have the
+/// same number. Such claims are in the order of their IDs in both forms.
+pub(crate) async fn facts_up_to(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    claims: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+    meter: metered::Meter<'_>,
+) -> std::result::Result<Option<Vec<Claim>>, FactError> {
+    // PostgreSQL refuses a text parameter with NUL. No stored scope has one.
+    let in_sql = match &q.scope_prefix {
+        Some(prefix) => !prefix.contains('\0'),
+        None => q.limit.is_some(),
+    };
+    if in_sql {
+        part_of_claims(db, tenant, claims, chain, q, meter).await
+    } else {
+        all_claims(db, tenant, claims, chain, q, meter)
+            .await
+            .map(Some)
+    }
+}
+
+async fn all_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    claims: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+    meter: metered::Meter<'_>,
+) -> std::result::Result<Vec<Claim>, FactError> {
+    let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
+    let sql = format!(
+        "SELECT {CLAIM_COLUMNS} FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)
+          ORDER BY seq, id"
+    );
+    let query = sqlx::query(&sql).bind(tenant).bind(ids);
+    let claims = metered::rows(db, query, meter, |row| row_to_claim(row).map(Some)).await?;
+    let last: HashMap<&str, Seq> = chain
+        .iter()
+        .map(|(id, last)| (id.as_str(), *last))
+        .collect();
+    Ok(metered::narrow(meter, claims, |mut claims| {
+        claims.retain(|claim| claim.seq <= last[claim.version_id.as_str()]);
+        resolve_slice(claims, q)
+    }))
+}
+
+/// The rule of `resolve_slice` in SQL. It reads each version from its newest
+/// claim backwards until that version has given `limit` facts, so its time does
+/// not grow with the lineage unless few facts are in the scope.
+///
+/// `None` while the database has not checked that every claim can be read. The
+/// same statement asks for that, so it holds for the claims that it sees.
+async fn part_of_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    claims: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+    meter: metered::Meter<'_>,
+) -> std::result::Result<Option<Vec<Claim>>, FactError> {
+    let statuses: Vec<&str> = match q.statuses.as_slice() {
+        [] => vec![status_str(ClaimStatus::Accepted)],
+        given => given.iter().map(|s| status_str(*s)).collect(),
+    };
+    let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
+    let pin = q.as_of_seq.unwrap_or(Seq::MAX);
+    let last: Vec<Option<i64>> = chain.iter().map(|c| pg_pin(Some(c.1.min(pin)))).collect();
+    let sql = format!(
+        "SELECT checked.ready, {CLAIM_COLUMNS} FROM (
+             SELECT EXISTS (SELECT FROM pg_constraint
+                             WHERE conrelid = 'claims'::regclass
+                               AND conname = 'claims_readable_1' AND convalidated
+                               AND pg_get_constraintdef(oid) = $7) AS ready
+             ) AS checked
+           {TABLE_FIRST}
+           LEFT JOIN LATERAL (
+             SELECT c.* FROM unnest($2::text[], $3::bigint[]) AS v(id, last)
+              CROSS JOIN LATERAL (
+                 SELECT {CLAIM_COLUMNS} FROM {claims} AS c
+                  WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= v.last
+                    AND c.status = ANY($4)
+                    AND ($5::text IS NULL OR c.scope_path = $5
+                         OR starts_with(c.scope_path, $5 || '.'))
+                    AND NOT EXISTS (
+                        SELECT FROM {claims} AS s
+                         WHERE s.tenant_id = $1 AND s.supersedes_id = c.id
+                           AND s.seq <= ($3)[array_position($2, s.version_id)])
+                  ORDER BY c.seq DESC LIMIT $6) c
+              WHERE checked.ready
+              ORDER BY c.seq DESC, c.id DESC LIMIT $6) c ON true
+          ORDER BY c.seq, c.id"
+    );
+    let query = sqlx::query(&sql)
+        .bind(tenant)
+        .bind(ids)
+        .bind(last)
+        .bind(statuses)
+        .bind(&q.scope_prefix)
+        .bind(q.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+        .bind(claim_values::DEFINITION.as_str());
+    let mut ready = false;
+    let claims = metered::rows(db, query, meter, |row| {
+        ready = row.get("ready");
+        // One row without a claim stands for no fact.
+        match row.get::<Option<&str>, _>("id") {
+            Some(_) => row_to_claim(row).map(Some),
+            None => Ok(None),
+        }
+    })
+    .await?;
+    Ok(ready.then_some(claims))
+}
+
+/// The locked anchors of a checked chain, or those of `keys`, in one
+/// statement. Ordered root to leaf and then by seq, so that the later version
+/// wins by overwriting.
+pub(crate) async fn locked_anchors(
+    db: impl sqlx::PgExecutor<'_>,
+    tenant: &str,
+    chain: &[String],
+    pin: Option<Seq>,
+    keys: Option<&[&String]>,
+    meter: metered::Meter<'_>,
+) -> Result<BTreeMap<String, Anchor>> {
+    let query = match keys {
+        None => sqlx::query(
+            "SELECT * FROM anchors
+              WHERE tenant_id = $1 AND version_id = ANY($2) AND status = 'locked'
+                AND ($3::bigint IS NULL OR seq <= $3)
+              ORDER BY array_position($2, version_id), seq",
+        ),
+        Some(_) => sqlx::query(
+            "SELECT a.* FROM unnest($2::text[]) AS v(id) CROSS JOIN unnest($4::text[]) AS w(name)
+              CROSS JOIN LATERAL (
+                 SELECT * FROM anchors a
+                  WHERE a.tenant_id = $1 AND a.version_id = v.id AND a.status = 'locked'
+                    AND hashtextextended(a.detail_key, 0) = hashtextextended(w.name, 0)
+                    AND a.detail_key = w.name AND ($3::bigint IS NULL OR a.seq <= $3)
+                  ORDER BY a.seq DESC LIMIT 1) a
+              ORDER BY array_position($2, a.version_id), a.seq",
+        ),
+    };
+    let mut query = query.bind(tenant).bind(chain).bind(pg_pin(pin));
+    if let Some(keys) = keys {
+        query = query.bind(keys);
+    }
+    let anchors = metered::rows(db, query, meter, |r| {
+        Ok(Some(Anchor {
+            id: r.get("id"),
+            version_id: r.get("version_id"),
+            detail_key: r.get("detail_key"),
+            locked_value: r.get("locked_value"),
+            locked_at_scope: r.get("locked_at_scope"),
+            status: AnchorStatus::Locked,
+            seq: unsigned_bigint(r.get("seq"), "seq")?,
+            evidence: r.get("evidence"),
+        }))
+    })
+    .await?;
+    let mut out = BTreeMap::new();
+    for anchor in anchors {
+        if let Some(older) = out.insert(anchor.detail_key.clone(), anchor) {
+            metered::dropped(meter, older);
+        }
+    }
+    Ok(out)
+}
+
+/// What `row_to_claim` reads from the table `c`. Use this and never `*`: the table
+/// gets a column while Servers run, and PostgreSQL then refuses a statement that
+/// was prepared with `*`.
+const CLAIM_COLUMNS: &str =
+    "c.id, c.version_id, c.seq, c.claim_type, c.subject, c.key, c.value, c.scope_path, c.status, \
+     c.provenance, c.supersedes_id, c.entity_id, c.evidence, c.confidence, c.shape_ref, c.origin";
+
+/// The values that this accepts are those of `claim_values`. Read there what
+/// another value needs.
 fn row_to_claim(row: &sqlx::postgres::PgRow) -> Result<Claim> {
-    // Vocabulary drift fails CLOSED, as `severity_from_text` and
-    // `row_to_artifact` already do: a value this code does not know is a
-    // newer writer or a corrupt row, and reading it as the most permissive
-    // member of the enum (`Fact`, `Accepted`, `Witnessed`) would quietly
-    // promote a disputed or corrected claim.
-    let unknown = |column: &str, value: &str| {
-        KernelError::Storage(format!("unknown {column} '{value}' in the database"))
-    };
-    let claim_type = match row.get::<String, _>("claim_type").as_str() {
-        "fact" => ClaimType::Fact,
-        "update" => ClaimType::Update,
-        "correction" => ClaimType::Correction,
-        other => return Err(unknown("claim_type", other)),
-    };
-    let status = match row.get::<String, _>("status").as_str() {
-        "accepted" => ClaimStatus::Accepted,
-        "disputed" => ClaimStatus::Disputed,
-        other => return Err(unknown("status", other)),
-    };
-    let provenance = match row.get::<String, _>("provenance").as_str() {
-        "witnessed" => Provenance::Witnessed,
-        "backfilled" => Provenance::Backfilled,
-        "repaired" => Provenance::Repaired,
-        "emergent" => Provenance::Emergent,
-        "coverage_repair" => Provenance::CoverageRepair,
-        other => return Err(unknown("provenance", other)),
-    };
+    let text = |column: &str| row.get::<&str, _>(column);
+    let claim_type = known(&CLAIM_TYPES, "claim_type", text("claim_type"))?;
+    let status = known(&STATUSES, "status", text("status"))?;
+    let provenance = known(&PROVENANCES, "provenance", text("provenance"))?;
     Ok(Claim {
         id: row.get("id"),
         version_id: row.get("version_id"),
@@ -593,7 +1178,14 @@ impl StorageBackend for PgStore {
             .as_ref()
             .is_some_and(|m| m.get("governance_transition").is_some());
         let (mut tx, root, parent_metadata, parent_snapshot) = if let Some(p) = parent_id {
-            let (mut tx, chain, root, head) = self.locked_head(p).await?;
+            let Locked {
+                mut tx,
+                claims,
+                chain,
+                root,
+                head,
+                ..
+            } = self.locked_head(p).await?;
             let row = sqlx::query(
                 "SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2",
             )
@@ -605,9 +1197,10 @@ impl StorageBackend for PgStore {
             let meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
                 row.get("metadata");
             let (facts, anchors) = if assess {
-                let rows = sqlx::query(
-                    "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)",
-                )
+                let rows = sqlx::query(&format!(
+                    "SELECT {CLAIM_COLUMNS} FROM {claims} AS c
+                      WHERE tenant_id = $1 AND version_id = ANY($2)"
+                ))
                 .bind(&self.tenant_id)
                 .bind(&chain)
                 .fetch_all(&mut *tx)
@@ -666,8 +1259,12 @@ impl StorageBackend for PgStore {
             .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
+        // `ON CONFLICT DO NOTHING` on ANY constraint, not only the id: an id
+        // can equal the unique slug of another tenant.
         sqlx::query(
-            "INSERT INTO memory_versions (tenant_id, id, parent_id, lineage_root_id, metadata)
+            "WITH tenant AS (
+                 INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT DO NOTHING)
+             INSERT INTO memory_versions (tenant_id, id, parent_id, lineage_root_id, metadata)
              VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(&self.tenant_id)
@@ -678,8 +1275,10 @@ impl StorageBackend for PgStore {
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        // Once the table is divided, a new root has no claim in bucket 0.
         sqlx::query(
-            "INSERT INTO lineage_heads (tenant_id, lineage_root_id) VALUES ($1, $2)
+            "INSERT INTO lineage_heads (tenant_id, lineage_root_id, in_bucket_0)
+             SELECT $1, $2, relkind <> 'p' FROM pg_class WHERE oid = 'claims'::regclass
              ON CONFLICT DO NOTHING",
         )
         .bind(&self.tenant_id)
@@ -699,6 +1298,9 @@ impl StorageBackend for PgStore {
             )
             .await?;
         }
+        audit_split::receipts::record(&mut tx, &self.tenant_id, &id, "version")
+            .await
+            .map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
         Ok(id)
     }
@@ -713,10 +1315,9 @@ impl StorageBackend for PgStore {
     }
 
     async fn head(&self, version_id: &str) -> Result<Seq> {
-        let chain = self.lineage(version_id).await?;
-        let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        let head = Self::chain_head_tx(&mut tx, &self.tenant_id, &chain).await?;
-        tx.commit().await.map_err(storage_err)?;
+        let claims = self.place(version_id).await?.source();
+        let (_, head) =
+            snapshot::chain_and_head(&self.pool, &self.tenant_id, &claims, version_id).await?;
         Ok(head)
     }
 
@@ -743,11 +1344,16 @@ impl StorageBackend for PgStore {
         if claims.is_empty() {
             return Ok(Vec::new());
         }
-        let (tx, out) = self
+        let (mut tx, out) = self
             .append_claims_uncommitted(version_id, claims, expected_head)
             .await?;
         #[cfg(test)]
         crash_recovery::barrier("before_commit");
+        if let Some(first) = out.first() {
+            audit_split::receipts::record(&mut tx, &self.tenant_id, &first.id, "claims")
+                .await
+                .map_err(storage_err)?;
+        }
         tx.commit().await.map_err(storage_err)?;
         #[cfg(test)]
         crash_recovery::barrier("after_commit");
@@ -762,11 +1368,12 @@ impl StorageBackend for PgStore {
         findings: &[GateFinding],
     ) -> Result<Vec<Claim>> {
         let (mut tx, out) = self
-            .append_claims_uncommitted(version_id, claims, Some(expected_head))
+            .append_in_one_call(version_id, claims, Some(expected_head), Some(findings))
             .await?;
-        if let Some(last) = out.last() {
-            self.findings_tx(&mut tx, version_id, last.seq, findings)
-                .await?;
+        if let Some(first) = out.first() {
+            audit_split::receipts::record(&mut tx, &self.tenant_id, &first.id, "claims")
+                .await
+                .map_err(storage_err)?;
         }
         tx.commit().await.map_err(storage_err)?;
         Ok(out)
@@ -774,17 +1381,44 @@ impl StorageBackend for PgStore {
 
     async fn slice_facts(&self, version_id: &str, q: &FactQuery) -> Result<Vec<Claim>> {
         let chain = self.lineage(version_id).await?;
-        let claims = self.chain_claims(&chain).await?;
-        Ok(resolve_slice(claims, q))
+        let claims = self.place(version_id).await?.source();
+        let mut db = self.pool.acquire().await.map_err(storage_err)?;
+        visible_claims(&mut db, &self.tenant_id, &claims, &chain, q, self.meter()).await
+    }
+
+    async fn gate_view(
+        &self,
+        version_id: &str,
+        pin: Seq,
+        need: &munarium_core::gates::GateNeed,
+    ) -> Result<Option<munarium_core::storage::GateView>> {
+        gate_reads::gate_view(self, version_id, pin, need).await
+    }
+
+    async fn facts_and_head(&self, version_id: &str, q: &FactQuery) -> Result<(Vec<Claim>, Seq)> {
+        snapshot::facts_and_head(self, version_id, q).await
+    }
+
+    async fn snapshot(
+        &self,
+        version_id: &str,
+        scope_prefix: Option<&str>,
+        fact_limit: Option<usize>,
+        as_of_seq: Option<Seq>,
+    ) -> Result<MeshSnapshot> {
+        snapshot::read(self, version_id, scope_prefix, fact_limit, as_of_seq).await
     }
 
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>> {
-        let row = sqlx::query("SELECT * FROM claims WHERE tenant_id = $1 AND id = $2")
-            .bind(&self.tenant_id)
-            .bind(claim_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(storage_err)?;
+        let claims = self.claims.table_of(claim_id);
+        let row = sqlx::query(&format!(
+            "SELECT {CLAIM_COLUMNS} FROM {claims} AS c WHERE tenant_id = $1 AND id = $2"
+        ))
+        .bind(&self.tenant_id)
+        .bind(claim_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
         let claim = row.as_ref().map(row_to_claim).transpose()?;
         if let Some(c) = &claim {
             self.lineage_chain(&c.version_id).await?;
@@ -793,6 +1427,7 @@ impl StorageBackend for PgStore {
     }
 
     async fn superseded_by(&self, claim_id: &str) -> Result<Option<String>> {
+        // In every part: a claim of bucket 0 can be replaced by one of another.
         let row = sqlx::query(
             "SELECT id FROM claims WHERE tenant_id = $1 AND supersedes_id = $2
               ORDER BY seq LIMIT 1",
@@ -814,8 +1449,8 @@ impl StorageBackend for PgStore {
         scope_path: Option<&str>,
         evidence: Option<serde_json::Value>,
     ) -> Result<Anchor> {
-        let (mut tx, _chain, _root, head) = self.locked_head(version_id).await?;
-        let seq = next_seq(head)?;
+        let Locked { mut tx, last, .. } = self.locked_head(version_id).await?;
+        let seq = next_seq(last)?;
         let id = format!("anchor-{}", uuid::Uuid::new_v4().simple());
         let detail_key = format!("{subject}.{key}");
         sqlx::query(
@@ -870,38 +1505,8 @@ impl StorageBackend for PgStore {
         as_of_seq: Option<Seq>,
     ) -> Result<BTreeMap<String, Anchor>> {
         let chain = self.lineage(version_id).await?;
-        let mut out = BTreeMap::new();
-        // One query over the whole chain (`promises`, `digests` and
-        // `counter_totals` already read this way), ordered root -> leaf by
-        // the chain's own position and then by seq, so the later version
-        // still wins by overwriting — the same order the per-version loop
-        // produced, without one round trip per version in the lineage.
-        let rows = sqlx::query(
-            "SELECT * FROM anchors
-              WHERE tenant_id = $1 AND version_id = ANY($2) AND status = 'locked'
-                AND ($3::bigint IS NULL OR seq <= $3)
-              ORDER BY array_position($2, version_id), seq",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .bind(pg_pin(as_of_seq))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        for r in rows {
-            let a = Anchor {
-                id: r.get("id"),
-                version_id: r.get("version_id"),
-                detail_key: r.get("detail_key"),
-                locked_value: r.get("locked_value"),
-                locked_at_scope: r.get("locked_at_scope"),
-                status: AnchorStatus::Locked,
-                seq: unsigned_bigint(r.get("seq"), "seq")?,
-                evidence: r.get("evidence"),
-            };
-            out.insert(a.detail_key.clone(), a);
-        }
-        Ok(out)
+        let (db, tenant) = (&self.pool, &self.tenant_id);
+        locked_anchors(db, tenant, &chain, as_of_seq, None, self.meter()).await
     }
 
     async fn register_promise(
@@ -913,10 +1518,10 @@ impl StorageBackend for PgStore {
         origin_scope: Option<&str>,
         due_scope: Option<&str>,
     ) -> Result<Promise> {
-        let (mut tx, _chain, _root, head) = self.locked_head(version_id).await?;
-        // Registration advances the ledger clock like every other store
-        // (head + 1) so consecutive registrations stay orderable under a pin.
-        let seq = next_seq(head)?;
+        let Locked { mut tx, last, .. } = self.locked_head(version_id).await?;
+        // Registration advances the ledger clock like every other store, so
+        // consecutive registrations stay orderable under a pin.
+        let seq = next_seq(last)?;
         let id = format!("prom-{}", uuid::Uuid::new_v4().simple());
         sqlx::query(
             "INSERT INTO promises (tenant_id, id, version_id, key, kind, description,
@@ -952,55 +1557,16 @@ impl StorageBackend for PgStore {
 
     async fn promises(&self, version_id: &str, as_of_seq: Option<Seq>) -> Result<Vec<Promise>> {
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
-            "SELECT * FROM promises WHERE tenant_id = $1 AND version_id = ANY($2)
-              ORDER BY seq, key",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        let mut out = Vec::new();
-        for r in rows {
-            let seq = unsigned_bigint(r.get("seq"), "seq")?;
-            if let Some(pin) = as_of_seq {
-                if seq > pin {
-                    continue; // post-pin registration hidden
-                }
-            }
-            let status = match r.get::<String, _>("status").as_str() {
-                "fulfilled" => PromiseStatus::Fulfilled,
-                "expired" => PromiseStatus::Expired,
-                "violated" => PromiseStatus::Violated,
-                _ => PromiseStatus::Open,
-            };
-            let mut p = Promise {
-                id: r.get("id"),
-                version_id: r.get("version_id"),
-                key: r.get("key"),
-                kind: r.get("kind"),
-                description: r.get("description"),
-                origin_scope: r.get("origin_scope"),
-                due_scope: r.get("due_scope"),
-                status,
-                seq,
-                fulfilled_seq: r
-                    .get::<Option<i64>, _>("fulfilled_seq")
-                    .map(|s| unsigned_bigint(s, "fulfilled_seq"))
-                    .transpose()?,
-            };
-            p.status = status_as_of(&p, as_of_seq); // post-pin fulfillment reads open
-            if p.status == PromiseStatus::Open {
-                p.fulfilled_seq = None;
-            }
-            out.push(p);
-        }
-        Ok(out)
+        snapshot::promises(&self.pool, &self.tenant_id, &chain, as_of_seq, self.meter()).await
     }
 
     async fn fulfill_promise(&self, version_id: &str, key: &str) -> Result<bool> {
-        let (mut tx, chain, _root, head) = self.locked_head(version_id).await?;
+        let Locked {
+            mut tx,
+            chain,
+            last,
+            ..
+        } = self.locked_head(version_id).await?;
         let updated = sqlx::query(
             "UPDATE promises SET status = 'fulfilled', fulfilled_seq = $4
               WHERE tenant_id = $1 AND key = $2 AND status = 'open' AND version_id = ANY($3)
@@ -1012,9 +1578,9 @@ impl StorageBackend for PgStore {
         .bind(&self.tenant_id)
         .bind(key)
         .bind(&chain)
-        // Fulfillment is a ledger event at head + 1: a pin taken at the
-        // current head must still read the promise as open.
-        .bind(next_seq(head)?)
+        // Fulfillment is a ledger event with its own number: a pin taken at
+        // the current head must still read the promise as open.
+        .bind(next_seq(last)?)
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
@@ -1032,7 +1598,7 @@ impl StorageBackend for PgStore {
     ) -> Result<()> {
         let count = pg_bigint(count, "count")?;
         let budget = budget.map(|value| pg_bigint(value, "budget")).transpose()?;
-        let (mut tx, _chain, _root, head) = self.locked_head(version_id).await?;
+        let Locked { mut tx, last, .. } = self.locked_head(version_id).await?;
         // The upsert re-stamps seq: an updated count is a new observation at
         // the current head. Keeping the original stamp leaked future values
         // into pinned reads (a pin predating the update saw the new count).
@@ -1050,7 +1616,7 @@ impl StorageBackend for PgStore {
         .bind(scope_path)
         .bind(count)
         .bind(budget)
-        .bind(next_seq(head)?)
+        .bind(next_seq(last)?)
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
@@ -1064,31 +1630,7 @@ impl StorageBackend for PgStore {
         as_of_seq: Option<Seq>,
     ) -> Result<Vec<CounterTotal>> {
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
-            "SELECT key, SUM(count)::BIGINT AS total, MAX(budget) AS budget
-               FROM mesh_counters
-              WHERE tenant_id = $1 AND version_id = ANY($2)
-                AND ($3::bigint IS NULL OR seq <= $3)
-              GROUP BY key ORDER BY key",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .bind(pg_pin(as_of_seq))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(CounterTotal {
-                    key: r.get("key"),
-                    total: unsigned_bigint(r.get("total"), "total")?,
-                    budget: r
-                        .get::<Option<i64>, _>("budget")
-                        .map(|b| unsigned_bigint(b, "budget"))
-                        .transpose()?,
-                })
-            })
-            .collect()
+        snapshot::counter_totals(&self.pool, &self.tenant_id, &chain, as_of_seq, self.meter()).await
     }
 
     async fn upsert_digest(&self, digest: &Digest) -> Result<()> {
@@ -1117,27 +1659,7 @@ impl StorageBackend for PgStore {
 
     async fn digests(&self, version_id: &str) -> Result<Vec<Digest>> {
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
-            "SELECT * FROM digests WHERE tenant_id = $1 AND version_id = ANY($2)
-              ORDER BY version_id, tier, scope_path",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(Digest {
-                    version_id: r.get("version_id"),
-                    tier: r.get::<i16, _>("tier") as u8,
-                    scope_path: r.get("scope_path"),
-                    content: r.get("content"),
-                    content_hash: r.get("content_hash"),
-                    built_from_seq: unsigned_bigint(r.get("built_from_seq"), "built_from_seq")?,
-                })
-            })
-            .collect()
+        snapshot::digests(&self.pool, &self.tenant_id, &chain, self.meter()).await
     }
 
     async fn version_metadata(&self, version_id: &str) -> Result<Option<serde_json::Value>> {
@@ -1213,7 +1735,7 @@ impl StorageBackend for PgStore {
     ) -> Result<Vec<munarium_core::storage::StoredFinding>> {
         let limit = pg_bigint(q.limit.unwrap_or(1000), "limit")?;
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
+        let query = sqlx::query(
             "SELECT seq, rule_id, severity, message, scope_path, detail
                FROM gate_findings
               WHERE tenant_id = $1 AND version_id = ANY($2)
@@ -1230,24 +1752,20 @@ impl StorageBackend for PgStore {
         .bind(q.severity.map(severity_text))
         .bind(&q.rule_id)
         .bind(q.rule_prefix.as_deref().map(escape_like))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(munarium_core::storage::StoredFinding {
-                    seq: unsigned_bigint(r.get("seq"), "seq")?,
-                    finding: munarium_core::types::GateFinding {
-                        rule_id: r.get("rule_id"),
-                        severity: severity_from_text(&r.get::<String, _>("severity")),
-                        message: r.get("message"),
-                        scope_path: r.get("scope_path"),
-                        detail: r.get("detail"),
-                    },
-                })
-            })
-            .collect()
+        .bind(limit);
+        let findings = metered::rows(&self.pool, query, self.meter(), |r| {
+            Ok(Some(munarium_core::storage::StoredFinding {
+                seq: unsigned_bigint(r.get("seq"), "seq")?,
+                finding: munarium_core::types::GateFinding {
+                    rule_id: r.get("rule_id"),
+                    severity: severity_from_text(&r.get::<String, _>("severity")),
+                    message: r.get("message"),
+                    scope_path: r.get("scope_path"),
+                    detail: r.get("detail"),
+                },
+            }))
+        });
+        Ok(findings.await?)
     }
 }
 
@@ -1260,7 +1778,7 @@ fn escape_like(prefix: &str) -> String {
         .replace('_', "\\_")
 }
 
-fn severity_text(s: munarium_core::types::Severity) -> &'static str {
+pub(crate) fn severity_text(s: munarium_core::types::Severity) -> &'static str {
     match s {
         munarium_core::types::Severity::Info => "info",
         munarium_core::types::Severity::Warn => "warn",
@@ -1354,5 +1872,58 @@ mod connect_error_tests {
                 "connection error must omit driver detail"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod new_tenant_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn database() -> Option<String> {
+        let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").ok();
+        if url.is_none() {
+            eprintln!("UNAVAILABLE: requires a disposable MUNARIUM_TEST_DATABASE_URL");
+        }
+        url
+    }
+
+    #[tokio::test]
+    async fn new_tenants_open_from_several_connections_at_once() {
+        let Some(url) = database() else { return };
+        PgStore::connect(&url, DEFAULT_TENANT).await.unwrap();
+        // Connected before the rounds, so that the opens of a round reach
+        // PostgreSQL at the same moment.
+        let mut pools = Vec::new();
+        for _ in 0..8 {
+            let options = session::pool_options().max_connections(1);
+            pools.push(options.connect(&url).await.unwrap());
+        }
+        for _ in 0..200 {
+            let tenant = format!("new-{}", uuid::Uuid::new_v4());
+            let start = Arc::new(tokio::sync::Barrier::new(pools.len()));
+            let mut opens = tokio::task::JoinSet::new();
+            for pool in &pools {
+                let (pool, tenant, start) = (pool.clone(), tenant.clone(), start.clone());
+                opens.spawn(async move {
+                    start.wait().await;
+                    PgStore::open(pool, &tenant).await.map(drop)
+                });
+            }
+            while let Some(opened) = opens.join_next().await {
+                opened.unwrap().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_that_is_the_slug_of_another_tenant_fails_the_start() {
+        let Some(url) = database() else { return };
+        // The first migration adds `tenant-default` with the slug `default`.
+        PgStore::connect(&url, DEFAULT_TENANT).await.unwrap();
+        let Err(error) = PgStore::connect(&url, "default").await else {
+            panic!("a tenant without a row of its own must not open");
+        };
+        assert!(error.to_string().contains("tenants_slug_key"), "{error}");
     }
 }

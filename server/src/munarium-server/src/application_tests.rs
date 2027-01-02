@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-fn configuration(tenant: &str) -> Option<Config> {
+pub(crate) fn configuration(tenant: &str) -> Option<Config> {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         eprintln!(
             "Application credential PostgreSQL test NOT RUN. MUNARIUM_TEST_DATABASE_URL is unset."
@@ -46,6 +46,9 @@ fn configuration(tenant: &str) -> Option<Config> {
     Some(cfg)
 }
 
+mod grants;
+mod workloads;
+
 const MANAGE: &str = "/v1/applications";
 const EXCHANGE: &str = "/v1/application-tokens";
 async fn post(
@@ -78,15 +81,16 @@ async fn post_result(
         .await
         .unwrap();
     let status = response.status().as_u16();
-    let body =
-        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let body = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| panic!("{path} returned HTTP {status} without a JSON response"));
     (status, body)
 }
 
 fn future() -> i64 {
     chrono::Utc::now().timestamp() + 3600
 }
-fn registration() -> Value {
+pub(crate) fn registration() -> Value {
     json!({
       "action":"register","operation_id":"register1","registration":{
       "name":"reader","owner":"records team","scopes":["query"],"access_level":2,
@@ -97,9 +101,18 @@ fn registration() -> Value {
 /// A real exchange for the audit fixture, with clearance for both the
 /// collections and evidence, but only the query scope.
 pub(crate) async fn query_application(tenant: &str) -> (Arc<AppState>, String) {
-    let state = AppState::new(configuration(tenant).expect("requires PostgreSQL"))
-        .await
-        .unwrap();
+    query_application_at(tenant, None).await
+}
+
+pub(crate) async fn query_application_at(
+    tenant: &str,
+    url: Option<String>,
+) -> (Arc<AppState>, String) {
+    let mut config = configuration(tenant).expect("requires PostgreSQL");
+    if let Some(url) = url {
+        config.database_url = Some(url);
+    }
+    let state = AppState::new(config).await.unwrap();
     let mut request = registration();
     request["registration"]["access_level"] = json!(3);
     request["registration"]["compartments"] = json!(["green", "blue"]);
@@ -289,8 +302,12 @@ async fn application_lifecycle() {
         tonic::Code::PermissionDenied
     );
     let turn = serde_json::from_value(json!({"query":"manuals"})).unwrap();
+    let decided = crate::request_decisions::turn(&second, &access, &session_id)
+        .await
+        .unwrap_or_else(|_| panic!("the token is valid"));
     assert!(matches!(
-        crate::sessions_api::op_turn_covered(&second, &access, &session_id, turn, None).await,
+        crate::sessions_api::op_turn_covered(&second, &access, &session_id, decided, turn, None)
+            .await,
         Err(crate::error::ApiError::Mesh(
             munarium_core::KernelError::Forbidden(_)
         ))
@@ -306,6 +323,17 @@ async fn application_lifecycle() {
             .unwrap()
             .status(),
         403
+    );
+    let still_open: bool =
+        sqlx::query_scalar("SELECT state='open' FROM sessions WHERE tenant_id=$1 AND id=$2")
+            .bind(&tenant)
+            .bind(&session_id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert!(
+        still_open,
+        "the application snapshot check precedes the close"
     );
     let last_used = |pool: sqlx::PgPool| {
         let id = issued["key_id"].as_str().unwrap().to_owned();
@@ -481,6 +509,8 @@ async fn native(
     let svc = crate::grpc_api::ServerApiSvc::new(state.clone());
     let result = if path == EXCHANGE {
         svc.exchange_application_key(req).await
+    } else if path == "/v1/application-grants" {
+        svc.manage_application_grants(req).await
     } else {
         svc.manage_application(req).await
     };
@@ -495,6 +525,7 @@ async fn native(
                 401 => tonic::Code::Unauthenticated,
                 403 => tonic::Code::PermissionDenied,
                 404 => tonic::Code::NotFound,
+                503 => tonic::Code::Unavailable,
                 _ => panic!("unexpected refusal"),
             };
             assert_eq!(error.code(), code);
@@ -716,17 +747,19 @@ async fn application_key_revoked_while_waiting_cannot_issue() {
         return;
     };
     let mut lock = f.lock().await;
-    let credential = post(&f.b, EXCHANGE, &f.key, &f.request, 401);
+    // The exchange may open its connection after the first look at the
+    // server's sessions. Use a replica that connects later, so that the order
+    // does not depend on which connections the pool already has.
+    sqlx::query("SELECT count(*) FROM pg_stat_activity")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let late = AppState::new_with_mcp(f.b.config.clone(), f.b.mcp.settings.clone())
+        .await
+        .unwrap();
+    let credential = post(&late, EXCHANGE, &f.key, &f.request, 401);
     let revoke = async {
-        // Observe the exact waiter on this transaction, without a timing assumption.
-        tokio::time::timeout(std::time::Duration::from_secs(8),async {
-            loop {
-                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
-                  .fetch_one(&mut *lock).await.unwrap();
-                if waiting {break;}
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        }).await.expect("verified exchange did not wait for the registration");
+        wait_for_verified_key(&mut lock).await;
         sqlx::query("UPDATE application_keys SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND application_id=$2")
           .bind(&f.tenant).bind(&f.app).execute(&mut *lock).await.unwrap();
         lock.commit().await.unwrap();
@@ -735,7 +768,7 @@ async fn application_key_revoked_while_waiting_cannot_issue() {
     assert!(problem["type"].as_str().unwrap().ends_with("token-revoked"));
     assert!(problem.get("token").is_none());
     post(&f.a, EXCHANGE, &f.key, &f.request, 401).await;
-    assert_eq!(f.counts("exchange_refused_revoked").await, [1, 1]);
+    assert_eq!(f.counted_refusals("exchange_refused_revoked").await, [2]);
     assert!(f.counts("token_issued").await.is_empty());
 }
 
@@ -849,13 +882,19 @@ async fn application_unavailable_store_is_distinct_from_missing_issuance() {
         .unwrap();
     assert_eq!(
         (rest.status().as_u16(), grpc.code(), mcp.status().as_u16()),
-        (500, tonic::Code::Internal, 500)
+        (503, tonic::Code::Internal, 500)
     );
-    for reply in [rest, mcp] {
+    // The audited GET cannot confirm its result. The direct access check
+    // and the MCP transport still report the underlying store failure.
+    assert_eq!(rest.headers()["retry-after"], "1");
+    for (reply, problem) in [(rest, "overloaded"), (mcp, "storage-error")] {
         assert!(!reply.headers().contains_key("www-authenticate"));
         let body: Value =
             serde_json::from_slice(&to_bytes(reply.into_body(), 65536).await.unwrap()).unwrap();
-        assert!(body["type"].as_str().unwrap().ends_with("storage-error"));
+        assert_eq!(
+            body["type"],
+            format!("https://munarium.ioka.io/problems/{problem}")
+        );
     }
     sqlx::query("DELETE FROM access_tokens WHERE tenant_id=$1 AND jti=$2")
         .bind(&f.tenant)
@@ -917,4 +956,101 @@ async fn suspended_application_cannot_read_history_send_feedback_or_download_an_
             "{path}"
         );
     }
+}
+
+#[tokio::test]
+async fn application_matched_key_refusals_are_counted_across_replicas() {
+    let Some(f) = AuditFixture::new().await else {
+        return;
+    };
+    let mut totals = Vec::new();
+    for (event, change, problem) in [
+        (
+            "exchange_refused_suspended",
+            "UPDATE application_registrations SET state='suspended' WHERE tenant_id=$1",
+            "application-suspended",
+        ),
+        (
+            "exchange_refused_expired",
+            "UPDATE application_keys SET expires_at=clock_timestamp()-interval '1 minute' WHERE tenant_id=$1",
+            "token-expired",
+        ),
+        (
+            "exchange_refused_revoked",
+            "UPDATE application_keys SET revoked_at=clock_timestamp() WHERE tenant_id=$1",
+            "token-revoked",
+        ),
+    ] {
+        sqlx::query(change).bind(&f.tenant).execute(f.db()).await.unwrap();
+        let mut other = f.request.clone();
+        other["operation_id"] = json!("different-request");
+        let (first, second) = tokio::join!(
+            post(&f.a, EXCHANGE, &f.key, &f.request, 401),
+            post(&f.b, EXCHANGE, &f.key, &other, 401),
+        );
+        for response in [first, second] {
+            assert!(response["type"].as_str().unwrap().ends_with(problem));
+            assert!(response.get("token").is_none());
+        }
+        totals.push((event, f.counted_refusals(event).await));
+        let records:Vec<String>=sqlx::query_scalar("SELECT row_to_json(a)::text FROM application_audit a
+            WHERE tenant_id=$1 AND event=$2 AND operation_id IS NULL")
+            .bind(&f.tenant).bind(event).fetch_all(f.db()).await.unwrap();
+        assert!(!records.is_empty() && records.iter().all(|r|!r.contains(&f.key) && !r.contains("different-request")));
+        sqlx::query("UPDATE application_registrations SET state='active' WHERE tenant_id=$1")
+            .bind(&f.tenant).execute(f.db()).await.unwrap();
+        sqlx::query("UPDATE application_keys SET expires_at=clock_timestamp()+interval '10 minutes' WHERE tenant_id=$1")
+            .bind(&f.tenant).execute(f.db()).await.unwrap();
+    }
+    assert_eq!(
+        totals,
+        [
+            ("exchange_refused_suspended", vec![2]),
+            ("exchange_refused_expired", vec![2]),
+            ("exchange_refused_revoked", vec![2]),
+        ]
+    );
+    assert!(f.counts("token_issued").await.is_empty());
+}
+
+async fn wait_for_verified_key(lock: &mut sqlx::PgConnection) {
+    // Observe the exact waiter on this transaction, without a timing assumption.
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+            loop {
+                // PostgreSQL keeps the first session list it reads for the whole
+                // transaction. Drop it, or a later connection is never seen.
+                sqlx::query("SELECT pg_stat_clear_snapshot()")
+                  .execute(&mut *lock).await.unwrap();
+                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
+                  .fetch_one(&mut *lock).await.unwrap();
+                if waiting {break;}
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("verified exchange did not wait for the registration");
+}
+
+#[tokio::test]
+async fn application_changed_key_digest_while_waiting_leaves_no_event() {
+    let Some(f) = AuditFixture::new().await else {
+        return;
+    };
+    let mut lock = f.lock().await;
+    let credential = post(&f.b, EXCHANGE, &f.key, &f.request, 401);
+    let change = async {
+        wait_for_verified_key(&mut lock).await;
+        sqlx::query(
+            "UPDATE application_keys SET digest='changed' WHERE tenant_id=$1 AND application_id=$2",
+        )
+        .bind(&f.tenant)
+        .bind(&f.app)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        lock.commit().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(credential, change);
+    assert!(result.get("token").is_none());
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM application_audit WHERE tenant_id=$1 AND event NOT IN ('registered','key_issued')")
+        .bind(&f.tenant).fetch_one(f.db()).await.unwrap();
+    assert_eq!(count, 0);
 }

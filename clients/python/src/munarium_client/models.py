@@ -5,9 +5,9 @@ additive server fields."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Sequence, watermark, byte-size and counter DTOs use uint64 on both wires.
 # Reject float/string/bool coercion before an already-rounded number can become
@@ -36,12 +36,21 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+# Match _grpc_common on response labels added by newer servers. Request
+# models share these Literal aliases and keep their strict validation.
 class GateFinding(_Model):
     rule_id: str
     severity: Severity
     message: str
     scope_path: str | None = None
     detail: Any | None = None
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _decode_severity(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(Severity):
+            return "block"
+        return value
 
 
 class ClaimOrigin(_Model):
@@ -75,6 +84,27 @@ class Claim(_Model):
     confidence: float | None = None
     shape_ref: str | None = None
     origin: ClaimOrigin | None = None
+
+    @field_validator("claim_type", mode="before")
+    @classmethod
+    def _decode_claim_type(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(ClaimType):
+            return "fact"
+        return value
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _decode_status(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(ClaimStatus):
+            return "disputed"
+        return value
+
+    @field_validator("provenance", mode="before")
+    @classmethod
+    def _decode_provenance(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(Provenance):
+            return "emergent"
+        return value
 
 
 class ClaimInput(_Model):
@@ -186,9 +216,13 @@ class PutSourceResult(_Model):
     #: hex sha-256 — integrity of the stored bytes.
     content_hash: str
     bytes_len: UInt64
-    #: True only when this path already held these exact bytes. Re-uploading a
-    #: path with NEW content is an update and reports False.
+    #: True only when this path already held these exact bytes with the same
+    #: document date. NEW content or another date is an update, reported False.
     already_existed: bool
+    #: Calendar date stored with the source, YYYY-MM-DD. None = none was stated.
+    document_date: str | None = None
+    #: True when the path had a document date and this upload stated none.
+    document_date_removed: bool = False
 
 
 class RecordIngestResult(_Model):
@@ -510,7 +544,13 @@ class ModelContext(_Model):
     reserved_output_tokens: UInt32
 
 
+class Certification(_Model):
+    id: int
+    reviewed_at: str
+
+
 class TurnCompletion(_Model):
+    certification: Certification | None = None
     model_context: ModelContext | None = None
     provider: str
     model: str
@@ -731,6 +771,16 @@ class TokenInfo(_Model):
     revoked_at: str | None = None
 
 
+class TokenList(_Model):
+    """Issued tokens, and whether the list is complete."""
+
+    tokens: list[TokenInfo]
+    #: True if more tokens match than Server returns in one list. Ask for a
+    #: single ``uid`` or for active tokens only. Server before 1.7.0 cuts long
+    #: lists without saying so, and this is False.
+    truncated: bool = False
+
+
 class RevokeResult(_Model):
     jti: str
     revoked: bool
@@ -744,6 +794,7 @@ class RevokeResult(_Model):
 
 
 class UsageRow(_Model):
+    certified_answers: int | None = None
     #: The grouping key value (a uid, session id, runbook ref, or collection).
     key: str
     interactions: int
@@ -939,6 +990,9 @@ class IngestFile(_Model):
     media_type: str
     content_base64: str
     sha256: str | None = None
+    #: Calendar date of the document, YYYY-MM-DD. An upload without one removes
+    #: a date that an earlier upload of this path stated.
+    document_date: str | None = None
     #: Explicit collection names to bind into. Absent = auto-bind via the
     #: declarative ``sources:`` matchers of every reachable active runbook.
     collections: list[str] | None = None
@@ -951,8 +1005,12 @@ class IngestResult(_Model):
     filename: str
     source_id: str | None = None
     sha256: str | None = None
-    #: True only on a genuine idempotent replay (same path, same bytes).
+    #: True only on a genuine idempotent replay (same path, bytes and date).
     existed: bool
+    #: Calendar date stored with the source, YYYY-MM-DD. None = none was stated.
+    document_date: str | None = None
+    #: True when the path had a document date and this upload stated none.
+    document_date_removed: bool = False
     #: Collections this file is now bound to (from this call).
     bound_to: list[str]
     error: str | None = None
@@ -967,6 +1025,8 @@ class BulkManifestEntry(_Model):
     sha256: str
     bytes_len: UInt64
     media_type: str
+    #: Calendar date of the document, YYYY-MM-DD. The chunk file states the same.
+    document_date: str | None = None
 
 
 class BulkOpenResult(_Model):
@@ -1042,6 +1102,8 @@ class SourceInfo(_Model):
     extraction_status: str | None = None
     #: text | docx | pdf-text | ocr.
     extraction_method: str | None = None
+    #: Calendar date stated at upload, YYYY-MM-DD. None = none was stated.
+    document_date: str | None = None
     created_at: str
 
 

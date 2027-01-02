@@ -42,6 +42,7 @@ mod ollama;
 pub use ollama::OllamaProvider;
 pub mod openai_compatible;
 pub mod outbound;
+pub mod request_context;
 pub use openai_compatible::{InferenceProfile, OpenAiCompatibleEndpoint};
 
 // ---------------------------------------------------------------------------
@@ -553,22 +554,12 @@ struct BudgetState {
 }
 
 impl RateBudget {
+    /// For one process. Replicas that share a database count together in
+    /// PostgreSQL instead (docs/ops/clustering.md).
     pub fn new(b: &Budgets) -> Self {
-        Self::new_shared(b, 1)
-    }
-
-    /// Budget for one of `replicas` instances sharing a configured ceiling:
-    /// each instance enforces ceil(limit / replicas), so the CLUSTER honors
-    /// the configured rpm/tpm rather than multiplying it by the instance
-    /// count. This is a per-window approximation — uneven load balancing
-    /// under-uses the budget, and a restarted instance resets its window —
-    /// documented in docs/ops/clustering.md.
-    pub fn new_shared(b: &Budgets, replicas: u32) -> Self {
-        let div = replicas.max(1);
-        let share = |v: Option<u32>| v.map(|x| x.div_ceil(div).max(1));
         Self {
-            rpm: share(b.rpm),
-            tpm: share(b.tpm),
+            rpm: b.rpm.map(|n| n.max(1)),
+            tpm: b.tpm.map(|n| n.max(1)),
             state: std::sync::Mutex::new(BudgetState {
                 window_start: Instant::now(),
                 requests: 0,

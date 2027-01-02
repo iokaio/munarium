@@ -73,6 +73,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def set_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1.2/collections/{id}/certified-answers"""
+        return self._call(
+            "SetCertifiedAnswers",
+            "PUT",
+            "/v1.2/collections/{id}/certified-answers",
+            "application/json",
+            request,
+        )
+
     def get_collection_governance(
         self,
         request: ApiRequest | None = None,
@@ -303,6 +316,19 @@ class ServerApiClient(BaseServerApi):
             "CreateAnswerFeedback",
             "POST",
             "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    def manage_application_grants(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-grants"""
+        return self._call(
+            "ManageApplicationGrants",
+            "POST",
+            "/v1/application-grants",
             "application/json",
             request,
         )
@@ -541,6 +567,58 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers"""
+        return self._call(
+            "ListCertifiedAnswers",
+            "GET",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    def certify_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers"""
+        return self._call(
+            "CertifyAnswer",
+            "POST",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    def get_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers/{id}"""
+        return self._call(
+            "GetCertifiedAnswer",
+            "GET",
+            "/v1/certified-answers/{id}",
+            "application/json",
+            request,
+        )
+
+    def withdraw_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers/{id}/withdraw"""
+        return self._call(
+            "WithdrawCertifiedAnswer",
+            "POST",
+            "/v1/certified-answers/{id}/withdraw",
+            "application/json",
+            request,
+        )
+
     def apply_rules(
         self,
         request: ApiRequest | None = None,
@@ -719,6 +797,32 @@ class ServerApiClient(BaseServerApi):
             "CommandRecoveryReceipt",
             "GET",
             "/v1/command-recovery/receipt",
+            "application/json",
+            request,
+        )
+
+    def list_evaluations(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations"""
+        return self._call(
+            "ListEvaluations",
+            "GET",
+            "/v1/evaluations",
+            "application/json",
+            request,
+        )
+
+    def get_evaluation(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations/{id}"""
+        return self._call(
+            "GetEvaluation",
+            "GET",
+            "/v1/evaluations/{id}",
             "application/json",
             request,
         )
@@ -1061,6 +1165,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def bulk_manifest(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/manifest"""
+        return self._call(
+            "BulkManifest",
+            "POST",
+            "/v1/ingest/bulk/manifest",
+            "application/json",
+            request,
+        )
+
     def bulk_status(
         self,
         request: ApiRequest | None = None,
@@ -1070,6 +1187,19 @@ class ServerApiClient(BaseServerApi):
             "BulkStatus",
             "GET",
             "/v1/ingest/bulk/{bulk_id}",
+            "application/json",
+            request,
+        )
+
+    def bulk_cancel(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/cancel"""
+        return self._call(
+            "BulkCancel",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/cancel",
             "application/json",
             request,
         )
@@ -1096,6 +1226,45 @@ class ServerApiClient(BaseServerApi):
             "BulkComplete",
             "POST",
             "/v1/ingest/bulk/{bulk_id}/complete",
+            "application/json",
+            request,
+        )
+
+    def bulk_needed(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/ingest/bulk/{bulk_id}/needed"""
+        return self._call(
+            "BulkNeeded",
+            "GET",
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            "application/json",
+            request,
+        )
+
+    def bulk_parts(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/parts"""
+        return self._call(
+            "BulkParts",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            "application/json",
+            request,
+        )
+
+    def bulk_seal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/seal"""
+        return self._call(
+            "BulkSeal",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/seal",
             "application/json",
             request,
         )
@@ -1330,6 +1499,32 @@ class ServerApiClient(BaseServerApi):
             "InferenceStatus",
             "GET",
             "/v1/providers/{name}/inference-status",
+            "application/json",
+            request,
+        )
+
+    def get_quotas(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/quotas"""
+        return self._call(
+            "GetQuotas",
+            "GET",
+            "/v1/quotas",
+            "application/json",
+            request,
+        )
+
+    def set_quota(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1/quotas"""
+        return self._call(
+            "SetQuota",
+            "PUT",
+            "/v1/quotas",
             "application/json",
             request,
         )
@@ -1733,6 +1928,32 @@ class ServerApiClient(BaseServerApi):
             "HybridSearch",
             "POST",
             "/v1/search",
+            "application/json",
+            request,
+        )
+
+    def list_session_holds(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/session-holds"""
+        return self._call(
+            "ListSessionHolds",
+            "GET",
+            "/v1/session-holds",
+            "application/json",
+            request,
+        )
+
+    def change_session_hold(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/session-holds"""
+        return self._call(
+            "ChangeSessionHold",
+            "POST",
+            "/v1/session-holds",
             "application/json",
             request,
         )
@@ -2207,6 +2428,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def set_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1.2/collections/{id}/certified-answers"""
+        return await self._call(
+            "SetCertifiedAnswers",
+            "PUT",
+            "/v1.2/collections/{id}/certified-answers",
+            "application/json",
+            request,
+        )
+
     async def get_collection_governance(
         self,
         request: ApiRequest | None = None,
@@ -2438,6 +2672,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "CreateAnswerFeedback",
             "POST",
             "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    async def manage_application_grants(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-grants"""
+        return await self._call(
+            "ManageApplicationGrants",
+            "POST",
+            "/v1/application-grants",
             "application/json",
             request,
         )
@@ -2676,6 +2923,58 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def list_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers"""
+        return await self._call(
+            "ListCertifiedAnswers",
+            "GET",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    async def certify_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers"""
+        return await self._call(
+            "CertifyAnswer",
+            "POST",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    async def get_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers/{id}"""
+        return await self._call(
+            "GetCertifiedAnswer",
+            "GET",
+            "/v1/certified-answers/{id}",
+            "application/json",
+            request,
+        )
+
+    async def withdraw_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers/{id}/withdraw"""
+        return await self._call(
+            "WithdrawCertifiedAnswer",
+            "POST",
+            "/v1/certified-answers/{id}/withdraw",
+            "application/json",
+            request,
+        )
+
     async def apply_rules(
         self,
         request: ApiRequest | None = None,
@@ -2854,6 +3153,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "CommandRecoveryReceipt",
             "GET",
             "/v1/command-recovery/receipt",
+            "application/json",
+            request,
+        )
+
+    async def list_evaluations(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations"""
+        return await self._call(
+            "ListEvaluations",
+            "GET",
+            "/v1/evaluations",
+            "application/json",
+            request,
+        )
+
+    async def get_evaluation(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations/{id}"""
+        return await self._call(
+            "GetEvaluation",
+            "GET",
+            "/v1/evaluations/{id}",
             "application/json",
             request,
         )
@@ -3196,6 +3521,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def bulk_manifest(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/manifest"""
+        return await self._call(
+            "BulkManifest",
+            "POST",
+            "/v1/ingest/bulk/manifest",
+            "application/json",
+            request,
+        )
+
     async def bulk_status(
         self,
         request: ApiRequest | None = None,
@@ -3205,6 +3543,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BulkStatus",
             "GET",
             "/v1/ingest/bulk/{bulk_id}",
+            "application/json",
+            request,
+        )
+
+    async def bulk_cancel(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/cancel"""
+        return await self._call(
+            "BulkCancel",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/cancel",
             "application/json",
             request,
         )
@@ -3231,6 +3582,45 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BulkComplete",
             "POST",
             "/v1/ingest/bulk/{bulk_id}/complete",
+            "application/json",
+            request,
+        )
+
+    async def bulk_needed(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/ingest/bulk/{bulk_id}/needed"""
+        return await self._call(
+            "BulkNeeded",
+            "GET",
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            "application/json",
+            request,
+        )
+
+    async def bulk_parts(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/parts"""
+        return await self._call(
+            "BulkParts",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            "application/json",
+            request,
+        )
+
+    async def bulk_seal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/seal"""
+        return await self._call(
+            "BulkSeal",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/seal",
             "application/json",
             request,
         )
@@ -3465,6 +3855,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "InferenceStatus",
             "GET",
             "/v1/providers/{name}/inference-status",
+            "application/json",
+            request,
+        )
+
+    async def get_quotas(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/quotas"""
+        return await self._call(
+            "GetQuotas",
+            "GET",
+            "/v1/quotas",
+            "application/json",
+            request,
+        )
+
+    async def set_quota(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1/quotas"""
+        return await self._call(
+            "SetQuota",
+            "PUT",
+            "/v1/quotas",
             "application/json",
             request,
         )
@@ -3868,6 +4284,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "HybridSearch",
             "POST",
             "/v1/search",
+            "application/json",
+            request,
+        )
+
+    async def list_session_holds(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/session-holds"""
+        return await self._call(
+            "ListSessionHolds",
+            "GET",
+            "/v1/session-holds",
+            "application/json",
+            request,
+        )
+
+    async def change_session_hold(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/session-holds"""
+        return await self._call(
+            "ChangeSessionHold",
+            "POST",
+            "/v1/session-holds",
             "application/json",
             request,
         )

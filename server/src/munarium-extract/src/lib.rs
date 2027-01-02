@@ -38,7 +38,10 @@ use munarium_core::{KernelError, Result};
 
 mod docx;
 pub mod isolated;
+mod layout;
 mod located;
+mod memory;
+pub use memory::ExtractionMemory;
 #[cfg(feature = "ocr")]
 mod ocr;
 mod pdf;
@@ -49,6 +52,7 @@ pub use isolated::{
     DeferredPolicy, IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, IsolatedRun,
     RunReport,
 };
+pub use layout::{Layout, LineRegion, PageMissing, PageRegions, RegionGap, RegionMissing};
 pub use located::{CellSpan, CellValueKind, Coordinates, Located};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrExtractor, OcrModels, DEFAULT_MAX_PAGES};
@@ -174,6 +178,8 @@ pub struct Extracted {
     /// Page or paragraph boundaries, when the format carries them, so a
     /// citation can name *page 14* rather than a character offset.
     pub pages: Vec<PageSpan>,
+    /// Where the text stands in the file, as far as the extractor knows.
+    pub layout: Layout,
     /// Set when the source was recognized but yielded nothing usable.
     pub note: Option<String>,
     /// Set only by the opt-in isolated PDF profile. See [`FailureClass`].
@@ -194,6 +200,7 @@ impl Extracted {
             status,
             method,
             pages,
+            layout: Layout::None,
             note: None,
             failure: None,
         }
@@ -208,6 +215,7 @@ impl Extracted {
             status: ExtractionStatus::Empty,
             method,
             pages: Vec::new(),
+            layout: Layout::None,
             note: Some(note.into()),
             failure: None,
         }
@@ -224,6 +232,7 @@ impl Extracted {
             status: ExtractionStatus::Failed,
             method,
             pages: Vec::new(),
+            layout: Layout::None,
             note: Some(note.into()),
             failure: Some(failure),
         }
@@ -363,6 +372,22 @@ pub trait TextExtractor: Send + Sync {
     fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
         self.extract_cancellable(bytes, cancel)
     }
+
+    /// A handler with a bounded working set reserves it before allocation.
+    fn extract_admitted(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+        _memory: Option<&ExtractionMemory>,
+        _wait: std::time::Duration,
+    ) -> Result<Extracted> {
+        if located {
+            self.extract_located(bytes, cancel)
+        } else {
+            self.extract_cancellable(bytes, cancel)
+        }
+    }
 }
 
 /// Media types treated as already-text: decoded UTF-8 (lossy), no handler.
@@ -378,7 +403,9 @@ const TEXT_MEDIA_EXACT: &[&str] = &[
 /// Dispatches a source to the right extractor.
 pub struct ExtractorRegistry {
     extractors: Vec<Box<dyn TextExtractor>>,
+    recover_pdf_pages: bool,
     workbook_worker: Option<IsolatedPdfExtractor>,
+    queue_wait: std::time::Duration,
     /// How builds treat the isolated profile's refusals. The default unless
     /// [`ExtractorRegistry::with_isolated_policy`] sets it; it acts only on
     /// failure classes the isolated profile produces.
@@ -392,11 +419,14 @@ impl Default for ExtractorRegistry {
 }
 
 impl ExtractorRegistry {
-    /// DOCX + PDF text layer. OCR is added by `with_ocr` (feature `ocr`).
+    /// DOCX and PDF text layers. Library callers with the `ocr` feature
+    /// can register an `OcrExtractor` for TIFF, PNG and JPEG images.
     pub fn new() -> Self {
         Self {
             extractors: vec![Box::new(DocxExtractor), Box::new(PdfTextExtractor)],
+            recover_pdf_pages: true,
             workbook_worker: None,
+            queue_wait: IsolatedPdfLimits::DEFAULT_PROFILE.queue_wait,
             isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
@@ -406,7 +436,9 @@ impl ExtractorRegistry {
     pub fn with_extractors(extractors: Vec<Box<dyn TextExtractor>>) -> Self {
         Self {
             extractors,
+            recover_pdf_pages: true,
             workbook_worker: None,
+            queue_wait: IsolatedPdfLimits::DEFAULT_PROFILE.queue_wait,
             isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
@@ -415,12 +447,20 @@ impl ExtractorRegistry {
         self.extractors.push(extractor);
     }
 
+    /// Before worker adoption, retain the original parser failure and
+    /// escalation decision when a page after the first cannot be read.
+    pub fn with_pdf_recovery(mut self, enabled: bool) -> Self {
+        self.recover_pdf_pages = enabled;
+        self
+    }
+
     /// The opt-in isolated PDF profile: replaces the in-process
     /// `pdf-text@1` with `pdf-text-isolated@1{...}`, which changes the set
     /// identity, so an index built this way never matches a v1.4 index.
     pub fn with_isolated_pdf(mut self, extractor: IsolatedPdfExtractor) -> Self {
         self.extractors
             .retain(|e| !e.media_types().contains(&pdf::PDF_MEDIA));
+        self.queue_wait = extractor.limits().queue_wait;
         if isolated::workbook_isolation_supported() {
             self.workbook_worker = Some(extractor.clone());
         }
@@ -433,6 +473,11 @@ impl ExtractorRegistry {
     pub fn with_isolated_policy(mut self, policy: IsolatedPdfPolicy) -> Self {
         self.isolated_policy = policy;
         self
+    }
+
+    /// Cache reads and local extraction share the worker queue policy.
+    pub fn queue_wait(&self) -> std::time::Duration {
+        self.queue_wait
     }
 
     pub fn isolated_policy(&self) -> IsolatedPdfPolicy {
@@ -477,7 +522,17 @@ impl ExtractorRegistry {
         bytes: &[u8],
         cancel: &Cancellation,
     ) -> Extracted {
-        self.extract_profile(&normalized_media(media_type), bytes, cancel, false)
+        self.extract_with_memory(media_type, bytes, cancel, None)
+    }
+
+    pub fn extract_with_memory(
+        &self,
+        media_type: &str,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        memory: Option<&ExtractionMemory>,
+    ) -> Extracted {
+        self.extract_profile(&normalized_media(media_type), bytes, cancel, false, memory)
     }
 
     fn extract_profile(
@@ -486,6 +541,7 @@ impl ExtractorRegistry {
         bytes: &[u8],
         cancel: &Cancellation,
         located: bool,
+        memory: Option<&ExtractionMemory>,
     ) -> Extracted {
         if is_text_media(media) {
             return Extracted::ok(
@@ -497,18 +553,36 @@ impl ExtractorRegistry {
 
         for extractor in &self.extractors {
             if extractor.media_types().contains(&media) {
-                let result = if located {
-                    extractor.extract_located(bytes, cancel)
-                } else {
-                    extractor.extract_cancellable(bytes, cancel)
-                };
+                let result =
+                    extractor.extract_admitted(bytes, cancel, located, memory, self.queue_wait);
                 return match result {
-                    Ok(extracted) => extracted,
+                    Ok(extracted) => {
+                        if let (ExtractionMethod::PdfTextLayer, ExtractionStatus::Ok, Some(note)) = (
+                            extracted.method,
+                            extracted.status,
+                            extracted.note.as_deref(),
+                        ) {
+                            tracing::warn!(
+                                note,
+                                recovered = self.recover_pdf_pages,
+                                "incomplete PDF text layer"
+                            );
+                            if !self.recover_pdf_pages {
+                                return Extracted::failed(
+                                    extracted.method,
+                                    FailureClass::ParserFailed,
+                                    note,
+                                );
+                            }
+                        }
+                        extracted
+                    }
                     Err(e) => Extracted {
                         text: String::new(),
                         status: ExtractionStatus::Failed,
                         method: ExtractionMethod::Text,
                         pages: Vec::new(),
+                        layout: Layout::None,
                         note: Some(format!("{} failed: {e}", extractor.id())),
                         failure: None,
                     },

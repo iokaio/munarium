@@ -37,10 +37,12 @@ use munarium_core::inference::{
     InferenceEndpoint, InferenceFailure, RerankCall, Stage, StagePolicy,
 };
 use munarium_core::retrieval::{PreparedSearchQuery, SearchHit, SearchResult};
-use munarium_core::Result;
+use munarium_core::{KernelError, Result};
 
 use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
+use crate::decisions::IndexDecision;
 use munarium_retrieval_pg::semantic::{SemanticQuery, SemanticSpace};
+use munarium_store_pg::search_deadline as limit;
 
 /// Whether a read is one collection's own result or one member of a fan-out
 /// whose results are merged afterwards.
@@ -235,6 +237,7 @@ fn check_deadline(deadline: Instant) -> std::result::Result<(), InferenceFailure
 }
 
 /// The limits on one semantic build batch and its endpoint call.
+#[derive(Debug, Clone, Copy)]
 pub struct SemanticBuildLimits {
     pub max_batch: usize,
     pub max_request_bytes: usize,
@@ -534,6 +537,8 @@ pub struct DocumentFilter {
     pub prefixes: Vec<String>,
     pub media_types: Vec<String>,
     pub publication: Option<(String, String)>,
+    /// Stated document dates. A document without one cannot match a range.
+    pub dates: Option<munarium_retrieval_pg::DocumentDates>,
 }
 
 impl crate::Retrieval {
@@ -562,26 +567,92 @@ impl crate::Retrieval {
                 .await?;
         }
         let (version, _) = self.pg.resolve_index_version(collection, pin).await?;
-        let sources = self
-            .pg
-            .source_filter(
-                collection,
-                &version,
-                &filter.prefixes,
-                &filter.media_types,
-                filter
-                    .publication
-                    .as_ref()
-                    .map(|(id, hash)| (id.as_str(), hash.as_str())),
-            )
-            .await?;
+        self.search_filtered(collection, prepared, &version, kind, read, filter, None)
+            .await
+    }
+
+    /// [`Self::search_documents`] with the decisions that
+    /// [`Self::search_decisions`] read for this request. A read that waits for
+    /// an inference endpoint reads the retention of its version again.
+    pub async fn search_decided(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        pin: Option<&str>,
+        read: Option<&FanOutRead>,
+        decided: &IndexDecision,
+        filter: Option<&DocumentFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let kind = match read {
+            Some(_) => ReadKind::FanOut,
+            None => ReadKind::Single,
+        };
+        let Some(filter) = filter else {
+            return self
+                .search_scoped(
+                    collection,
+                    prepared,
+                    pin,
+                    kind,
+                    read,
+                    None,
+                    Some(decided),
+                    None,
+                )
+                .await;
+        };
+        let (version, _, _) = decided.resolve()?;
+        self.search_filtered(
+            collection,
+            prepared,
+            version,
+            kind,
+            read,
+            filter,
+            Some(decided),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_filtered(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        version: &str,
+        kind: ReadKind,
+        read: Option<&FanOutRead>,
+        filter: &DocumentFilter,
+        decided: Option<&IndexDecision>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let (plan, deadline) = self.planned(collection, read).await?;
+        let sources = self.pg.source_filter(
+            collection,
+            version,
+            &filter.prefixes,
+            &filter.media_types,
+            filter
+                .publication
+                .as_ref()
+                .map(|(id, hash)| (id.as_str(), hash.as_str())),
+            filter.dates.as_ref(),
+        );
+        let sources = match &plan {
+            Some(plan) => match limit::within(deadline, sources).await {
+                Ok(sources) => sources,
+                Err(error) => return Err(self.out_of_time(plan, collection, error).await),
+            },
+            None => sources.await?,
+        };
         self.search_scoped(
             collection,
             prepared,
-            Some(&version),
+            Some(version),
             kind,
             read,
             Some(&sources),
+            decided,
+            Some((plan, deadline)),
         )
         .await
     }
@@ -592,10 +663,11 @@ impl crate::Retrieval {
         prepared: &PreparedSearchQuery,
         pin: Option<&str>,
         sources: Option<&munarium_retrieval_pg::SourceFilter>,
+        decided: Option<&IndexDecision>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
         let (Some(version), Some(sources)) = (pin, sources) else {
             return self
-                .search_collection_dispatch(collection, prepared, pin)
+                .search_collection_dispatch(collection, prepared, pin, decided)
                 .await;
         };
         if self.mode == crate::RetrievalMode::Datastore {
@@ -606,12 +678,7 @@ impl crate::Retrieval {
             })?;
             if plane.routes_to_datastore("collection", collection).await? {
                 let (_, watermark) = self
-                    .pg
-                    .resolve_index_version(collection, Some(version))
-                    .await?;
-                let sources = self
-                    .pg
-                    .matching_sources(collection, version, sources)
+                    .decided_version(collection, Some(version), decided)
                     .await?;
                 let prepared = Arc::new(prepared.clone());
                 return plane
@@ -621,16 +688,25 @@ impl crate::Retrieval {
                         version,
                         watermark as u64,
                         &prepared,
-                        Some(&sources),
+                        Some(sources),
+                        None,
                     )
                     .await
                     .map(|(result, work)| (result, crate::SearchExecution::datastore(&work)));
             }
         }
-        let result = self
-            .pg
-            .search_restricted(collection, prepared, version, None, Some(sources))
-            .await?;
+        let result = match decided {
+            Some(decided) => {
+                self.pg
+                    .search_collection_decided(collection, prepared, decided, Some(sources))
+                    .await?
+            }
+            None => {
+                self.pg
+                    .search_restricted(collection, prepared, version, None, Some(sources))
+                    .await?
+            }
+        };
         Ok((result, crate::SearchExecution::postgres(prepared)))
     }
 
@@ -656,10 +732,95 @@ impl crate::Retrieval {
         kind: ReadKind,
         read: Option<&FanOutRead>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
-        self.search_scoped(collection_id, prepared, index_version, kind, read, None)
-            .await
+        self.search_scoped(
+            collection_id,
+            prepared,
+            index_version,
+            kind,
+            read,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
+    /// The version of a search: as decided for this request, else read now.
+    pub(crate) async fn decided_version(
+        &self,
+        collection_id: &str,
+        index_version: Option<&str>,
+        decided: Option<&IndexDecision>,
+    ) -> Result<(String, i64)> {
+        match decided {
+            Some(decided) => decided
+                .resolve()
+                .map(|(id, watermark, _)| (id.to_owned(), watermark)),
+            None => {
+                self.pg
+                    .resolve_index_version(collection_id, index_version)
+                    .await
+            }
+        }
+    }
+
+    /// The plan of a collection and the deadline of its read. A fan-out member
+    /// keeps what its read prepared, so the post-merge stage uses the same
+    /// binding revision.
+    async fn planned(
+        &self,
+        collection_id: &str,
+        read: Option<&FanOutRead>,
+    ) -> Result<(Option<CollectionPlan>, Instant)> {
+        if let Some(member) = read.and_then(|r| r.member(collection_id)) {
+            return Ok((member.plan, member.deadline));
+        }
+        let caller = self.caller.as_deref().unwrap_or("unattributed");
+        let plan = match &self.governor {
+            Some(governor) => governor.plan(collection_id, caller).await?,
+            None => None,
+        };
+        let deadline = Instant::now() + plan.as_ref().map(|p| p.timeout).unwrap_or_default();
+        if let Some(read) = read {
+            read.remember(collection_id, plan.clone(), deadline);
+        }
+        Ok((plan, deadline))
+    }
+
+    /// A search statement that met the plan's deadline is recorded against the
+    /// collection's stage. The refusal stays the one of the statement, under
+    /// `prefer` too: there is nothing to answer with. A read of several
+    /// collections with an availability policy reports the collection as a gap
+    /// while the caller's own deadline is not over.
+    async fn out_of_time(
+        &self,
+        plan: &CollectionPlan,
+        collection_id: &str,
+        error: KernelError,
+    ) -> KernelError {
+        if !limit::is_refused(&error) {
+            return error;
+        }
+        let (stage, policy) = match (&plan.embedding, &plan.rerank) {
+            (Some(stage), _) => (Stage::Embedding, stage.policy),
+            (None, Some(stage)) => (Stage::Reranking, stage.policy),
+            (None, None) => return error,
+        };
+        let failure = failed(FailureKind::DeadlineExceeded, "deadline");
+        plan.recorder
+            .stage_event(StageEvent {
+                collection_id: collection_id.to_string(),
+                stage,
+                policy,
+                policy_revision: plan.policy_revision,
+                outcome: "refused",
+                failure,
+            })
+            .await;
+        error
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn search_scoped(
         &self,
         collection_id: &str,
@@ -668,36 +829,56 @@ impl crate::Retrieval {
         kind: ReadKind,
         read: Option<&FanOutRead>,
         sources: Option<&munarium_retrieval_pg::SourceFilter>,
+        decided: Option<&IndexDecision>,
+        planned: Option<(Option<CollectionPlan>, Instant)>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
-        let caller = self.caller.as_deref().unwrap_or("unattributed");
-        // A fan-out member keeps the plan (and the deadline) its read
-        // prepared, so the post-merge stage uses the same binding revision.
-        let (plan, deadline) = match read.and_then(|r| r.member(collection_id)) {
-            Some(member) => (member.plan, member.deadline),
-            None => {
-                let plan = match &self.governor {
-                    Some(governor) => governor.plan(collection_id, caller).await?,
-                    None => None,
-                };
-                let deadline =
-                    Instant::now() + plan.as_ref().map(|p| p.timeout).unwrap_or_default();
-                if let Some(read) = read {
-                    read.remember(collection_id, plan.clone(), deadline);
-                }
-                (plan, deadline)
-            }
+        let (plan, deadline) = match planned {
+            Some(planned) => planned,
+            None => self.planned(collection_id, read).await?,
         };
         let Some(plan) = plan else {
             return self
-                .dispatch_documents(collection_id, prepared, index_version, sources)
+                .dispatch_documents(collection_id, prepared, index_version, sources, decided)
                 .await;
         };
+        let searched = Box::pin(self.search_planned(
+            collection_id,
+            prepared,
+            index_version,
+            kind,
+            read,
+            sources,
+            decided,
+            &plan,
+            deadline,
+        ))
+        .await;
+        match searched {
+            Err(error) => Err(self.out_of_time(&plan, collection_id, error).await),
+            searched => searched,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_planned(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+        kind: ReadKind,
+        read: Option<&FanOutRead>,
+        sources: Option<&munarium_retrieval_pg::SourceFilter>,
+        decided: Option<&IndexDecision>,
+        plan: &CollectionPlan,
+        deadline: Instant,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
         let revision = plan.policy_revision;
-        let (index_id, _) = self
-            .pg
-            .resolve_index_version(collection_id, index_version)
-            .await?;
-        let semantic = self.pg.semantic_identity(&index_id).await?;
+        let (index_id, watermark) = limit::within(
+            deadline,
+            self.decided_version(collection_id, index_version, decided),
+        )
+        .await?;
+        let semantic = limit::within(deadline, self.pg.semantic_identity(&index_id)).await?;
         let mut stages = Vec::new();
 
         let (mut result, mut execution) = match semantic {
@@ -712,8 +893,17 @@ impl crate::Retrieval {
                         "hash_index",
                     ));
                 }
-                self.dispatch_documents(collection_id, prepared, Some(&index_id), sources)
-                    .await?
+                limit::within(
+                    deadline,
+                    self.dispatch_documents(
+                        collection_id,
+                        prepared,
+                        Some(&index_id),
+                        sources,
+                        None,
+                    ),
+                )
+                .await?
             }
             Some((identity, dims)) => {
                 let policy = plan
@@ -722,8 +912,22 @@ impl crate::Retrieval {
                     .map(|s| s.policy)
                     .unwrap_or_default();
                 let mut query_shortened = false;
+                // The selector decides which engine answers. An artifact that
+                // an earlier release built holds no semantic vectors, and
+                // nothing is sent to the endpoint for it.
+                let plane = match self
+                    .scope_is_datastore_served("collection", collection_id)
+                    .await?
+                {
+                    true => self.serving.as_ref(),
+                    false => None,
+                };
+                let searchable = match plane {
+                    Some(plane) => plane.holds_space(&index_id, &identity).await?,
+                    None => true,
+                };
                 let embedded = match &plan.embedding {
-                    _ if self.mode == crate::RetrievalMode::Datastore => {
+                    _ if !searchable => {
                         Err(failed(FailureKind::Unconfigured, "engine_unsupported"))
                     }
                     None => Err(failed(FailureKind::Unconfigured, "stage_not_bound")),
@@ -766,16 +970,40 @@ impl crate::Retrieval {
                             vector,
                             fingerprint: format!("endpoint/{identity}/{dims}"),
                         };
-                        let result = self
-                            .pg
-                            .search_restricted(
-                                collection_id,
-                                prepared,
-                                &index_id,
-                                Some(&query),
-                                sources,
-                            )
-                            .await?;
+                        let (result, execution) = match plane {
+                            Some(plane) => {
+                                let mut learned = prepared.clone();
+                                learned.embedding = Some(query.vector.into());
+                                let (result, work) = limit::within(
+                                    deadline,
+                                    plane.search_in(
+                                        &self.pg,
+                                        ("collection", collection_id),
+                                        &index_id,
+                                        watermark as u64,
+                                        &Arc::new(learned),
+                                        sources,
+                                        Some((&identity, dims)),
+                                    ),
+                                )
+                                .await?;
+                                (result, crate::SearchExecution::datastore(&work))
+                            }
+                            None => {
+                                let result = limit::within(
+                                    deadline,
+                                    self.pg.search_restricted(
+                                        collection_id,
+                                        prepared,
+                                        &index_id,
+                                        Some(&query),
+                                        sources,
+                                    ),
+                                )
+                                .await?;
+                                (result, crate::SearchExecution::postgres(prepared))
+                            }
+                        };
                         stages.push(StageReceipt {
                             query_shortened,
                             stage: Stage::Embedding,
@@ -789,11 +1017,11 @@ impl crate::Retrieval {
                             scored: None,
                             collection: None,
                         });
-                        (result, crate::SearchExecution::postgres(prepared))
+                        (result, execution)
                     }
                     Err(failure) => {
                         self.stage_not_applied(
-                            &plan,
+                            plan,
                             collection_id,
                             Stage::Embedding,
                             policy,
@@ -804,10 +1032,42 @@ impl crate::Retrieval {
                         // same index. The vector leg is absent, not faked.
                         let mut lexical = prepared.clone();
                         lexical.embedding = None;
-                        let result = self
-                            .pg
-                            .search_restricted(collection_id, &lexical, &index_id, None, sources)
-                            .await?;
+                        // The endpoint may have used the whole deadline. This
+                        // search has the binding's timeout once more; a shorter
+                        // deadline of the request itself still applies.
+                        let until = Instant::now() + plan.timeout;
+                        let (result, execution) = match plane {
+                            Some(plane) => {
+                                let (result, work) = limit::within(
+                                    until,
+                                    plane.search_in(
+                                        &self.pg,
+                                        ("collection", collection_id),
+                                        &index_id,
+                                        watermark as u64,
+                                        &Arc::new(lexical),
+                                        sources,
+                                        None,
+                                    ),
+                                )
+                                .await?;
+                                (result, crate::SearchExecution::datastore(&work))
+                            }
+                            None => {
+                                let result = limit::within(
+                                    until,
+                                    self.pg.search_restricted(
+                                        collection_id,
+                                        &lexical,
+                                        &index_id,
+                                        None,
+                                        sources,
+                                    ),
+                                )
+                                .await?;
+                                (result, crate::SearchExecution::postgres(&lexical))
+                            }
+                        };
                         stages.push(StageReceipt {
                             query_shortened,
                             stage: Stage::Embedding,
@@ -821,7 +1081,7 @@ impl crate::Retrieval {
                             scored: None,
                             collection: None,
                         });
-                        (result, crate::SearchExecution::postgres(&lexical))
+                        (result, execution)
                     }
                 }
             }
@@ -888,7 +1148,7 @@ impl crate::Retrieval {
                     }
                     Err(failure) => {
                         self.stage_not_applied(
-                            &plan,
+                            plan,
                             collection_id,
                             Stage::Reranking,
                             stage.policy,
@@ -915,7 +1175,7 @@ impl crate::Retrieval {
 
         // Shadow requests cannot represent a source restriction.
         if sources.is_none() {
-            self.spawn_shadow(&plan, collection_id, prepared, &result, kind, reranked);
+            self.spawn_shadow(plan, collection_id, prepared, &result, kind, reranked);
         }
         if let Some(read) = read {
             read.served(collection_id, &result.envelope.index_version);
@@ -1161,13 +1421,22 @@ impl crate::Retrieval {
         signal: Option<&munarium_store_pg::jobs::JobSignal>,
         timer: &mut IndexBuildTimer<'_>,
     ) -> Result<munarium_retrieval_pg::semantic::SemanticCoverage> {
-        let endpoint = stage.endpoint.as_ref().map_err(|f| build_failure(*f))?;
+        let stopped = || stop_if_signalled(fence, signal);
+        timer.phase(IndexBuildPhase::Write);
+        let carried = self
+            .pg
+            .carry_semantic_vectors(collection_id, index_id, fence, signal)
+            .await?;
+        if carried > 0 {
+            tracing::info!(
+                collection = collection_id,
+                index = index_id,
+                carried,
+                "kept the vectors of unchanged chunks from an earlier index version"
+            );
+        }
         loop {
-            if let (Some(fence), Some(signal)) = (fence, signal) {
-                if signal.stopped().is_some() {
-                    return Err(fence.stale());
-                }
-            }
+            stopped()?;
             timer.phase(IndexBuildPhase::Prepare);
             let pending = self
                 .pg
@@ -1176,42 +1445,7 @@ impl crate::Retrieval {
             if pending.is_empty() {
                 break;
             }
-            let packed = PassageBatch::pack(
-                &pending,
-                &stage.model,
-                &stage.passage_instruction,
-                limits.max_request_bytes,
-            )
-            .map_err(build_failure)?;
-            timer.phase(IndexBuildPhase::Embed);
-            let mut reply = endpoint
-                .embed(EmbedCall {
-                    model: &stage.model,
-                    inputs: &packed.inputs,
-                    dimensions: stage.space.dimensions,
-                    deadline: Instant::now() + limits.batch_timeout,
-                })
-                .await
-                .map_err(build_failure)?;
-            timer.phase(IndexBuildPhase::Prepare);
-            if let (Some(fence), Some(signal)) = (fence, signal) {
-                if signal.stopped().is_some() {
-                    return Err(fence.stale());
-                }
-            }
-            // The endpoint validates reply indices and returns vectors in input
-            // order. Check cardinality before using the chunk-to-input mapping.
-            if reply.vectors.len() != packed.inputs.len() {
-                return Err(build_failure(InferenceFailure::invalid("count_mismatch")));
-            }
-            for vector in &mut reply.vectors {
-                normalize(vector);
-            }
-            let rows: Vec<(String, Vec<f32>)> = pending
-                .into_iter()
-                .zip(packed.input_for_chunk)
-                .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
-                .collect();
+            let rows = embed_batch(stage, limits, pending, &stopped, timer).await?;
             timer.phase(IndexBuildPhase::Write);
             self.pg
                 .write_semantic_vectors(collection_id, index_id, &rows, fence)
@@ -1219,6 +1453,166 @@ impl crate::Retrieval {
         }
         timer.phase(IndexBuildPhase::Finish);
         self.pg.semantic_coverage(collection_id, index_id).await
+    }
+}
+
+fn stop_if_signalled(
+    fence: Option<&munarium_store_pg::jobs::JobFence>,
+    signal: Option<&munarium_store_pg::jobs::JobSignal>,
+) -> Result<()> {
+    match (fence, signal) {
+        (Some(fence), Some(signal)) if signal.stopped().is_some() => Err(fence.stale()),
+        _ => Ok(()),
+    }
+}
+
+/// Embed as many of the first `pending` passages (ID and text) as fit into one
+/// request, and return their vectors. There is at least one.
+async fn embed_batch(
+    stage: &EmbeddingStage,
+    limits: SemanticBuildLimits,
+    pending: Vec<(String, String)>,
+    stopped: &impl Fn() -> Result<()>,
+    timer: &mut IndexBuildTimer<'_>,
+) -> Result<Vec<(String, Vec<f32>)>> {
+    let endpoint = stage.endpoint.as_ref().map_err(|f| build_failure(*f))?;
+    let packed = PassageBatch::pack(
+        &pending,
+        &stage.model,
+        &stage.passage_instruction,
+        limits.max_request_bytes,
+    )
+    .map_err(build_failure)?;
+    timer.phase(IndexBuildPhase::Embed);
+    let mut reply = endpoint
+        .embed(EmbedCall {
+            model: &stage.model,
+            inputs: &packed.inputs,
+            dimensions: stage.space.dimensions,
+            deadline: Instant::now() + limits.batch_timeout,
+        })
+        .await
+        .map_err(build_failure)?;
+    timer.phase(IndexBuildPhase::Prepare);
+    stopped()?;
+    // The endpoint validates reply indices and returns vectors in input
+    // order. Check cardinality before using the chunk-to-input mapping.
+    if reply.vectors.len() != packed.inputs.len() {
+        return Err(build_failure(InferenceFailure::invalid("count_mismatch")));
+    }
+    for vector in &mut reply.vectors {
+        normalize(vector);
+    }
+    Ok(pending
+        .into_iter()
+        .zip(packed.input_for_chunk)
+        .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
+        .collect())
+}
+
+/// Gives the passages of a version in parts their learned vectors while a part
+/// of it is built. PostgreSQL keeps the vectors of that part until it is
+/// published, so that an interrupted build does not pay for them again.
+pub(crate) struct LearnedVectors<'a> {
+    pub pg: &'a munarium_retrieval_pg::PgRetrieval,
+    pub tenant: &'a str,
+    pub collection: &'a str,
+    pub version: &'a str,
+    pub build: &'a LearnedBuild<'a>,
+    pub fence: Option<&'a munarium_store_pg::jobs::JobFence>,
+    pub signal: Option<&'a munarium_store_pg::jobs::JobSignal>,
+}
+
+/// What a build of a semantic index needs besides the documents.
+pub struct LearnedBuild<'a> {
+    pub stage: &'a EmbeddingStage,
+    pub limits: SemanticBuildLimits,
+    /// An earlier semantic index of the same embedding space. Its parts and
+    /// vectors are used again for unchanged passages.
+    pub base: Option<&'a str>,
+}
+
+impl LearnedVectors<'_> {
+    /// The number of passages to give at a time.
+    pub(crate) fn batch(&self) -> usize {
+        self.build.limits.max_batch.max(1)
+    }
+
+    /// Replace the hash vectors of `chunks` by learned ones.
+    pub(crate) async fn give(
+        &self,
+        chunks: &mut [munarium_retrieval_pg::direct::BuiltChunk],
+    ) -> Result<()> {
+        use sha2::Digest as _;
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let LearnedBuild {
+            stage,
+            limits,
+            base,
+        } = self.build;
+        let passages: Vec<(&str, [u8; 32])> = chunks
+            .iter()
+            .map(|c| {
+                let sha256 = sha2::Sha256::digest(c.text.as_bytes());
+                (c.chunk_id.as_str(), sha256.into())
+            })
+            .collect();
+        let mut vectors = self
+            .pg
+            .known_semantic_vectors(self.collection, self.version, *base, &passages)
+            .await?;
+        let stopped = || stop_if_signalled(self.fence, self.signal);
+        loop {
+            stopped()?;
+            let missing: Vec<_> = chunks
+                .iter()
+                .filter(|c| !vectors.contains_key(&c.chunk_id))
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            // The text of a denied document goes to no provider. The next
+            // build leaves the document out.
+            let sources: Vec<String> = missing.iter().map(|c| c.source_id.clone()).collect();
+            let denied = munarium_store_pg::source_retention::denied_among(
+                self.pg.pool(),
+                self.tenant,
+                &sources,
+            )
+            .await?;
+            if !denied.is_empty() {
+                return Err(munarium_core::KernelError::InvalidInput(
+                    "a document was denied while its semantic index was built. Start the build \
+                     again; it leaves the document out"
+                        .into(),
+                ));
+            }
+            let pending = missing
+                .into_iter()
+                .map(|c| (c.chunk_id.clone(), c.text.clone()))
+                .collect();
+            let timer = &mut IndexBuildTimer::default();
+            let rows = embed_batch(stage, *limits, pending, &stopped, timer).await?;
+            self.pg
+                .write_semantic_vectors(self.collection, self.version, &rows, self.fence)
+                .await?;
+            vectors.extend(rows);
+        }
+        for chunk in chunks {
+            // No hash vector may stay in a part with learned vectors.
+            chunk.embedding = vectors
+                .remove(&chunk.chunk_id)
+                .filter(|vector| vector.len() == stage.space.dimensions)
+                .ok_or_else(|| {
+                    munarium_core::KernelError::Storage(format!(
+                        "the passage {} has no vector of the semantic index {}",
+                        chunk.chunk_id, self.version
+                    ))
+                })?;
+        }
+        Ok(())
     }
 }
 
@@ -1471,13 +1865,16 @@ impl crate::Retrieval {
     /// Nothing here fails the read: a member whose preparation cannot
     /// complete is searched (and refused, or falls back) exactly as an
     /// unprepared member is. Unenrolled members are untouched.
+    ///
+    /// True when it waited for an endpoint. Decisions of this request about
+    /// the members are then read again before their search.
     pub async fn prepare_fan_out(
         &self,
         read: &FanOutRead,
         members: &[(&str, Option<&str>, &PreparedSearchQuery)],
-    ) {
+    ) -> bool {
         let Some(governor) = &self.governor else {
-            return;
+            return false;
         };
         let caller = self.caller.as_deref().unwrap_or("unattributed");
         struct Group {
@@ -1514,15 +1911,32 @@ impl crate::Retrieval {
             let Ok(endpoint) = &stage.endpoint else {
                 continue;
             };
-            if self.mode == crate::RetrievalMode::Datastore {
+            let resolved = self.pg.resolve_index_version(collection_id, pin);
+            let Ok((index_id, _)) = limit::within(member.deadline, resolved).await else {
+                continue;
+            };
+            let identified = self.pg.semantic_identity(&index_id);
+            let Ok(Some((identity, dims))) = limit::within(member.deadline, identified).await
+            else {
+                continue;
+            };
+            // Nothing is sent for a collection whose search will refuse it.
+            let searchable = match self
+                .scope_is_datastore_served("collection", collection_id)
+                .await
+            {
+                Ok(false) => true,
+                Ok(true) => match self.serving.as_ref() {
+                    Some(plane) => {
+                        matches!(plane.holds_space(&index_id, &identity).await, Ok(true))
+                    }
+                    None => false,
+                },
+                Err(_) => false,
+            };
+            if !searchable {
                 continue;
             }
-            let Ok((index_id, _)) = self.pg.resolve_index_version(collection_id, pin).await else {
-                continue;
-            };
-            let Ok(Some((identity, dims))) = self.pg.semantic_identity(&index_id).await else {
-                continue;
-            };
             if stage.space.identity != identity || stage.space.dimensions != dims {
                 continue;
             }
@@ -1550,6 +1964,7 @@ impl crate::Retrieval {
                 }),
             }
         }
+        let waited = !groups.is_empty();
         let mut calls = tokio::task::JoinSet::new();
         for (i, g) in groups.iter().enumerate() {
             let mut collections: Vec<String> = g.members.iter().map(|(c, _)| c.clone()).collect();
@@ -1580,6 +1995,7 @@ impl crate::Retrieval {
                 );
             }
         }
+        waited
     }
 
     /// Search one member of a prepared multi-collection read. The hits are

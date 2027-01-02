@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Large tables for Code Mode in the development stack: up to 1,000,000 rows and
+# 256 MiB. Use it on top of the other two files:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.code-mode.yml \
+#     -f docker-compose.code-mode-large.yml up --build
+#
+# Read "Large tables" in docs/ops/code-mode.md first. The worker and every
+# Server replica get the setting together.
+services:
+  compute:
+    environment:
+      COMPUTE_LARGE: enabled
+    # Queue mode needs at least 1600 MiB with 16 connections. Allow headroom.
+    mem_limit: 2g
+    memswap_limit: 2g
+    # A large run with its checks takes up to 45 seconds.
+    stop_grace_period: 60s
+
+  munarium-server: &large
+    environment:
+      MUNARIUM_COMPUTE_LARGE: enabled
+
+  munarium-server-b: *large

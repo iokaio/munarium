@@ -1,6 +1,7 @@
 # munarium-server documentation
 
 See the [telemetry profile](../../docs/reference/telemetry-profile.md) for current log, metric and request ID coverage.
+The [log event catalog](log-events.md) lists alert codes and operator actions.
 
 Choose a starting point for your role:
 
@@ -11,6 +12,8 @@ Choose a starting point for your role:
   [client libraries](../../clients/README.md) and [API reference](api/rest.md).
 - **Operating a service:** [container setup](../CONTAINER.md),
   [deployment](ops/deployment-runbook.md) and [backup/restore](ops/backup-restore.md).
+- **Planning capacity:** [the four scaling levels](scaling/README.md), what each
+  runs on and what is tested.
 
 For the published Server image, follow the [installation guide](guides/getting-started.md). The
 [1.3 release guide](guides/server-1.3.md) records release qualification and upgrade steps. The isolated Ollama evaluation
@@ -62,16 +65,28 @@ and API references when applying them to a new deployment.
 | [route-index.py](route-index.py) | **Generator** (2026-09-02) for the developers guide's Appendix F route index from `api/openapi.json`; the server crate's `docs_coverage` tests fail `cargo test` when that appendix, `api/rest.md` or `api/errors.md` fall behind the served routes and slugs |
 | [api/grpc-reference.md](api/grpc-reference.md) | [Generated from proto descriptors](guides/validation.md#regenerate-the-server-api-files), CI drift-checked — never hand-edit |
 
+## Scaling
+
+| Document | What it is |
+|---|---|
+| [scaling/README.md](scaling/README.md) | The four scaling levels of Server 1.7, small to extra large: what each runs on, where it ends, the work and its state, and how a level is proved |
+| [scaling/sizing.md](scaling/sizing.md) | The calculations behind the machines of each level: search indexes, the load on the primary, Code Mode workers, Lens and storage |
+| [scaling/moving.md](scaling/moving.md) | Daily growth, what may be deleted, the backup rule, and moving an installation from one level to the next |
+| [scaling/tests.md](scaling/tests.md) | What a level test contains, what the runner does of it today, where it can run, and its estimated machines and hours |
+
 ## Guides
 
 | Document | What it is |
 |---|---|
 | [guides/releasing.md](guides/releasing.md) | Maintainer rehearsal, image certification, approvals, promotion and manual publication steps |
+| [guides/update-1.6-to-1.7.md](guides/update-1.6-to-1.7.md) | Update existing data from 1.6.0 at each scaling level: order, times, locks and ways back |
+| [guides/server-1.7.md](guides/server-1.7.md) | Plan the upgrade from 1.6, allow for blocked reads and writes, and restore 1.6 if needed |
 | [guides/server-1.6.md](guides/server-1.6.md) | Upgrade from 1.5, configure transport, migrate databases, and plan rollback |
 | [guides/server-1.5.md](guides/server-1.5.md) | Server 1.5 changes, published 1.5.1 through 1.5.3, migrations through 0092, upgrade and rollback by backup restore |
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
+| [guides/certified-answers.md](guides/certified-answers.md) | Review, reuse and withdraw answers to recurring questions |
 | [guides/review-queue.md](guides/review-queue.md) | Take, release, decide and reopen items in the shared review queue |
 | [guides/console.md](guides/console.md) | Diagnose problems in Overview and Needs attention, operate Server, Matrix, and inference endpoints, review collection changes and capability grants, and author Matrix assets |
 | [guides/console-oidc.md](guides/console-oidc.md) | Configure direct browser sign-in, switch to or from the proxy, and recover emergency access |
@@ -79,7 +94,9 @@ and API references when applying them to a new deployment.
 | [guides/transport-security.md](guides/transport-security.md) | Configure verified TLS on listeners, upstream hops, and clients, and understand the explicit plaintext exception |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
+| [guides/replica-reads.md](guides/replica-reads.md) | Optional fact reads and word search on a physical PostgreSQL standby, replay checks and primary fallback |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |
+| [guides/console-evaluations.md](guides/console-evaluations.md) | Run a fixed question set in the console, read its result, and where its expected answers are stored |
 | [guides/evaluation-cli.md](guides/evaluation-cli.md) | Evaluate a collection with mmctl, resume an interrupted run and collect expert grades |
 | [guides/frozen-evaluation.md](guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and grading receipts, scripted offline pilot, non-blocking latency reports and the I3 retrieval-quality runner |
 | [guides/validation.md](guides/validation.md) | Selected validation profiles, truthful exits and source receipts, owned test resources, and JSON persistence feature qualification |
@@ -94,7 +111,7 @@ and API references when applying them to a new deployment.
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
 | [guides/lens.md](guides/lens.md) | Semantic search with Lens: deployment, indexing, shadow comparison, enrollment, security and rollback |
 | [Matrix, Server and Lens pilot](../../docs/lab/integration/README.md) | Disposable local materialization and retrieval comparison, with a recorded run and limitations |
-| [guides/multi-collection.md](guides/multi-collection.md) | Attribute statements and compare verified quotations across collections |
+| [guides/multi-collection.md](guides/multi-collection.md) | Attribute statements and compare verified quotations across collections, in a runbook turn or a single question |
 | [guides/statement-support.md](guides/statement-support.md) | Configure and read a runbook turn’s sentence-level support check |
 | [guides/inference-endpoints.md](guides/inference-endpoints.md) | Semantic indexing and reranking through an endpoint such as Munarium Lens, including [endpoint status and bindings in the operator console](guides/inference-endpoints.md#inference-in-the-operator-console), probes, enrollment, and rollback |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
@@ -110,15 +127,19 @@ and API references when applying them to a new deployment.
 | Document | What it is |
 |---|---|
 | [ops/mmctl.md](ops/mmctl.md) | The `mmctl` CLI: runbook apply/list/info/validate, token issuance |
+| [ops/search-servers.md](ops/search-servers.md) | Separate Servers that hold the search indexes: settings, certificates, start, failures and the way back |
 | [ops/index-deletion-runbook.md](ops/index-deletion-runbook.md) | DBA-only physical deletion of a collection's data — partitions **and** the object-store bytes |
 | [ops/retention-inventory.md](ops/retention-inventory.md) | Declared retention by schema and artifact, removal modes, derived content and tested limits |
 | [ops/source-retention.md](ops/source-retention.md) | Explicit source denial, bounded original cleanup, holds and restore replay |
 | [ops/command-recovery.md](ops/command-recovery.md) | Guarded command activation, unresolved outcomes and compatible rollback |
 | [ops/mcp.md](ops/mcp.md) | The opt-in MCP endpoint (ClearView): enabling it, authority, generation policy, operation keys, console and rollback |
+| [ops/code-mode.md](ops/code-mode.md) | Install the optional worker, enable a tenant, check credentials, understand limits and troubleshoot `compute_evidence` |
 | [ops/mcp-client-qualification.md](ops/mcp-client-qualification.md) | Procedure for the pending real-client MCP transcripts (A3-T2, A3-T3) |
 | [ops/clustering.md](ops/clustering.md) | Running N instances on one PostgreSQL (2026-08-17): shared-vs-per-instance inventory, pool math, rolling restarts, orphaned-run diagnosis, partition-overflow recovery |
+| [ops/connection-pooler.md](ops/connection-pooler.md) | Connect many Servers to one database through PgBouncer in transaction mode |
 | [ops/deployment-runbook.md](ops/deployment-runbook.md) | Deploying with what ships: gate → build and push the image → install or upgrade the Helm chart (or the example AKS module) → verify the rollout, not the hostname → roll back → backups |
 | [ops/artifact-damage.md](ops/artifact-damage.md) | Opt-in durable artifact damage: enabling it, reading a fleet block, preauthorizing a repair workflow and rolling back safely |
+| [ops/quotas.md](ops/quotas.md) | Set tenant and application quotas and read shared use |
 | [ops/admission.md](ops/admission.md) | Admission by work class: the per-plane ceiling, the opt-in control reserve and heavy bound, the route allowlist and the admission metrics |
 | [ops/troubleshooting.md](ops/troubleshooting.md) | Startup and request failures, operator diagnostics, and [effective configuration in the Settings page](ops/troubleshooting.md#check-effective-configuration) |
 | [ops/audit-export.md](ops/audit-export.md) | Send audit metadata over HTTPS or OTLP and check received batches |

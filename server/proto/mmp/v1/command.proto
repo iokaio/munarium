@@ -99,6 +99,8 @@ message UpsertDigestRequest {
 }
 message UpsertDigestResponse {}
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service CommandService {
   rpc CreateVersion(CreateVersionRequest) returns (CreateVersionResponse);
   rpc ProposeClaim(ProposeClaimRequest) returns (ProposeClaimResponse);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Direct mTLS transport. Certificate pins bind peers; forwarding headers are ignored.
+use crate::rest_socket::RestSocket;
 use crate::{
     error::ApiError,
     platform_api::{AuthenticatedPeer, PlatformConfig},
@@ -12,7 +13,7 @@ use axum::{
 };
 use munarium_core::KernelError;
 use std::{io, sync::Arc, time::Duration};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_rustls::{rustls, server::TlsStream, TlsAcceptor};
 
 #[derive(Clone, Debug)]
@@ -23,36 +24,51 @@ pub struct MtlsListener {
     listener: TcpListener,
     tls: TlsAcceptor,
     config: Arc<PlatformConfig>,
-    pending: tokio::task::JoinSet<Option<(TlsStream<TcpStream>, PeerInfo)>>,
+    pending: tokio::task::JoinSet<Option<(TlsStream<RestSocket>, PeerInfo)>>,
 }
 fn invalid_tls() -> io::Error {
     io::Error::other("invalid platform TLS configuration")
 }
+/// TLS that admits only clients with a certificate of the given authority.
+pub(crate) fn mutual_tls(
+    ca: impl AsRef<std::path::Path>,
+    cert: impl AsRef<std::path::Path>,
+    key: impl AsRef<std::path::Path>,
+    protocols: &[&str],
+) -> io::Result<rustls::ServerConfig> {
+    let cert = std::fs::read(cert)?;
+    let key = std::fs::read(key)?;
+    let ca = std::fs::read(ca)?;
+    let certificates = rustls_pemfile::certs(&mut &cert[..]).collect::<io::Result<Vec<_>>>()?;
+    let key = rustls_pemfile::private_key(&mut &key[..])?.ok_or_else(invalid_tls)?;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut &ca[..]) {
+        roots.add(cert?).map_err(|_| invalid_tls())?;
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|_| invalid_tls())?;
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| invalid_tls())?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certificates, key)
+        .map_err(|_| invalid_tls())?;
+    tls.alpn_protocols = protocols.iter().map(|p| p.as_bytes().to_vec()).collect();
+    Ok(tls)
+}
 impl MtlsListener {
     pub fn new(listener: TcpListener, config: PlatformConfig) -> io::Result<Self> {
-        let cert = std::fs::read(&config.certificate_file)?;
-        let key = std::fs::read(&config.private_key_file)?;
-        let ca = std::fs::read(&config.client_ca_file)?;
-        let certificates = rustls_pemfile::certs(&mut &cert[..]).collect::<io::Result<Vec<_>>>()?;
-        let key = rustls_pemfile::private_key(&mut &key[..])?.ok_or_else(invalid_tls)?;
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls_pemfile::certs(&mut &ca[..]) {
-            roots.add(cert?).map_err(|_| invalid_tls())?;
-        }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::new(roots),
-            provider.clone(),
-        )
-        .build()
-        .map_err(|_| invalid_tls())?;
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|_| invalid_tls())?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(certificates, key)
-            .map_err(|_| invalid_tls())?;
-        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let tls = mutual_tls(
+            &config.client_ca_file,
+            &config.certificate_file,
+            &config.private_key_file,
+            &["h2", "http/1.1"],
+        )?;
         Ok(Self {
             listener,
             tls: TlsAcceptor::from(Arc::new(tls)),
@@ -62,7 +78,7 @@ impl MtlsListener {
     }
 }
 impl axum::serve::Listener for MtlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = TlsStream<RestSocket>;
     type Addr = PeerInfo;
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
@@ -71,7 +87,7 @@ impl axum::serve::Listener for MtlsListener {
                     if let Ok((stream, _)) = connection {
                         let tls = self.tls.clone(); let config = self.config.clone();
                         self.pending.spawn(async move {
-                            let stream = tokio::time::timeout(Duration::from_secs(5), tls.accept(stream)).await.ok()?.ok()?;
+                            let stream = tokio::time::timeout(Duration::from_secs(5), tls.accept(RestSocket::new(stream))).await.ok()?.ok()?;
                             let certificate = stream.get_ref().1.peer_certificates()?.first()?;
                             let identity = config.peer(certificate.as_ref()).ok()?;
                             Some((stream, PeerInfo { identity: Some(identity) }))

@@ -141,11 +141,14 @@ mod tests {
             .collect();
         roots.sort();
         roots.dedup();
-        // 18 library crates, the conformance library, and four binaries
-        // (server, mmctl, mmp-conformance, gen-grpc-docs). A smaller count
-        // means the discovery broke, not that the policy holds.
+        // The process entry point and the library must each enforce the policy.
+        for path in ["src/main.rs", "src/lib.rs"] {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+            assert!(roots.contains(&root.canonicalize().unwrap()), "{path}");
+        }
+        // At least 21 conventional library roots and four binaries.
         assert!(
-            roots.len() >= 23,
+            roots.len() >= 25,
             "found only {} crate roots: {roots:#?}",
             roots.len()
         );

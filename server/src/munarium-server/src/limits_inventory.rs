@@ -105,12 +105,11 @@ fn detects_new_fixed_caps_and_unused_rows() {
         "docintel-az",
     ] {
         let dir = root.join(format!("munarium-{name}/src"));
-        let entry = if name == "server" {
-            "main.rs"
-        } else {
-            "lib.rs"
-        };
-        for file in production_files(&dir.join(entry)) {
+        let mut files = production_files(&dir.join("lib.rs"));
+        if name == "server" {
+            files.extend(production_files(&dir.join("main.rs")));
+        }
+        for file in files {
             let relative = file
                 .strip_prefix(&dir)
                 .unwrap()
@@ -201,11 +200,17 @@ fn frozen_limits_ranges_and_database_checks() {
         observed,
         include_str!("limits_snapshot.txt").replace("\r\n", "\n")
     );
-    let sql = include_str!("../../munarium-store-pg/migrations/0090_extraction_cache.sql");
+    let old = include_str!("../../munarium-store-pg/migrations/0090_extraction_cache.sql");
+    let sql = include_str!("../../munarium-store-pg/migrations/0125_document_defaults.sql");
     for (column, id) in [
         ("text_bytes", Limit::CacheText),
         ("coordinates", Limit::CacheCoordinates),
     ] {
+        assert!(old.contains(&format!(
+            "octet_length({column}) <= {}",
+            id.cache_bound(false)
+        )));
+        assert_eq!(id.max(), id.cache_bound(true));
         assert!(sql.contains(&format!("octet_length({column}) <= {}", id.max())));
     }
 }

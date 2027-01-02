@@ -405,6 +405,12 @@ struct Harness {
     reader: &'static str,
 }
 
+impl Harness {
+    fn scope(&self) -> crate::inference::TenantInference {
+        self.state.inference_for(&self.tenant).unwrap()
+    }
+}
+
 async fn call(
     router: &Router,
     method: &str,
@@ -562,11 +568,7 @@ async fn seed_named_harness(
 }
 
 async fn apply_config(h: &Harness, yaml: &str) {
-    h.state
-        .providers
-        .apply(&h.state, &h.tenant, yaml)
-        .await
-        .unwrap();
+    h.state.providers.apply(&h.tenant, yaml).await.unwrap();
 }
 
 async fn bind(h: &Harness, expected: u64, policy: Option<&str>, shadow: Value) -> (u16, Value) {
@@ -671,7 +673,7 @@ async fn stored_semantic_vectors(
           WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
           ORDER BY s.filename, c.ordinal",
     )
-    .bind(&h.tenant)
+    .persistent(munarium_store_pg::session::named()).bind(&h.tenant)
     .bind(&h.collection)
     .bind(index)
     .fetch_all(h.state.pg_pool().unwrap())
@@ -744,7 +746,7 @@ async fn semantic_metrics_attribute_endpoint_wait_and_reconcile_failures_and_can
         configure_semantic(&h, &stub, 32, 64 * 1024).await;
         bind_embedding(&h, 0, EMBED_MODEL, "").await;
         let job = enqueue_semantic(&h).await;
-        let build = crate::inference::run_semantic_job(&h.state, &job, None, None);
+        let build = crate::inference::run_semantic_job(h.scope(), &job, None, None, None);
         if outcome == "failed" {
             stub.set(Mode::Down);
             assert!(build.await.is_err());
@@ -878,7 +880,7 @@ async fn semantic_metrics_count_cache_hits_and_exclude_resumed_chunks_from_goodp
     let job = enqueue_semantic(&h).await;
     stub.set(Mode::Down);
     assert!(
-        crate::inference::run_semantic_job(&h.state, &job, None, None)
+        crate::inference::run_semantic_job(h.scope(), &job, None, None, None)
             .await
             .is_err()
     );
@@ -903,7 +905,7 @@ async fn semantic_metrics_count_cache_hits_and_exclude_resumed_chunks_from_goodp
     let before = goodput();
 
     stub.set(Mode::Healthy);
-    let resumed = crate::inference::run_semantic_job(&h.state, &job, None, None)
+    let resumed = crate::inference::run_semantic_job(h.scope(), &job, None, None, None)
         .await
         .unwrap();
     assert_eq!(resumed["index_version_id"], pending_index);
@@ -983,7 +985,7 @@ async fn pg_semantic_index_build_metrics_overhead() {
         for arm in [pair % 2, 1 - pair % 2] {
             let (h, job) = &builds[arm];
             let start = Instant::now();
-            let result = crate::inference::run_semantic_job(&h.state, job, None, None)
+            let result = crate::inference::run_semantic_job(h.scope(), job, None, None, None)
                 .await
                 .unwrap();
             times[arm] = start.elapsed().as_secs_f64() * 1000.0;
@@ -1303,7 +1305,7 @@ async fn semantic_inference_refuses_one_oversized_input_before_recording_an_atte
     let attempts = "SELECT count(*) FROM inference_attempts WHERE tenant_id = $1";
     let before_attempts = scalar_i64(&h, attempts).await;
 
-    let error = crate::inference::run_semantic_job(&h.state, &job, None, None)
+    let error = crate::inference::run_semantic_job(h.scope(), &job, None, None, None)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("(request_bytes)"), "{error}");
@@ -1456,7 +1458,7 @@ async fn check_semantic_draining_signal(url: String) {
     let signal = JobSignal::new();
     let pause = stub.pause_embedding_after(0);
     let (result, ()) = tokio::join!(
-        crate::inference::run_semantic_job(&h.state, &job, Some(&fence), Some(&signal)),
+        crate::inference::run_semantic_job(h.scope(), &job, Some(&fence), Some(&signal), None),
         async {
             tokio::time::timeout(Duration::from_secs(30), pause.received.notified())
                 .await
@@ -2786,4 +2788,550 @@ async fn metadata_filter_precedes_semantic_candidates_and_reranking() {
     assert_eq!(out["hits"].as_array().unwrap().len(), 2);
     assert_eq!(out["hits"][0]["source_path"], "b.txt");
     assert_eq!(out["hits"][1]["source_path"], "c.txt");
+}
+
+/// In datastore mode a semantic collection that the selector leaves on
+/// PostgreSQL is searched there, alone and with others. One that it routes to
+/// the datastore is refused, and nothing is sent to the endpoint, until a copy
+/// with the learned vectors serves. Then it gives the same ranking.
+#[tokio::test]
+async fn datastore_mode_searches_semantic_collections_on_both_engines() {
+    use munarium_datastore::hydrate::{CacheBudget, L1Cache};
+    use munarium_retrieval::backfill::backfill_one;
+    use munarium_retrieval::damage::{DamageGuard, DamageMode};
+    use munarium_retrieval::inference::FanOutRead;
+    use munarium_retrieval::mirror::{
+        LocalStoreFactory, MirrorContext, MirrorOutcome, MirrorTarget, VectorPolicy,
+    };
+    use munarium_retrieval::{Retrieval, RetrievalMode};
+    use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
+    use munarium_store_pg::attempts::BuildAttempts;
+    use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
+
+    let Some(url) = db_url("datastore_mode_semantic") else {
+        return;
+    };
+    let h = harness(url, true).await;
+    let (stub, _) = enrolled(&h, None).await;
+    let pool = h.state.pg_pool().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let budget = CacheBudget::new(64 * 1024 * 1024, 32 * 1024 * 1024).unwrap();
+    let parts = crate::datastore_serving::DatastoreParts::from_parts(
+        Arc::new(L1Cache::new(dir.path().join("l1"), budget).unwrap()),
+        Arc::new(LocalStoreFactory::new(dir.path())),
+        munarium_retrieval::executor::L0Cache::new(1),
+        Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+        None,
+        None,
+    );
+    let pg = h.state.retrieval_for(&h.tenant).unwrap();
+    let service = Retrieval::new(pg.reference().clone(), RetrievalMode::Datastore)
+        .with_serving(parts.serving_plane(pool, &h.tenant))
+        .with_inference(Arc::new(crate::inference::Governor {
+            runtime: h.state.inference.clone(),
+            tenant: h.tenant.clone(),
+            decided: Default::default(),
+        }));
+    let prepared = service.prepare_query("orchid nebula", &Default::default());
+    let col = h.collection.as_str();
+
+    let (found, execution) = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap();
+    assert!(!found.hits.is_empty());
+    assert_eq!(execution.engine, "postgresql");
+    assert!(execution.stages[0].applied, "{:?}", execution.stages);
+    let read = FanOutRead::default();
+    let before = stub.calls().inference();
+    service
+        .prepare_fan_out(&read, &[(col, None, &prepared)])
+        .await;
+    assert_eq!(stub.calls().inference(), before + 1);
+    let (found, _) = service
+        .search_fan_out(&read, col, &prepared, None)
+        .await
+        .unwrap();
+    assert!(!found.hits.is_empty());
+    assert_eq!(stub.calls().inference(), before + 1, "the vector is reused");
+
+    RolloutSelector::new(pool.clone(), &h.tenant)
+        .create(
+            "collection",
+            col,
+            RolloutChange {
+                serving: "datastore",
+                prewarm_staged: false,
+                changed_by: "test",
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+    let read = FanOutRead::default();
+    service
+        .prepare_fan_out(&read, &[(col, None, &prepared)])
+        .await;
+    let refused = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("engine_unsupported"),
+        "{refused}"
+    );
+    assert_eq!(stub.calls().inference(), before + 1, "nothing was sent");
+
+    let (version, _) = pg
+        .reference()
+        .resolve_index_version(col, None)
+        .await
+        .unwrap();
+    let mut ctx = MirrorContext {
+        part_passages: None,
+        catalog: ArtifactCatalog::new(pool.clone(), &h.tenant),
+        attempts: BuildAttempts::new(pool.clone(), &h.tenant),
+        stores: Arc::new(LocalStoreFactory::new(dir.path())),
+        node_id: "test".into(),
+        staging_root: dir.path().join("staging"),
+        artifact_prefix: "v1".into(),
+        tenant_path_hash: "t0000".into(),
+        faults: None,
+        observer: None,
+        vector_policy: VectorPolicy {
+            approx_threshold: None,
+            ..Default::default()
+        },
+        job_fence: None,
+        job_signal: None,
+        publication_damage: None,
+    };
+    let target = MirrorTarget::Collection { collection_id: col };
+    backfill_one(&ctx, pg.reference(), target, &version)
+        .await
+        .unwrap();
+    let catalog = ctx.catalog.clone();
+    let staged = || catalog.binding(&version, BindingSlot::Staged);
+    let older = staged().await.unwrap().unwrap();
+    // A copy of an earlier release names no space. It never answers, and the
+    // next build takes its place.
+    sqlx::query(
+        "UPDATE index_artifacts SET artifact_plan_sha256='earlier release',
+                artifact_plan=jsonb_set(artifact_plan, '{shaper,decisions}', '[]')
+          WHERE index_version_id=$1 AND artifact_id=$2",
+    )
+    .bind(&version)
+    .bind(&older.artifact_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    ctx.catalog
+        .promote_staged(&version, older.generation, 0, "test", None)
+        .await
+        .unwrap();
+    let refused = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("engine_unsupported"));
+    let refused = service
+        .activate_collection_index(col, &version)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("holds no vectors of sem-"));
+    ctx.catalog
+        .bind_new(
+            &version,
+            BindingSlot::Staged,
+            &older.artifact_id,
+            "test",
+            None,
+        )
+        .await
+        .unwrap();
+    backfill_one(&ctx, pg.reference(), target, &version)
+        .await
+        .unwrap();
+    let newer = staged().await.unwrap().unwrap();
+    assert_ne!(newer.artifact_id, older.artifact_id);
+    let plan: Value = sqlx::query_scalar(
+        "SELECT artifact_plan FROM index_artifacts WHERE index_version_id=$1 AND artifact_id=$2",
+    )
+    .bind(&version)
+    .bind(&newer.artifact_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(plan["shaper"]["decisions"][1]["chosen"]
+        .as_str()
+        .unwrap()
+        .starts_with("sem-"));
+    // Another threshold does not build a second copy.
+    ctx.vector_policy.approx_threshold = Some(1);
+    let again = backfill_one(&ctx, pg.reference(), target, &version)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&again, MirrorOutcome::AlreadyBuilt { artifact_id } if *artifact_id == newer.artifact_id),
+        "{again:?}"
+    );
+    ctx.catalog
+        .promote_staged(&version, newer.generation, 1, "test", None)
+        .await
+        .unwrap();
+
+    assert_eq!(stub.calls().inference(), before + 1, "nothing was sent");
+    let (copied, execution) = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(execution.engine, "datastore");
+    assert!(execution.stages[0].applied, "{:?}", execution.stages);
+    let ranks = |r: &munarium_core::retrieval::SearchResult| {
+        let hits = r.hits.iter();
+        hits.map(|h| (h.chunk_id.clone(), h.vector_rank))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(ranks(&copied), ranks(&found));
+    assert_eq!(
+        copied.envelope.provider_fingerprint,
+        found.envelope.provider_fingerprint
+    );
+    let read = FanOutRead::default();
+    let sent = stub.calls().inference();
+    service
+        .prepare_fan_out(&read, &[(col, None, &prepared)])
+        .await;
+    assert_eq!(stub.calls().inference(), sent + 1);
+    let only = munarium_retrieval::inference::DocumentFilter {
+        prefixes: vec!["tables".into()],
+        ..Default::default()
+    };
+    let (filtered, _) = service
+        .search_documents(col, &prepared, None, None, Some(&only))
+        .await
+        .unwrap();
+    assert!(!filtered.hits.is_empty());
+    assert!(filtered.hits.iter().all(|h| h.source_path == "tables.txt"));
+}
+
+/// A large collection gets a semantic index without passages or vectors in
+/// PostgreSQL. What an earlier index of the same space or an interrupted build
+/// already paid for is not embedded again.
+#[tokio::test]
+async fn a_semantic_index_has_its_passages_only_in_parts() {
+    use munarium_datastore::hydrate::{CacheBudget, L1Cache};
+    use munarium_retrieval::damage::{DamageGuard, DamageMode};
+    use munarium_retrieval::direct::DirectSpoolLimits;
+    use munarium_retrieval::mirror::{BuildPhase, LocalStoreFactory, MirrorContext, VectorPolicy};
+    use munarium_retrieval::{Retrieval, RetrievalMode};
+    use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
+    use munarium_store_pg::attempts::BuildAttempts;
+    use munarium_store_pg::jobs::JobFence;
+    use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
+
+    let Some(url) = db_url("semantic_in_parts") else {
+        return;
+    };
+    let names: Vec<String> = (0..8).map(|i| format!("doc{i}.txt")).collect();
+    let texts: Vec<String> = (0..8).map(|i| format!("orchid nebula entry {i}")).collect();
+    let sources: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&texts)
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let h = harness_with_sources(url, true, &sources).await;
+    let stub = start_stub().await;
+    configure_semantic(&h, &stub, 1, 65536).await;
+    bind_embedding(&h, 0, EMBED_MODEL, "").await;
+    let rows = build_semantic(&h).await;
+    assert_eq!(rows["complete"], true, "{rows}");
+    let rows = rows["index_version_id"].as_str().unwrap();
+    let (status, enrolled) = call(
+        &h.router,
+        "POST",
+        "/v1/collections/alpha/inference/enroll",
+        h.mgmt,
+        Some(json!({"expected_revision": 2})),
+    )
+    .await;
+    assert_eq!(status, 200, "{enrolled}");
+
+    let pool = h.state.pg_pool().unwrap();
+    let col = h.collection.as_str();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let stores = Arc::new(LocalStoreFactory::new(dir.path().join("l2")));
+    let budget = CacheBudget::new(64 * 1024 * 1024, 32 * 1024 * 1024).unwrap();
+    let served = crate::datastore_serving::DatastoreParts::from_parts(
+        Arc::new(L1Cache::new(dir.path().join("l1"), budget).unwrap()),
+        stores.clone(),
+        munarium_retrieval::executor::L0Cache::new(4),
+        Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+        None,
+        None,
+    );
+    let pg = h.state.retrieval_for(&h.tenant).unwrap();
+    let pg = pg.reference();
+    let service = Retrieval::new(pg.clone(), RetrievalMode::Datastore)
+        .with_serving(served.serving_plane(pool, &h.tenant))
+        .with_inference(Arc::new(crate::inference::Governor {
+            runtime: h.state.inference.clone(),
+            tenant: h.tenant.clone(),
+            decided: Default::default(),
+        }));
+    let prepared = service.prepare_query("orchid nebula", &Default::default());
+    let (before, execution) = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(execution.engine, "postgresql");
+    let change = RolloutChange {
+        serving: "datastore",
+        prewarm_staged: false,
+        changed_by: "test",
+        reason: None,
+    };
+    RolloutSelector::new(pool.clone(), &h.tenant)
+        .create("collection", col, change)
+        .await
+        .unwrap();
+
+    let ctx = MirrorContext {
+        part_passages: Some(3),
+        catalog: ArtifactCatalog::new(pool.clone(), &h.tenant),
+        attempts: BuildAttempts::new(pool.clone(), &h.tenant),
+        stores,
+        node_id: "test".into(),
+        staging_root: dir.path().join("staging"),
+        artifact_prefix: "v1".into(),
+        tenant_path_hash: "t0000".into(),
+        faults: None,
+        observer: None,
+        // Above the 3 passages of a part and below the 8 of the version.
+        vector_policy: VectorPolicy {
+            approx_threshold: Some(5),
+            ..Default::default()
+        },
+        job_fence: None,
+        job_signal: None,
+        publication_damage: None,
+    };
+    // `fail_at` names the part that is ready when the build stops.
+    let build = async |fail_at: Option<usize>| {
+        let job = enqueue_semantic(&h).await;
+        let own = |sql: &'static str| sqlx::query(sql).bind(&h.tenant).bind(&job.job_id);
+        own("UPDATE index_build_jobs
+                SET state = 'running', claimed_by = 'test', claimed_at = 'infinity', attempts = 1
+              WHERE tenant_id = $1 AND job_id = $2")
+        .execute(pool)
+        .await
+        .unwrap();
+        let fence = JobFence {
+            tenant_id: h.tenant.clone(),
+            job_id: job.job_id.clone(),
+            node_id: "test".into(),
+            generation: 1,
+        };
+        let mut ctx = ctx.clone();
+        ctx.job_fence = Some(fence.clone());
+        if let Some(fail_at) = fail_at {
+            let ready = std::sync::atomic::AtomicUsize::new(0);
+            let after_export = move |phase| match phase {
+                BuildPhase::AfterExport
+                    if ready.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == fail_at =>
+                {
+                    Err(munarium_core::KernelError::Storage("stop".into()))
+                }
+                _ => Ok(()),
+            };
+            ctx.faults = Some(Arc::new(after_export));
+        }
+        let mut scope = h.scope();
+        scope.retrieval = scope.retrieval.with_passages_in_parts_from(Some(1));
+        let limits = DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
+        let parts = crate::inference::SemanticParts { ctx, limits };
+        let built =
+            crate::inference::run_semantic_job(scope, &job, Some(&fence), None, Some(parts)).await;
+        // Only one build of a collection may be open.
+        own("DELETE FROM index_build_jobs WHERE tenant_id = $1 AND job_id = $2")
+            .execute(pool)
+            .await
+            .unwrap();
+        built
+    };
+    let embedded = || -> Vec<String> {
+        let requests = stub.take_embeddings().into_iter();
+        requests.flat_map(|request| request.inputs).collect()
+    };
+    let stored = async |version: &str| -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM collection_chunks WHERE index_version_id = $1),
+                    (SELECT count(*) FROM semantic_chunk_vectors WHERE index_version_id = $1)",
+        )
+        .bind(version)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let serve = async |version: &str| {
+        let staged = ctx.catalog.binding(version, BindingSlot::Staged).await;
+        let staged = staged.unwrap().unwrap();
+        ctx.catalog
+            .promote_staged(version, staged.generation, 0, "test", None)
+            .await
+            .unwrap();
+        service
+            .activate_collection_index(col, version)
+            .await
+            .unwrap();
+    };
+
+    // The vectors of the index with rows are used again.
+    embedded();
+    let first = build(None).await.unwrap();
+    assert_eq!(first["complete"], true, "{first}");
+    assert_eq!(first["vectors"], 8, "{first}");
+    assert!(embedded().is_empty());
+    let first = first["index_version_id"].as_str().unwrap();
+    assert!(pg.in_parts(first).await.unwrap());
+    assert_eq!(stored(first).await, (0, 0));
+    // The threshold counts the version: every part has the approximate index,
+    // where the build has it compiled in.
+    let sealed = ctx.catalog.artifacts_for_version(first).await.unwrap();
+    assert!(sealed.len() > 2);
+    let engines: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT artifact_plan->'vector'->>'engine_id' FROM index_artifacts
+          WHERE tenant_id=$1 AND index_version_id=$2",
+    )
+    .bind(&h.tenant)
+    .bind(first)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(engines.len(), sealed.len());
+    let engine = if cfg!(feature = "vector-diskann") {
+        "diskann"
+    } else {
+        "munarium-flat"
+    };
+    assert!(
+        engines.iter().all(|e| e.as_deref() == Some(engine)),
+        "{engines:?}"
+    );
+    let changed = pg.changed_documents(col, rows, first).await;
+    assert!(changed.unwrap().is_empty());
+    serve(first).await;
+    let (after, execution) = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(execution.engine, "datastore");
+    assert!(execution.stages[0].applied, "{:?}", execution.stages);
+    let ranks = |r: &munarium_core::retrieval::SearchResult| {
+        let hits = r.hits.iter();
+        hits.map(|h| (h.chunk_id.clone(), h.vector_rank))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert!(!before.hits.is_empty());
+    assert_eq!(ranks(&after), ranks(&before));
+    embedded();
+
+    // Only new documents are embedded, and an interrupted build keeps what it
+    // paid for, also for the part after a finished one.
+    for name in ["new 1", "new 2", "new 3", "new 4", "new 5"] {
+        add_semantic_source(&h, &format!("{name}.txt"), &format!("violet {name}")).await;
+    }
+    build(Some(1)).await.unwrap_err();
+    let mut sent = embedded();
+    sent.sort();
+    let new = [
+        "violet new 1",
+        "violet new 2",
+        "violet new 3",
+        "violet new 4",
+        "violet new 5",
+    ];
+    assert_eq!(sent, new);
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM semantic_chunk_vectors v
+           JOIN index_passage_places p
+             ON p.tenant_id = v.tenant_id AND p.index_version_id = v.index_version_id
+          WHERE v.tenant_id = $1",
+    )
+    .bind(&h.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(waiting, 2, "the finished part keeps no vectors here");
+    let second = build(None).await.unwrap();
+    assert!(embedded().is_empty());
+    assert_eq!(second["complete"], true, "{second}");
+    assert_eq!(second["vectors"], 13, "{second}");
+    let second = second["index_version_id"].as_str().unwrap();
+    assert_eq!(stored(second).await, (0, 0));
+    serve(second).await;
+
+    // A document that is denied meanwhile goes to no provider.
+    for name in ["last one", "last two"] {
+        add_semantic_source(&h, &format!("{name}.txt"), &format!("amber {name}")).await;
+    }
+    let pause = stub.pause_embedding_after(0);
+    let (refused, ()) = tokio::join!(build(None), async {
+        pause.received.notified().await;
+        for path in ["last one.txt", "last two.txt"] {
+            munarium_store_pg::source_retention::change(pool, &h.tenant, path, "deny")
+                .await
+                .unwrap();
+        }
+        pause.resume.notify_one();
+    });
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("was denied while"), "{refused}");
+    assert_eq!(embedded().len(), 1);
+    stub.shut_down();
+}
+
+/// A search statement that meets the binding's timeout gives the refusal of
+/// that timeout, and under `prefer` an embedder that hangs is still answered
+/// from the words.
+#[tokio::test]
+async fn pg_search_statements_end_with_the_binding_timeout() {
+    let Some(url) = db_url("search_statement_deadline") else {
+        return;
+    };
+    in_isolated_job_database(url, |url| async move {
+        use std::time::Duration;
+        let h = harness(url, true).await;
+        let (stub, _) = enrolled(&h, Some("prefer")).await;
+        let pool = h.state.pg_pool().unwrap().clone();
+        let timeout = Duration::from_millis(900);
+        sqlx::query("UPDATE collection_inference_bindings SET timeout_ms = 900")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let pause = stub.pause_embedding_after(0);
+        let started = std::time::Instant::now();
+        let (status, answer) = search(&h, "orchid nebula").await;
+        assert_eq!(status, 200, "{answer}");
+        assert!(!answer["hits"].as_array().unwrap().is_empty(), "{answer}");
+        assert!(started.elapsed() >= timeout, "{:?}", started.elapsed());
+        pause.resume.notify_one();
+
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE collection_chunks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let (status, refused) =
+            tokio::time::timeout(Duration::from_secs(20), search(&h, "orchid nebula"))
+                .await
+                .expect("the statement ends although the lock is held");
+        assert_eq!(status, 503, "{refused}");
+        let refused = refused.to_string();
+        assert!(refused.contains("inference-stage-unavailable"), "{refused}");
+        assert!(refused.contains("reason=deadline"), "{refused}");
+    })
+    .await;
 }

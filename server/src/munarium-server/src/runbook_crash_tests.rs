@@ -4,56 +4,29 @@
 use super::*;
 use crate::crash_recovery::{available, harness, state};
 
-async fn acquire_released_run_lock(state: &AppState, tenant: &str, run: &str) -> RunLock {
-    // A completed API call or dead child has dropped its guard, but PostgreSQL
-    // may still be processing the socket close. Retry only that contention;
-    // database errors and a lock that remains held must still fail the test.
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match acquire_run_lock(state, tenant, run).await {
-                Ok(lock) => return lock,
-                Err(KernelError::InvalidInput(message))
-                    if message.starts_with(crate::error::RUN_LOCKED_PREFIX) =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                Err(error) => panic!("run lock acquisition failed: {error}"),
-            }
-        }
-    })
-    .await
-    .expect("completed executor must release its run lock")
-}
-
-async fn drop_run_lock_and_wait(state: &AppState, mut lock: RunLock) {
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut lock._conn)
+/// The lease of a run, without waiting for that of a dead writer to end.
+pub(super) async fn lease(state: &AppState, tenant: &str, run: &str) -> RunLease {
+    let mut tx = pool(state).unwrap().begin().await.unwrap();
+    let lease = run_leases::start(&mut tx, tenant, run, "test")
         .await
         .unwrap();
-    drop(lock);
-    // Closing the client socket does not synchronously release the server's
-    // session lock. Observe its release before starting the next test executor;
-    // do not unlock it ourselves or hide a lock that survives connection loss.
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let held: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='advisory')",
-            )
-            .bind(pid)
-            .fetch_one(pool(state).unwrap())
-            .await
-            .unwrap();
-            if !held {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("dropped run connection must release its advisory lock");
+    tx.commit().await.unwrap();
+    lease
 }
 
-const BOOK: &str = "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: recovery, version: 1}\nspec:\n  shape: recovery@1\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n    - verify: {}\n    - cutover: {approval: required}\n    - retireOld: {keep_versions: 2}\n";
+pub(super) async fn has_lease(state: &AppState, tenant: &str, run: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT lease_token IS NOT NULL OR lease_until IS NOT NULL OR lease_owner IS NOT NULL
+           FROM runbook_runs WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(run)
+    .fetch_one(pool(state).unwrap())
+    .await
+    .unwrap()
+}
+
+pub(super) const BOOK: &str = "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: recovery, version: 1}\nspec:\n  shape: recovery@1\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n    - verify: {}\n    - cutover: {approval: required}\n    - retireOld: {keep_versions: 2}\n";
 
 #[test]
 fn runbook_process_recovery() {
@@ -262,16 +235,14 @@ async fn work() {
     assert_ledger(&state, &tenant, &version).await;
 
     if mode == "observe" {
-        assert!(
-            matches!(
-                acquire_run_lock(&state, &tenant, &run).await,
-                Err(KernelError::InvalidInput(_))
-            ),
-            "live executor owns the advisory lock"
-        );
+        assert!(has_lease(&state, &tenant, &run).await);
+        let taken = run_leases::take_over(pool(&state).unwrap(), &tenant, &run, "test")
+            .await
+            .unwrap();
+        assert!(taken.is_none(), "the live executor keeps its lease");
         return;
     }
-    // Reopen alone does not advance steps. No scheduler is implied.
+    // Opening the database again does not advance steps before the lease ends.
     assert_eq!(
         serde_json::to_value(op_get_run(&state, &tenant, &run).await.unwrap()).unwrap(),
         serde_json::to_value(&snapshot).unwrap()
@@ -285,14 +256,11 @@ async fn work() {
         );
     }
     let doc = load_runbook(&state, &tenant, "recovery@1").await.unwrap();
-    let next = {
-        let lock = acquire_released_run_lock(&state, &tenant, &run).await;
-        let next = execute(&state, &tenant, &run, &doc, Some(&version), None)
-            .await
-            .unwrap();
-        drop_run_lock_and_wait(&state, lock).await;
-        next
-    };
+    let held = lease(&state, &tenant, &run).await;
+    let next = execute(&state, &held, &doc, Some(&version), None)
+        .await
+        .unwrap();
+    held.release(pool(&state).unwrap()).await.unwrap();
     if snapshot.steps[3].state != "done" {
         assert_eq!(
             next, "awaiting_approval",
@@ -411,6 +379,7 @@ async fn checkpoint_process_recovery_rollback_and_legacy() {
         sqlx::query("INSERT INTO runbook_steps (tenant_id,run_id,ordinal,name,state,detail) VALUES ($1,$2,0,'resolveSources','done',$3),( $1,$2,1,'buildIndex','pending',NULL)")
             .bind(&tenant).bind(run).bind(&detail).execute(pool(&state).unwrap()).await.unwrap();
         let original = op_get_run(&state, &tenant, run).await.unwrap();
+        let held = lease(&state, &tenant, run).await;
         for (test_tenant, test_run, ordinal, name, test_version) in [
             (tenant.as_str(), run, 99, "buildIndex", Some(version.as_str())),
             (tenant.as_str(), "absent", 1, "buildIndex", Some(version.as_str())),
@@ -420,7 +389,8 @@ async fn checkpoint_process_recovery_rollback_and_legacy() {
             (tenant.as_str(), run, 1, "buildIndex", Some("missing-version")),
             ("p08-unrelated-tenant", run, 1, "buildIndex", Some(version.as_str())),
         ] {
-            assert!(set_step(&state, test_tenant, test_run, ordinal, name,
+            let held = RunLease { tenant: test_tenant.into(), run: test_run.into(), token: held.token };
+            assert!(set_step(&state, &held, ordinal, name,
                 StepState::Done, Some(detail.clone()), test_version).await.is_err());
             assert_eq!(store.head(&version).await.unwrap(), 0);
             assert_eq!(store.head(&other_version).await.unwrap(), 0);
@@ -429,22 +399,22 @@ async fn checkpoint_process_recovery_rollback_and_legacy() {
         }
         assert_ledger(&state, &tenant, &version).await;
         // New writes on an old run do not backfill or relabel its earlier gap.
-        set_step(&state, &tenant, run, 1, "buildIndex", StepState::Running,
+        set_step(&state, &held, 1, "buildIndex", StepState::Running,
             Some(detail.clone()), Some(&version)).await.unwrap();
-        set_step(&state, &tenant, run, 1, "buildIndex", StepState::Done,
+        set_step(&state, &held, 1, "buildIndex", StepState::Done,
             None, Some(&version)).await.unwrap();
         let reopened = crate::crash_recovery::state(&tenant).await;
         let book = parse_runbook("apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: legacy, version: 1}\nspec:\n  shape: recovery@1\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n").unwrap();
         for _ in 0..2 {
-            let lock = acquire_run_lock(&reopened, &tenant, run).await.unwrap();
-            assert_eq!(execute(&reopened, &tenant, run, &book, Some(&version), None).await.unwrap(), "done");
+            let held = lease(&reopened, &tenant, run).await;
+            assert_eq!(execute(&reopened, &held, &book, Some(&version), None).await.unwrap(), "done");
             let read = op_get_run(&reopened, &tenant, run).await.unwrap();
             assert!(read.steps.iter().all(|s| s.state == "done" && s.detail.as_ref() == Some(&detail)));
             assert_eq!(store.head(&version).await.unwrap(), 2);
             let legacy_events: i64 = sqlx::query_scalar("SELECT count(*) FROM claims WHERE tenant_id=$1 AND key='step-0-resolveSources-done'")
                 .bind(&tenant).fetch_one(pool(&state).unwrap()).await.unwrap();
             assert_eq!(legacy_events, 0);
-            drop_run_lock_and_wait(&reopened, lock).await;
+            held.release(pool(&reopened).unwrap()).await.unwrap();
         }
         // The unchanged wire DTO still decodes old and new checkpoints.
         let read = op_get_run(&reopened, &tenant, run).await.unwrap();
@@ -465,12 +435,48 @@ async fn checkpoint_process_recovery_rollback_and_legacy() {
             .bind(&tenant).execute(pool(&state).unwrap()).await.unwrap();
         sqlx::query("INSERT INTO runbook_steps (tenant_id,run_id,ordinal,name,state) VALUES ($1,'no-version',0,'resolveSources','pending')")
             .bind(&tenant).execute(pool(&state).unwrap()).await.unwrap();
-        set_step(&state, &tenant, "no-version", 0, "resolveSources", StepState::Running, Some(detail.clone()), None).await.unwrap();
-        set_step(&state, &tenant, "no-version", 0, "resolveSources", StepState::Done, None, None).await.unwrap();
+        let held = lease(&state, &tenant, "no-version").await;
+        set_step(&state, &held, 0, "resolveSources", StepState::Running, Some(detail.clone()), None).await.unwrap();
+        set_step(&state, &held, 0, "resolveSources", StepState::Done, None, None).await.unwrap();
         let read = op_get_run(&reopened, &tenant, "no-version").await.unwrap();
         assert_eq!(read.steps[0].detail.as_ref(), Some(&detail));
         assert_eq!(store.head(&version).await.unwrap(), 2);
     }).await.expect("bounded checkpoint regression");
+}
+
+#[tokio::test]
+async fn failed_run_leaves_no_lease() {
+    if !available() {
+        return;
+    }
+    let tenant = format!("p08-failed-{}", uuid::Uuid::new_v4().simple());
+    let state = state(&tenant).await;
+    op_apply_runbook(&state, &tenant, BOOK).await.unwrap();
+    // With no sources the build fails after the run plan has committed.
+    let result = op_run_runbook(&state, &tenant, "recovery@1", None).await;
+    assert!(matches!(result, Err(KernelError::InvalidInput(s)) if s.contains("no sources bound")));
+    let run = run_id(&state, &tenant).await;
+    assert!(!has_lease(&state, &tenant, &run).await);
+    let status = op_get_run(&state, &tenant, &run).await.unwrap();
+    assert_eq!(status.state, "failed");
+    assert_eq!(status.steps[1].state, "failed");
+}
+
+#[tokio::test]
+async fn missing_approval_step_leaves_no_lease() {
+    if !available() {
+        return;
+    }
+    let tenant = format!("p08-missing-{}", uuid::Uuid::new_v4().simple());
+    let state = state(&tenant).await;
+    let run = "missing-step";
+    sqlx::query("INSERT INTO runbook_runs (tenant_id,id,runbook_ref,state) VALUES ($1,$2,'recovery@1','running')")
+        .bind(&tenant).bind(run).execute(pool(&state).unwrap()).await.unwrap();
+    assert!(matches!(
+        op_approve_step(&state, &tenant, run, 0).await,
+        Err(KernelError::NotFound { kind: "step", .. })
+    ));
+    assert!(!has_lease(&state, &tenant, run).await);
 }
 
 #[tokio::test]
@@ -493,15 +499,19 @@ async fn approval_process_recovery_two_instances() {
         op_apply_runbook(&first, &tenant, BOOK).await.unwrap();
         let (run, status) = op_run_runbook(&first, &tenant, "recovery@1", Some(&version)).await.unwrap();
         assert_eq!(status, "awaiting_approval");
-        let lock = acquire_released_run_lock(&first, &tenant, &run).await;
-        assert!(op_approve_step(&second, &tenant, &run, 3).await.is_err());
+        let held = lease(&first, &tenant, &run).await;
+        assert!(matches!(op_approve_step(&second, &tenant, &run, 3).await,
+            Err(KernelError::InvalidInput(s)) if s.starts_with(crate::error::RUN_LOCKED_PREFIX)));
         assert_eq!(op_get_run(&first, &tenant, &run).await.unwrap().steps[3].state, "awaiting_approval");
-        drop_run_lock_and_wait(&first, lock).await;
+        held.release(pool(&first).unwrap()).await.unwrap();
         // Independent pools represent two replicas racing the same approval.
         let (a, b) = tokio::join!(op_approve_step(&first, &tenant, &run, 3), op_approve_step(&second, &tenant, &run, 3));
         assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+        assert!(!has_lease(&first, &tenant, &run).await);
         let before = store.head(&version).await.unwrap();
-        assert!(op_approve_step(&second, &tenant, &run, 3).await.is_err());
+        assert!(matches!(op_approve_step(&second, &tenant, &run, 3).await,
+            Err(KernelError::InvalidInput(s)) if s.contains("not awaiting_approval")));
+        assert!(!has_lease(&first, &tenant, &run).await);
         assert_eq!(store.head(&version).await.unwrap(), before);
         let running: i64 = sqlx::query_scalar("SELECT count(*) FROM claims WHERE tenant_id=$1 AND key='step-3-cutover-running'")
             .bind(&tenant).fetch_one(pool(&first).unwrap()).await.unwrap();

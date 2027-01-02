@@ -19,8 +19,10 @@ describe the separate workflow that still runs in `iokaio/munarium-clients-publi
   self-review allowed while there is one maintainer. Protect `main` and release
   tags with the repository's rulesets, and enforce organization two-factor
   authentication. These settings are external to this repository.
+- Create the public Docker Hub repository `iokaio/munarium-compute` for the
+  Code Mode worker. The plan reads it without an account and stops if it cannot.
 - Create a Docker Hub organisation access token scoped to **Image Push** for
-  `iokaio/munarium`. Store the token as an environment secret in `release`,
+  `iokaio/munarium` and `iokaio/munarium-compute`. Store the token as an environment secret in `release`,
   never as a repository secret. Set the Docker Hub login name as a
   repository variable. These commands prompt for the values without putting the
   token in shell history:
@@ -39,6 +41,42 @@ describe the separate workflow that still runs in `iokaio/munarium-clients-publi
   recorded in the workflow. Changing the baseline requires code review and
   matching updates to the verifier and its reviewed target version.
   Do not infer a baseline from a mutable registry tag.
+
+## The Code Mode worker
+
+The same run releases the compute worker as `docker.io/iokaio/munarium-compute`,
+for AMD64 only. It uses `server/compute/Dockerfile` and follows the steps of the
+Server image: archive with SBOM and provenance, audit, scans, approval, import
+of the unchanged archive, keyless signature, anonymous pull and promotion of
+`X.Y.Z`, `X.Y` and `latest`. The native check is the worker's own
+`server/compute/worker/tests/image.sh`. A failure of the worker stops the
+release of Server.
+
+The plan requires the release version in `server/compute/Cargo.toml` and as the
+chart's `appVersion`. An empty `compute.image.tag` in the chart then names the
+worker of the same release. The worker is refused when the Server image of the
+same run was built without the feature `code-mode`. The record
+`worker-evidence.json` names both image digests.
+
+Publishing the worker does not turn Code Mode on. Server uses a worker only
+when it is configured, and each tenant starts with Code Mode off.
+
+### Accepted scan finding
+
+The scan stops the release at every secret and every HIGH or CRITICAL finding.
+The maintainer accepted one finding for the worker image on 1 January 2027:
+CVE-2026-146838 in `libc6` 2.36-9+deb12u15. Debian 12 has no corrected package.
+The defect needs a locale with the character set CP1255. The image has the file
+of this character set, but no locale. Scanners that you run on the image report
+the finding too.
+
+The exception applies through 31 March 2027 (UTC). After that day the release
+stops again. It also stops when Debian offers a corrected package, or when the
+finding appears in another package, version or image. The scan report in
+`worker-receipts/` keeps the finding, and `worker-evidence.json` lists the
+exception under `exceptions`. Each publishing step checks the date again. The
+exception is in `EXCEPTIONS` of `server/deploy/publication/worker.py`. Only the
+maintainer may add one or extend it. The Server image has no exception.
 
 ## Rehearse and review
 
@@ -82,11 +120,13 @@ job checks the archive and source again, imports the certified index as
 only then adds `sha-<revision>`. If signing
 fails, the candidate tag can remain visible without a signature; do not use it
 until a retry has signed and verified its digest.
-Each architecture then anonymously pulls and tests the signed digest.
+The worker goes through the same steps first in the same job.
+Each architecture then anonymously pulls and tests the signed digest, and one
+AMD64 runner does this for the worker.
 
 Review the pulled-image receipts before approving the promotion job in
-`release`. Promotion rechecks source CI, evidence, candidate tags, both pulled receipts and the
-signature. It moves `X.Y.Z`, `X.Y` and `latest` to the certified digest and
+`release`. Promotion rechecks source CI, evidence, candidate tags, all pulled receipts and the
+signatures. For the worker and then for Server it moves `X.Y.Z`, `X.Y` and `latest` to the certified digest and
 checks that earlier numeric tags retain their original digests. Inspect the
 promotion receipt. To recover an interrupted publish or promotion, re-run the failed jobs in
 the original workflow run so they reuse its candidate archive and evidence.

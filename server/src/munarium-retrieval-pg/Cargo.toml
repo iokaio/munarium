@@ -7,6 +7,9 @@ license.workspace = true
 description = "In-Postgres hybrid retrieval: tsvector lexical + pgvector HNSW, RRF fusion, versioned immutable indexes, ProvenanceEnvelope on every result."
 
 [dependencies]
+# Caller-available volume space on Linux and Windows. Same MIT/Apache-2.0
+# release as Tantivy already uses in this workspace.
+fs4 = "=0.8.4"
 munarium-limits = { path = "../munarium-limits" }
 munarium-core = { path = "../munarium-core" }
 # For PgSourceStore, the default document-bytes backend PgRetrieval::new uses.

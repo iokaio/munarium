@@ -60,6 +60,9 @@ page for a TLS failure reason. When Server's
 public URL uses HTTPS and its own listener serves HTTP, the alert says
 **TLS terminated upstream**. A stored HTTP inference endpoint under required
 outbound TLS has its own alert linking to the endpoint.
+**Certified answers withdrawn because their evidence changed** links to the
+open review items. It appears only for an operator who may
+[change review items](certified-answers.md#when-the-evidence-changes).
 
 ![Overview banner reporting that TLS terminates upstream](../design/server-ui-1.6/screenshots/plaintext-overview-1440x900.png)
 
@@ -88,6 +91,9 @@ original grouping.
 
 Open **Collections** to inspect indexes and their active versions. **Tiered
 storage** describes storage use, and **Build jobs** shows queued builds.
+Select a job to see how many [deferred documents](document-intelligence.md#isolated-pdf-extraction)
+each listed index version omitted. If the version is unavailable, so is
+the count. A successful job can still need a rebuild.
 An in-process build does not create a build-job row. Use **Sessions** to
 inspect a turn and its skipped collections. A turn written before 1.6
 may have no recorded skip list.
@@ -97,6 +103,26 @@ chronology rules. To approve a waiting gate, review the step, type the run
 ID, and enter a same-tenant Server `rw` credential for that submission.
 Use the API or `mmctl` to create collections, ingest
 documents, or apply Server definitions. [REST API](../api/rest.md)
+
+### Plan a frozen evaluation
+
+With `runbooks.read`, open a version in **Runbooks** and find **Plan a frozen
+evaluation**. Enter the number of questions, the externally enforced extra
+calls per turn and the maximum calls for the whole set. **Calculate** shows
+the bound and the commands for that version. The three numbers appear in
+the page address. Keep the question file and results on your computer.
+
+Run [mmctl eval](evaluation-cli.md) locally with your own API credential
+for this tenant. Follow progress in the terminal and open the offline HTML
+report locally. The console does not read that report.
+Closing the page or signing out leaves the local process running.
+
+### Run an evaluation
+
+Open **Evaluations** to upload a question file, start the run on this Server and
+read its result. Server then stores the expected answers in PostgreSQL. Starting
+needs `evaluation.start` and `token.issue`. [Evaluations in the
+console](console-evaluations.md) explains the steps, the stored keys and the limits.
 
 ### Collections
 
@@ -330,7 +356,9 @@ its deployment. [Inference setup](inference-endpoints.md)
   ID. Use the request ID to find a corresponding Matrix journal entry
   when Matrix provides one.
 - **[Review queue](review-queue.md)** lists disputes, findings, flagged
-  answers and proposals. Open an item for its history and a preview of
+  answers, proposals and invalidated answers. Review an original answer
+  under **[Certified answers](certified-answers.md)** to approve or withdraw
+  it. Open a queue item for its history and a preview of
   the next action. View-only sessions can read the same pages.
 - **Gate findings** shows recorded gate findings. **MCP** shows recorded
   MCP activity and active MCP tokens. It links to a separate page,
@@ -364,6 +392,14 @@ Copy the built-in `research` set to customize it, or change its enabled state.
 Find saved decision IDs in the set's **History**. Find action outcomes in
 **Console actions**.
 
+In default Server 1.7 builds, the [Code Mode](../ops/code-mode.md) panel
+shows the MCP and named route settings, the worker version and reachability,
+the tenant switch, who changed it and the built-in `evidence` set state.
+Review a switch change and confirm it with the displayed name and a decision
+ID. The switch covers every set for this tenant. Use **Switch history** to
+review changes in PostgreSQL. File mode shows the current file decision.
+The panel shows no programs, rows or results.
+
 Use **Credential preview** with a capability token issued for your tenant
 and select the MCP protocol version (`2026-07-28` default, or `2025-11-25`).
 The preview shows the complete `tools/list` JSON-RPC response (request
@@ -382,7 +418,7 @@ sets or issuing tokens with named grants.
 ### Capability tokens
 
 Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
-`mcp`, `evidence`, `findings`, `vocabulary`, `review`, and `evidence_read`. Set the recipient,
+`mcp`, `evidence`, `findings`, `vocabulary`, `review`, `evidence_read` and `evidence_code`. Set the recipient,
 access level, compartments, lifetime, and optional runbook name allowlist.
 The optional **MCP tool sets** field accepts up to 16 distinct names separated
 by commas. Leave it blank for `research` only. A filled list is the complete

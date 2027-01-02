@@ -21,7 +21,6 @@ use tokio::time::Instant;
 pub(crate) const CONTROL_URL: &str = "MUNARIUM_MATRIX_CONTROL_URL";
 pub(crate) const TOKEN_REF: &str = "MUNARIUM_MATRIX_CONSOLE_TOKEN_REF";
 const SHARED: &str = "MUNARIUM_CONSOLE_MATRIX_SHARED";
-const REQUEST_ID: &str = "x-munarium-request-id";
 const OPERATOR_TOKEN: &str = "x-munarium-operator-token";
 const CONSOLE_SESSION: &str = "x-munarium-console-session";
 const EXPECTED_TENANT: &str = "x-munarium-expected-tenant";
@@ -39,6 +38,8 @@ const QUERY_DOCUMENT_RUN: Operation = Operation::post(
     WRITE,
 );
 const READ: Duration = Duration::from_secs(5);
+const READY: Duration = Duration::from_secs(2);
+const READY_BODY: usize = 16 * 1024;
 const WRITE: Duration = Duration::from_secs(30);
 const LONG_ACTION: Duration = Duration::from_secs(60);
 const TTL: Duration = Duration::from_secs(30);
@@ -612,6 +613,59 @@ impl Client {
         self.json(response, id, None)
     }
 
+    /// Readiness of the control and the query address for the operations read.
+    /// `/readyz` needs no credential and no version discovery. The read stays
+    /// apart from session traffic, so it cannot open or close the circuit.
+    pub(crate) async fn plane_readiness(
+        &self,
+        serves_queries: bool,
+    ) -> (&'static str, &'static str) {
+        let query = async {
+            match &self.query {
+                Some(endpoint) => Some(self.ready_state(endpoint).await),
+                None => None,
+            }
+        };
+        let (control, query) = tokio::join!(self.ready_state(&self.control), query);
+        let query = if serves_queries {
+            query.unwrap_or(control)
+        } else {
+            "not_configured"
+        };
+        (control, query)
+    }
+
+    async fn ready_state(&self, endpoint: &Endpoint) -> &'static str {
+        let read = async {
+            let url = endpoint.route("/readyz", None)?;
+            let request = self.http.get(url.clone()).timeout(READY);
+            let response = munarium_providers::request_context::outgoing(request, None)
+                .send()
+                .await
+                .ok()?;
+            let status = response.status();
+            if response.url() != &url {
+                return None;
+            }
+            let body = crate::body_budget::remote(&self.memory, response, READY_BODY)
+                .await
+                .ok()?;
+            let ready: ReadyResponse = serde_json::from_slice(&body).ok()?;
+            match (status, ready.ok) {
+                (StatusCode::OK, true) => Some("ready"),
+                // Matrix answers 503 with `ok: false` while it drains or
+                // cannot use its store. Any other reply proves neither state.
+                (StatusCode::SERVICE_UNAVAILABLE, false) => Some("not_ready"),
+                _ => None,
+            }
+        };
+        tokio::time::timeout(READY, read)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or("unknown")
+    }
+
     pub(crate) async fn whoami(&self, admin: &AdminCtx, id: &str) -> ResultOf<WhoAmIResponse> {
         Self::check_local(admin, false, id)?;
         let endpoint = &self.control;
@@ -799,7 +853,6 @@ impl Client {
             .http
             .request(method, url)
             .timeout(call.operation.timeout)
-            .header(REQUEST_ID, id)
             .query(call.query);
         if let Some(review) = call.asset_review {
             request = request
@@ -837,6 +890,7 @@ impl Client {
             Body::Yaml(yaml) => request.header("content-type", "text/yaml").body(yaml),
             Body::Json(value) => request.json(&value),
         };
+        let request = munarium_providers::request_context::outgoing(request, Some(id));
         let response = request.send().await.map_err(|error| {
             if error.is_builder() {
                 return failure(id);

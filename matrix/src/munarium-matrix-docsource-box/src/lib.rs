@@ -165,7 +165,7 @@ impl BoxSource {
                 .request(Method::GET, url.clone())
                 .query(query)
                 .header(AUTHORIZATION, token.bearer.clone());
-            let response = self.http.send(request, deadline).await?;
+            let response = self.http.send(request, deadline, true).await?;
             if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() {
                 return Ok(response);
             }
@@ -210,7 +210,7 @@ impl BoxSource {
             let response = if response.status() == StatusCode::FOUND {
                 let url = self.redirect(&response)?;
                 let request = self.http.request(Method::GET, url);
-                self.http.send(request, deadline).await?
+                self.http.send(request, deadline, true).await?
             } else {
                 response
             };

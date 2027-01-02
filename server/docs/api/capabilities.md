@@ -62,6 +62,7 @@ definitions when adding entries and increment `catalogue_version`.
 | `server.target.comparison.1` | 1 | This installation meets the requirements of a target release. |
 | `server.audit.export.1` | 1 | This replica is configured to export audit metadata. Delivery is checked separately. |
 | `server.review.1` | 1 | This replica serves the review queue. Review rights and current subject access are required. |
+| `server.certified.answers.1` | 1 | This replica supports certified answers in PostgreSQL. Each collection requires explicit opt-in. |
 
 The revocation entry reports whether the replica checks recorded revocations
 for all capability token IDs. With the HS256 check disabled, Ed25519 tokens
@@ -88,3 +89,52 @@ This catalogue omits store readiness, authentication mode, inference stage
 availability, live component discovery, the limits table, application
 credentials and original documents. A report cannot establish access to a
 particular resource. See the [OpenAPI contract](openapi.json) for wire types.
+
+## Features that need PostgreSQL
+
+`postgres_features` lists every feature without a complete memory store, with
+its `id`, `description` and `support` on this replica:
+
+| Support | Interpretation |
+|---|---|
+| `stored` | PostgreSQL is configured and holds the records of the feature. |
+| `refused` | The feature needs PostgreSQL. Its routes refuse the request, or Server does not start with its setting. |
+| `not_recorded` | The feature answers, but Server keeps no record of the call. |
+| `until_restart` | The feature answers. Its records last until the process ends, as all records of the memory store do. |
+
+With PostgreSQL, every entry reports `stored`. Without it:
+
+| Feature | On the memory store | Covers |
+|---|---|---|
+| `retrieval` | `refused` | Collections, sources, indexes, search and answers from them. |
+| `original_documents` | `refused` | Reading the original file of a source. |
+| `ingest` | `refused` | Uploads of documents, single, in batches and in bulk. |
+| `session_holds` | `refused` | Holds on the turns of sessions. |
+| `source_retention` | `refused` | Retention and removal of sources. |
+| `vocabulary_settings` | `refused` | Vocabulary settings of a tenant. |
+| `certified_answers` | `refused` | Certified answers. |
+| `inference` | `refused` | Inference endpoints of a collection, their checks and their report. |
+| `runbooks` | `refused` | Stored runbooks and their runs. Checking a runbook works on both stores. |
+| `sessions` | `refused` | Question sessions and their turns. |
+| `evaluations` | `refused` | Evaluation runs from the console and their results. |
+| `authoring` | `refused` | Drafts of runbook sets. The pattern catalog works on both stores. |
+| `usage_reports` | `refused` | Reports of usage, cost, audit, evidence, sessions, runbooks and Matrix. |
+| `monetary_budgets` | `refused` | Price lists, recorded costs and their report. |
+| `command_recovery` | `refused` | Protection against running a command twice after an interruption. |
+| `index_artifacts` | `refused` | The catalog of index files, their checks, bindings and rebuilds. |
+| `index_promotion` | `refused` | Putting a checked index file into service. |
+| `index_build_jobs` | `refused` | The queue of index builds. |
+| `retrieval_rollout` | `refused` | The choice between PostgreSQL search and index files for each scope. |
+| `mcp_tools` | `refused` | Calls of MCP tools, and named tool sets. Each call needs its audit record. |
+| `quotas` | `refused` | Limits on requests and stored bytes. On the memory store, Server does not start with a quota operator. |
+| `audit_export` | `refused` | Export of audit metadata. On the memory store, Server does not start with an export file. |
+| `applications` | `refused` | Registered applications, their keys, tokens and grants. |
+| `answer_trace` | `refused` | The stored trace of an answer. Each read needs its audit record. |
+| `access_token_records` | `refused` | The list of issued capability tokens and their revocation. |
+| `access_token_issue` | `not_recorded` | Issue of capability tokens. Without a record, a token stays valid until it expires. |
+| `interaction_audit` | `not_recorded` | The record of each request. |
+| `provider_settings` | `until_restart` | Model providers and token limits of a tenant. |
+
+`stored` says nothing about a setting that turns a feature on. Ignore unknown
+identifiers, and treat an unfamiliar `support` value as unverified. The field
+was added in 1.7.0. Earlier Servers omit it.

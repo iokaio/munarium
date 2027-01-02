@@ -330,7 +330,7 @@ async fn observe(document: &Document) -> Document {
             }
         }
         let (bearer, secret) = bearer();
-        let app = router(state, service.bearer.then_some(bearer));
+        let app = router(state, service.bearer.then_some(bearer), false);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await });

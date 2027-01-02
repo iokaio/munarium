@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true

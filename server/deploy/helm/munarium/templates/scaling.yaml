@@ -1,0 +1,80 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if include "munarium.autoscaling" . }}
+{{- $a := .Values.autoscaling }}
+{{- $min := int (dig "minReplicas" 2 $a) }}
+{{- $max := include "munarium.maxReplicas" . | int }}
+{{- $cpu := dig "targetCPUUtilizationPercentage" 70 $a }}
+{{- $memory := $a.targetMemoryUtilizationPercentage }}
+{{- if or (lt $min 1) (lt $max $min) }}
+{{- fail (printf "autoscaling.minReplicas (%d) must be at least 1 and not above autoscaling.maxReplicas (%d)" $min $max) }}
+{{- end }}
+{{- if eq (dig "type" "" (.Values.strategy | default dict)) "Recreate" }}
+{{- fail "autoscaling cannot be used with strategy.type=Recreate: platform-v1 runs exactly one Server process" }}
+{{- end }}
+{{- if and $cpu (not (dig "requests" "cpu" "" (.Values.resources | default dict))) }}
+{{- fail "autoscaling by processor load needs resources.requests.cpu. Set it, or set autoscaling.targetCPUUtilizationPercentage to 0 and name other metrics" }}
+{{- end }}
+{{- if and $memory (not (dig "requests" "memory" "" (.Values.resources | default dict))) }}
+{{- fail "autoscaling by memory needs resources.requests.memory" }}
+{{- end }}
+{{- if not (or $cpu $memory $a.metrics) }}
+{{- fail "autoscaling needs a processor or memory target or an entry in autoscaling.metrics" }}
+{{- end }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: munarium-server
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: munarium-server }
+  minReplicas: {{ $min }}
+  maxReplicas: {{ $max }}
+  metrics:
+    {{- with $cpu }}
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: {{ . }} } }
+    {{- end }}
+    {{- with $memory }}
+    - type: Resource
+      resource: { name: memory, target: { type: Utilization, averageUtilization: {{ . }} } }
+    {{- end }}
+    {{- with $a.metrics }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $a.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- $budget := .Values.podDisruptionBudget | default dict }}
+{{- if include "munarium.zones" . }}
+{{- if not $budget.enabled }}
+{{- $budget = dict "enabled" true "maxUnavailable" 1 }}
+{{- end }}
+{{- if and (not (kindIs "invalid" $budget.maxUnavailable)) (not (regexMatch "^[01]$" (toString $budget.maxUnavailable))) }}
+{{- fail "zones.enabled requires podDisruptionBudget.maxUnavailable of 0 or 1" }}
+{{- end }}
+{{- if and (not (kindIs "invalid" $budget.minAvailable)) (not (regexMatch "^[1-9][0-9]*$" (toString $budget.minAvailable))) }}
+{{- fail "zones.enabled requires podDisruptionBudget.minAvailable of at least 1" }}
+{{- end }}
+{{- end }}
+{{- if $budget.enabled }}
+{{- $least := $budget.minAvailable }}
+{{- $most := $budget.maxUnavailable }}
+{{- if eq (kindIs "invalid" $least) (kindIs "invalid" $most) }}
+{{- fail "podDisruptionBudget needs exactly one of minAvailable and maxUnavailable" }}
+{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: munarium-server
+spec:
+  {{- if kindIs "invalid" $least }}
+  maxUnavailable: {{ $most }}
+  {{- else }}
+  minAvailable: {{ $least }}
+  {{- end }}
+  selector:
+    matchLabels: { app: munarium-server }
+{{- end }}

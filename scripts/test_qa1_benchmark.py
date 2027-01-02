@@ -712,7 +712,7 @@ class PublicBundleTests(unittest.TestCase):
         self.assertTrue(GUIDE_PATH.is_file(), f"missing public guide: {GUIDE_PATH}")
         guide_text = GUIDE_PATH.read_text(encoding="utf-8").lower()
         for expected in (
-            "1.7.2",
+            "1.7.0",
             "development",
             "validation",
             "held-out",

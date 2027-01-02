@@ -52,6 +52,8 @@ impl ReaderCapabilities {
         // Advertised ONLY when the engine is compiled in, so an approximate
         // artifact is refused at verification by a reader that cannot open
         // it — before any traffic is switched (§5.3).
+        #[cfg(feature = "lexical-tantivy")]
+        features.insert(crate::parts::FEATURE_BIT.to_string());
         #[cfg(feature = "vector-diskann")]
         features.insert(crate::vector_diskann::FEATURE_BIT.to_string());
         Self {
@@ -290,7 +292,39 @@ pub fn verify_component(component: &Component, bytes: &[u8]) -> Result<(), Error
             component.bytes_len
         )));
     }
-    let got = hex::encode(Sha256::digest(bytes));
+    verify_component_hash(component, Sha256::digest(bytes).into())
+}
+
+/// [`verify_component`] for a file of any size, read in small pieces.
+pub(crate) fn verify_component_file(
+    component: &Component,
+    mut file: impl std::io::Read,
+) -> Result<(), Error> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut piece = vec![0u8; 256 * 1024];
+    let mut len = 0u64;
+    loop {
+        let read = match file.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        hash.update(&piece[..read]);
+        len += read as u64;
+    }
+    if len != component.bytes_len {
+        return Err(Error::Integrity(format!(
+            "component {:?} is {len} bytes, manifest declares {}",
+            component.path, component.bytes_len
+        )));
+    }
+    verify_component_hash(component, hash.finalize().into())
+}
+
+fn verify_component_hash(component: &Component, got: [u8; 32]) -> Result<(), Error> {
+    let got = hex::encode(got);
     if got != component.sha256 {
         return Err(Error::Integrity(format!(
             "component {:?} hashes to {got}, manifest declares {}",

@@ -18,7 +18,7 @@ use munarium_retrieval_pg::index_build_metrics::{
 };
 use munarium_retrieval_pg::{
     merge_hits, select_collection_indices, CollectionSearchResult, ContentDemotionRule,
-    PgRetrieval, PgSourceStore, QueryExpansionRule, SearchParams,
+    PgRetrieval, PgSourceStore, QueryExpansionRule, SearchParams, SourceFilter,
 };
 use munarium_store_pg::PgStore;
 
@@ -938,10 +938,12 @@ async fn one_active_index_per_collection() {
     r.retire_old_collection(&col.id, 0).await.expect("retire");
     let leftover: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM collection_chunks
-          WHERE tenant_id = $1 AND index_version_id = $2",
+          WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
     )
+    .persistent(false)
     .bind(&tenant)
     .bind(&v1.id)
+    .bind(&col.id)
     .fetch_one(r.pool())
     .await
     .expect("leftover");
@@ -1730,6 +1732,7 @@ async fn sparse_generation_exact_oracle_and_hnsw_recall() {
         .unwrap();
     // Replace only this fixture's chunks with analytically scored vectors.
     sqlx::query("DELETE FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2")
+        .persistent(false)
         .bind(&tenant)
         .bind(&col.id)
         .execute(r.pool())
@@ -1797,7 +1800,7 @@ async fn sparse_generation_exact_oracle_and_hnsw_recall() {
         );
         assert_eq!(&result.envelope.index_version, version);
         let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (COSTS OFF) SELECT chunk_id FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id=$3 ORDER BY embedding <=> $4 LIMIT 10")
-            .bind(&tenant).bind(&col.id).bind(version).bind(pgvector::Vector::from(vector.clone()))
+            .persistent(false).bind(&tenant).bind(&col.id).bind(version).bind(pgvector::Vector::from(vector.clone()))
             .fetch_all(ann.pool()).await.unwrap();
         assert!(
             plan.iter()
@@ -1923,4 +1926,245 @@ async fn isolated_outcomes_are_recorded_distinctly_and_deferral_never_escalates(
         1,
         "a parser failure escalates under the v1.4 rule; over-budget does not by default          (maintainer decision, 20 November 2026) and deferral never does"
     );
+}
+
+/// Building without activation leaves the serving version and its watermark
+/// alone. A conditional activation changes nothing once the pointer moved.
+#[tokio::test]
+async fn shape_activation_compares_the_version_in_use() {
+    let Some(url) = test_url() else { return };
+    let tenant = fresh_tenant("shape-activation");
+    let r = retrieval_for(&url, &tenant).await;
+    let pool = PgStore::connect(&url, &tenant)
+        .await
+        .unwrap()
+        .pool()
+        .clone();
+    let shape = "notes@1";
+    let add = |name: &'static str| {
+        let r = &r;
+        async move {
+            r.put_source("", "text/plain", name, Some(shape), name.as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    let swap = |index: String, expected: Option<String>| {
+        let (r, pool) = (&r, &pool);
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let done = r
+                .activate_index_cas_in(&mut tx, shape, &index, expected.as_deref())
+                .await;
+            if matches!(done, Ok(true)) {
+                tx.commit().await.unwrap();
+            }
+            done
+        }
+    };
+
+    add("one.txt").await;
+    let one = r.build_index_version(shape, 400, 1).await.unwrap();
+    assert!(!one.active);
+    assert!(r.index_version(shape).await.is_err());
+    assert!(!swap(one.id.clone(), Some("other".into())).await.unwrap());
+    assert!(swap(one.id.clone(), None).await.unwrap());
+
+    // The same sources again: no version change, so no newer watermark either.
+    let again = r.build_index_version(shape, 400, 9).await.unwrap();
+    assert_eq!((again.id.as_str(), again.active), (one.id.as_str(), true));
+    assert_eq!(r.index_version(shape).await.unwrap().event_watermark, 1);
+    // The runbook build refreshes it without activating, an activating build too.
+    for (watermark, activate) in [(5, false), (9, true)] {
+        let same = r
+            .build_index(shape, 400, watermark, activate)
+            .await
+            .unwrap();
+        assert_eq!((same.id.as_str(), same.active), (one.id.as_str(), true));
+        let serving = r.index_version(shape).await.unwrap();
+        assert_eq!(serving.event_watermark, watermark);
+    }
+
+    add("two.txt").await;
+    let two = r.build_index_version(shape, 400, 10).await.unwrap();
+    add("three.txt").await;
+    let three = r.build_index_version(shape, 400, 11).await.unwrap();
+    // Two changes from the same starting point: exactly one of them counts.
+    let (a, b) = tokio::join!(
+        swap(two.id.clone(), Some(one.id.clone())),
+        swap(three.id.clone(), Some(one.id.clone()))
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    let active: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM index_versions WHERE tenant_id=$1 AND active")
+            .bind(&tenant)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(active.len(), 1);
+    assert!(active[0] == two.id || active[0] == three.id);
+
+    // An unknown ID or one of another shape never deactivates the serving version.
+    r.put_source("", "text/plain", "memo.txt", Some("memos@1"), b"memo")
+        .await
+        .unwrap();
+    let other = r.build_index_version("memos@1", 400, 12).await.unwrap();
+    for wrong in ["missing", other.id.as_str()] {
+        assert!(swap(wrong.into(), Some(active[0].clone())).await.is_err());
+        assert!(r.activate_index(shape, wrong).await.is_err());
+        assert_eq!(r.index_version(shape).await.unwrap().id, active[0]);
+    }
+    assert!(r.index_version("memos@1").await.is_err());
+}
+
+/// The nearest vectors are chosen before their passages are read, and the
+/// result is what the join of every vector with its passage gives: the same
+/// order after demotions, the same with a filter, and as many passages when a
+/// vector without a passage is among the nearest.
+#[tokio::test]
+async fn semantic_search_keeps_its_result_with_filters_demotions_and_a_lone_vector() {
+    use munarium_retrieval_pg::semantic::{SemanticQuery, SemanticSpace};
+    use munarium_retrieval_pg::LocalHashEmbedder;
+
+    const DIMS: usize = 64;
+    let Some(url) = test_url() else { return };
+    let tenant = fresh_tenant("nearest");
+    let r = retrieval_for(&url, &tenant).await;
+    let col = r
+        .ensure_collection("nearest", "shape@1", 0, &[], None)
+        .await
+        .expect("collection")
+        .id;
+    // Passage 0 is the nearest and carries the demoted marker.
+    let names = [
+        "keep-0.md",
+        "drop-1.md",
+        "keep-2.md",
+        "drop-3.md",
+        "keep-4.md",
+        "keep-5.md",
+    ];
+    let mut sources = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        let marker = if n == 0 { "catalog record " } else { "" };
+        let text = format!("{marker}passage number {n}.");
+        let (source, _, _) = r
+            .put_source("", "text/markdown", name, None, text.as_bytes())
+            .await
+            .expect("source");
+        r.bind_source(&col, &source, None).await.expect("bind");
+        sources.push(source);
+    }
+    let space = SemanticSpace::from_descriptor(serde_json::json!({"model": "fixture"}), DIMS)
+        .expect("space");
+    let index = r
+        .build_semantic_index(&col, 500, 1, &space)
+        .await
+        .expect("build")
+        .id;
+    let pending = r
+        .semantic_chunks_pending(&col, &index, 100)
+        .await
+        .expect("pending");
+    assert_eq!(pending.len(), names.len());
+    let rows: Vec<(String, Vec<f32>)> = pending
+        .into_iter()
+        .map(|(chunk, _)| {
+            let n = sources
+                .iter()
+                .position(|source| chunk.starts_with(source.as_str()))
+                .expect("source of the chunk");
+            let mut vector = vec![0.0; DIMS];
+            vector[0] = 1.0;
+            vector[1] = n as f32 * 0.1;
+            (chunk, vector)
+        })
+        .collect();
+    r.write_semantic_vectors(&col, &index, &rows, None)
+        .await
+        .expect("vectors");
+
+    let mut nearest = vec![0.0; DIMS];
+    nearest[0] = 1.0;
+    let query = SemanticQuery {
+        vector: nearest.clone(),
+        fingerprint: space.fingerprint(),
+    };
+    // Fewer candidates than passages, and no word of any passage.
+    let params = SearchParams {
+        candidate_n: 4,
+        content_demotions: vec![ContentDemotionRule {
+            contains: "catalog record".into(),
+            lexical_multiplier: 1.0,
+            vector_distance_penalty: 0.75,
+            match_mode: ContentDemotionRule::PHRASE.into(),
+        }],
+        ..Default::default()
+    };
+    let prepared = PgRetrieval::prepare_query("zzz", &params, &LocalHashEmbedder);
+    let filter = r
+        .source_filter(&col, &index, &["keep-".to_string()], &[], None, None)
+        .await
+        .expect("filter");
+    let found = async |sources_filter: Option<&SourceFilter>| {
+        let result = r
+            .search_restricted(&col, &prepared, &index, Some(&query), sources_filter)
+            .await
+            .expect("search");
+        result
+            .hits
+            .iter()
+            .map(|hit| {
+                sources
+                    .iter()
+                    .position(|source| *source == hit.source_id)
+                    .expect("known source")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(None).await, [1, 2, 3, 0]);
+    assert_eq!(found(Some(&filter)).await, [2, 4, 5, 0]);
+    // A filtered search may use several processors.
+    let parallel: String = sqlx::query_scalar(
+        "SELECT proparallel::text FROM pg_proc WHERE oid =
+           'matching_index_sources(text,text,text,jsonb)'::regprocedure",
+    )
+    .fetch_one(r.pool())
+    .await
+    .expect("function");
+    assert_eq!(parallel, "s");
+
+    // A vector whose passage does not exist, nearer than every other.
+    sqlx::query(
+        "INSERT INTO semantic_chunk_vectors_any
+             (tenant_id, collection_id, index_version_id, chunk_id, dims, embedding)
+         VALUES ($1, $2, $3, 'gone#0', $4, $5)",
+    )
+    .bind(&tenant)
+    .bind(&col)
+    .bind(&index)
+    .bind(DIMS as i32)
+    .bind(pgvector::Vector::from(nearest))
+    .execute(r.pool())
+    .await
+    .expect("lone vector");
+    assert_eq!(found(None).await, [1, 2, 3, 0]);
+    assert_eq!(found(Some(&filter)).await, [2, 4, 5, 0]);
+
+    // One of another width, to which no distance can be measured.
+    sqlx::query(
+        "INSERT INTO semantic_chunk_vectors_any
+             (tenant_id, collection_id, index_version_id, chunk_id, dims, embedding)
+         VALUES ($1, $2, $3, 'gone#1', $4, $5)",
+    )
+    .bind(&tenant)
+    .bind(&col)
+    .bind(&index)
+    .bind(DIMS as i32 + 1)
+    .bind(pgvector::Vector::from(vec![1.0; DIMS + 1]))
+    .execute(r.pool())
+    .await
+    .expect("vector of another width");
+    assert_eq!(found(None).await, [1, 2, 3, 0]);
+    assert_eq!(found(Some(&filter)).await, [2, 4, 5, 0]);
 }

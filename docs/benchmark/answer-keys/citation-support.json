@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "source_sha256": {
+    "manuals/fernwick-display.md": "e71233a9f4cb43bd8308ec7fb4cf3ce99060152fb16566817cfb1bac05263b17",
+    "manuals/mothbell-adjustment.md": "0c78bf0219c5c21197e4fdbe5888f04058aaf52cd97fe620b6b47ac929b2efe4",
+    "policy/public/closure-notice.md": "d834d8aabe6362e89d996019199ba3fc4929a08980df718e88569b3bde791a17",
+    "policy/public/permit-review.md": "4a243ccb5e78fb48b084908c96b31bc7ce20d4115c66e577656180cce54f3ec7",
+    "policy/restricted/maintenance-brief.md": "723d95fe9aba3078f9513e733abe5b5db326e1b02a23beb13e7a38abb318724e",
+    "tables/larksedge-deliveries.md": "fd2950c5de119932886cc17fc6cc0125f72ba67ce49af639e9c528510bf5ef5b",
+    "tables/sedgewick-storage.md": "6ae94576c0b6a3eff4dedc156e995d153bbb1037205f08d767cbafd6ff2e6d6c"
+  },
+  "reviewed_cases_sha256": "870ab3b7dabb6e7d9a1a9d67f1394a05ec206ec8978f68f20f87d4e5b2ae698d",
+  "cases": [
+    {
+      "id": "policy-dev-window",
+      "passages": [
+        "Starting on 1 March 2027, board clerks have 12 business days to review a complete renewal request."
+      ],
+      "wrong_answers": [
+        "20 business days"
+      ]
+    },
+    {
+      "id": "policy-val-target-maintenance",
+      "passages": [
+        "Maintenance planning staff record 18 April 2027 as the current internal reopening target for the east service path."
+      ],
+      "wrong_answers": [
+        "18 March 2027"
+      ]
+    },
+    {
+      "id": "manual-dev-clearance",
+      "passages": [
+        "For the MB-4 revision B label press, leave a 3.5 mm clearance between the feed guide and the stopped carriage."
+      ],
+      "wrong_answers": [
+        "4.0 mm"
+      ]
+    },
+    {
+      "id": "manual-val-display",
+      "passages": [
+        "The FW-8 display uses these symbols after a field reading:",
+        "| Kite | Sample ready |"
+      ],
+      "wrong_answers": [
+        "Reed",
+        "Ring"
+      ]
+    },
+    {
+      "id": "tables-dev-stock",
+      "passages": [
+        "The fictional Sedgewick seed-house counts bins available for immediate issue.",
+        "| Month | Dune grass bins | Meadow flax bins |",
+        "| June | 41 | 19 |"
+      ],
+      "wrong_answers": [
+        "41 bins",
+        "24 bins"
+      ]
+    },
+    {
+      "id": "tables-val-delivery",
+      "passages": [
+        "The fictional Larksedge seed-house records deliveries in kilograms.",
+        "The figures cover delivered stock accepted at the intake desk.",
+        "| Month | Marsh oat (kg) | Ridge rye (kg) |",
+        "| September | 1,250 | 980 |"
+      ],
+      "wrong_answers": [
+        "980 kg",
+        "1,420 kg"
+      ]
+    }
+  ]
+}

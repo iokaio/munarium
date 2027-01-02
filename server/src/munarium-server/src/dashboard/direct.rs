@@ -34,11 +34,13 @@ pub(super) fn protect(mut response: Response) -> Response {
 pub(super) fn refuse(state: &AppState, reason: &'static str) -> Response {
     let id = uuid::Uuid::now_v7();
     let category = match reason {
-        "operator_not_mapped" | "operator_mapping_ambiguous" => SignInRefusal::UnmappedIdentity,
+        "operator_not_mapped" | "operator_mapping_ambiguous" | "operator_not_approved" => {
+            SignInRefusal::UnmappedIdentity
+        }
         "groups_overage" => SignInRefusal::GroupOverage,
         _ => SignInRefusal::UnverifiableIdentity,
     };
-    console_audit::record_signin_refusal(state, category, reason, Some(id));
+    console_audit::record_signin_refusal(&state.metrics, category, reason, Some(id));
     let mut response = proxy_sign_in_document(
         StatusCode::UNAUTHORIZED,
         &format!(
@@ -46,6 +48,9 @@ pub(super) fn refuse(state: &AppState, reason: &'static str) -> Response {
         ),
     );
     if let Ok(value) = HeaderValue::from_str(&id.to_string()) {
+        response
+            .headers_mut()
+            .insert("x-munarium-request-id", value.clone());
         response.headers_mut().insert("x-request-id", value);
     }
     protect(response)
@@ -115,19 +120,22 @@ async fn complete(
         &binding,
     )
     .await?;
-    let (tenant, mut operator) = auth.mapping.resolve(&claims).await.map_err(|e| e.code())?;
+    let (tenant, mut operator) = crate::sign_in_settings::resolve(state, auth, &claims)
+        .await
+        .map_err(|e| e.code())?;
     operator.sign_in = SignInKind::Oidc;
     let id = sessions::new_session_id();
-    let audit = console_audit::begin(
-        state,
-        &tenant,
-        Some(&id),
-        operator.sign_in,
-        Some(&operator),
-        ServerAction::SignIn,
-    )
-    .await
-    .map_err(|_| "audit_unavailable")?;
+    let audit = state
+        .console_audit
+        .begin(
+            &tenant,
+            Some(&id),
+            operator.sign_in,
+            Some(&operator),
+            ServerAction::SignIn,
+        )
+        .await
+        .map_err(|_| "audit_unavailable")?;
     let identity = claims.mapping_inputs(&auth.verifier.audience);
     let Ok(SessionCreation::Created(handle)) =
         sessions::create_direct(state, &tenant, &operator, identity, id).await
@@ -135,7 +143,11 @@ async fn complete(
         finish_signin(state, audit, Completion::Failed).await;
         return Err("session_unavailable");
     };
-    if audit.finish(state, Completion::Ok).await.is_err() {
+    if audit
+        .finish(&state.console_audit, Completion::Ok)
+        .await
+        .is_err()
+    {
         let _ = sessions::sign_out(state, &handle).await;
         return Err("audit_unavailable");
     }

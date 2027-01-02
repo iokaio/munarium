@@ -857,6 +857,7 @@ fn ingest_file_pb(f: dto::IngestFileRequest) -> std::result::Result<pb::IngestFi
         media_type: f.media_type,
         content,
         sha256: f.sha256.unwrap_or_default(),
+        document_date: f.document_date.unwrap_or_default(),
         collections: f.collections.unwrap_or_default(),
     })
 }
@@ -882,6 +883,8 @@ impl GrpcTransport {
                         source_id: None,
                         sha256: None,
                         existed: false,
+                        document_date: None,
+                        document_date_removed: false,
                         bound_to: Vec::new(),
                         error: Some(error),
                     })
@@ -898,7 +901,7 @@ impl GrpcTransport {
             let msg = pb::IngestFilesRequest { files: to_send };
             // Content-addressed and per-item idempotent, but a batch can
             // partially apply — send once, like the REST file plane. And
-            // DEADLINE-EXEMPT like the REST file/bulk sends: a 500-file body
+            // DEADLINE-EXEMPT like the REST file/bulk sends: a 5,000-file body
             // runs to the 256 MiB ceiling.
             let mut req = tonic::Request::new(msg);
             self.apply_auth(&mut req);
@@ -915,6 +918,8 @@ impl GrpcTransport {
                     source_id: opt(r.source_id),
                     sha256: opt(r.sha256),
                     existed: r.existed,
+                    document_date: opt(r.document_date),
+                    document_date_removed: r.document_date_removed,
                     bound_to: r.bound_to,
                     error: opt(r.error),
                 })
@@ -958,6 +963,7 @@ impl GrpcTransport {
                 media_type: meta.media_type.unwrap_or_default(),
                 filename: meta.filename.unwrap_or_default(),
                 shape_ref: meta.shape_ref.unwrap_or_default(),
+                document_date: meta.document_date.unwrap_or_default(),
             })),
         };
         // Feed a CONCRETE stream type (ReceiverStream) into tonic — a boxed
@@ -991,6 +997,8 @@ impl GrpcTransport {
             content_hash: resp.content_hash,
             bytes_len: resp.bytes_len,
             already_existed: resp.already_existed,
+            document_date: opt(resp.document_date),
+            document_date_removed: resp.document_date_removed,
         })
     }
 }
@@ -1617,6 +1625,7 @@ impl SessionsPlane for GrpcTransport {
     ) -> Result<dto::CoveredTurnResponse> {
         reject_zero("top_k", req.top_k.map(u64::from))?;
         let msg = pb::TurnRequest {
+            decline_certified: req.decline_certified,
             filter_json: req
                 .filter
                 .as_ref()
@@ -1884,6 +1893,10 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
             .collect(),
         envelopes,
         completion: completion.map(|c| dto::TurnCompletionDto {
+            certification: c.certification.map(|m| dto::CertificationDto {
+                id: m.id,
+                reviewed_at: m.reviewed_at,
+            }),
             multi_collection,
             provider: c.provider,
             model: c.model,
@@ -1952,6 +1965,7 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
                     supports_completeness: l.supports_completeness,
                     refusal_code: opt(l.refusal_code),
                     elapsed_ms: l.elapsed_ms,
+                    truncated: l.truncated,
                 })
                 .collect(),
             completeness_available: h.completeness_available,
@@ -2086,6 +2100,7 @@ impl TokensPlane for GrpcTransport {
             .into_inner();
         Ok(dto::TokensResponse {
             tokens: resp.tokens.into_iter().map(access_token_info_dto).collect(),
+            truncated: resp.truncated,
         })
     }
 
@@ -2290,6 +2305,7 @@ mod ingest_tests {
             media_type: "text/plain".into(),
             content_base64: "aGVs\nbG8=\n".into(),
             sha256: None,
+            document_date: None,
             collections: None,
         };
         assert_eq!(ingest_file_pb(f).unwrap().content, b"hello");
@@ -2298,6 +2314,7 @@ mod ingest_tests {
             media_type: "text/plain".into(),
             content_base64: "not*base64".into(),
             sha256: None,
+            document_date: None,
             collections: None,
         };
         assert!(ingest_file_pb(bad).is_err());
@@ -2306,6 +2323,7 @@ mod ingest_tests {
             media_type: "text/plain".into(),
             content_base64: "aGVsbG8=".into(),
             sha256: None,
+            document_date: None,
             collections: Some(vec![]),
         };
         assert!(
@@ -2568,6 +2586,32 @@ mod clearview_mapping_tests {
         assert_eq!(decoded.conflicts[0].right.quote, "south");
         report.conflicts[0].left = None;
         assert!(super::comparison(report).is_err());
+    }
+
+    #[test]
+    fn certified_completion_preserves_the_review() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        assert!(super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap()
+            .certification
+            .is_none());
+        wire.completion.as_mut().unwrap().certification = Some(pb::Certification {
+            id: 42,
+            reviewed_at: "2027-01-05T14:02:00Z".into(),
+        });
+        let mark = super::turn_response_dto(wire)
+            .unwrap()
+            .completion
+            .unwrap()
+            .certification
+            .unwrap();
+        assert_eq!(mark.id, 42);
+        assert_eq!(mark.reviewed_at, "2027-01-05T14:02:00Z");
     }
 
     #[test]

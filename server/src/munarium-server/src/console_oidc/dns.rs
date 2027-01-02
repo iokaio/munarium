@@ -102,11 +102,31 @@ mod tests {
         response.to_vec().unwrap()
     }
 
+    /// Windows reserves ranges of ports for TCP or UDP alone and gives out
+    /// free ports in order. So another port for the same protocol can be in
+    /// the same range. Let the two protocols choose in turn.
+    async fn sockets_on_one_port() -> (TcpListener, UdpSocket) {
+        let free = "127.0.0.1:0";
+        let mut refused = Vec::new();
+        for _ in 0..5 {
+            let tcp = TcpListener::bind(free).await.unwrap();
+            match UdpSocket::bind(tcp.local_addr().unwrap()).await {
+                Ok(udp) => return (tcp, udp),
+                Err(error) => refused.push(error),
+            }
+            let udp = UdpSocket::bind(free).await.unwrap();
+            match TcpListener::bind(udp.local_addr().unwrap()).await {
+                Ok(tcp) => return (tcp, udp),
+                Err(error) => refused.push(error),
+            }
+        }
+        panic!("no port was free for both TCP and UDP: {refused:?}");
+    }
+
     #[tokio::test]
     async fn discovery_and_keys_fall_back_with_a_large_dual_stack_dns_reply() {
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tcp, udp) = sockets_on_one_port().await;
         let address = tcp.local_addr().unwrap();
-        let udp = UdpSocket::bind(address).await.unwrap();
         tokio::spawn(async move {
             let mut request = [0; 4096];
             loop {

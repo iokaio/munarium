@@ -51,13 +51,10 @@ fn extractor(limits: IsolatedPdfLimits) -> IsolatedPdfExtractor {
     IsolatedPdfExtractor::new(binary(), limits).expect("valid limits")
 }
 
-#[test]
-fn workbook_uses_the_same_worker_and_obeys_the_output_cap() {
+fn small_workbook() -> Vec<u8> {
     use base64::Engine as _;
-    use munarium_extract::{CellValueKind, Coordinates, ExtractorRegistry};
-
     // One ODS cell with a fictional numeric formula and cached value.
-    let ods = base64::engine::general_purpose::STANDARD.decode(concat!(
+    base64::engine::general_purpose::STANDARD.decode(concat!(
         "UEsDBBQAAAAIAAAAIQCFbDmKLAAAAC4AAAAIAAAAbWltZXR5cGUFwYEJACAIBMCNbCbRh4RSSWv+7jhzmXBb+HiuFFxW",
         "FAnXkLvhTZUHrDWB/lBLAwQUAAAACAAAACEAtwA3AEAAAABYAAAAFQAAAE1FVEEtSU5GL21hbmlmZXN0LnhtbLPJTczL",
         "TEstLrGCMRQqcnPyiuFcW6XSojyr/MTizGKrvMTc1GKrkmSr/ILUvJT85NLc1LwSK1T1VoZ6Bkr6dgBQSwMEFAAAAAgA",
@@ -67,7 +64,181 @@ fn workbook_uses_the_same_worker_and_obeys_the_output_cap() {
         "jx2oB1BLAQIUABQAAAAIAAAAIQCFbDmKLAAAAC4AAAAIAAAAAAAAAAAAAACAAQAAAABtaW1ldHlwZVBLAQIUABQAAAAI",
         "AAAAIQC3ADcAQAAAAFgAAAAVAAAAAAAAAAAAAACAAVIAAABNRVRBLUlORi9tYW5pZmVzdC54bWxQSwECFAAUAAAACAAA",
         "ACEAaWTySLQAAACdAQAACwAAAAAAAAAAAAAAgAHFAAAAY29udGVudC54bWxQSwUGAAAAAAMAAwCyAAAAogEAAAAA",
-    )).unwrap();
+    )).unwrap()
+}
+
+/// Use a real isolated child and the default skip policy. A missing
+/// document can otherwise look like a successful build.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[tokio::test]
+async fn fresh_database_keeps_small_documents_in_the_fallback_pool() {
+    let Some(url) = database_url() else { return };
+    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let database = format!("documents_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {database}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut url = reqwest::Url::parse(&url).unwrap();
+    url.set_path(&database);
+    let check = tokio::task::LocalSet::new()
+        .run_until(async {
+            tokio::task::spawn_local(compare_small_documents(url.to_string())).await
+        })
+        .await;
+    sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    check.unwrap();
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+async fn compare_small_documents(url: String) {
+    use base64::Engine as _;
+    use munarium_extract::{ExtractionMemory, ExtractorRegistry};
+    use munarium_limits::Limit;
+    use munarium_retrieval_pg::PgRetrieval;
+
+    let store = munarium_store_pg::PgStore::connect(&url, "harbor")
+        .await
+        .unwrap();
+    let defaults = munarium_store_pg::document_defaults::load(store.pool())
+        .await
+        .unwrap();
+    assert!(defaults.larger_workers);
+    let pool = Limit::RequestMemory.default_value();
+    assert_eq!(pool, 1024 * MIB);
+    // One paragraph in word/document.xml, with the text "Pier".
+    let word = base64::engine::general_purpose::STANDARD
+        .decode(concat!(
+            "UEsDBBQAAAAIAAAAIQAJlQ9YMQAAAE8AAAARAAAAd29yZC9kb2N1bWVudC54bWyzKbdKyU8uzU3NK7Gz",
+            "KbdKyk+pBNEFIKIIRJTYBWSmFtnog1ggsghMFoBJiGp9JCMAUEsBAhQAFAAAAAgAAAAhAAmVD1gxAAAA",
+            "TwAAABEAAAAAAAAAAAAAAIABAAAAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAABAAEAPwAAAGAAAAAAAA=="
+        ))
+        .unwrap();
+    let files = [
+        (
+            "harbor.ods",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            small_workbook(),
+            "9",
+        ),
+        ("harbor.pdf", PDF, text_pdf(1), "quarterly settlement"),
+        (
+            "harbor.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            word,
+            "Pier",
+        ),
+    ];
+    let previous = IsolatedPdfLimits::LEGACY_PROFILE;
+    let fresh = IsolatedPdfLimits::DEFAULT_PROFILE.defaults_for_pool(pool);
+    for (name, limits, pool) in [
+        ("previous", previous, pool),
+        ("fresh", fresh, pool),
+        ("retry", IsolatedPdfLimits::DEFAULT_PROFILE, 3 << 30),
+    ] {
+        let registry = ExtractorRegistry::new().with_isolated_pdf(extractor(limits));
+        let pg = PgRetrieval::new(store.pool().clone(), "harbor")
+            .with_exact_spans(64)
+            .with_extractors(Arc::new(registry))
+            .with_extraction_pool(ExtractionMemory::new(pool as usize, move |bytes, _| {
+                (bytes <= pool as usize)
+                    .then_some(())
+                    .ok_or_else(|| "pool full".to_string())
+            }));
+        let col = pg
+            .ensure_collection(name, "para", 0, &[], None)
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (path, media, data, _) in &files {
+            let (id, _, _) = pg
+                .put_source("", media, &format!("{name}/{path}"), Some("para"), data)
+                .await
+                .unwrap();
+            pg.bind_source(&col.id, &id, None).await.unwrap();
+            ids.push(id);
+        }
+        let mut incomplete = None;
+        if name == "retry" {
+            // Explicit larger limits in a 1 GiB pool. Change only the
+            // pool for the retry, keeping the same files and identity.
+            let small =
+                pg.clone()
+                    .with_extraction_pool(ExtractionMemory::new(1 << 30, |bytes, _| {
+                        (bytes <= 1 << 30)
+                            .then_some(())
+                            .ok_or_else(|| "pool full".to_owned())
+                    }));
+            let skipped = small
+                .build_collection_index(&col.id, 400, 7, false)
+                .await
+                .unwrap();
+            let omitted = skipped.manifest["deferred_sources"].as_array().unwrap();
+            assert_eq!(omitted.len(), 2);
+            for id in &ids[..2] {
+                assert!(omitted.contains(&serde_json::json!(id)));
+                assert_eq!(
+                    small
+                        .source_info(id)
+                        .await
+                        .unwrap()
+                        .extraction_status
+                        .as_deref(),
+                    Some("deferred")
+                );
+            }
+            let mut text = String::new();
+            small
+                .export_collection_chunks(&col.id, &skipped.id, |chunk| {
+                    text.push_str(&chunk.text);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                text.contains("Pier")
+                    && !text.contains("quarterly settlement")
+                    && !text.contains('9')
+            );
+            incomplete = Some(skipped.id);
+        }
+        let version = pg
+            .build_collection_index(&col.id, 400, 7, false)
+            .await
+            .unwrap();
+        assert_ne!(incomplete.as_ref(), Some(&version.id));
+        let mut chunks = Vec::new();
+        pg.export_collection_chunks(&col.id, &version.id, |chunk| {
+            chunks.push(chunk.text);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let mut outcomes = Vec::new();
+        for ((path, _, _, expected), id) in files.iter().zip(ids) {
+            let status = pg.source_info(&id).await.unwrap().extraction_status;
+            let found = chunks.iter().any(|text| text.contains(*expected));
+            outcomes.push((*path, status, found));
+        }
+        eprintln!("{name} {} {outcomes:?}", limits.identity());
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, status, found)| status.as_deref() == Some("ok") && *found),
+            "{name}: {outcomes:?}"
+        );
+        assert!(version.manifest.get("deferred_sources").is_none());
+    }
+}
+
+#[test]
+fn workbook_uses_the_same_worker_and_obeys_the_output_cap() {
+    use munarium_extract::{CellValueKind, Coordinates, ExtractorRegistry};
+
+    let ods = small_workbook();
     let extract = |limits| {
         ExtractorRegistry::new()
             .with_isolated_pdf(extractor(limits))
@@ -583,6 +754,7 @@ async fn a_cancelled_queued_build_kills_its_isolated_child_and_frees_the_builder
     let artifacts = tempfile::tempdir().expect("artifacts");
     let staging = tempfile::tempdir().expect("staging");
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(pool.clone(), &tenant),
         attempts: BuildAttempts::new(pool.clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -594,6 +766,7 @@ async fn a_cancelled_queued_build_kills_its_isolated_child_and_frees_the_builder
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: Some(fence.clone()),
         job_signal: Some(signal.clone()),
@@ -825,10 +998,11 @@ impl PolicyFixture {
 
     async fn chunks(&self, index_id: &str) -> i64 {
         sqlx::query_scalar(
-            "SELECT count(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2",
+            "SELECT count(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
         )
-        .bind(&self.tenant)
+        .persistent(false).bind(&self.tenant)
         .bind(index_id)
+        .bind(&self.collection_id)
         .fetch_one(&self.pool)
         .await
         .expect("chunks")

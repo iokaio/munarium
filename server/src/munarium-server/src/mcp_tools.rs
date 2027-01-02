@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The compiled MCP tool table and its dispatcher (MCP-RULE-3, §5–§7).
 //!
-//! **Closed table.** Six tools with compiled handlers: allowlisted native routes
+//! **Closed table.** Tools with compiled handlers: allowlisted native routes
 //! (with percent-encoded path values) and dedicated bounded reads. The
 //! caller supplies no route, method or query. A unit test enumerates every
 //! form against a separately maintained allowlist.
@@ -24,11 +24,12 @@
 
 use crate::error::CustomError;
 use crate::mcp::{Caller, McpService, Revision, RpcFailure, INVALID_PARAMS};
-use crate::mcp_store::{self, Admitted, Claim, OperationKey, OperationRow, Outcome};
+use crate::mcp_store::{self, Admitted, Claim, Operation, OperationKey, Outcome};
 use crate::mcp_tool_sets::ResolvedToolSet;
 use crate::state::AppState;
 use axum::body::Body;
 use munarium_core::KernelError;
+use munarium_store_pg::{session_turns, sessions};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -159,6 +160,11 @@ const fn operator_tool(
     }
 }
 
+#[cfg(feature = "code-mode")]
+pub(crate) const COMPUTE_PROGRAM_BYTES: usize = munarium_limits::Limit::CodeProgram.max() as usize;
+#[cfg(feature = "code-mode")]
+pub(crate) const COMPUTE_ID_BYTES: usize = 256;
+
 /// The compiled catalog, in fixed listing order.
 pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
@@ -211,7 +217,7 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: false,
         destructive: true,
     },
-    operator_tool("status","Read readiness","Check Server readiness, live replicas, inference endpoints and the Matrix circuit. Unreadable sources are unknown."),
+    operator_tool("status","Read readiness","Check readiness of Server, live replicas, inference endpoints and Matrix. Unreadable sources are unknown."),
     operator_tool("attention","Check tenant operations","Read tenant attention counts and unknown checks. No operator actions are available."),
     operator_tool("list_work","List work","Page runs, builds or unresolved operations by time and state. Repeat kind with the returned cursor."),
     operator_tool("report","Read an operational report","Page traffic, endpoint, inference or evidence layer statistics for a window. Repeat kind and window with the cursor."),
@@ -231,6 +237,17 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: true,
         destructive: false,
     },
+    #[cfg(feature = "code-mode")]
+    ToolSpec {
+        name: "compute_evidence",
+        title: "Compute over sealed evidence",
+        description: r#"Compute over one sealed evidence table. If a required fact, period or weight is missing, say the table cannot answer. Never substitute a similar column or assume zero. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more."#,
+        scopes: &[munarium_access::SCOPE_MCP, E, munarium_access::SCOPE_EVIDENCE_CODE],
+        keyed: false,
+        paid: false,
+        read_only: true,
+        destructive: false,
+    },
 ];
 
 /// The native routes the table may dispatch to, maintained separately from
@@ -244,6 +261,38 @@ pub const ROUTE_ALLOWLIST: &[Route] = &[
     ("GET", "/v1/evidence/{evidence_id}"),
     ("GET", "/v1/evidence/{evidence_id}/rows"),
 ];
+
+/// Independent of the dispatcher, like ROUTE_ALLOWLIST. Each operation
+/// without a native route must also be exercised by the closed-table test.
+#[cfg(test)]
+const DEDICATED_OPERATIONS: &[&str] = &[
+    "collections",
+    "runbooks",
+    "get_session",
+    "status",
+    "attention",
+    "list_work",
+    "report",
+    "explain_problem",
+    "audit_search",
+    "usage_report",
+    "mcp_activity",
+    "list_tokens",
+    "trace_answer",
+    #[cfg(feature = "code-mode")]
+    "compute_describe",
+    #[cfg(feature = "code-mode")]
+    "compute_run",
+];
+
+#[cfg(feature = "code-mode")]
+pub(crate) fn compute_operation(mode: &str) -> Option<&'static str> {
+    match mode {
+        "describe" => Some("compute_describe"),
+        "run" => Some("compute_run"),
+        _ => None,
+    }
+}
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     CATALOG.iter().find(|t| t.name == name)
@@ -279,7 +328,7 @@ fn key_schema() -> Value {
         "type": "object",
         "description": "Chosen and retained by the client BEFORE the call. Reuse it, alone, to recover an interrupted call; never extend it or mint a new one automatically.",
         "properties": {
-            "id": {"type": "string", "minLength": OperationKey::MIN_ID, "maxLength": OperationKey::MAX_ID, "pattern": "^[A-Za-z0-9_-]+$"},
+            "id": {"type": "string", "minLength": mcp_store::MIN_KEY_ID, "maxLength": mcp_store::MAX_KEY_ID, "pattern": "^[A-Za-z0-9_-]+$"},
             "expires_at": {"type": "string", "format": "date-time", "description": "Immutable RFC 3339 UTC expiry ending in Z, within the server's validity window."}
         },
         "required": ["id", "expires_at"],
@@ -390,6 +439,7 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
                 json!({"type": "string", "format": "date"}),
                 false,
             ),
+            ("multi_collection", json!({"type": "boolean"}), false),
             ("runbook", string(256), false),
             ("session_id", string(256), false),
             (
@@ -430,10 +480,26 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
 pub const MAX_PAGE: usize = munarium_limits::Limit::McpList.max() as usize;
 pub const DEFAULT_PAGE: usize = munarium_limits::Limit::McpList.default_value() as usize;
 pub const MAX_TURNS: usize = munarium_limits::Limit::McpTurns.max() as usize;
-pub const MAX_ROWS: usize = munarium_core::evidence::MAX_ROW_LIMIT;
+pub const MAX_ROWS: usize = munarium_limits::Limit::EvidenceToolRows.max() as usize;
 pub const MAX_COLLECTIONS: usize = munarium_limits::Limit::McpCollections.max() as usize;
 
 fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
+    #[cfg(feature = "code-mode")]
+    if spec.name == "compute_evidence" {
+        // Schema lengths count characters. The handler also checks UTF-8 bytes.
+        return json!({
+            "type": "object",
+            "properties": {
+                "mode": {"type":"string", "enum":["describe", "run"], "description":"For the first describe page send only mode and evidence_id. For run add artifact_hash and program."},
+                "evidence_id": {"type":"string", "minLength":1, "maxLength":COMPUTE_ID_BYTES, "description":"1 to 256 UTF-8 bytes."},
+                "column_offset":{"type":"integer","minimum":0,"description":"For another describe page send column_offset and artifact_hash together. Use next_column_offset from the previous page. Omit for run."},
+                "artifact_hash": {"type":"string", "pattern":"^sha256:[0-9a-f]{64}$", "minLength":71, "maxLength":71, "description":"Required with program for run or with column_offset for another describe page. Copy the hash from describe."},
+                "program": {"type":"string", "minLength":1, "maxLength":COMPUTE_PROGRAM_BYTES, "description":"Required for run only. Supply one synchronous JavaScript arrow function of 1 to 8192 UTF-8 bytes."}
+            },
+            "required":["mode","evidence_id"],
+            "additionalProperties":false
+        });
+    }
     let mut properties = Map::new();
     let mut required = Vec::new();
     if spec.keyed {
@@ -454,21 +520,41 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
         "required": required,
         "additionalProperties": false,
     });
-    if spec.name == "ask" && offer == Offer::Full {
-        schema["oneOf"] = json!([
-            {"maxProperties": 1},
-            {
-                "required": ["collections", "question"],
-                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on", "filter"]}
-            },
-            {
-                "required": ["runbook", "query"],
-                "propertyNames": {"enum": ["operation_key", "runbook", "query", "filter", "session_id", "top_k", "complete", "research_profile"]}
+    if spec.name == "ask" {
+        let fields = &mut schema["properties"];
+        if offer == Offer::Full {
+            for (name, detail) in [
+                (
+                    "collections",
+                    "For a stateless answer, supply collections and question. Omit runbook and query.",
+                ),
+                ("question", "Required with collections only."),
+                ("effective_on", "Optional with collections only."),
+                (
+                    "multi_collection",
+                    "Optional with collections only. Set true to attribute statements and report possible conflicts between the collections. An empty list does not establish agreement.",
+                ),
+                (
+                    "runbook",
+                    "For a session turn, supply runbook and query. Omit collections and question.",
+                ),
+                ("query", "Required with runbook only."),
+                (
+                    "session_id",
+                    "With runbook and query, continue a session on that runbook. Omit to open a session.",
+                ),
+                ("filter", "Optional with either collections and question or runbook and query."),
+                ("top_k", "Optional with runbook only."),
+                ("complete", "Optional with runbook only."),
+                ("research_profile", "Optional with runbook only."),
+            ] {
+                fields[name]["description"] = json!(detail);
             }
-        ]);
-        schema["description"] = json!(
-            "Use collections and question for a stateless answer, or runbook and query for a session turn. Include session_id to continue a session on that runbook. Send operation_key alone to recover."
-        );
+        } else {
+            fields["operation_key"]["description"] = json!(
+                "Recovery only on this deployment. Send the original operation_key alone to read the receipt."
+            );
+        }
     } else if spec.keyed && offer == Offer::Full {
         let exec: Vec<&str> = execution_fields(spec.name)
             .into_iter()
@@ -485,23 +571,37 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
         );
     }
     if spec.name == "usage_report" {
-        schema["oneOf"] = json!([
-        {"properties":{"report":{"const":"usage"}}},
-        {"properties":{"report":{"const":"cost"}},"not":{"required":["group_by"]}},
-        {"properties":{"report":{"const":"budgets"}},"propertyNames":{"enum":["report","limit","cursor"]}}
-        ]);
+        let fields = &mut schema["properties"];
+        fields["report"]["description"] = json!(
+            "Choose usage, cost or budgets. For budgets supply only report and optional limit and cursor."
+        );
+        fields["group_by"]["description"] = json!("For usage only. Omit for cost and budgets.");
+        for field in ["from", "to"] {
+            fields[field]["description"] = json!("Optional for usage and cost. Omit for budgets.");
+        }
     }
     schema
 }
 
 /// `tools/list`: every tool the caller's scopes open, in catalog order, with
 /// the forms offered here. Independent of tenant data (MCP-RULE-7).
-pub fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
+pub async fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
+    #[cfg(feature = "code-mode")]
+    let compute = set.tools.contains(&"compute_evidence")
+        && find("compute_evidence")
+            .is_some_and(|spec| spec.missing_scope(&caller.access).is_none())
+        && crate::mcp_compute_switch::available(state, &caller.access.tenant_id).await;
     let tools: Vec<Value> = CATALOG
         .iter()
-        .filter(|t| set.tools.contains(&t.name) && t.missing_scope(&caller.access).is_none())
+        .filter(|t| {
+            #[cfg(feature = "code-mode")]
+            if t.name == "compute_evidence" && !compute {
+                return false;
+            }
+            set.tools.contains(&t.name) && t.missing_scope(&caller.access).is_none()
+        })
         .map(|t| {
-            json!({
+            let entry = json!({
                 "name": t.name,
                 "title": t.title,
                 "description": t.description,
@@ -513,7 +613,14 @@ pub fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
                     "idempotentHint": t.keyed || t.read_only,
                     "openWorldHint": false,
                 },
-            })
+            });
+            #[cfg(feature = "code-mode")]
+            if t.name == "compute_evidence" {
+                let mut entry = entry;
+                entry["outputSchema"] = crate::mcp_compute::output_schema(&state.mcp.settings);
+                return entry;
+            }
+            entry
         })
         .collect();
     json!({"tools": tools})
@@ -543,7 +650,10 @@ fn question(a: &Args, key: &str) -> Result<Option<String>, CustomError> {
     get_str(a, key, limit.max() as usize, true)
 }
 
-fn page_limit(a: &Args, limit: munarium_limits::Limit) -> Result<Option<u64>, CustomError> {
+pub(crate) fn page_limit(
+    a: &Args,
+    limit: munarium_limits::Limit,
+) -> Result<Option<u64>, CustomError> {
     if let Some(n) = a.get("limit").and_then(Value::as_u64) {
         limit.check(n).map_err(bad)?;
     }
@@ -659,8 +769,14 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                             }
                         }
                     }
-                    Some("cost") => reject_fields(a, &["group_by"])?,
-                    Some("budgets") => reject_fields(a, &["group_by", "from", "to"])?,
+                    Some("cost") => {
+                        reject_fields(a, &["group_by"], "usage_report with report cost")?
+                    }
+                    Some("budgets") => reject_fields(
+                        a,
+                        &["group_by", "from", "to"],
+                        "usage_report with report budgets",
+                    )?,
                     _ => return Err(bad("report must be usage, cost or budgets")),
                 }
             }
@@ -690,7 +806,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             Action::Search
         }
         "ask" if a.contains_key("collections") == a.contains_key("runbook") => {
-            return Err(bad("pass exactly one of collections or runbook"));
+            return Err(bad("Supply collections and question or runbook and query. To recover, send operation_key alone."));
         }
         "ask" if a.contains_key("collections") => {
             reject_fields(
@@ -702,6 +818,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                     "complete",
                     "research_profile",
                 ],
+                "ask with collections",
             )?;
             let question = question(a, "question")?;
             let list = a
@@ -722,12 +839,21 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             if let Some(d) = get_date(a, "effective_on")? {
                 request["effective_on"] = json!(d);
             }
+            match a.get("multi_collection") {
+                None => {}
+                Some(Value::Bool(b)) => request["multi_collection"] = json!(b),
+                Some(_) => return Err(bad("multi_collection must be a boolean")),
+            }
             resources = json!({"collections": names});
             body = Some(request);
             Action::AskCollections
         }
         "ask" => {
-            reject_fields(a, &["question", "effective_on"])?;
+            reject_fields(
+                a,
+                &["question", "effective_on", "multi_collection"],
+                "ask with runbook",
+            )?;
             let runbook = get_str(a, "runbook", 256, true)?.unwrap_or_default();
             let id = get_str(a, "session_id", 256, false)?;
             let turn = question(a, "query")?;
@@ -783,7 +909,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                 if let Some(cursor) = get_u64(rows, "cursor", 0, u32::MAX as u64)? {
                     query.push(("from", cursor.to_string()));
                 }
-                let limit = page_limit(rows, munarium_limits::Limit::EvidenceRows)?
+                let limit = page_limit(rows, munarium_limits::Limit::EvidenceToolRows)?
                     .unwrap_or(munarium_core::evidence::DEFAULT_ROW_LIMIT as u64);
                 query.push(("limit", limit.to_string()));
                 Action::EvidenceRows
@@ -812,9 +938,9 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
     })
 }
 
-fn reject_fields(args: &Args, fields: &[&str]) -> Result<(), CustomError> {
+fn reject_fields(args: &Args, fields: &[&str], form: &str) -> Result<(), CustomError> {
     if let Some(field) = fields.iter().find(|field| args.contains_key(**field)) {
-        return Err(bad(format!("'{field}' is not valid for this form of ask")));
+        return Err(bad(format!("Omit '{field}' for {form}.")));
     }
     Ok(())
 }
@@ -855,6 +981,7 @@ pub(crate) async fn evidence_dispatch_for_test(
     let outcome =
         dispatch_action(&service, &caller, invocation_id, &plan, args, &mut session).await;
     let rec = Record {
+        audit: Default::default(),
         state: &state,
         caller: &caller,
         tool: spec.name,
@@ -898,7 +1025,19 @@ pub(crate) async fn evidence_projection_for_test(
 #[cfg(test)]
 pub(crate) fn tested_routes() -> std::collections::BTreeSet<Route> {
     let mut routes = std::collections::BTreeSet::new();
+    let mut dedicated = std::collections::BTreeSet::new();
+    let mut exercised = std::collections::BTreeSet::new();
     for (name, args) in [
+        ("status", json!({})),
+        ("attention", json!({})),
+        ("list_work", json!({"kind":"runs"})),
+        ("report", json!({"kind":"traffic"})),
+        ("explain_problem", json!({"slug":"invalid-input"})),
+        ("audit_search", json!({})),
+        ("usage_report", json!({"report":"usage"})),
+        ("mcp_activity", json!({})),
+        ("list_tokens", json!({})),
+        ("trace_answer", json!({"session_id":"s","ordinal":1})),
         ("list", json!({"kind": "collections"})),
         ("list", json!({"kind": "runbooks"})),
         ("search", json!({"query": "q", "collection": "c"})),
@@ -916,11 +1055,24 @@ pub(crate) fn tested_routes() -> std::collections::BTreeSet<Route> {
         let action = plan(find(name).unwrap(), args.as_object().unwrap())
             .unwrap()
             .action;
+        exercised.insert(name);
+        if action.route().is_none() {
+            dedicated.insert(action.audit_name());
+        }
         routes.extend(action.route());
         if matches!(action, Action::OpenAndAsk) {
             routes.insert(OPEN_SESSION);
         }
     }
+    #[cfg(feature = "code-mode")]
+    {
+        exercised.insert("compute_evidence");
+        for mode in ["describe", "run"] {
+            dedicated.insert(compute_operation(mode).unwrap());
+        }
+    }
+    assert_eq!(exercised, CATALOG.iter().map(|t| t.name).collect());
+    assert_eq!(dedicated, DEDICATED_OPERATIONS.iter().copied().collect());
     routes
 }
 
@@ -1002,7 +1154,7 @@ fn classify(spec: &ToolSpec, a: &Args) -> Result<Form, CustomError> {
             spec.name
         ))
     })?;
-    let key = OperationKey::parse(key).map_err(bad)?;
+    let key = mcp_store::parse_key(key).map_err(bad)?;
     if a.len() == 1 {
         Ok(Form::Recover(key))
     } else {
@@ -1029,7 +1181,7 @@ fn native_result(raw: &[u8], parsed: Value) -> Value {
     })
 }
 
-fn structured_result(kind: &str, v: Value) -> Value {
+pub(crate) fn structured_result(kind: &str, v: Value) -> Value {
     json!({
         "content": text_block(v.to_string()),
         "structuredContent": v,
@@ -1040,7 +1192,7 @@ fn structured_result(kind: &str, v: Value) -> Value {
 
 /// A tool error carrying a native public problem (type URI, status, R11
 /// guidance) plus its short slug.
-fn problem_result(problem: Value) -> Value {
+pub(crate) fn problem_result(problem: Value) -> Value {
     let slug = problem
         .get("type")
         .and_then(Value::as_str)
@@ -1055,21 +1207,36 @@ fn problem_result(problem: Value) -> Value {
     })
 }
 
-fn custom_problem(e: CustomError) -> Value {
+pub(crate) fn custom_problem(e: CustomError) -> Value {
     let (_, p) = e.to_problem();
     serde_json::to_value(p).unwrap_or_else(|_| json!({"type": "error"}))
 }
 
-fn kernel_problem(e: &KernelError) -> Value {
+pub(crate) fn kernel_problem(e: &KernelError) -> Value {
     let (_, p) = crate::error::to_problem(e);
     serde_json::to_value(p).unwrap_or_else(|_| json!({"type": "error"}))
 }
 
-fn api_problem(e: crate::error::ApiError) -> Value {
+pub(crate) fn api_problem(e: crate::error::ApiError) -> Value {
     match e {
         crate::error::ApiError::Mesh(k) => kernel_problem(&k),
         crate::error::ApiError::Custom(c) => custom_problem(c),
     }
+}
+
+pub(crate) fn client_name(params: &Value) -> Option<String> {
+    params
+        .get("_meta")
+        .and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
+        .and_then(|v| v.get("name"))
+        .and_then(Value::as_str)
+        .filter(|n| {
+            !n.is_empty()
+                && n.len() <= 128
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
+        })
+        .map(str::to_owned)
 }
 
 fn status_of(problem: &Value) -> Option<i32> {
@@ -1084,7 +1251,8 @@ fn status_of(problem: &Value) -> Option<i32> {
 // ---------------------------------------------------------------------------
 
 /// Everything recorded about one call, for the interaction row and metrics.
-struct Record<'a> {
+pub(crate) struct Record<'a> {
+    pub(crate) audit: Arc<std::sync::Mutex<Option<crate::interactions::Ticket>>>,
     state: &'a AppState,
     caller: &'a Caller,
     tool: &'static str,
@@ -1096,39 +1264,119 @@ struct Record<'a> {
     started: std::time::Instant,
 }
 
-impl Record<'_> {
-    /// One interaction row per ADMITTED call, plane `mcp`. Content-free on
-    /// purpose: the tool name and outcome, never arguments or results.
-    fn interaction(&self, invocation_id: &str, status: i32, session_id: Option<String>) {
-        crate::interactions::record(
-            self.state,
-            crate::interactions::InteractionRecord {
-                tenant_id: self.caller.access.tenant_id.clone(),
-                uid: self.caller.access.uid.clone(),
-                session_id,
-                request_id: self.request_id.to_string(),
-                plane: "mcp",
-                method: format!("tools/call {}", self.tool),
-                route_template: None,
-                runbook_ref: None,
-                collection_ids: None,
-                token_jti: Some(self.caller.access.jti.clone()).filter(|j| !j.is_empty()),
-                request: Some(
-                    json!({"tool": self.tool, "action": self.action, "invocation_id": invocation_id}),
-                ),
-                response: Some(json!({"status": status})),
-                status: Some(status),
-                latency_ms: self.started.elapsed().as_millis().min(i32::MAX as u128) as i32,
-            },
-        );
+impl<'a> Record<'a> {
+    #[cfg(feature = "code-mode")]
+    pub(crate) fn compute(
+        state: &'a AppState,
+        caller: &'a Caller,
+        action: &'static str,
+        request_id: &'a str,
+        revision: Revision,
+        rpc_id: &'a Value,
+        started: std::time::Instant,
+    ) -> Self {
+        Self {
+            state,
+            caller,
+            tool: "compute_evidence",
+            audit: Default::default(),
+            action,
+            request_id,
+            revision,
+            rpc_id,
+            started,
+        }
     }
 
-    fn metric(&self, outcome: &str) {
+    /// One content-free interaction per audited tool call on the `mcp` plane.
+    /// Audit admission must succeed first. A later refusal before tool
+    /// admission commits records 503 without an invocation.
+    /// Record the tool name and outcome, never arguments or results.
+    fn row(
+        &self,
+        invocation_id: &str,
+        status: i32,
+        session_id: Option<String>,
+    ) -> crate::interactions::InteractionRecord {
+        let access = &self.caller.access;
+        crate::interactions::InteractionRecord {
+            captured: [false; 2],
+            tenant_id: self.caller.access.tenant_id.clone(),
+            uid: self.caller.access.uid.clone(),
+            session_id,
+            request_id: self.request_id.to_string(),
+            plane: "mcp",
+            method: format!("tools/call {}", self.tool),
+            route_template: None,
+            runbook_ref: None,
+            collection_ids: None,
+            token_jti: Some(access.jti.clone()).filter(|j| !j.is_empty()),
+            owner: crate::interactions::client::owner(Some(&access.jti), &access.uid),
+            request: Some(
+                json!({"tool": self.tool, "action": self.action, "invocation_id": invocation_id}),
+            ),
+            response: Some(json!({"status": status})),
+            status: Some(status),
+            latency_ms: self.started.elapsed().as_millis().min(i32::MAX as u128) as i32,
+        }
+    }
+
+    pub(crate) async fn reserve(
+        &self,
+        invocation_id: &str,
+        effect: bool,
+    ) -> Result<(), CustomError> {
+        if self.state.pg_pool().is_some() {
+            let row = self.row(invocation_id, 0, None);
+            let ticket =
+                crate::interactions::Ticket::begin(&self.state.interactions_tx, row, effect)
+                    .await?;
+            if let Some(key) = ticket.effect() {
+                if !crate::interactions::client::set_effect(key) {
+                    return Err(crate::interactions::unavailable());
+                }
+            }
+            *self.audit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ticket);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn interaction(
+        &self,
+        invocation_id: &str,
+        status: i32,
+        session_id: Option<String>,
+    ) -> bool {
+        let status = if crate::interactions::client::cancelled() {
+            499
+        } else {
+            status
+        };
+        let row = self.row(invocation_id, status, session_id);
+        let ticket = self.audit.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match ticket {
+            Some(ticket) => ticket.complete(row).await,
+            None if self.state.pg_pool().is_none() => {
+                self.state.interactions_tx.record(row);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn metric(&self, outcome: &str) {
         self.state.metrics.inc(
             "munarium_mcp_tool_calls_total",
             crate::metrics::labels(&[("tool", self.tool), ("outcome", outcome)]),
         );
     }
+}
+
+fn withheld() -> Value {
+    let mut error = CustomError::mcp_audit_unavailable();
+    error.title = "MCP completion unavailable";
+    error.detail = "The audit completion could not be confirmed. The result is withheld.".into();
+    problem_result(custom_problem(error))
 }
 
 fn ok(v: Value) -> Result<Value, RpcFailure> {
@@ -1146,10 +1394,42 @@ pub async fn call(
     request_id: &str,
     params: &Value,
 ) -> Result<Value, RpcFailure> {
+    // A call is a large future. On the heap, each scope around it moves a pointer
+    // and not the call, which would not fit the stack of a thread.
+    // The Code Mode task already owns its deadline and observes disconnect.
+    if service.state.pg_pool().is_some()
+        && params.get("name").and_then(Value::as_str) != Some("compute_evidence")
+    {
+        let (service, caller, set) = (service.clone(), caller.clone(), set.clone());
+        let (rpc_id, request_id, params) = (rpc_id.clone(), request_id.to_owned(), params.clone());
+        let (_client, watcher) = crate::interactions::client::for_tool();
+        return tokio::spawn(munarium_providers::request_context::inherit(
+            crate::limit_notice::inherit(watcher.scope(async move {
+                crate::mcp_set_policy::scope(
+                    &set,
+                    &caller.access.tenant_id,
+                    Box::pin(call_in_scope(
+                        &service,
+                        &caller,
+                        &set,
+                        revision,
+                        &rpc_id,
+                        &request_id,
+                        &params,
+                    )),
+                )
+                .await
+            })),
+        ))
+        .await
+        .unwrap_or_else(|_| Ok(withheld()));
+    }
     crate::mcp_set_policy::scope(
         set,
         &caller.access.tenant_id,
-        call_in_scope(service, caller, set, revision, rpc_id, request_id, params),
+        Box::pin(call_in_scope(
+            service, caller, set, revision, rpc_id, request_id, params,
+        )),
     )
     .await
 }
@@ -1180,6 +1460,7 @@ async fn call_in_scope(
         });
     };
     let mut rec = Record {
+        audit: Default::default(),
         state,
         caller,
         tool: spec.name,
@@ -1204,6 +1485,13 @@ async fn call_in_scope(
         return ok(problem_result(custom_problem(CustomError::scope_missing(
             scope,
         ))));
+    }
+    #[cfg(feature = "code-mode")]
+    if spec.name == "compute_evidence" {
+        return crate::mcp_compute::call(
+            service, caller, set, revision, rpc_id, request_id, params,
+        )
+        .await;
     }
     // Bounded arguments and the form, before any admission or work.
     let form = match classify(spec, &args) {
@@ -1267,18 +1555,7 @@ async fn call_in_scope(
     // A6: the durable admission, confirmed before anything else happens.
     let invocation_id = format!("mci-{}", uuid::Uuid::now_v7().simple());
     let admission = mcp_store::Admission {
-        client_name: params
-            .get("_meta")
-            .and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
-            .and_then(|v| v.get("name"))
-            .and_then(Value::as_str)
-            .filter(|n| {
-                !n.is_empty()
-                    && n.len() <= 128
-                    && n.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
-            })
-            .map(str::to_owned),
+        client_name: client_name(params),
         invocation_id: invocation_id.clone(),
         tenant_id: caller.access.tenant_id.clone(),
         uid: caller.access.uid.clone(),
@@ -1313,6 +1590,18 @@ async fn call_in_scope(
         }),
         _ => None,
     };
+    if let Err(error) = rec
+        .reserve(
+            &invocation_id,
+            !matches!(form, Form::Recover(_)) && (spec.paid || !spec.read_only),
+        )
+        .await
+    {
+        rec.metric("audit-refused");
+        let mut problem = custom_problem(error);
+        problem["executed"] = json!(false);
+        return ok(problem_result(problem));
+    }
     let admitted = match mcp_store::admit(state, &admission, keyed).await {
         Ok(a) => a,
         Err(failure) => {
@@ -1344,6 +1633,7 @@ async fn call_in_scope(
             }
             let mut problem = custom_problem(CustomError::mcp_audit_unavailable());
             problem["executed"] = json!(false);
+            rec.interaction(&invocation_id, 503, None).await;
             return ok(problem_result(problem));
         }
     };
@@ -1385,7 +1675,7 @@ async fn call_in_scope(
             )
             .await
         }
-        Admitted::Execute(Claim::Invalid(why)) => {
+        Admitted::Execute(Claim::Invalid(problem)) => {
             mcp_store::record_outcome(
                 state,
                 &invocation_id,
@@ -1398,8 +1688,10 @@ async fn call_in_scope(
             )
             .await;
             rec.metric("key-invalid");
-            rec.interaction(&invocation_id, 400, None);
-            problem_result(custom_problem(CustomError::mcp_operation_key_invalid(why)))
+            rec.interaction(&invocation_id, 400, None).await;
+            problem_result(custom_problem(CustomError::mcp_operation_key_invalid(
+                mcp_store::key_problem(problem),
+            )))
         }
         Admitted::Execute(Claim::Existing(row)) => {
             // A duplicate: never a second execution. Recheck authority before
@@ -1416,7 +1708,9 @@ async fn call_in_scope(
             } else {
                 ("receipt", receipt(state, caller, &row).await)
             };
-            finish_lookup(state, &invocation_id, outcome, &rec).await;
+            if !finish_lookup(state, &invocation_id, outcome, &rec).await {
+                return ok(withheld());
+            }
             value
         }
         Admitted::Recover(row) => {
@@ -1430,7 +1724,9 @@ async fn call_in_scope(
                 }
                 _ => receipt_absent(spec, &key_id),
             };
-            finish_lookup(state, &invocation_id, "receipt", &rec).await;
+            if !finish_lookup(state, &invocation_id, "receipt", &rec).await {
+                return ok(withheld());
+            }
             value
         }
     };
@@ -1442,7 +1738,7 @@ async fn finish_lookup(
     invocation_id: &str,
     outcome: &'static str,
     rec: &Record<'_>,
-) {
+) -> bool {
     mcp_store::record_outcome(
         state,
         invocation_id,
@@ -1455,7 +1751,7 @@ async fn finish_lookup(
     )
     .await;
     rec.metric(outcome);
-    rec.interaction(invocation_id, 200, None);
+    rec.interaction(invocation_id, 200, None).await
 }
 
 /// Headroom for the JSON-RPC wrapper and the revision's `_meta`.
@@ -1584,7 +1880,7 @@ async fn execute(
             )
             .await;
             rec.metric("key-invalid");
-            rec.interaction(invocation_id, 400, None);
+            rec.interaction(invocation_id, 400, None).await;
             return problem_result(custom_problem(CustomError::mcp_operation_key_invalid(
                 "the operation key expired before dispatch; nothing ran",
             )));
@@ -1605,6 +1901,7 @@ async fn execute(
                 },
             )
             .await;
+            rec.interaction(invocation_id, 503, None).await;
             return problem_result(problem);
         }
     }
@@ -1617,10 +1914,20 @@ async fn execute(
         .filter(|_| !matches!(plan.action, Action::Audit(_)))
         .and_then(Value::as_str)
         .map(String::from);
-    let dispatch = dispatch_action(service, caller, invocation_id, plan, args, &mut session);
-    let outcome = tokio::time::timeout_at(deadline, dispatch)
-        .await
-        .unwrap_or(Dispatched::Unknown);
+    // A search statement of the tool ends with the call.
+    let dispatch = munarium_store_pg::search_deadline::within(
+        deadline.into_std(),
+        dispatch_action(service, caller, invocation_id, plan, args, &mut session),
+    );
+    let execution = tokio::time::timeout_at(deadline, dispatch);
+    let outcome = if spec.read_only && !spec.paid {
+        crate::interactions::client::read(execution)
+            .await
+            .and_then(Result::ok)
+    } else {
+        execution.await.ok()
+    }
+    .unwrap_or(Dispatched::Unknown);
     finish_execution(state, spec, invocation_id, keyed, session, outcome, rec).await
 }
 
@@ -1941,17 +2248,22 @@ async fn finish_execution(
     }
     mcp_store::record_outcome(state, invocation_id, keyed, &record).await;
     rec.metric(record.outcome);
-    rec.interaction(
-        invocation_id,
-        record
-            .http_status
-            .unwrap_or(if record.outcome == "unknown" {
-                504
-            } else {
-                200
-            }),
-        record.session_id.clone(),
-    );
+    if !rec
+        .interaction(
+            invocation_id,
+            record
+                .http_status
+                .unwrap_or(if record.outcome == "unknown" {
+                    504
+                } else {
+                    200
+                }),
+            record.session_id.clone(),
+        )
+        .await
+    {
+        return withheld();
+    }
     if oversized {
         return too_large(state, spec, size);
     }
@@ -2011,39 +2323,15 @@ fn build_request(
 // authority helpers
 // ---------------------------------------------------------------------------
 
-struct SessionRow {
-    uid: String,
-    runbook_ref: String,
-    access_level: i32,
-    compartments: Vec<String>,
-}
-
-async fn load_session(state: &AppState, tenant: &str, id: &str) -> Option<SessionRow> {
-    let pool = state.pg_pool()?;
-    let row: Option<(String, String, i32, Vec<String>)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments FROM sessions
-          WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .ok()?;
-    row.map(
-        |(uid, runbook_ref, access_level, compartments)| SessionRow {
-            uid,
-            runbook_ref,
-            access_level,
-            compartments,
-        },
-    )
+async fn load_session(state: &AppState, tenant: &str, id: &str) -> Option<sessions::Session> {
+    sessions::find(state.pg_pool()?, tenant, id).await.ok()?
 }
 
 /// The live token must still own and cover the session (MCP is stricter
 /// than native here by design: a narrower same-uid token cannot reach a
 /// session opened under wider authority). Refusals never say which check
 /// failed or whether the session exists.
-async fn session_authority(
+pub(super) async fn session_authority(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     session_id: &str,
@@ -2161,7 +2449,7 @@ async fn contributors(
 /// Before revealing a receipt's existence, a conflict or an outcome: the
 /// current credential must still hold the original resource authority, and
 /// retention must still allow it (§5.3).
-async fn recheck(state: &AppState, caller: &Caller, row: &OperationRow) -> bool {
+async fn recheck(state: &AppState, caller: &Caller, row: &Operation) -> bool {
     let access = &caller.access;
     let res = &row.resources;
     if let Some(session) = res.get("session_id").and_then(Value::as_str) {
@@ -2208,7 +2496,7 @@ async fn recheck(state: &AppState, caller: &Caller, row: &OperationRow) -> bool 
 
 /// The bounded receipt (§5.3). No request body, transcript, answer or
 /// evidence: identifiers, status and spend only.
-async fn receipt(state: &AppState, caller: &Caller, row: &OperationRow) -> Value {
+async fn receipt(state: &AppState, caller: &Caller, row: &Operation) -> Value {
     let status = match row.state.as_str() {
         "pending" if row.past_deadline => "unknown",
         "pending" => "pending",
@@ -2364,9 +2652,11 @@ async fn list_collections(
         .map(|c| ((c.name.clone(), c.id.clone()), c))
         .collect();
     let (items, next, total) = page(visible, after, limit);
+    let ids: Vec<&str> = items.iter().map(|c| c.id.as_str()).collect();
+    let active = retrieval.active_collection_indexes(&ids).await?;
     let mut out = Vec::new();
     for c in items {
-        let active_index = retrieval.active_collection_index(&c.id).await?;
+        let active_index = active.get(&c.id);
         out.push(json!({
             "id": c.id,
             "name": c.name,
@@ -2399,13 +2689,7 @@ async fn list_runbooks(
         .map(|l| l as usize)
         .unwrap_or(DEFAULT_PAGE);
     let pool = crate::runbooks_api::pool(state)?;
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT runbook_ref, yaml FROM runbooks WHERE tenant_id = $1 AND status != 'removed'",
-    )
-    .bind(&access.tenant_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let rows = munarium_store_pg::runbooks::available(pool, &access.tenant_id).await?;
     let mut latest: std::collections::BTreeMap<
         String,
         (u32, String, munarium_runbooks::RunbookDoc),
@@ -2427,15 +2711,22 @@ async fn list_runbooks(
             latest.insert(name, (version, runbook_ref, doc));
         }
     }
-    let retrieval = state.retrieval_for(&access.tenant_id)?;
+    let collections: std::collections::HashMap<String, munarium_core::retrieval::CollectionInfo> =
+        state
+            .retrieval_for(&access.tenant_id)?
+            .list_collections()
+            .await?
+            .into_iter()
+            .map(|c| (c.name.clone(), c))
+            .collect();
     let mut visible = Vec::new();
     for (name, (version, runbook_ref, doc)) in latest {
         let mut names = Vec::new();
         for spec in doc.spec.effective_collections() {
-            if let Ok(info) = retrieval.collection_by_name(&spec.name).await {
+            if let Some(info) = collections.get(&spec.name) {
                 if info.status == "active" && access.permits(info.access_level, &info.compartments)
                 {
-                    names.push(info.name);
+                    names.push(info.name.clone());
                 }
             }
         }
@@ -2468,20 +2759,13 @@ pub(crate) async fn session_projection(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let pool = crate::runbooks_api::pool(state)?;
-    let header: Option<(String, String, i32, Vec<String>, String, String)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments, state, created_at::text
-           FROM sessions WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(&access.tenant_id)
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments, session_state, created_at) = header
+    let header = sessions::header(pool, &access.tenant_id, id)
+        .await?
         .ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: id.to_string(),
         })?;
+    let session = header.session;
     let (low, limit): (i64, i64) = match (
         args.get("ordinal").and_then(Value::as_u64),
         args.get("after_ordinal").and_then(Value::as_u64),
@@ -2495,35 +2779,18 @@ pub(crate) async fn session_projection(
         ),
     };
     let exact = args.get("ordinal").is_some();
-    #[allow(clippy::type_complexity)]
-    let turns: Vec<(
-        i32,
-        String,
-        Vec<String>,
-        sqlx::types::Json<munarium_api_types::json::LiteralValue>,
-        sqlx::types::Json<munarium_api_types::json::LiteralValue>,
-        Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>>,
-        String,
-        Option<sqlx::types::Json<Vec<munarium_api_types::SkippedCollectionDto>>>,
-    )> = sqlx::query_as(
-        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
-                skipped
-           FROM session_turns
-          WHERE tenant_id = $1 AND session_id = $2 AND ordinal >= $3
-            AND ($5 = false OR ordinal = $3)
-          ORDER BY ordinal LIMIT $4",
+    let turns = session_turns::from(
+        pool,
+        &access.tenant_id,
+        id,
+        low.min(i32::MAX as i64) as i32,
+        exact,
+        limit + 1,
     )
-    .bind(&access.tenant_id)
-    .bind(id)
-    .bind(low.min(i32::MAX as i64) as i32)
-    .bind(limit + 1)
-    .bind(exact)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    .await?;
     // A native turn may have committed between the authority check and
     // this read. Check again after fetching before exposing the snapshot.
-    if !crate::mcp_set_policy::session_visible(state, access, id, &runbook_ref).await {
+    if !crate::mcp_set_policy::session_visible(state, access, id, &session.runbook_ref).await {
         return Err(KernelError::Forbidden(
             "the session is not available to this credential".into(),
         )
@@ -2533,21 +2800,11 @@ pub(crate) async fn session_projection(
     let selected: Vec<munarium_api_types::SessionTurnDto> = turns
         .into_iter()
         .take(limit as usize)
-        .map(
-            |(ordinal, query, searched, hits, envelope, completion, created_at, skipped)| {
-                munarium_api_types::SessionTurnDto {
-                    ordinal: ordinal as u32,
-                    query,
-                    collections_searched: searched,
-                    hits: hits.0 .0,
-                    envelope: envelope.0 .0,
-                    completion: completion.map(|v| v.0 .0),
-                    created_at,
-                    skipped: skipped.map(|v| v.0),
-                }
-            },
-        )
+        .map(crate::sessions_api::turn_dto)
         .collect();
+    if selected.is_empty() {
+        munarium_store_pg::session_removal::refuse_removed(pool, &access.tenant_id, id).await?;
+    }
     if exact && selected.is_empty() {
         return Err(KernelError::NotFound {
             kind: "turn",
@@ -2564,12 +2821,12 @@ pub(crate) async fn session_projection(
     let turns = serde_json::to_value(&selected).map_err(|e| KernelError::Storage(e.to_string()))?;
     Ok(json!({
         "session_id": id,
-        "uid": uid,
-        "runbook_ref": runbook_ref,
-        "access_level": access_level,
-        "compartments": compartments,
-        "state": session_state,
-        "created_at": created_at,
+        "uid": session.uid,
+        "runbook_ref": session.runbook_ref,
+        "access_level": session.access_level,
+        "compartments": session.compartments,
+        "state": header.state,
+        "created_at": header.created_at,
         "turns": turns,
         "page": {"next_after_ordinal": next},
     }))
@@ -2619,3 +2876,7 @@ mod ask_limits {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_input_schema_tests.rs"]
+mod input_schema_tests;

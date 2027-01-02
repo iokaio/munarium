@@ -79,6 +79,7 @@ async fn legacy_collection_shape_and_direct_match_wave_one() {
     let artifacts = tempfile::tempdir().unwrap();
     let stage = tempfile::tempdir().unwrap();
     let context = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), TENANT),
         attempts: BuildAttempts::new(store.pool().clone(), TENANT),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -90,6 +91,7 @@ async fn legacy_collection_shape_and_direct_match_wave_one() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

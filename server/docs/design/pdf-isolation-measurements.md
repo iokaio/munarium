@@ -243,8 +243,8 @@ Concurrency, with a 2,000-line document and a cap of two:
   including under the pod's cgroup memory limit.
 - **REST latency under extraction load.** The service probe measures in-process
   work, not served requests.
-- **OCR.** Scanned documents need the `ocr` feature, which is outside this
-  profile.
+- **OCR.** The PDF worker reads text layers only. Server can send scans
+  to an optional document intelligence provider outside this profile.
 
 ## Provisional defaults as chosen from the Windows run
 

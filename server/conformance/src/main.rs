@@ -17,7 +17,7 @@
 //!                             for a FRESH tenant, both with
 //!                             MUNARIUM_REGISTRY_TTL_SECS=1. Proves registry
 //!                             convergence, shared idempotency, interleaved seq
-//!                             allocation, and the run advisory lock.
+//!                             allocation, and the lease of a run.
 //!
 //! Passing BOTH --http and --grpc is the cross-plane parity check: the same
 //! scenario set must go green on each plane.

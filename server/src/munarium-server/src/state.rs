@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AppState: tenant-scoped store resolution + the idempotency record store.
+//! AppState: tenant-scoped store resolution.
 
 use crate::config::{
     AuthMode, BlobAuthConfig, Config, DocIntelAuthConfig, DocIntelConfig, ServerRole,
@@ -127,6 +127,7 @@ pub(crate) fn compiled_engines() -> Vec<String> {
 /// signals. Neither handler needs the tenant registries or credentials.
 #[derive(Clone)]
 pub(crate) struct Readiness {
+    mount_unavailable: Arc<std::sync::atomic::AtomicBool>,
     pool: Option<sqlx::PgPool>,
     draining: Arc<std::sync::atomic::AtomicBool>,
     datastore: Arc<crate::datastore_serving::DatastoreReadiness>,
@@ -137,6 +138,7 @@ impl axum::extract::FromRef<Arc<AppState>> for Readiness {
         Self {
             pool: state.pg_pool().cloned(),
             draining: state.draining.clone(),
+            mount_unavailable: state.fleet.mount.unavailable.clone(),
             datastore: state.retrieval.readiness.clone(),
         }
     }
@@ -147,8 +149,16 @@ impl Readiness {
         self.draining.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn search_wait(&self) -> Option<String> {
+        self.datastore.search_wait()
+    }
+
     pub(crate) async fn ready(&self) -> bool {
-        store_ready(self.pool.as_ref()).await && self.datastore.admits()
+        !self
+            .mount_unavailable
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && store_ready(self.pool.as_ref()).await
+            && self.datastore.admits()
     }
 }
 
@@ -156,19 +166,30 @@ async fn store_ready(pool: Option<&sqlx::PgPool>) -> bool {
     match pool {
         Some(pool) => tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            sqlx::query("SELECT 1").execute(pool),
+            munarium_store_pg::installation::answers(pool),
         )
         .await
-        .map(|r| r.is_ok())
         .unwrap_or(false),
         None => true,
     }
 }
 
 pub struct AppState {
+    pub(crate) grant_policies: std::sync::OnceLock<crate::applications::Policies>,
     pub(crate) workers: crate::lifecycle::Workers,
+    /// How this process was sized. Empty where no startup sized it.
+    pub(crate) sizing: std::sync::OnceLock<crate::sizing::Sizing>,
     pub config: Config,
     pub installation: crate::recovery_epoch::Installation,
+    pub(crate) audit_bytes: usize,
+    /// How long a request body may stop.
+    pub(crate) request_idle: std::time::Duration,
+    /// Share of the documents that has to change before a vocabulary is
+    /// generated again.
+    pub(crate) vocabulary_change_percent: f64,
+    pub(crate) bulk_session_documents: u64,
+    pub(crate) document_bytes: u64,
+    pub(crate) bulk_writers: tokio::sync::Semaphore,
     pub(crate) answer_limits: crate::answers_api::AnswerLimits,
     pub(crate) curation: crate::curation::Records,
     pub platform: Option<crate::platform_api::PlatformRuntime>,
@@ -179,14 +200,19 @@ pub struct AppState {
     pub shapes: munarium_shapes::ShapeRegistry,
     shapes_loaded: Mutex<HashMap<String, std::time::Instant>>,
     /// BYOK provider configs (credentialRef only; keys resolve at call time).
-    pub providers: crate::providers_api::ProviderRegistry,
+    pub providers: Arc<crate::providers_api::ProviderRegistry>,
+    /// What a completion or an embedding needs, whoever asks for it.
+    pub(crate) provider_calls: crate::providers_api::ProviderCalls,
     /// Per-call output-token budgets (2026-09-02): tenant replacements over
     /// the process defaults, cached like the provider registry.
-    pub max_tokens: crate::max_tokens_api::MaxTokensRegistry,
+    pub max_tokens: Arc<crate::max_tokens_api::MaxTokensRegistry>,
+    pub(crate) tokens: crate::capability_tokens::CapabilityTokens,
     /// Interaction capture: the bounded channel to the writer task.
+    pub(crate) audit_bodies: Option<crate::interactions::bodies::Storage>,
     pub interactions_tx: crate::interactions::InteractionSender,
+    pub idempotency: Arc<crate::idempotency::Records>,
     documents: Documents,
-    pub(crate) evidence_rows: crate::evidence_api::EvidenceRowCache,
+    pub(crate) evidence_tables: Arc<crate::evidence_tables::EvidenceTables>,
     pub(crate) extraction: Extraction,
     retrieval: Retrieval,
     /// The optional inference endpoint (ClearView IR-1 to IR-4). Off unless
@@ -215,34 +241,37 @@ pub struct AppState {
     /// control reserve, which is the whole ceiling by default, beside the
     /// reserve and the opt-in heavy bound.
     pub admission: crate::admission::Admission,
+    pub(crate) quotas: Arc<crate::quotas::Quotas>,
     pub memory: Arc<crate::body_budget::Budget>,
+    /// Audit records from the start of their requests until they are written.
+    /// A pool of its own, so that neither side can use up the other.
+    pub(crate) audit_memory: Arc<crate::body_budget::Budget>,
+    pub(crate) cache_sizes: crate::memory_plan::CacheSizes,
+    pub(crate) run_leases: Arc<crate::runbooks_api::runs::RunLeases>,
+    /// Selected ranges staged for verified originals, across both listeners.
+    pub download_disk: Arc<crate::body_budget::Budget>,
     /// Set by main's shutdown watcher the moment a stop signal fires; both
     /// planes' /readyz flip to 503 "draining" so load balancers stop
     /// routing while in-flight work finishes under the grace window.
     pub draining: Arc<std::sync::atomic::AtomicBool>,
-    /// Per-boot random secret for the /admin CSRF synchronizer token (the
-    /// dashboard's mutating forms). Stateless by design: a restart
-    /// invalidates in-flight forms, which re-render — an accepted caveat
-    /// documented in docs/security-posture.md.
+    /// The random key of the /admin CSRF synchronizer token (the dashboard's
+    /// mutating forms). Every replica of one database has the same key, so a
+    /// form works on each of them and after a restart. The memory store makes
+    /// one for each process. See docs/security-posture.md.
     pub boot_secret: String,
     /// The console login (ClearView U10): `legacy` by default; under
     /// `MUNARIUM_CONSOLE_SESSIONS=enabled`, revocable sessions in the shared
     /// `console_sessions` table (in process on the memory store).
     pub console: crate::console_sessions::ConsoleSessions,
-    pub(crate) console_audit: crate::console_audit::MemoryStore,
+    pub(crate) console_audit: crate::console_audit::Records,
     /// This process's replica identity and deployment environment: the scope
     /// of its heartbeat and of the console fleet mode (ClearView SCALE-3 and
     /// LOGIN1, `replica_fleet.rs`).
-    pub fleet: crate::replica_fleet::FleetIdentity,
+    pub fleet: Arc<crate::replica_fleet::FleetIdentity>,
     /// The opt-in MCP endpoint (ClearView A1-A9): settings, the per-replica
     /// concurrency bound and, in tests, admission fault injection. With
     /// `MUNARIUM_MCP` unset nothing reads it beyond the router's switch.
     pub mcp: crate::mcp::McpRuntime,
-}
-
-pub struct IdemRecord {
-    pub request_hash: String,
-    pub response_json: String,
 }
 
 pub(crate) struct Extraction {
@@ -254,11 +283,41 @@ pub(crate) struct Extraction {
     /// eligible `exact@1` workbook extraction across the process.
     extractors: Arc<munarium_extract::ExtractorRegistry>,
     extraction_reuse: bool,
+    pub(crate) larger_cache: bool,
+    pub(crate) larger_workers: bool,
+    pub(crate) worker_default: usize,
     pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
+    pub(crate) proposed_pdf: Option<crate::config::PdfExtractionConfig>,
 }
 
 impl Extraction {
-    fn initialize(config: &Config, extraction_reuse: bool) -> Result<Self> {
+    /// The reuse recipe includes the slot count in addition to the PDF
+    /// identity recorded in the manifest. Queue wait has no adoption default.
+    pub(crate) fn document_identity(&self, profile: crate::config::PdfExtractionConfig) -> String {
+        use crate::config::PdfExtractionConfig;
+        match profile {
+            PdfExtractionConfig::Inline => "pdf-text@1".to_owned(),
+            PdfExtractionConfig::Isolated(limits, _) if self.extraction_reuse => {
+                format!("{};slots={}", limits.identity(), limits.max_concurrent)
+            }
+            PdfExtractionConfig::Isolated(limits, _) => limits.identity(),
+        }
+    }
+
+    pub(crate) fn full_cache_read_bytes(larger: bool) -> usize {
+        use munarium_limits::Limit;
+        munarium_retrieval_pg::cache_reservation(
+            Limit::CacheText.cache_bound(larger) as usize,
+            Limit::CacheCoordinates.cache_bound(larger) as usize,
+        )
+    }
+
+    fn initialize(
+        config: &Config,
+        extraction_reuse: bool,
+        defaults: munarium_store_pg::document_defaults::DocumentDefaults,
+        pool: u64,
+    ) -> Result<Self> {
         let doc_intel = build_doc_intel(config)?;
         match &doc_intel {
             Some(p) => tracing::info!(provider = p.id(), "document intelligence enabled"),
@@ -266,9 +325,31 @@ impl Extraction {
                 "document intelligence disabled (MUNARIUM_DOCINTEL=none) — local extraction only"
             ),
         }
-        let pdf_extraction =
-            crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
-        let extractors = build_extractors(pdf_extraction)?;
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let pdf_extraction = crate::config::pdf_extraction_for(
+            |k| std::env::var(k).ok(),
+            defaults.larger_workers,
+            cpus,
+            pool,
+        )
+        .map_err(KernelError::InvalidInput)?;
+        // Capture the proposed profile in the same startup environment. An
+        // invalid proposal must not prevent serving the current profile.
+        let proposed_pdf =
+            crate::config::proposed_pdf_extraction(|k| std::env::var(k).ok(), cpus, pool).ok();
+        let worker_default = match pdf_extraction {
+            crate::config::PdfExtractionConfig::Isolated(limits, _) if defaults.larger_workers => {
+                limits.worker_count(cpus, pool)
+            }
+            _ => munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE.worker_count(cpus, pool),
+        };
+        let extractors = build_extractors(pdf_extraction, defaults.larger_workers)?;
+        crate::document_capacity::report(
+            pdf_extraction,
+            defaults.larger_cache,
+            extraction_reuse,
+            pool,
+        );
         match pdf_extraction {
             crate::config::PdfExtractionConfig::Inline => {}
             crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(
@@ -287,7 +368,11 @@ impl Extraction {
             doc_intel,
             extractors,
             extraction_reuse,
+            larger_cache: defaults.larger_cache,
+            larger_workers: defaults.larger_workers,
+            worker_default,
             pdf_extraction,
+            proposed_pdf,
         })
     }
 }
@@ -339,17 +424,32 @@ struct Retrieval {
     shadow: Option<Arc<crate::shadow_plane::ShadowPlane>>,
     readiness: Arc<crate::datastore_serving::DatastoreReadiness>,
     builder: Option<crate::datastore_jobs::BuilderSettings>,
+    /// Unused artifacts whose files this Server removes at the same time.
+    removals: std::num::NonZeroUsize,
+    role: crate::search_servers::Role,
 }
 
 impl Retrieval {
     fn initialize(
+        role: crate::search_servers::Role,
         capabilities: munarium_retrieval::capabilities::DatastoreCapabilities,
         stores: &StoreRegistry,
         config: &Config,
         workers: &crate::lifecycle::Workers,
         metrics: &Arc<crate::metrics::Metrics>,
-    ) -> Self {
+        index_memory: u64,
+        machine: crate::sizing::Builder,
+    ) -> Result<Self> {
+        use crate::search_servers::Role;
         use munarium_retrieval::RetrievalMode;
+        if !matches!(role, Role::Combined)
+            && capabilities.effective_mode != RetrievalMode::Datastore
+        {
+            return Err(KernelError::InvalidInput(format!(
+                "MUNARIUM_SERVER_ROLE={} needs MUNARIUM_RETRIEVAL_MODE=datastore",
+                role.as_str()
+            )));
+        }
         if capabilities.effective_mode != RetrievalMode::Postgres {
             if let StoreRegistry::Pg(base) = stores {
                 crate::datastore_builds::spawn_reconciler(
@@ -367,7 +467,7 @@ impl Retrieval {
         let parts = match capabilities.effective_mode {
             munarium_retrieval::RetrievalMode::Shadow
             | munarium_retrieval::RetrievalMode::Datastore => {
-                match crate::datastore_serving::DatastoreParts::build(config) {
+                match crate::datastore_serving::DatastoreParts::build(config, index_memory, &role) {
                     Ok(p) => Some(p),
                     Err(why) => {
                         tracing::error!(%why, "datastore infrastructure unavailable");
@@ -377,33 +477,68 @@ impl Retrieval {
             }
             _ => None,
         };
+        let parts = match parts {
+            Some(parts) => match parts.take_local_directory(workers) {
+                Ok(()) => Some(parts),
+                // Only comparisons depend on it in shadow mode.
+                Err(why) if capabilities.effective_mode == RetrievalMode::Shadow => {
+                    tracing::error!(%why, "datastore infrastructure unavailable");
+                    None
+                }
+                Err(why) => {
+                    return Err(KernelError::InvalidInput(format!(
+                        "MUNARIUM_DATASTORE_LOCAL_ROOT: {why}"
+                    )))
+                }
+            },
+            None => None,
+        };
         let shadow = if capabilities.effective_mode == RetrievalMode::Shadow {
             crate::shadow_plane::ShadowPlane::build(parts.as_ref())
         } else {
             None
         };
-        let builder =
-            crate::datastore_jobs::builder_settings(matches!(stores, StoreRegistry::Pg(_)));
-        Self {
+        // Other Servers do not see a search Server, and a builder they must see.
+        let builds = matches!(stores, StoreRegistry::Pg(_)) && !matches!(role, Role::Search(_));
+        let builder = crate::datastore_jobs::builder_settings(builds, machine);
+        Ok(Self {
             capabilities,
             parts,
             shadow,
             readiness: Default::default(),
             builder,
-        }
+            removals: crate::index_removal::at_once().map_err(KernelError::InvalidInput)?,
+            role,
+        })
     }
 
     fn start(&self, state: &Arc<AppState>) {
+        for warning in self.role.list_warnings() {
+            tracing::warn!("{warning}");
+        }
         // A PostgreSQL builder is independent of the serving mode.
         if let (Some(settings), Some(pool)) = (self.builder, state.pg_pool()) {
             let handle = crate::datastore_jobs::spawn_builder_with(state, pool.clone(), settings);
             state.workers.register_builder(handle);
+        }
+        // A search Server only reads the store.
+        if self.capabilities.effective_mode != munarium_retrieval::RetrievalMode::Postgres
+            && !matches!(self.role, crate::search_servers::Role::Search(_))
+        {
+            crate::index_removal::start(state, self.capabilities.retired_retention, self.removals);
         }
         // The readiness warmer. Datastore mode only: it is what
         // holds /readyz false until every selected scope's serving-required
         // set is open, and what heartbeats this node into the fleet table.
         if self.capabilities.effective_mode == munarium_retrieval::RetrievalMode::Datastore {
             match &self.parts {
+                Some(_) if self.role.searches_elsewhere() => {
+                    self.await_search_servers(state);
+                    if self.role.asks_groups() {
+                        let watch = crate::search_servers::watch_groups(Arc::downgrade(state));
+                        state.workers.start(watch);
+                    }
+                }
                 Some(parts) => crate::datastore_serving::spawn_warmer(state, parts.clone()),
                 None => {
                     // No infrastructure in datastore mode: this replica can
@@ -415,6 +550,27 @@ impl Retrieval {
                 }
             }
         }
+    }
+}
+
+impl Retrieval {
+    /// A Server that holds no index is ready at once, unless it has to wait for
+    /// the search Servers that are live now.
+    fn await_search_servers(&self, state: &Arc<AppState>) {
+        self.readiness.mark_held_elsewhere();
+        let (Some(calls), Some(pool)) = (self.role.calls(), state.pg_pool()) else {
+            return;
+        };
+        self.readiness.wait_for_search_servers("");
+        let gate = self.role.gate(state.deployment_environment_id());
+        state
+            .workers
+            .start(crate::search_servers::await_search_servers(
+                calls.clone(),
+                gate,
+                pool.clone(),
+                self.readiness.clone(),
+            ));
     }
 }
 
@@ -431,16 +587,17 @@ struct Documents {
     /// like evidence does: a memory-ledger deployment gets the memory ledger
     /// (single replica by validation, so its mutex is the whole story), a
     /// Postgres deployment shares one table across every replica.
-    budgets: Arc<dyn munarium_core::budget::BudgetStore>,
+    spend: crate::daily_spend::DailySpend,
 }
 
 impl Documents {
     fn initialize(
         config: &Config,
         stores: &StoreRegistry,
+        memory: u64,
         workers: &crate::lifecycle::Workers,
     ) -> Result<Self> {
-        let sources = build_source_store(config, stores)?;
+        let sources = build_source_store(config, stores, memory)?;
         if let StoreRegistry::Pg(base) = stores {
             let pool = base.pool().clone();
             workers.start(async move {
@@ -475,7 +632,7 @@ impl Documents {
         Ok(Self {
             sources,
             evidence,
-            budgets,
+            spend: crate::daily_spend::DailySpend::new(budgets),
         })
     }
 
@@ -553,13 +710,18 @@ impl Documents {
 
 struct Ledger {
     stores: StoreRegistry,
-    /// Idempotency records for the MEMORY store only — pg mode is
-    /// table-backed (idempotency_keys, shared across instances and pruned
-    /// by the janitor task AppState::new spawns; MUNARIUM_IDEMPOTENCY_TTL_SECS).
-    idem: Mutex<HashMap<(String, String), IdemRecord>>,
+    replicas: Option<Arc<munarium_store_pg::position::ReplicaReads>>,
+    /// One more connection, for the heartbeat and the run leases.
+    upkeep: Option<sqlx::PgPool>,
     /// Chronology rules assets in MEMORY-store mode only (dev/tests); pg
     /// mode persists to the chronology_rules table. (tenant, name) -> yaml.
     chrono_rules_mem: Mutex<HashMap<(String, String), String>>,
+}
+
+impl AppState {
+    pub(crate) fn replica_reads(&self) -> Option<&Arc<munarium_store_pg::position::ReplicaReads>> {
+        self.ledger.replicas.as_ref()
+    }
 }
 
 impl Ledger {
@@ -570,7 +732,8 @@ impl Ledger {
         }
     }
 
-    async fn initialize(config: &Config) -> Result<Self> {
+    async fn initialize(config: &Config, seals: u32) -> Result<Self> {
+        let mut replicas = None;
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
             StoreKind::Postgres => {
@@ -581,19 +744,62 @@ impl Ledger {
                         "MUNARIUM_STORE=postgres requires MUNARIUM_DATABASE_URL".into(),
                     )
                 })?;
-                StoreRegistry::Pg(
-                    PgStore::connect_with_pool_size(
-                        &url,
-                        munarium_store_pg::DEFAULT_TENANT,
-                        config.db_max_conns,
-                    )
-                    .await?,
-                )
+                let reads = crate::settings::values::GATE_READS
+                    .read()
+                    .map_err(KernelError::InvalidInput)?;
+                let (tenant, connections) =
+                    (munarium_store_pg::DEFAULT_TENANT, config.db_max_conns);
+                if let Some(reader) = std::env::var(crate::settings::REPLICA_URL.name)
+                    .ok()
+                    .filter(|url| !url.trim().is_empty())
+                {
+                    let limit = crate::sizing::standby_limit(connections.saturating_add(seals));
+                    replicas = Some(munarium_store_pg::position::ReplicaReads::new(
+                        &reader,
+                        &crate::settings::REPLICA_RECEIVER.text(),
+                        limit,
+                    ));
+                }
+                if replicas.as_ref().is_some_and(|reads| !reads.enabled()) {
+                    tracing::warn!("invalid replica settings, using the primary for all reads");
+                }
+                let store = match crate::settings::direct_database_url() {
+                    None => {
+                        PgStore::connect_with_replica(&url, tenant, connections, replicas.as_ref())
+                            .await?
+                    }
+                    Some(direct) if crate::settings::through_pooler(&url, &direct) => {
+                        PgStore::connect_through_pooler_with_replica(
+                            &url,
+                            &direct,
+                            tenant,
+                            connections,
+                            replicas.as_ref(),
+                        )
+                        .await?
+                    }
+                    Some(owner) => {
+                        PgStore::connect_beside_owner(
+                            &url,
+                            &owner,
+                            tenant,
+                            connections,
+                            replicas.as_ref(),
+                        )
+                        .await?
+                    }
+                };
+                StoreRegistry::Pg(store.with_gate_reads(reads))
             }
+        };
+        let upkeep = match &stores {
+            StoreRegistry::Pg(base) => Some(munarium_store_pg::upkeep::pool(base.pool())),
+            StoreRegistry::Mem(_) => None,
         };
         Ok(Self {
             stores,
-            idem: Default::default(),
+            replicas,
+            upkeep,
             chrono_rules_mem: Default::default(),
         })
     }
@@ -619,8 +825,7 @@ impl Ledger {
             None => {
                 if let StoreRegistry::Pg(pg) = &self.stores {
                     let enrolled: bool =
-                        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform_authority)")
-                            .fetch_one(pg.pool())
+                        munarium_store_pg::platform_authority::any_enrolled(pg.pool())
                             .await
                             .map_err(|_| {
                                 KernelError::Storage("authority profile check unavailable".into())
@@ -638,106 +843,66 @@ impl Ledger {
         Ok(platform)
     }
 
-    fn start(&self, config: &Config, workers: &crate::lifecycle::Workers) {
-        // Idempotency janitor (pg mode; the comment above `idem` was a
-        // promise from 2026-08-10 that only became true 2026-08-17): prune
-        // records older than MUNARIUM_IDEMPOTENCY_TTL_SECS. Every instance runs
-        // one — the DELETEs are disjoint-or-idempotent, so N concurrent
-        // janitors are harmless. The first tick is jittered so a fleet
-        // restarted together does not sweep in lockstep.
+    fn start(
+        &self,
+        workers: &crate::lifecycle::Workers,
+        cleanup: Vec<crate::cleanup::Plan>,
+        metrics: Arc<crate::metrics::Metrics>,
+        retention: Option<u32>,
+    ) {
+        // Old records and idle sessions. One Server of the installation deals
+        // with each kind at a time.
         if let StoreRegistry::Pg(base) = &self.stores {
-            let ttl = config.idempotency_ttl_secs;
-            if ttl > 0 {
-                let pool = base.pool().clone();
-                let interval = std::time::Duration::from_secs((ttl / 24).max(300));
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-                workers.start(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        let result = sqlx::query(
-                            "DELETE FROM idempotency_keys
-                              WHERE created_at < now() - make_interval(secs => $1)",
-                        )
-                        .bind(ttl as f64)
-                        .execute(&pool)
-                        .await;
-                        match result {
-                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
-                                pruned = r.rows_affected(),
-                                "idempotency janitor pruned expired records"
-                            ),
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "idempotency janitor sweep failed")
-                            }
-                        }
-                        if let Err(e) = crate::command_recovery::prune_completed(&pool, ttl).await {
-                            tracing::warn!(error = %e, "guarded command receipt sweep failed");
-                        }
-                        tokio::time::sleep(interval).await;
-                    }
-                });
-            }
-        }
-        // Idle-session expiry sweep (pg mode; 2026-08-18 — the deferred
-        // half of the session-lifecycle close). Same janitor shape as the
-        // idempotency pruner: jittered, N-replica-safe (the UPDATE is
-        // idempotent), disabled at ttl=0. An expired session's next turn
-        // answers 409 `session-not-open` — the refusal path already
-        // enforces whatever the column says.
-        if let StoreRegistry::Pg(base) = &self.stores {
-            let ttl = config.session_idle_ttl_secs;
-            if ttl > 0 {
-                let pool = base.pool().clone();
-                let interval = std::time::Duration::from_secs((ttl / 24).max(60));
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-                workers.start(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        let result = sqlx::query(
-                            "UPDATE sessions SET state = 'expired'
-                              WHERE state = 'open'
-                                AND COALESCE(last_turn_at, created_at)
-                                    < now() - make_interval(secs => $1)",
-                        )
-                        .bind(ttl as f64)
-                        .execute(&pool)
-                        .await;
-                        match result {
-                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
-                                expired = r.rows_affected(),
-                                "session janitor expired idle sessions"
-                            ),
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "session janitor sweep failed")
-                            }
-                        }
-                        tokio::time::sleep(interval).await;
-                    }
-                });
-            }
+            crate::cleanup::start(workers, base.pool(), cleanup);
         }
         // ledger_events partition maintenance (pg mode): one sweep now and
-        // one per day. Advisory-locked inside the sweep, so N instances are
-        // safe; must run BEFORE overflow into the default partition (the
-        // module header in munarium-store-pg/src/partitions.rs has the story).
+        // one per day, a failed one again after five minutes. Advisory-locked
+        // inside the sweep, so N instances are safe; must run BEFORE overflow
+        // into the default partition (the module header in
+        // munarium-store-pg/src/partitions.rs has the story).
+        // Both this and the audit ranges change tables; see `table_work`.
         if let StoreRegistry::Pg(base) = &self.stores {
-            let pool = base.pool().clone();
+            let requests = base.pool().clone();
+            let direct = crate::settings::direct_database_url();
             workers.start(async move {
+                let mut warned = false;
                 loop {
-                    match munarium_store_pg::partitions::ensure_ledger_partitions(&pool).await {
+                    let mut pause = 86_400;
+                    let Ok(tables) =
+                        crate::table_work::Tables::open(&requests, direct.as_deref()).await
+                    else {
+                        tracing::error!(
+                            "partition maintenance cannot connect with MUNARIUM_DATABASE_DIRECT_URL"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                        continue;
+                    };
+                    if !warned {
+                        warned = crate::table_work::warn_of_missing_ownership(
+                            tables.pool(),
+                            &requests,
+                        )
+                        .await
+                        .is_ok();
+                    }
+                    let pool = tables.pool();
+                    match munarium_store_pg::partitions::ensure_ledger_partitions(pool).await {
                         Ok(Some(name)) => {
                             tracing::info!(partition = %name, "created next ledger_events partition")
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            tracing::error!(error = %e, "ledger partition maintenance failed")
+                            tracing::error!(error = %e, "ledger partition maintenance failed");
+                            pause = 300;
                         }
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+                    if let Err(error)=crate::interactions::ranges::sweep(pool,&metrics,retention).await {
+                        tracing::warn!(%error,"audit range maintenance will retry");
+                        metrics.audit_retries.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                        pause=5+u64::from(uuid::Uuid::new_v4().as_bytes()[0]%26);
+                    }
+                    tables.close().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                 }
             });
         }
@@ -749,12 +914,126 @@ enum StoreRegistry {
     Pg(PgStore),
 }
 
+/// Reuse the object backend and its authentication, never the originals
+/// container. The persisted policy also protects rows on older replicas.
+async fn start_audit_archive(
+    config: &Config,
+    stores: &StoreRegistry,
+    memory: u64,
+    workers: &crate::lifecycle::Workers,
+    retention: Option<u32>,
+    bodies: Option<crate::interactions::bodies::Storage>,
+) -> Result<()> {
+    let name = crate::settings::INTERACTION_ARCHIVE.name;
+    let target = match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        Ok(t) if t.trim().is_empty() => return Ok(()),
+        Ok(t) => t.trim().to_owned(),
+        Err(_) => return Err(KernelError::InvalidInput(format!("invalid {name}"))),
+    };
+    let (StoreRegistry::Pg(base), Some(days)) = (stores, retention) else {
+        return Err(KernelError::InvalidInput(format!(
+            "{name} requires PostgreSQL and MUNARIUM_INTERACTION_RETENTION_DAYS"
+        )));
+    };
+    let (archive, identity) = audit_target(config, name, target)?;
+    let store = build_source_store(&archive, stores, memory)?;
+    munarium_store_pg::interaction_archive::register(
+        base.pool(),
+        &request_hash(identity.as_bytes()),
+    )
+    .await?;
+    let direct = crate::settings::direct_database_url();
+    crate::interactions::archive::start(workers, base.pool().clone(), direct, days, store, bodies);
+    Ok(())
+}
+
+pub(crate) fn audit_target(
+    config: &Config,
+    name: &str,
+    target: String,
+) -> Result<(Config, String)> {
+    let mut archive = config.clone();
+    let invalid = || {
+        KernelError::InvalidInput(format!("{name} requires a separate container or bucket on the configured Azure, S3 or GCS store"))
+    };
+    if target.is_empty()
+        || !target
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
+        || target == "."
+        || target == ".."
+    {
+        return Err(invalid());
+    }
+    let identity = match &mut archive.source_store {
+        SourceStoreConfig::Azure {
+            container,
+            account,
+            endpoint,
+            ..
+        } if !container.eq_ignore_ascii_case(&target) => {
+            *container = target.clone();
+            format!(
+                "azure:{account}:{}:{target}",
+                endpoint.as_deref().unwrap_or_default()
+            )
+        }
+        SourceStoreConfig::S3 {
+            bucket,
+            endpoint,
+            region,
+            ..
+        } if !bucket.eq_ignore_ascii_case(&target) => {
+            *bucket = target.clone();
+            format!(
+                "s3:{region}:{}:{target}",
+                endpoint.as_deref().unwrap_or_default()
+            )
+        }
+        SourceStoreConfig::Gcs { bucket, .. } if !bucket.eq_ignore_ascii_case(&target) => {
+            *bucket = target.clone();
+            format!("gcs:{target}")
+        }
+        _ => return Err(invalid()),
+    };
+    Ok((archive, identity))
+}
+
 /// Build the configured bytes store. The cloud and filesystem backends all
 /// ride the object_store adapter (munarium-store-objects); Postgres keeps
 /// compose and tests running with no cloud account; memory is for the
 /// memory-ledger mode where there is no pool to write blobs into.
-fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn SourceStore>> {
+///
+/// An original in memory is charged twice while PostgreSQL stores it. One that
+/// waits in a file is not, so the store keeps the same bound for both.
+fn build_source_store(
+    config: &Config,
+    stores: &StoreRegistry,
+    memory: u64,
+) -> Result<Arc<dyn SourceStore>> {
     match &config.source_store {
+        SourceStoreConfig::Pg => match stores {
+            StoreRegistry::Pg(base) => Ok(Arc::new(
+                munarium_store_pg::PgSourceStore::new(base.pool().clone())
+                    .with_upload_bytes(memory / 2),
+            )),
+            StoreRegistry::Mem(_) => Err(KernelError::InvalidInput(
+                "MUNARIUM_SOURCE_STORE=pg requires MUNARIUM_STORE=postgres".into(),
+            )),
+        },
+        SourceStoreConfig::Mem => Ok(Arc::new(munarium_store_mem::MemSourceStore::new())),
+        config => Ok(Arc::new(
+            build_object_store(config)?
+                .with_move_identity(crate::original_move::switch::identity(config)),
+        )),
+    }
+}
+
+pub(crate) fn build_object_store(
+    source: &SourceStoreConfig,
+) -> Result<munarium_store_objects::ObjectSourceStore> {
+    match source {
         SourceStoreConfig::Azure {
             account,
             container,
@@ -771,14 +1050,12 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
                     token: token.clone(),
                 },
             };
-            Ok(Arc::new(munarium_store_objects::ObjectSourceStore::azure(
-                munarium_store_objects::AzureConfig {
-                    account: account.clone(),
-                    container: container.clone(),
-                    auth,
-                    endpoint: endpoint.clone(),
-                },
-            )?))
+            munarium_store_objects::ObjectSourceStore::azure(munarium_store_objects::AzureConfig {
+                account: account.clone(),
+                container: container.clone(),
+                auth,
+                endpoint: endpoint.clone(),
+            })
         }
         SourceStoreConfig::S3 {
             bucket,
@@ -787,37 +1064,23 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
             force_path_style,
             access_key_id,
             secret_access_key,
-        } => Ok(Arc::new(munarium_store_objects::ObjectSourceStore::s3(
-            munarium_store_objects::S3Config {
-                bucket: bucket.clone(),
-                region: region.clone(),
-                endpoint: endpoint.clone(),
-                force_path_style: *force_path_style,
-                access_key_id: access_key_id.clone(),
-                secret_access_key: secret_access_key.clone(),
-            },
-        )?)),
+        } => munarium_store_objects::ObjectSourceStore::s3(munarium_store_objects::S3Config {
+            bucket: bucket.clone(),
+            region: region.clone(),
+            endpoint: endpoint.clone(),
+            force_path_style: *force_path_style,
+            access_key_id: access_key_id.clone(),
+            secret_access_key: secret_access_key.clone(),
+        }),
         SourceStoreConfig::Gcs {
             bucket,
             service_account_json,
-        } => Ok(Arc::new(munarium_store_objects::ObjectSourceStore::gcs(
-            munarium_store_objects::GcsConfig {
-                bucket: bucket.clone(),
-                service_account_json: service_account_json.clone(),
-            },
-        )?)),
-        SourceStoreConfig::File { root } => Ok(Arc::new(
-            munarium_store_objects::ObjectSourceStore::local(root)?,
-        )),
-        SourceStoreConfig::Pg => match stores {
-            StoreRegistry::Pg(base) => Ok(Arc::new(munarium_store_pg::PgSourceStore::new(
-                base.pool().clone(),
-            ))),
-            StoreRegistry::Mem(_) => Err(KernelError::InvalidInput(
-                "MUNARIUM_SOURCE_STORE=pg requires MUNARIUM_STORE=postgres".into(),
-            )),
-        },
-        SourceStoreConfig::Mem => Ok(Arc::new(munarium_store_mem::MemSourceStore::new())),
+        } => munarium_store_objects::ObjectSourceStore::gcs(munarium_store_objects::GcsConfig {
+            bucket: bucket.clone(),
+            service_account_json: service_account_json.clone(),
+        }),
+        SourceStoreConfig::File { root } => munarium_store_objects::ObjectSourceStore::local(root),
+        _ => Err(KernelError::InvalidInput("object store required".into())),
     }
 }
 
@@ -828,8 +1091,9 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
 /// identity is verified and activated.
 fn build_extractors(
     pdf_extraction: crate::config::PdfExtractionConfig,
+    larger_workers: bool,
 ) -> Result<Arc<munarium_extract::ExtractorRegistry>> {
-    let registry = munarium_extract::ExtractorRegistry::new();
+    let registry = munarium_extract::ExtractorRegistry::new().with_pdf_recovery(larger_workers);
     let registry = match pdf_extraction {
         crate::config::PdfExtractionConfig::Inline => registry,
         crate::config::PdfExtractionConfig::Isolated(limits, policy) => {
@@ -903,6 +1167,17 @@ impl AppState {
             .map_err(KernelError::InvalidInput)?;
         // The MCP endpoint (ClearView A1-A9), validated by main the same way.
         let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
+        #[cfg(feature = "code-mode")]
+        let (config, mcp) = {
+            let (mut config, mut mcp) = (config, mcp);
+            if let Some(worker) = mcp.compute.as_mut().filter(|_| mcp.enabled) {
+                let (requests, seals) = crate::sizing::queue_pools(config.db_max_conns)
+                    .map_err(KernelError::InvalidInput)?;
+                config.db_max_conns = requests;
+                worker.queue.seals = seals;
+            }
+            (config, mcp)
+        };
         let extraction_reuse =
             crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
         let proxy = crate::config::console_proxy_from_lookup(
@@ -1087,28 +1362,94 @@ impl AppState {
             }
         };
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
-        let ledger = Ledger::initialize(&config).await?;
+        #[cfg(feature = "code-mode")]
+        let mcp = {
+            let mut runtime = mcp;
+            if let Some(c) = &mut runtime.settings.compute {
+                c.queue
+                    .resolve(1, runtime.slot_capacity)
+                    .map_err(KernelError::InvalidInput)?;
+            }
+            runtime
+        };
+        let grant_policies = crate::applications::Policies::load(&config.outbound)
+            .map_err(KernelError::InvalidInput)?;
+        let cleanup = crate::cleanup::plans_from_env(&config, mcp.settings.enabled)?;
+        #[cfg(feature = "code-mode")]
+        let seals = mcp
+            .settings
+            .compute
+            .as_ref()
+            .filter(|_| mcp.settings.enabled)
+            .map_or(0, |c| c.queue.seals);
+        #[cfg(not(feature = "code-mode"))]
+        let seals = 0;
+        let ledger = Ledger::initialize(&config, seals).await?;
         let stores = &ledger.stores;
+        if let Some(policies) = &grant_policies {
+            let pool = ledger.pg_pool().ok_or_else(|| {
+                KernelError::InvalidInput("application grant policies require PostgreSQL".into())
+            })?;
+            policies.activate(pool).await?;
+        }
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
-        let interactions_tx = crate::interactions::spawn_writer(
+        let retention = match ledger.pg_pool() {
+            Some(pool) => crate::table_work::start_audit(pool, &metrics).await?,
+            None => None,
+        };
+        let (matrix, memory) = Matrix::initialize(&config)?;
+        let audit_memory =
+            crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
+        let audit_bodies =
+            crate::interactions::bodies::start(&config, ledger.pg_pool(), &workers, &audit_memory)
+                .await?;
+        start_audit_archive(
+            &config,
+            stores,
+            memory.limit,
             &workers,
-            ledger.pg_pool().cloned(),
+            retention,
+            audit_bodies.clone(),
+        )
+        .await?;
+        ledger.start(&workers, cleanup, metrics.clone(), retention);
+        let documents = Documents::initialize(&config, stores, memory.limit, &workers)?;
+        let run_leases = Arc::new(crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool()));
+        let defaults = match ledger.pg_pool() {
+            Some(pool) => munarium_store_pg::document_defaults::load(pool).await?,
+            None => munarium_store_pg::document_defaults::DocumentDefaults {
+                larger_cache: true,
+                larger_workers: true,
+            },
+        };
+        let extraction = Extraction::initialize(&config, extraction_reuse, defaults, memory.limit)?;
+        let admission = crate::admission::Admission::new(admission);
+        let idempotency = Arc::new(crate::idempotency::Records::new(ledger.pg_pool().cloned()));
+        let interactions_tx = crate::interactions::start(
+            &workers,
+            (ledger.pg_pool().cloned(), None),
             metrics.clone(),
             config.instance_id.clone(),
-        );
-        ledger.start(&config, &workers);
-        let documents = Documents::initialize(&config, stores, &workers)?;
-        let extraction = Extraction::initialize(&config, extraction_reuse)?;
-        let admission = crate::admission::Admission::new(admission);
+            &audit_memory,
+            config.interaction_body_max,
+            audit_bodies.clone(),
+        )
+        .await?;
+        let cache_sizes = crate::memory_plan::CacheSizes::from_env(memory.limit)
+            .map_err(KernelError::InvalidInput)?;
         let inference_settings =
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
         let settings = crate::dashboard::StartupSettings::capture(
-            &config,
+            &Config {
+                db_max_conns: config.db_max_conns.saturating_add(seals),
+                ..config.clone()
+            },
             &console,
             proxy.as_ref(),
             &inference_settings,
             metrics.index_build_enabled(),
+            extraction.pdf_extraction,
             |name| std::env::var(name).ok(),
         );
         let inference_concurrency = inference_settings.concurrency;
@@ -1116,13 +1457,18 @@ impl AppState {
             inference_settings,
             config.outbound.clone(),
             ledger.pg_pool().cloned(),
-            documents.budgets.clone(),
+            documents.spend.store().clone(),
         ));
         // The outbound rule (1.6.0, S-22), installed at composition. The
         // governed clients take it explicitly; the provider kinds outside the
         // rule read only its trust anchors from the installed copy.
         log_outbound_policy(&config.outbound);
-        let (matrix, memory) = Matrix::initialize(&config)?;
+        let download_disk = crate::body_budget::Budget::disk(
+            std::env::var(crate::settings::DOWNLOAD_DISK_BYTES.name)
+                .ok()
+                .as_deref(),
+        )
+        .map_err(KernelError::InvalidInput)?;
 
         // Resolved once, here, rather than read per request: a mode that could
         // change under a request is a mode a request cannot be reasoned about.
@@ -1137,91 +1483,172 @@ impl AppState {
             );
         }
 
-        let datastore_capabilities =
-            Self::resolve_datastore_capabilities(configured_mode, stores, &config);
+        // A wrong number stops the start and not a later build.
+        let set = |name: &str| std::env::var(name).ok();
+        munarium_retrieval::changed_rows_from(set("MUNARIUM_INDEX_CHANGED_ROWS_FROM").as_deref())?;
+        crate::datastore_builds::passages_in_parts_from()?;
+        munarium_retrieval::parts::part_passages(
+            set("MUNARIUM_DATASTORE_PART_PASSAGES").as_deref(),
+        )?;
+
+        let role = crate::search_servers::Role::from_env().map_err(KernelError::InvalidInput)?;
+        let datastore_capabilities = Self::resolve_datastore_capabilities(
+            configured_mode,
+            stores,
+            &config,
+            role.searches_elsewhere(),
+        );
         let installation = crate::recovery_epoch::Installation::startup(config.store);
+        let providers = Arc::new(crate::providers_api::ProviderRegistry::new(
+            crate::providers_api::RegistrySettings {
+                pool: ledger.pg_pool().cloned(),
+                refresh_secs: config.registry_ttl_secs,
+                outbound: config.outbound.clone(),
+                cache_bytes: cache_sizes.embeddings.bytes(),
+            },
+        ));
+        let tokens =
+            crate::capability_tokens::CapabilityTokens::new(&config, ledger.pg_pool().cloned());
+        let max_tokens = Arc::new(crate::max_tokens_api::MaxTokensRegistry::new(
+            ledger.pg_pool().cloned(),
+            config.max_tokens,
+            config.registry_ttl_secs,
+        ));
         let answer_limits = crate::answers_api::AnswerLimits::from_env()?;
-        let curation = crate::curation::Records::from_env()?;
         let statement_support = crate::statement_support::Settings::parse(
             &crate::settings::STATEMENT_SUPPORT_LIMITS.text_or(""),
         )
         .map_err(KernelError::InvalidInput)?;
         let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
         sessions.proxy = proxy;
-        let fleet = crate::replica_fleet::FleetIdentity::from_env();
-        // Two v4 UUIDs = 256 bits of CSPRNG-backed entropy.
-        let boot_secret = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
+        let console_audit = crate::console_audit::Records::new(
+            ledger.pg_pool().cloned(),
+            config.instance_id.clone(),
+            sessions.proxy.is_some(),
         );
-        let retrieval =
-            Retrieval::initialize(datastore_capabilities, stores, &config, &workers, &metrics);
+        let fleet = Arc::new(crate::replica_fleet::FleetIdentity::from_env());
+        let quotas = Arc::new(crate::quotas::Quotas::new(
+            ledger.pg_pool().cloned(),
+            documents.sources.clone(),
+            fleet.clone(),
+        ));
+        let provider_calls = crate::providers_api::ProviderCalls {
+            pool: ledger.pg_pool().cloned(),
+            providers: providers.clone(),
+            max_tokens: max_tokens.clone(),
+            daily_spend: documents.spend.clone(),
+            metrics: metrics.clone(),
+            fleet: fleet.clone(),
+            mcp_policy: mcp.settings.generation.clone(),
+        };
+        let curation = crate::curation::Records::from_env(
+            ledger.pg_pool().cloned(),
+            idempotency.clone(),
+            fleet.clone(),
+            config.session_idle_ttl_secs,
+        )?;
+        // Two v4 UUIDs (244 random bits), here as in migration 0136.
+        let boot_secret = match ledger.pg_pool() {
+            Some(pool) => munarium_store_pg::form_key::load(pool).await?,
+            None => format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            ),
+        };
+        let retrieval = Retrieval::initialize(
+            role,
+            datastore_capabilities,
+            stores,
+            &config,
+            &workers,
+            &metrics,
+            cache_sizes.indexes.limit,
+            crate::sizing::Builder::new(&memory),
+        )?;
+        if let Some(spool) = retrieval.builder.and_then(|builder| builder.direct_spool) {
+            memory
+                .validate_build(spool.bounds().1 as u64)
+                .map_err(KernelError::InvalidInput)?;
+        }
         let state = Arc::new(Self {
+            grant_policies: grant_policies
+                .map(std::sync::OnceLock::from)
+                .unwrap_or_default(),
             workers,
+            sizing: Default::default(),
             installation,
+            quotas,
             platform,
             matrix,
+            audit_bytes: crate::reports_api::configured_audit_bytes()?,
+            request_idle: crate::body_budget::configured_idle()
+                .map_err(KernelError::InvalidInput)?,
+            vocabulary_change_percent: crate::settings::values::VOCABULARY_CHANGE_PERCENT
+                .read()
+                .map_err(KernelError::InvalidInput)?,
+            bulk_session_documents: crate::ingest_api::manifest::configured_total()?,
+            document_bytes: crate::evidence_api::upload::document::configured()?,
+            bulk_writers: tokio::sync::Semaphore::new((config.db_max_conns as usize / 2).max(1)),
             settings,
             config,
             ledger,
             answer_limits,
             curation,
-            shapes: munarium_shapes::ShapeRegistry::default(),
+            shapes: crate::validation_cache::shape_registry(cache_sizes.validations.bytes()),
             shapes_loaded: Mutex::new(HashMap::new()),
-            providers: crate::providers_api::ProviderRegistry::default(),
-            max_tokens: crate::max_tokens_api::MaxTokensRegistry::default(),
+            providers,
+            provider_calls,
+            max_tokens,
+            tokens,
             interactions_tx,
+            audit_bodies,
+            idempotency,
             documents,
-            evidence_rows: Default::default(),
+            evidence_tables: crate::evidence_tables::EvidenceTables::new(
+                cache_sizes.evidence.bytes(),
+            ),
             extraction,
             retrieval,
             metrics,
             memory,
+            audit_memory,
+            cache_sizes,
+            download_disk,
             admission,
             inference_concurrency,
             inference,
             statement_support,
             draining: Default::default(),
+            run_leases,
             console: sessions,
-            console_audit: Default::default(),
+            console_audit,
             fleet,
             mcp,
             boot_secret,
         });
 
+        if let Some(warning) = crate::memory_plan::MemoryPlan::of(&state).warning() {
+            tracing::warn!("{warning}");
+        }
         state.retrieval.start(&state);
         Documents::start(&state);
+        #[cfg(feature = "code-mode")]
+        if let Some(connection) = state.mcp.settings.compute.clone() {
+            if state.mcp.settings.enabled {
+                crate::mcp_compute::start_queue(&state, connection).await?;
+            }
+        }
         state.start_mcp();
         Ok(state)
     }
 
     fn start_mcp(&self) {
-        // MCP operation-key janitor (ClearView §5.3): only on an enabled
-        // endpoint with the durable store. Deletes keys a day past their
-        // immutable expiry, judged on the database clock; an expired key is
-        // refused whether or not its row remains, so pruning reopens nothing.
-        if self.mcp.settings.enabled {
-            if let Some(pool) = self.pg_pool().cloned() {
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 300) as u64);
-                self.workers.start(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        match crate::mcp_store::prune_keys(&pool, 86_400).await {
-                            Ok(0) => {}
-                            Ok(n) => tracing::info!(pruned = n, "MCP operation-key janitor"),
-                            Err(e) => tracing::warn!(error = %e, "MCP operation-key sweep failed"),
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                    }
-                });
-            } else {
-                tracing::warn!(
-                    "MUNARIUM_MCP=enabled on the memory store: discovery and listing work, \
-                     but every tool call is refused (no durable audit store, A6)"
-                );
-            }
+        if self.mcp.settings.enabled && self.pg_pool().is_none() {
+            tracing::warn!(
+                "MUNARIUM_MCP=enabled on the memory store: discovery and listing work, \
+                 but every tool call is refused (no durable audit store, A6)"
+            );
         }
     }
 
@@ -1239,13 +1666,18 @@ impl AppState {
         self.ledger.pg_pool()
     }
 
+    /// The one connection that tells the other replicas that this one runs.
+    /// Use it only through `munarium_store_pg::upkeep::execute`, for short
+    /// statements that must not wait for requests. None on the memory store.
+    pub(crate) fn upkeep_pool(&self) -> Option<&sqlx::PgPool> {
+        self.ledger.upkeep.as_ref()
+    }
+
     /// Concrete PostgreSQL handle for coordinated transactions.
     pub(crate) async fn pg_store_for(&self, tenant: &str) -> munarium_core::Result<PgStore> {
         match &self.ledger.stores {
-            StoreRegistry::Pg(base) => base.with_tenant(tenant).await,
-            StoreRegistry::Mem(_) => Err(munarium_core::KernelError::InvalidInput(
-                "this endpoint requires the postgres store (MUNARIUM_STORE=postgres)".into(),
-            )),
+            StoreRegistry::Pg(base) => Ok(base.with_tenant(tenant)),
+            StoreRegistry::Mem(_) => Err(crate::postgres_only::missing()),
         }
     }
 
@@ -1257,7 +1689,26 @@ impl AppState {
 
     /// The daily token budget ledger (spending caps).
     pub fn budgets(&self) -> &Arc<dyn munarium_core::budget::BudgetStore> {
-        &self.documents.budgets
+        self.documents.spend.store()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_evidence(
+        &mut self,
+        store: Arc<dyn munarium_core::evidence::EvidenceStore>,
+    ) {
+        self.documents.evidence = store;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_sources(&mut self, store: Arc<dyn SourceStore>) {
+        self.documents.sources = store;
+    }
+
+    /// The largest document that this Server takes: the setting, or what the
+    /// store can keep if that is less.
+    pub(crate) fn document_limit(&self) -> u64 {
+        self.document_bytes.min(self.source_store().largest())
     }
 
     /// The bytes store, for artifact blobs under the reserved keyspace.
@@ -1277,6 +1728,15 @@ impl AppState {
             .map(|spool| spool.bounds())
     }
 
+    /// Spool bytes of a build that started now and follows the free disk.
+    pub(crate) async fn spool_disk_share(&self) -> Option<u64> {
+        let spool = self.retrieval.builder?.direct_spool?;
+        let root = crate::datastore_builds::staging_root().ok()?;
+        tokio::task::spawn_blocking(move || spool.disk_share(&root))
+            .await
+            .ok()?
+    }
+
     /// Only available in shadow mode with all prerequisites present.
     pub fn shadow_plane(&self) -> Option<&std::sync::Arc<crate::shadow_plane::ShadowPlane>> {
         self.retrieval.shadow.as_ref()
@@ -1287,6 +1747,11 @@ impl AppState {
         &self,
     ) -> Option<&std::sync::Arc<crate::datastore_serving::DatastoreParts>> {
         self.retrieval.parts.as_ref()
+    }
+
+    /// What this process does beside others.
+    pub(crate) fn server_role(&self) -> &crate::search_servers::Role {
+        &self.retrieval.role
     }
 
     /// The maintained datastore readiness state (§9.2). Meaningful in
@@ -1313,6 +1778,7 @@ impl AppState {
         mode: munarium_retrieval::RetrievalMode,
         stores: &StoreRegistry,
         config: &Config,
+        searches_elsewhere: bool,
     ) -> munarium_retrieval::capabilities::DatastoreCapabilities {
         use munarium_retrieval::capabilities::{
             ArtifactStoreKind, DatastoreCapabilities, Infrastructure,
@@ -1322,7 +1788,7 @@ impl AppState {
         let env = |k: &str| std::env::var(k).ok();
         let local_root = env("MUNARIUM_DATASTORE_LOCAL_ROOT");
         let (root_configured, root_writable) =
-            Infrastructure::probe_local_root(local_root.as_deref());
+            Infrastructure::probe_local_root(local_root.as_deref().filter(|_| !searches_elsewhere));
 
         let session_ttl = std::time::Duration::from_secs(config.session_idle_ttl_secs.max(1));
         if config.session_idle_ttl_secs == 0 && env("MUNARIUM_DATASTORE_PIN_HORIZON").is_none() {
@@ -1368,6 +1834,7 @@ impl AppState {
                 .is_some_and(|v| v.eq_ignore_ascii_case("true")),
             supported_formats: (1, 1),
             compiled_engines: compiled_engines(),
+            searches_elsewhere,
         };
 
         let infra = Infrastructure {
@@ -1416,11 +1883,7 @@ impl AppState {
     /// unchanged; the mode is carried on the handle so a later dispatch has
     /// somewhere to read it from.
     pub fn retrieval_for(&self, tenant_id: &str) -> Result<munarium_retrieval::Retrieval> {
-        let pool = self.pg_pool().ok_or_else(|| {
-            KernelError::InvalidInput(
-                "retrieval requires the postgres store (MUNARIUM_STORE=postgres)".into(),
-            )
-        })?;
+        let pool = crate::postgres_only::RETRIEVAL.pool(self)?;
         let mut pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
             pool.clone(),
             tenant_id,
@@ -1428,7 +1891,13 @@ impl AppState {
         )
         .with_doc_intel(self.extraction.doc_intel.clone())
         .with_extractors(Arc::clone(&self.extraction.extractors))
+        .with_extraction_pool(self.memory.extraction_pool())
+        .with_cache_defaults(self.extraction.larger_cache)
+        .with_worker_defaults(self.extraction.larger_workers)
         .with_extraction_reuse(self.extraction.extraction_reuse);
+        if let Some(reads) = self.replica_reads() {
+            pg = pg.with_replica_reads(Arc::clone(reads));
+        }
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());
         }
@@ -1439,12 +1908,16 @@ impl AppState {
                 .with_inference(Arc::new(crate::inference::Governor {
                     runtime: self.inference.clone(),
                     tenant: tenant_id.to_string(),
+                    decided: Default::default(),
                 }));
         if self.retrieval.capabilities.effective_mode
             == munarium_retrieval::RetrievalMode::Datastore
         {
             if let Some(parts) = self.datastore_parts() {
-                retrieval = retrieval.with_serving(parts.serving_plane(pool, tenant_id));
+                let gate = self.server_role().gate(self.deployment_environment_id());
+                retrieval = retrieval
+                    .with_serving(parts.serving_plane(pool, tenant_id))
+                    .with_search_gate(Arc::new(gate));
             }
             // No parts in datastore mode leaves `serving` unset, and the
             // coordinator FAILS CLOSED on every search: without the selector
@@ -1473,13 +1946,7 @@ impl AppState {
             }
         }
         if let Some(pool) = self.pg_pool() {
-            let rows: Vec<(String,)> =
-                sqlx::query_as("SELECT yaml FROM shapes WHERE tenant_id = $1")
-                    .bind(tenant_id)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| KernelError::Storage(e.to_string()))?;
-            for (yaml,) in rows {
+            for yaml in munarium_store_pg::shapes::texts(pool, tenant_id).await? {
                 // Persisted rows already passed apply-time validation; a
                 // re-apply of an already-loaded ref is a no-op error.
                 let _ = self.shapes.apply(tenant_id, &yaml);
@@ -1501,17 +1968,7 @@ impl AppState {
         yaml_hash: &str,
     ) -> Result<()> {
         if let Some(pool) = self.pg_pool() {
-            sqlx::query(
-                "INSERT INTO shapes (tenant_id, shape_ref, yaml, yaml_hash)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, shape_ref) DO NOTHING",
-            )
-            .bind(tenant_id)
-            .bind(shape_ref)
-            .bind(yaml)
-            .bind(yaml_hash)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            munarium_store_pg::shapes::put(pool, tenant_id, shape_ref, yaml, yaml_hash).await?;
         }
         Ok(())
     }
@@ -1524,16 +1981,7 @@ impl AppState {
         yaml: &str,
     ) -> Result<()> {
         if let Some(pool) = self.pg_pool() {
-            sqlx::query(
-                "INSERT INTO chronology_rules (tenant_id, name, yaml) VALUES ($1, $2, $3)
-                 ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml",
-            )
-            .bind(tenant_id)
-            .bind(name)
-            .bind(yaml)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            munarium_store_pg::chronology_rules::put(pool, tenant_id, name, yaml).await?;
         } else {
             self.ledger
                 .chrono_rules_mem
@@ -1550,15 +1998,7 @@ impl AppState {
         name: &str,
     ) -> Result<Option<String>> {
         if let Some(pool) = self.pg_pool() {
-            let row: Option<(String,)> = sqlx::query_as(
-                "SELECT yaml FROM chronology_rules WHERE tenant_id = $1 AND name = $2",
-            )
-            .bind(tenant_id)
-            .bind(name)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-            Ok(row.map(|(y,)| y))
+            munarium_store_pg::chronology_rules::text(pool, tenant_id, name).await
         } else {
             Ok(self
                 .ledger
@@ -1578,14 +2018,7 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<Vec<(String, Option<String>)>> {
         if let Some(pool) = self.pg_pool() {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT name, created_at::text FROM chronology_rules
-                  WHERE tenant_id = $1 ORDER BY name",
-            )
-            .bind(tenant_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            let rows = munarium_store_pg::chronology_rules::list(pool, tenant_id).await?;
             Ok(rows.into_iter().map(|(n, c)| (n, Some(c))).collect())
         } else {
             let map = self.ledger.chrono_rules_mem.lock().await;
@@ -1661,6 +2094,7 @@ impl AppState {
             .collect();
         Some(crate::evidence_providers::MatrixProvider {
             memory: self.memory.clone(),
+            memory_wait: self.request_idle,
             http: self.matrix.http.clone(),
             base_url,
             token: std::env::var("MUNARIUM_MATRIX_TOKEN").ok(),
@@ -1689,7 +2123,20 @@ impl AppState {
                     .or_insert_with(|| Arc::new(MemStore::new()))
                     .clone())
             }
-            StoreRegistry::Pg(base) => Ok(Arc::new(base.with_tenant(tenant_id).await?)),
+            StoreRegistry::Pg(base) => Ok(Arc::new(base.with_tenant(tenant_id))),
+        }
+    }
+
+    /// The store for one read, which counts its rows while they arrive. The
+    /// memory store has them in memory anyway.
+    pub(crate) async fn metered_store(
+        &self,
+        tenant_id: &str,
+        meter: Arc<dyn munarium_store_pg::metered::RowMeter>,
+    ) -> Result<Arc<dyn StorageBackend>> {
+        match &self.ledger.stores {
+            StoreRegistry::Mem(_) => self.store_for(tenant_id).await,
+            StoreRegistry::Pg(base) => Ok(Arc::new(base.with_tenant(tenant_id).with_meter(meter))),
         }
     }
 
@@ -1729,11 +2176,7 @@ impl AppState {
                     }));
                 }
                 // Not a static token: try the JWT arm when configured.
-                match self
-                    .config
-                    .token_keys
-                    .verify(self.config.token_secret.as_deref(), token)
-                {
+                match self.tokens.verify(token) {
                     Ok(claims) => Ok(Principal::Access(claims.into())),
                     Err(munarium_access::AccessError::Expired) => {
                         Err(KernelError::Unauthenticated(TOKEN_EXPIRED_DETAIL.into()))
@@ -1748,97 +2191,12 @@ impl AppState {
 
     /// Consult the shared issuance record. Only HS256 can opt out.
     pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
-        let tenant_id = &access.tenant_id;
-        let jti = &access.jti;
-        if jti.starts_with("app-") {
-            return crate::applications::check_live(self, access).await;
+        if crate::applications::is_application_token(&access.jti) {
+            return crate::applications::check_live(self, access)
+                .await
+                .map(drop);
         }
-        if !self.config.token_revocation_check && !jti.starts_with("ed-") {
-            return Ok(());
-        }
-        let Some(pool) = self.pg_pool() else {
-            return Ok(());
-        };
-        let revoked: Option<(Option<chrono::DateTime<chrono::Utc>>,)> = sqlx::query_as(
-            "SELECT revoked_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2",
-        )
-        .bind(tenant_id)
-        .bind(jti)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        match revoked {
-            Some((Some(_),)) => Err(KernelError::Unauthenticated(TOKEN_REVOKED_DETAIL.into())),
-            _ => Ok(()),
-        }
-    }
-
-    /// Idempotency check-or-record. Returns Ok(Some(stored)) on replay,
-    /// Ok(None) when the caller should execute and then `idem_store`.
-    /// Hardening: pg mode is table-backed (idempotency_keys), so replay
-    /// protection survives restarts and is shared across replicas; the
-    /// in-memory map remains the memory-store/dev behavior.
-    pub async fn idem_check(
-        &self,
-        tenant: &str,
-        key: &str,
-        request_hash: &str,
-    ) -> Result<Option<String>> {
-        if let Some(pool) = self.pg_pool() {
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT request_hash, response_body FROM idempotency_keys
-                  WHERE tenant_id = $1 AND key = $2",
-            )
-            .bind(tenant)
-            .bind(key)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-            return match row {
-                Some((stored_hash, body)) if stored_hash == request_hash => Ok(Some(body)),
-                Some(_) => Err(KernelError::IdempotencyMismatch),
-                None => Ok(None),
-            };
-        }
-        let map = self.ledger.idem.lock().await;
-        match map.get(&(tenant.to_string(), key.to_string())) {
-            Some(rec) if rec.request_hash == request_hash => Ok(Some(rec.response_json.clone())),
-            Some(_) => Err(KernelError::IdempotencyMismatch),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn idem_store(&self, tenant: &str, key: &str, request_hash: &str, response: &str) {
-        #[cfg(test)]
-        crate::crash_recovery::receipt_barrier(request_hash, response);
-        if let Some(pool) = self.pg_pool() {
-            // Recorded after the command completes (documented retry
-            // contract); a concurrent duplicate keeps the first record.
-            let result = sqlx::query(
-                "INSERT INTO idempotency_keys (tenant_id, key, request_hash, response_body, status_code)
-                 VALUES ($1, $2, $3, $4, 200)
-                 ON CONFLICT (tenant_id, key) DO NOTHING",
-            )
-            .bind(tenant)
-            .bind(key)
-            .bind(request_hash)
-            .bind(response)
-            .execute(pool)
-            .await;
-            if let Err(e) = result {
-                tracing::warn!(error = %e, "idempotency record insert failed");
-            }
-            #[cfg(test)]
-            crate::crash_recovery::barrier("receipt_persisted");
-            return;
-        }
-        self.ledger.idem.lock().await.insert(
-            (tenant.to_string(), key.to_string()),
-            IdemRecord {
-                request_hash: request_hash.to_string(),
-                response_json: response.to_string(),
-            },
-        );
+        self.tokens.check_recorded(access).await
     }
 }
 
@@ -1876,6 +2234,9 @@ pub(crate) fn log_outbound_policy(policy: &munarium_providers::outbound::Outboun
         tracing::warn!(setting = outbound::OUTBOUND_TLS_ENV, "{message}");
     }
 }
+
+#[cfg(test)]
+pub(crate) use munarium_retrieval_pg::direct::DirectSpoolLimits;
 
 /// A bare PostgreSQL retrieval handle for tests that measure the backend
 /// directly. Constructed here because this module is the one place Server may
@@ -1937,5 +2298,94 @@ mod outbound_warning_tests {
         // of twenty from a line continuation.
         assert!(!text.contains("   "), "no space runs: {text}");
         assert!(!logged(&OutboundPolicy::required()).contains("outbound TLS"));
+    }
+}
+
+#[cfg(test)]
+mod pooled_replica_tests {
+    use super::*;
+    use munarium_core::{ledger::FactQuery, storage::NewClaim, types::ClaimType};
+
+    // Run in an isolated process with the direct writer and standby settings
+    // in the environment. The wrong pool reaches a second disposable database.
+    fn config(address: &str) -> Config {
+        assert!(crate::settings::direct_database_url().is_some());
+        assert!(std::env::var("MUNARIUM_REPLICA_URL").is_ok_and(|s| !s.is_empty()));
+        crate::providers_api::usage_tests::test_config(
+            Some(std::env::var(address).unwrap()),
+            AuthMode::Disabled,
+            false,
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a transaction pooler and a streaming physical standby"]
+    async fn pooled_primary_reads_current_and_pinned_facts_on_the_standby() {
+        let mut config = config("MUNARIUM_TEST_POOLER_URL");
+        let plan = crate::sizing::Sizing::resolve(&mut config, 0)
+            .await
+            .unwrap()
+            .database
+            .unwrap();
+        assert!(plan.through_pooler && plan.fits.is_none());
+        assert!(plan.standby.is_some());
+        let ledger = Ledger::initialize(&config, 0).await.unwrap();
+        let reads = ledger.replicas.unwrap();
+        let StoreRegistry::Pg(store) = ledger.stores else {
+            panic!("expected postgres")
+        };
+        let version = store.create_version(None, None).await.unwrap();
+        let first = store
+            .append_claim(&version, NewClaim::fact("hero", "home", "Oslo"), None)
+            .await
+            .unwrap();
+        let mut correction = NewClaim::fact("hero", "home", "Rome");
+        correction.claim_type = ClaimType::Correction;
+        correction.supersedes_id = Some(first.id);
+        let last = store
+            .append_claim(&version, correction, None)
+            .await
+            .unwrap();
+        let count = || {
+            reads
+                .counters()
+                .find(|(event, _)| *event == "fact_read")
+                .unwrap()
+                .1
+        };
+        for (pin, city) in [(None, "Rome"), (Some(first.seq), "Oslo")] {
+            let query = FactQuery {
+                as_of_seq: pin,
+                ..Default::default()
+            };
+            let before = count();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let (facts, head) = store.facts_and_head(&version, &query).await.unwrap();
+                    assert_eq!(head, last.seq);
+                    assert_eq!(facts.len(), 1);
+                    assert_eq!(facts[0].value, city);
+                    if count() == before + 1 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("no verified standby answer");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a transaction pooler pointing at a different database"]
+    async fn refuses_a_pooler_for_another_database() {
+        let config = config("MUNARIUM_TEST_WRONG_POOLER_URL");
+        let Err(KernelError::InvalidInput(reason)) = Ledger::initialize(&config, 0).await else {
+            panic!("expected a startup configuration error");
+        };
+        assert!(
+            reason.contains("MUNARIUM_DATABASE_URL")
+                && reason.contains("MUNARIUM_DATABASE_DIRECT_URL")
+        );
     }
 }

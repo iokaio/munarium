@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- **New limit for silent database connections.** PostgreSQL now ends a
+  transaction of Matrix after 60 seconds without a statement. A Matrix
+  process that vanished behind a proxy could keep its locks, so that every
+  budgeted query on the same source waited. A page of a document sync has no
+  limit of its own, because it waits for the document source and for Server.
+  The upload of a query document may wait 120 seconds. A shorter limit that
+  you set yourself stays in force. See
+  [Database limits](docs/ops/runbooks.md#4-database-limits).
+
+- A slow log reader no longer holds up requests. The 1 MiB log queue
+  discards the oldest waiting lines when full. A line larger than the queue
+  is dropped whole. Check `munarium_matrix_log_dropped_lines_total` on the ops
+  listener for losses. A warning reports the gap when output resumes.
+  Shutdown waits at most 250 ms for outstanding lines.
+
+- Workers report throttled source responses before retries in
+  `munarium_matrix_source_throttles_total`, completed pass sizes in
+  `munarium_matrix_source_pass_bytes` and the age of the newest document
+  modification in `munarium_matrix_source_lag_seconds`. Workers omit unknown
+  sizes and ages. Older workers do not expose these three series.
+
+- [Journal export](docs/ops/audit-export.md) sends metadata over HTTPS,
+  OTLP or syslog over TLS. It is off by default. Migration 0023 adds capture and delivery
+  state, 0024 records management actions and the shared console route,
+  and 0025 tracks records rejected by an OTLP collector.
+
+- **Behavior change:** requesting sync of a landing source that names a
+  class-specific credential now returns HTTP 403 `policy_delegation_unavailable`
+  and queues no job. Such a sync used to be accepted and then failed in
+  the worker.
+
+- [Inline seals](docs/guides/mode-b-query.md#raising-the-inline-seal-limit)
+  now accept a deployment limit of 1 to 8 MiB of canonical CSV. The
+  default stays at 1 MiB. Upgrade Server first. An oversized result
+  fails without an automatic retry or partial evidence ID.
+
 - Matrix validates operator ID tokens with `jsonwebtoken` 10.4.0, which
   refuses a wrongly typed `exp` or `nbf`
   ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc)).

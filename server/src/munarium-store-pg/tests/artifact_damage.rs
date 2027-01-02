@@ -86,6 +86,7 @@ async fn fixture(url: &str, prefix: &str) -> Fixture {
             file_count: 2,
             built_by: Some("damage-test".into()),
             attempt_id: None,
+            parts: Vec::new(),
         })
         .await
         .unwrap();

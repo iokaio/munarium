@@ -214,7 +214,7 @@ const NO_FIXTURE: &[(&str, &str)] = &[
     ),
     (
         "limits.above-inline-seal",
-        "advisory: a bigger artifact costs an extra round trip, it is not invalid",
+        "advisory: the deployment determines which larger results can be sealed",
     ),
 ];
 
@@ -278,4 +278,26 @@ fn every_rule_the_validator_can_emit_has_a_fixture_or_a_stated_reason() {
         stale.is_empty(),
         "these fixtures name codes the validator no longer emits: {stale:#?}"
     );
+}
+
+#[test]
+fn inline_seal_advisory_names_both_limits() {
+    let text = std::fs::read_to_string(fixtures("valid/contract.open-pipeline.yaml")).unwrap();
+    let findings = parse_asset(&text.replace("maxBytes: 1048576", "maxBytes: 8388609"))
+        .unwrap()
+        .validate();
+    let note = findings
+        .iter()
+        .find(|v| v.code == "limits.above-inline-seal")
+        .unwrap();
+    assert!(!is_error(note));
+    for term in [
+        "1 MiB",
+        "8 MiB",
+        "Matrix",
+        "Server",
+        "MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES",
+    ] {
+        assert!(note.message.contains(term), "{}", note.message);
+    }
 }

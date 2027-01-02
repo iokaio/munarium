@@ -24,6 +24,9 @@ vendors.
 
 Rules that decide whether the pairing works:
 
+- **Inline sealing.** Matrix sends up to 1 MiB of canonical CSV by default.
+  [Upgrade Server first](../guides/mode-b-query.md#raising-the-inline-seal-limit)
+  before setting `MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES` as high as 8 MiB.
 - **Tenant.** The Server token Matrix seals with must be scoped to the same
   tenant as the evidence it seals. The Server refuses a manifest whose declared
   tenant differs from the token's.

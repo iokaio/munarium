@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tenant-scoped observations. No discovery, upstream requests or business writes.
+use crate::postgres_only::{self, PostgresFeature};
 use crate::{error::ApiError, state::AppState};
 use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
 use chrono::{DateTime, Utc};
 use munarium_core::KernelError;
+use munarium_store_pg::installation::{self, Heartbeats, Observation};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -25,6 +27,8 @@ pub(crate) struct CapabilityReport {
     recovery_epoch: Option<i64>,
     continuity: Continuity,
     capabilities: Vec<CapabilityObservation>,
+    /// Features that need PostgreSQL, and what this replica does with them.
+    postgres_features: Vec<PostgresFeature>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -103,6 +107,7 @@ enum Evidence {
     Matrix,
     PeerVersion,
     Coverage,
+    Certified,
     Unchecked,
 }
 
@@ -115,7 +120,7 @@ struct Definition {
     evidence: Evidence,
 }
 
-const CATALOGUE_VERSION: u32 = 3;
+const CATALOGUE_VERSION: u32 = 4;
 const CATALOGUE: &[Definition] = &[
     Definition {
         id: "server.report.1",
@@ -177,6 +182,12 @@ const CATALOGUE: &[Definition] = &[
         meaning: "This replica serves the review queue. Review rights and current subject access are required.",
         evidence: Evidence::Report,
     },
+    Definition {
+        id: "server.certified.answers.1",
+        version: 1,
+        meaning: "This replica supports certified answers in PostgreSQL. Each collection requires explicit opt-in.",
+        evidence: Evidence::Certified,
+    },
 ];
 
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -184,46 +195,19 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 pub(crate) struct OmitReportBody;
 
-#[derive(Default, sqlx::FromRow)]
-struct Heartbeats {
-    different: Option<DateTime<Utc>>,
-    live: Option<DateTime<Utc>>,
-    expired: Option<DateTime<Utc>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct Snapshot {
-    installation_id: Uuid,
-    recovery_epoch: i64,
-    #[sqlx(flatten)]
-    heartbeats: Heartbeats,
-}
-
-impl Snapshot {
-    fn continuity(
-        &self,
-        witness: Option<crate::recovery_epoch::Witness>,
-    ) -> (Option<i64>, Continuity) {
-        if witness == Some((self.installation_id, self.recovery_epoch)) {
-            (Some(self.recovery_epoch), Continuity::Current)
-        } else {
-            (None, Continuity::Unknown)
-        }
+fn continuity(
+    snapshot: &Observation,
+    witness: Option<crate::recovery_epoch::Witness>,
+) -> (Option<i64>, Continuity) {
+    if witness == Some((snapshot.installation_id, snapshot.recovery_epoch)) {
+        (Some(snapshot.recovery_epoch), Continuity::Current)
+    } else {
+        (None, Continuity::Unknown)
     }
 }
 
-// A single snapshot of the singleton and a bounded result for this deployment.
-// No identities, addresses or peer configuration leave PostgreSQL.
-async fn snapshot(pool: &sqlx::PgPool, environment: &str) -> Result<Snapshot, KernelError> {
-    let read = sqlx::query_as(
-        "SELECT installation_id, recovery_epoch, different, live, expired
-         FROM server_installation CROSS JOIN (
-            SELECT max(last_seen_at) FILTER (WHERE expires_at > now() AND version <> $2) AS different,
-                   max(last_seen_at) FILTER (WHERE expires_at > now()) AS live,
-                   max(last_seen_at) FILTER (WHERE expires_at <= now()) AS expired
-            FROM server_replica_heartbeats WHERE environment_id = $1
-         ) observed")
-        .bind(environment).bind(SERVER_VERSION).fetch_one(pool);
+async fn snapshot(pool: &sqlx::PgPool, environment: &str) -> Result<Observation, KernelError> {
+    let read = installation::observe(pool, environment, SERVER_VERSION);
     tokio::time::timeout(crate::replica_fleet::READ_TIMEOUT, read)
         .await
         .ok()
@@ -260,7 +244,8 @@ impl Facts {
         use Evidence::*;
         let mut at = now;
         let reason = match definition.evidence {
-            Report => Serving,
+            Certified if !self.postgres => PostgresRequired,
+            Report | Certified => Serving,
             Revocation if !self.revocation => ConfiguredOff,
             Revocation if !self.postgres => PostgresRequired,
             Revocation => ConfiguredOn,
@@ -306,7 +291,7 @@ async fn observe(state: &AppState, tenant_id: String) -> Result<CapabilityReport
                 .pg_pool()
                 .ok_or_else(|| KernelError::Storage("missing installation store".into()))?;
             let row = snapshot(pool, &state.fleet.environment()).await?;
-            let (epoch, continuity) = row.continuity(*witness);
+            let (epoch, continuity) = continuity(&row, *witness);
             (row.installation_id, epoch, continuity, row.heartbeats)
         }
     };
@@ -337,6 +322,7 @@ async fn observe(state: &AppState, tenant_id: String) -> Result<CapabilityReport
             .iter()
             .map(|d| facts.observation(d, observed_at))
             .collect(),
+        postgres_features: postgres_only::report(facts.postgres),
     })
 }
 
@@ -382,7 +368,7 @@ mod tests {
     #[test]
     fn only_the_same_installation_and_exact_external_epoch_confirm_continuity() {
         let id = Uuid::new_v4();
-        let restored = Snapshot {
+        let restored = Observation {
             installation_id: id,
             recovery_epoch: 5,
             heartbeats: Heartbeats::default(),
@@ -394,12 +380,12 @@ mod tests {
             Some((Uuid::new_v4(), 5)),
         ] {
             assert!(matches!(
-                restored.continuity(witness),
+                continuity(&restored, witness),
                 (None, Continuity::Unknown)
             ));
         }
         assert!(matches!(
-            restored.continuity(Some((id, 5))),
+            continuity(&restored, Some((id, 5))),
             (Some(5), Continuity::Current)
         ));
     }
@@ -419,6 +405,10 @@ mod tests {
         (
             10,
             "5a9883ba38eec4d2daa76b4134657860cde9ddc9109dd3a53f39920fb7921f5e",
+        ),
+        (
+            11,
+            "33e84a3fa8ccc4f7c4daaba67c84bda42c353c5e2ed13e70c0f9014ef610da38",
         ),
     ];
 

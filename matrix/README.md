@@ -329,19 +329,22 @@ Live analytics tiers belong to Munarium Matrix Enterprise.
 | `MUNARIUM_MATRIX_TLS` | REST and gRPC serve TLS (default `enabled`, 1.6.0); `disabled` is the explicit plaintext opt-out. See [transport security](docs/security/transport.md). |
 | `MUNARIUM_MATRIX_TLS_CERT_FILE` / `_TLS_KEY_FILE` | PEM certificate chain and key; required while TLS is enabled |
 | `MUNARIUM_MATRIX_OUTBOUND_TLS` | `required` (default): Server and issuer URLs must be `https://`; `optional` accepts `http://` |
-| `MUNARIUM_MATRIX_CA_BUNDLE_FILE` | extra PEM trust anchors for calls to Server and the issuer |
+| `MUNARIUM_MATRIX_CA_BUNDLE_FILE` | extra PEM trust anchors for Server, the issuer and journal export |
+| `MUNARIUM_MATRIX_AUDIT_EXPORT_FILE` | path to the operator file for [journal export](docs/ops/audit-export.md) on control and all replicas, off by default |
 | `MUNARIUM_MATRIX_DATABASE_URL` | schema `matrix`, role `matrix_owner` |
 | `MUNARIUM_MATRIX_DB_MAX_CONNS` | Max PostgreSQL connections per process. Default 10. Minimum 2 for `sync` and 3 for `all`. |
 | `MUNARIUM_MATRIX_AUTH_MODE` | `static` (default) \| `disabled` |
 | `MUNARIUM_MATRIX_STATIC_TOKENS` | `token:tenant:role,...` where role is `rw` \| `ro` \| `mgmt` |
 | `MUNARIUM_MATRIX_SERVER_URL` | munarium-server base URL |
+| `MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES` | Maximum canonical CSV bytes per inline seal. Defaults to 1,048,576. [Update Server first](docs/guides/mode-b-query.md#raising-the-inline-seal-limit) before raising it to at most 8,388,608. |
 | `MUNARIUM_MATRIX_SERVER_TOKEN_REF` | reference to the server token; resolved at call time |
 | `MUNARIUM_MATRIX_TARGET_SERVER_VERSION` | Lockstep target (default `1.6.0`). A major mismatch refuses to start. |
 | `MUNARIUM_MATRIX_SECRET_<NAME>` | Bare credential reference, uppercased with hyphens replaced by underscores. Used for source credentials, Server ingest targets and the Confluence OAuth encryption key. |
 | `MUNARIUM_MATRIX_FILE_ROOT` | Root mount for filesystem `landing` manifests and export files. |
 | `MUNARIUM_MATRIX_MAX_CONCURRENCY` | per-role ceiling |
 | `MUNARIUM_MATRIX_EGRESS_DEFAULT_DENY` | DataSource egress defaults to denied. Document connectors check their own `spec.egress.allowHosts`. |
-| `MUNARIUM_MATRIX_LOG` / `_LOG_FORMAT` | filter; `plain` \| `json` |
+| `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | tracing filter (default `info`) and `text` or `json` (image default). `MUNARIUM_MATRIX_LOG`, `MUNARIUM_MATRIX_LOG_FORMAT` and `plain` remain aliases. Common names win. |
+| `MUNARIUM_LOG_REDACT_TENANT` | `true` hashes tenant IDs per process in [logs and spans](../docs/reference/telemetry-profile.md#reading-server-and-matrix-logs). Default `false`. |
 
 Roles gate the surface **structurally**: a `sync` container answers 404 on the
 registry because it does not mount those routes at all.

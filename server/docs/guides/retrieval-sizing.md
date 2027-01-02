@@ -334,3 +334,11 @@ about 1.54 GB at 384 dimensions, 3.07 GB at 768, 4.10 GB at 1,024 and
 parallel index versions. Queries perform an exact scan of the chosen index
 version; work grows with both chunk count and dimension. Measure latency and
 resource use at expected concurrency before enrollment.
+
+For a large version PostgreSQL can divide this scan between several processors. One
+search asks for up to `max_parallel_workers_per_gather` helpers (2 by default). All
+searches together share `max_parallel_workers` (8 by default), which is part of
+`max_worker_processes` (8 by default) and shared with other background work. A search
+can get fewer helpers than it asks for, or none, and then takes longer. Give the
+database enough processors for the searches that run at the same time, and set the
+three values to match.

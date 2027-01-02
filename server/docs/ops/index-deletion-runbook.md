@@ -1,8 +1,12 @@
 # DBA runbook: physically deleting a collection's index data
 
 **Policy:** no munarium-server API can delete index data — anywhere, under any
-role. Runbook removal is soft (visibility only); `retireOld` reclaims only
-*inactive* index versions' chunks and keeps manifests. This document is the
+role. Server itself only
+[removes index files that nothing uses](../guides/datastore.md#removal-of-unused-index-files)
+from the artifact store, if the deployer has set a recovery window. Runbook removal is soft (visibility only); `retireOld` reclaims only
+*inactive* index versions' chunks that no other version
+[still reads](../guides/datastore.md#changed-passages-in-postgresql), and keeps
+manifests. This document is the
 sanctioned procedure to physically remove a collection's PostgreSQL index
 partition, and it is
 a manual PostgreSQL-administrator operation gated by your change-control
@@ -170,6 +174,19 @@ SELECT count(*) FROM collection_chunks;                              -- other pa
 -- collection-retired; envelopes referencing old index versions still resolve
 -- their manifests via GET /v1/indexes or the info endpoints.
 ```
+
+### PostgreSQL lock capacity
+
+The count above, full dumps and index creation on the parent can lock every
+partition. Allow about five relation locks per collection in the standard
+schema, one for the partition and four for its indexes. On PostgreSQL 16.15
+with 100 connections and `max_locks_per_transaction = 64`, a single session
+first exhausted shared lock memory at 2,520 empty partitions when reading
+the first chunk of an index and at 2,519 when filtering sources by metadata.
+Both queries now restrict the partitions they open. Concurrent operations
+can exhaust the shared pool sooner. If necessary for work that spans
+collections, raise `max_locks_per_transaction` to cover the measured peak
+across sessions and restart PostgreSQL.
 
 ## 8. Rollback
 

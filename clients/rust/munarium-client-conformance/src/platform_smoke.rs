@@ -272,6 +272,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
                     media_type: "text/markdown".into(),
                     content_base64: b64("The public handbook grants twenty vacation days."),
                     sha256: None,
+                    document_date: Some("2026-03-31".into()),
                     collections: None,
                 },
                 dto::IngestFileRequest {
@@ -279,6 +280,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
                     media_type: "text/markdown".into(),
                     content_base64: b64("Secret launch window: vacation blackout in Q4."),
                     sha256: None,
+                    document_date: None,
                     collections: None,
                 },
             ],
@@ -286,6 +288,11 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .await
         .map_err(|e| format!("batch ingest: {e}"))?;
     expect!(batch.results.len() == 2, "expected 2 results: {batch:?}");
+    expect!(
+        batch.results[0].document_date.as_deref() == Some("2026-03-31")
+            && batch.results[1].document_date.is_none(),
+        "the stated document date must come back: {batch:?}"
+    );
     expect!(
         nth(&batch.results, 0, "batch")?.bound_to == vec!["ent-public".to_string()]
             && nth(&batch.results, 1, "batch")?.bound_to == vec!["ent-secret".to_string()],
@@ -302,6 +309,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
             media_type: "text/markdown".into(),
             content_base64: b64("nope"),
             sha256: None,
+            document_date: None,
             collections: Some(vec!["ent-secret".into()]),
         })
         .await
@@ -404,6 +412,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_a.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },
@@ -420,6 +429,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },
@@ -441,6 +451,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "blackout".into(),
                 ..Default::default()
             },
@@ -462,6 +473,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "x".into(),
                 ..Default::default()
             },
@@ -478,6 +490,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "x".into(),
                 complete: Some(true),
                 model_override: Some(dto::ModelOverrideDto {
@@ -505,6 +518,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
             media_type: "text/markdown".into(),
             content_base64: b64("x"),
             sha256: None,
+            document_date: None,
             collections: None,
         })
         .await
@@ -964,17 +978,19 @@ spec:
         sha256: sha(text),
         bytes_len: text.len() as u64,
         media_type: "text/markdown".into(),
+        document_date: None,
     };
     let file = |name: &str, text: &str| dto::IngestFileRequest {
         filename: name.into(),
         media_type: "text/markdown".into(),
         content_base64: b64(text),
         sha256: None,
+        document_date: None,
         collections: None,
     };
 
     // CLIENT-side guard: an over-cap chunk never leaves the process.
-    let oversized: Vec<dto::IngestFileRequest> = (0..501)
+    let oversized: Vec<dto::IngestFileRequest> = (0..5_001)
         .map(|i| file(&format!("bulkdocs/f{i}.md"), "x"))
         .collect();
     match loader.ingest.bulk_chunk("blk-any", oversized).await {
@@ -986,7 +1002,7 @@ spec:
         }
         other => {
             return Err(format!(
-                "501-file chunk must be a typed local error, got {other:?}"
+                "5,001-file chunk must be a typed local error, got {other:?}"
             ))
         }
     }
@@ -1298,6 +1314,7 @@ async fn turn_stream_sse(env: &Env) -> R {
         .turn_stream(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },
@@ -1349,6 +1366,7 @@ async fn turn_stream_sse(env: &Env) -> R {
         .turn_stream(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "x".into(),
                 ..Default::default()
             },
@@ -1473,6 +1491,7 @@ async fn grpc_platform(env: &Env) -> R {
         .turn(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },

@@ -17,7 +17,10 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("command-unresolved", Some((false, "inspect_outcome"))),
     ("source-denied", None),
     ("overloaded", Some((true, "repeat"))),
+    // Without the quota name the caller has no authority to repeat.
+    ("quota-exceeded", Some((false, "retry_later"))),
     ("session-not-open", None),
+    ("session-turns-removed", None),
     ("statement-support-refused", None),
     ("required-evidence-unavailable", None),
     ("unknown-research-profile", None),
@@ -26,11 +29,15 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("invalid-input", None),
     ("unauthenticated", None),
     ("forbidden", None),
+    ("two-person-approval", None),
     ("rate-limited", Some((false, "retry_later"))),
     ("daily-cap-reached", Some((false, "retry_later"))),
     ("provider-error", None),
     ("storage-error", None),
+    ("originals-paused", Some((false, "retry_later"))),
+    ("database-busy", Some((false, "retry_later"))),
     ("datastore-unavailable", Some((false, "retry_later"))),
+    ("issuer-keys-unavailable", Some((false, "retry_later"))),
     // A fleet block clears only after an ART2 repair: no automated action.
     ("artifact-blocked", None),
     ("extraction-deferred", Some((false, "retry_later"))),
@@ -54,11 +61,19 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("evidence-malformed", None),
     ("evidence-grant-invalid", None),
     ("evidence-on-hold", None),
+    ("evidence-delete-retry", None),
     ("result-too-large", None),
     ("mcp-set-not-granted", None),
     ("mcp-set-unavailable", None),
     ("mcp-audit-unavailable", Some((false, "retry_later"))),
     ("mcp-tool-unavailable", None),
+    ("program-invalid", None),
+    ("program-failed", None),
+    ("program-limit", None),
+    ("evidence-not-computable", None),
+    ("evidence-incomplete", None),
+    ("compute-timeout", Some((false, "retry_later"))),
+    ("compute-unavailable", Some((false, "retry_later"))),
     ("mcp-operation-conflict", None),
     ("mcp-operation-key-invalid", None),
     ("mcp-generation-not-authorized", None),
@@ -107,6 +122,28 @@ fn every_registered_slug_is_classified_and_only_shedding_is_retryable() {
         }
     }
     assert_eq!(retry_hint("a-future-slug"), None);
+}
+
+#[test]
+fn compute_registry_has_the_code_mode_status_and_retry_contract() {
+    let registry = include_str!("../../../docs/api/errors.md");
+    for (slug, http, code, later) in [
+        ("program-invalid", 400, "INVALID_ARGUMENT", false),
+        ("program-failed", 422, "FAILED_PRECONDITION", false),
+        ("program-limit", 422, "RESOURCE_EXHAUSTED", false),
+        ("evidence-not-computable", 422, "FAILED_PRECONDITION", false),
+        ("evidence-incomplete", 422, "FAILED_PRECONDITION", false),
+        ("compute-timeout", 504, "DEADLINE_EXCEEDED", true),
+        ("compute-unavailable", 503, "UNAVAILABLE", true),
+    ] {
+        let prefix = format!("| `{slug}`<a id=\"problem-{slug}\"></a> | {http} | `{code}` |");
+        assert!(
+            registry.lines().any(|line| line.starts_with(&prefix)),
+            "{slug}"
+        );
+        assert_eq!(retry_hint(slug), later.then_some((false, "retry_later")));
+        assert_eq!(retry_after(slug), None);
+    }
 }
 
 fn rest_hint(problem: &Problem) -> Option<(bool, String)> {
@@ -266,4 +303,30 @@ fn a_blocked_artifact_is_not_retryable_on_either_transport() {
     let (status, unavailable) = to_problem(&KernelError::DatastoreUnavailable("scope".into()));
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(rest_hint(&unavailable), Some((false, "retry_later".into())));
+}
+
+#[tokio::test]
+async fn quota_retry_hint_depends_on_the_name_on_both_transports() {
+    use crate::quotas::{Refusal, DAY, MINUTE, STORED};
+    use axum::response::IntoResponse;
+    for (name, repeat, action) in [
+        (MINUTE, true, "repeat"),
+        (DAY, false, "retry_later"),
+        (STORED, false, "retry_later"),
+        ("future", false, "retry_later"),
+    ] {
+        let response = Refusal::Limit(name, 1).into_response();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["quota"], name);
+        assert_eq!(problem["retryable"], repeat);
+        assert_eq!(problem["retry_action"], action);
+        let status = Refusal::Limit(name, 1).status().await;
+        assert_eq!(
+            grpc_hint(&status),
+            ("quota-exceeded".into(), Some((repeat, action.into())))
+        );
+    }
 }

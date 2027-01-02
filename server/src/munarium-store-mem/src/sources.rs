@@ -3,7 +3,7 @@
 //! backend. Same contract as the Azure and Postgres backends, no I/O.
 
 use async_trait::async_trait;
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{SourceDigest, SourceHasher, SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
 use std::collections::HashMap;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -80,6 +80,18 @@ impl SourceStore for MemSourceStore {
             ));
         }
         Ok(bytes.clone())
+    }
+
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        let blobs = self.read()?;
+        let name = key.blob_name();
+        let data = blobs.get(&name).ok_or(KernelError::NotFound {
+            kind: "source blob",
+            id: name,
+        })?;
+        let mut hash = SourceHasher::default();
+        hash.update(data);
+        Ok(hash.finish(data.len() as u64))
     }
 
     async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {

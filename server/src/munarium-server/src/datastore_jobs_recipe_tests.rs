@@ -229,6 +229,7 @@ async fn shape_and_queued_recipes_select_exact_only_on_opt_in() {
     let stage = tempfile::tempdir().unwrap();
     let pool = state.pg_pool().unwrap();
     let context = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(pool.clone(), &tenant),
         attempts: BuildAttempts::new(pool.clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -240,6 +241,7 @@ async fn shape_and_queued_recipes_select_exact_only_on_opt_in() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

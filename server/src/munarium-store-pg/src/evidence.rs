@@ -38,10 +38,57 @@ pub struct PgEvidenceStore {
     pool: PgPool,
 }
 
+/// Make a second location visible to the operator before any byte deletion.
+/// A pending request is not proof of erasure and does not lift a hold.
+pub async fn move_purge_pending(pool: &sqlx::PgPool, tenant: &str, id: &str) -> Result<bool> {
+    record_move_purge(pool, tenant, id, false).await
+}
+
+pub async fn manual_move_purge_pending(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> {
+    record_move_purge(pool, tenant, id, true).await
+}
+
+async fn record_move_purge(pool: &PgPool, tenant: &str, id: &str, manual: bool) -> Result<bool> {
+    let mut tx = pool.begin().await.map_err(storage_err)?;
+    sqlx::query("SELECT FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2 FOR UPDATE")
+        .bind(tenant)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+    let changed = sqlx::query(
+        "UPDATE original_move_locations
+        SET purge_requested_at=coalesce(purge_requested_at,now())
+        WHERE tenant_id=$1 AND kind='evidence' AND object_id=$2 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_err)?;
+    if manual && changed.rows_affected() > 0 {
+        sqlx::query("INSERT INTO original_delete_retries(tenant_id,evidence_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(tenant).bind(id).execute(&mut *tx).await.map_err(storage_err)?;
+    }
+    tx.commit().await.map_err(storage_err)?;
+    Ok(changed.rows_affected() > 0)
+}
+
 impl PgEvidenceStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+}
+
+/// Serialize a compute release with edits to the access class or purge state.
+pub async fn lock_for_compute(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<EvidenceArtifact>> {
+    let row=sqlx::query(&format!("SELECT {ARTIFACT_COLS} FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2 FOR SHARE"))
+        .bind(tenant).bind(id).fetch_optional(db).await.map_err(storage_err)?;
+    row.as_ref().map(row_to_artifact).transpose()
 }
 
 fn row_to_artifact(row: &sqlx::postgres::PgRow) -> Result<EvidenceArtifact> {
@@ -112,6 +159,7 @@ impl EvidenceStore for PgEvidenceStore {
         let legal_hold = m.retention.as_ref().map(|r| r.legal_hold).unwrap_or(false);
 
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
 
         // The whole idempotency decision is this ON CONFLICT. `DO NOTHING`
         // plus `RETURNING` means the insert returns a row only when it won, so
@@ -164,6 +212,18 @@ impl EvidenceStore for PgEvidenceStore {
             });
         };
 
+        if let Some(ticket) = crate::quota::current().filter(|_| grant.is_none()) {
+            crate::quota::record(
+                &mut tx,
+                &artifact.tenant,
+                "evidence",
+                &evidence_id,
+                &m.artifact_hash,
+                m.bytes_len,
+                ticket,
+            )
+            .await?;
+        }
         if let Some(g) = grant {
             sqlx::query(
                 "INSERT INTO evidence_grants (tenant_id, grant_id, evidence_id, expires_at)
@@ -222,6 +282,8 @@ impl EvidenceStore for PgEvidenceStore {
         // `pending` specifically, not "anything but committed": a purged
         // artifact whose bytes happened to survive a raced blob delete must
         // not be revived by a late commit.
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
         let updated = sqlx::query(
             "UPDATE evidence_artifacts
                 SET state = 'committed', committed_at = $3::timestamptz
@@ -230,9 +292,10 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(tenant)
         .bind(evidence_id)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         if updated.rows_affected() > 0 {
             return Ok(true);
         }
@@ -285,7 +348,7 @@ impl EvidenceStore for PgEvidenceStore {
         // Check and mark in ONE statement. Every condition — right artifact,
         // unused, unexpired — is in the WHERE clause, so two callers arriving
         // together cannot both win.
-        let row = sqlx::query(
+        let spend = sqlx::query(
             "UPDATE evidence_grants
                 SET used_at = $4::timestamptz
               WHERE tenant_id = $1 AND grant_id = $2 AND evidence_id = $3
@@ -295,11 +358,23 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(tenant)
         .bind(grant_id)
         .bind(evidence_id)
-        .bind(now)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        let Some(row) = row else { return Ok(None) };
+        .bind(now);
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
+        let Some(row) = spend.fetch_optional(&mut *tx).await.map_err(storage_err)? else {
+            return Ok(None);
+        };
+        if let Some(ticket) = crate::quota::current() {
+            // Publish the recovery marker and spend the grant atomically.
+            let marker=sqlx::query("UPDATE quota_holds h SET evidence_id=$3,expires_at=clock_timestamp()+interval '10 minutes'
+                FROM evidence_artifacts e WHERE h.tenant_id=$1 AND h.ticket=$2 AND h.expires_at>clock_timestamp()
+                AND e.tenant_id=h.tenant_id AND e.evidence_id=$3 AND e.purged_at IS NULL AND h.remaining>=e.bytes_len")
+                .bind(tenant).bind(ticket).bind(evidence_id).execute(&mut *tx).await.map_err(storage_err)?;
+            if marker.rows_affected() != 1 {
+                return Err(KernelError::Storage("upload reservation expired".into()));
+            }
+        }
+        tx.commit().await.map_err(storage_err)?;
         let expires_at: chrono::DateTime<chrono::Utc> = row.get("expires_at");
         let used_at: Option<chrono::DateTime<chrono::Utc>> = row.get("used_at");
         Ok(Some(EvidenceGrant {
@@ -375,19 +450,31 @@ impl EvidenceStore for PgEvidenceStore {
     // -- retention ---------------------------------------------------------
 
     async fn purge_due(&self, now: &str, limit: usize) -> Result<Vec<EvidenceArtifact>> {
-        // The predicate matches the partial index `evidence_artifacts_due`
-        // exactly, so this scan stays cheap as the table grows. NULL
-        // `expires_at` is excluded by the comparison itself: an artifact
-        // nobody gave a lifetime to is kept, never guessed at.
+        // Bound both candidate sets before combining them. Only declared
+        // erasures can be due before expiry. A loss is not authority.
         let rows = sqlx::query(&format!(
-            "SELECT {ARTIFACT_COLS} FROM evidence_artifacts
-              WHERE state = 'committed'
-                AND purged_at IS NULL
-                AND legal_hold = FALSE
-                AND expires_at IS NOT NULL
-                AND expires_at <= $1::timestamptz
-              ORDER BY expires_at
-              LIMIT $2"
+            "(SELECT {ARTIFACT_COLS} FROM evidence_artifacts
+              WHERE state='committed' AND purged_at IS NULL AND legal_hold=FALSE
+                AND expires_at IS NOT NULL AND expires_at <= $1::timestamptz
+                AND NOT EXISTS(SELECT FROM original_restore_records r WHERE r.tenant_id=evidence_artifacts.tenant_id
+                      AND r.kind='evidence' AND r.object_id=evidence_artifacts.evidence_id AND r.reason='lost' AND r.resolved_at IS NULL)
+                AND NOT EXISTS (SELECT FROM original_move_locations m
+                    WHERE m.tenant_id=evidence_artifacts.tenant_id AND m.kind='evidence'
+                      AND m.object_id=evidence_artifacts.evidence_id AND m.retired_at IS NULL AND m.ordinary_cleanup_at IS NULL
+                      AND m.purge_requested_at IS NOT NULL)
+              ORDER BY expires_at LIMIT $2)
+            UNION
+            (SELECT e.tenant_id,e.evidence_id,e.state,e.manifest,e.blob_path,e.created_at,
+                e.committed_at,e.expires_at,e.purged_at,e.legal_hold
+              FROM original_restore_records r JOIN evidence_artifacts e
+                ON e.tenant_id=r.tenant_id AND e.evidence_id=r.object_id
+              WHERE r.kind='evidence' AND r.reason='erased' AND r.resolved_at IS NULL
+                AND e.state='committed' AND e.purged_at IS NULL AND NOT e.legal_hold
+                AND NOT EXISTS(SELECT FROM original_move_locations m
+                    WHERE m.tenant_id=r.tenant_id AND m.kind='evidence' AND m.object_id=r.object_id
+                      AND m.retired_at IS NULL AND m.ordinary_cleanup_at IS NULL AND m.purge_requested_at IS NOT NULL)
+              ORDER BY e.expires_at LIMIT $2)
+            ORDER BY expires_at LIMIT $2"
         ))
         .bind(now)
         .bind(pg_bigint(limit, "limit")?)
@@ -402,6 +489,9 @@ impl EvidenceStore for PgEvidenceStore {
         // same artifact cannot both claim it. No advisory lock is needed: the
         // byte delete that precedes this is idempotent, so duplicated work is
         // wasted effort rather than a correctness problem.
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
+        crate::quota::lock(&mut tx, tenant).await?;
         let updated = sqlx::query(
             "UPDATE evidence_artifacts
                 SET state = 'purged', purged_at = $3::timestamptz
@@ -410,12 +500,15 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(tenant)
         .bind(evidence_id)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
         if updated.rows_affected() > 0 {
+            crate::quota::forget(&mut tx, tenant, "evidence", evidence_id).await?;
+            tx.commit().await.map_err(storage_err)?;
             return Ok(true);
         }
+        drop(tx);
         let exists: Option<(String,)> = sqlx::query_as(
             "SELECT evidence_id FROM evidence_artifacts WHERE tenant_id = $1 AND evidence_id = $2",
         )

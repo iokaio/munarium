@@ -24,6 +24,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1.2/answers */
     public ApiResponse composeAnswer(ApiRequest request) { return call("ComposeAnswer", "POST", "/v1.2/answers", "application/json", request); }
     public CompletableFuture<ApiResponse> composeAnswerAsync(ApiRequest request) { return async(() -> composeAnswer(request)); }
+    /** PUT /v1.2/collections/{id}/certified-answers */
+    public ApiResponse setCertifiedAnswers(ApiRequest request) { return call("SetCertifiedAnswers", "PUT", "/v1.2/collections/{id}/certified-answers", "application/json", request); }
+    public CompletableFuture<ApiResponse> setCertifiedAnswersAsync(ApiRequest request) { return async(() -> setCertifiedAnswers(request)); }
     /** GET /v1.2/collections/{id}/governance */
     public ApiResponse getCollectionGovernance(ApiRequest request) { return call("GetCollectionGovernance", "GET", "/v1.2/collections/{id}/governance", "application/json", request); }
     public CompletableFuture<ApiResponse> getCollectionGovernanceAsync(ApiRequest request) { return async(() -> getCollectionGovernance(request)); }
@@ -78,6 +81,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/answer-feedback */
     public ApiResponse createAnswerFeedback(ApiRequest request) { return call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request); }
     public CompletableFuture<ApiResponse> createAnswerFeedbackAsync(ApiRequest request) { return async(() -> createAnswerFeedback(request)); }
+    /** POST /v1/application-grants */
+    public ApiResponse manageApplicationGrants(ApiRequest request) { return call("ManageApplicationGrants", "POST", "/v1/application-grants", "application/json", request); }
+    public CompletableFuture<ApiResponse> manageApplicationGrantsAsync(ApiRequest request) { return async(() -> manageApplicationGrants(request)); }
     /** POST /v1/application-tokens */
     public ApiResponse exchangeApplicationKey(ApiRequest request) { return call("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request); }
     public CompletableFuture<ApiResponse> exchangeApplicationKeyAsync(ApiRequest request) { return async(() -> exchangeApplicationKey(request)); }
@@ -132,6 +138,18 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/capabilities */
     public ApiResponse getCapabilities(ApiRequest request) { return call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request); }
     public CompletableFuture<ApiResponse> getCapabilitiesAsync(ApiRequest request) { return async(() -> getCapabilities(request)); }
+    /** GET /v1/certified-answers */
+    public ApiResponse listCertifiedAnswers(ApiRequest request) { return call("ListCertifiedAnswers", "GET", "/v1/certified-answers", "application/json", request); }
+    public CompletableFuture<ApiResponse> listCertifiedAnswersAsync(ApiRequest request) { return async(() -> listCertifiedAnswers(request)); }
+    /** POST /v1/certified-answers */
+    public ApiResponse certifyAnswer(ApiRequest request) { return call("CertifyAnswer", "POST", "/v1/certified-answers", "application/json", request); }
+    public CompletableFuture<ApiResponse> certifyAnswerAsync(ApiRequest request) { return async(() -> certifyAnswer(request)); }
+    /** GET /v1/certified-answers/{id} */
+    public ApiResponse getCertifiedAnswer(ApiRequest request) { return call("GetCertifiedAnswer", "GET", "/v1/certified-answers/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> getCertifiedAnswerAsync(ApiRequest request) { return async(() -> getCertifiedAnswer(request)); }
+    /** POST /v1/certified-answers/{id}/withdraw */
+    public ApiResponse withdrawCertifiedAnswer(ApiRequest request) { return call("WithdrawCertifiedAnswer", "POST", "/v1/certified-answers/{id}/withdraw", "application/json", request); }
+    public CompletableFuture<ApiResponse> withdrawCertifiedAnswerAsync(ApiRequest request) { return async(() -> withdrawCertifiedAnswer(request)); }
     /** POST /v1/chronology-rules */
     public ApiResponse applyRules(ApiRequest request) { return call("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request); }
     public CompletableFuture<ApiResponse> applyRulesAsync(ApiRequest request) { return async(() -> applyRules(request)); }
@@ -174,6 +192,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/command-recovery/receipt */
     public ApiResponse commandRecoveryReceipt(ApiRequest request) { return call("CommandRecoveryReceipt", "GET", "/v1/command-recovery/receipt", "application/json", request); }
     public CompletableFuture<ApiResponse> commandRecoveryReceiptAsync(ApiRequest request) { return async(() -> commandRecoveryReceipt(request)); }
+    /** GET /v1/evaluations */
+    public ApiResponse listEvaluations(ApiRequest request) { return call("ListEvaluations", "GET", "/v1/evaluations", "application/json", request); }
+    public CompletableFuture<ApiResponse> listEvaluationsAsync(ApiRequest request) { return async(() -> listEvaluations(request)); }
+    /** GET /v1/evaluations/{id} */
+    public ApiResponse getEvaluation(ApiRequest request) { return call("GetEvaluation", "GET", "/v1/evaluations/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> getEvaluationAsync(ApiRequest request) { return async(() -> getEvaluation(request)); }
     /** POST /v1/evidence */
     public ApiResponse seal(ApiRequest request) { return call("Seal", "POST", "/v1/evidence", "application/json", request); }
     public CompletableFuture<ApiResponse> sealAsync(ApiRequest request) { return async(() -> seal(request)); }
@@ -252,15 +276,30 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/ingest/bulk */
     public ApiResponse bulkOpen(ApiRequest request) { return call("BulkOpen", "POST", "/v1/ingest/bulk", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkOpenAsync(ApiRequest request) { return async(() -> bulkOpen(request)); }
+    /** POST /v1/ingest/bulk/manifest */
+    public ApiResponse bulkManifest(ApiRequest request) { return call("BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkManifestAsync(ApiRequest request) { return async(() -> bulkManifest(request)); }
     /** GET /v1/ingest/bulk/{bulk_id} */
     public ApiResponse bulkStatus(ApiRequest request) { return call("BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkStatusAsync(ApiRequest request) { return async(() -> bulkStatus(request)); }
+    /** POST /v1/ingest/bulk/{bulk_id}/cancel */
+    public ApiResponse bulkCancel(ApiRequest request) { return call("BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkCancelAsync(ApiRequest request) { return async(() -> bulkCancel(request)); }
     /** POST /v1/ingest/bulk/{bulk_id}/chunk */
     public ApiResponse bulkChunk(ApiRequest request) { return call("BulkChunk", "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkChunkAsync(ApiRequest request) { return async(() -> bulkChunk(request)); }
     /** POST /v1/ingest/bulk/{bulk_id}/complete */
     public ApiResponse bulkComplete(ApiRequest request) { return call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkCompleteAsync(ApiRequest request) { return async(() -> bulkComplete(request)); }
+    /** GET /v1/ingest/bulk/{bulk_id}/needed */
+    public ApiResponse bulkNeeded(ApiRequest request) { return call("BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkNeededAsync(ApiRequest request) { return async(() -> bulkNeeded(request)); }
+    /** POST /v1/ingest/bulk/{bulk_id}/parts */
+    public ApiResponse bulkParts(ApiRequest request) { return call("BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkPartsAsync(ApiRequest request) { return async(() -> bulkParts(request)); }
+    /** POST /v1/ingest/bulk/{bulk_id}/seal */
+    public ApiResponse bulkSeal(ApiRequest request) { return call("BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkSealAsync(ApiRequest request) { return async(() -> bulkSeal(request)); }
     /** GET /v1/limits */
     public ApiResponse getLimits(ApiRequest request) { return call("GetLimits", "GET", "/v1/limits", "application/json", request); }
     public CompletableFuture<ApiResponse> getLimitsAsync(ApiRequest request) { return async(() -> getLimits(request)); }
@@ -315,6 +354,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/providers/{name}/inference-status */
     public ApiResponse inferenceStatus(ApiRequest request) { return call("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request); }
     public CompletableFuture<ApiResponse> inferenceStatusAsync(ApiRequest request) { return async(() -> inferenceStatus(request)); }
+    /** GET /v1/quotas */
+    public ApiResponse getQuotas(ApiRequest request) { return call("GetQuotas", "GET", "/v1/quotas", "application/json", request); }
+    public CompletableFuture<ApiResponse> getQuotasAsync(ApiRequest request) { return async(() -> getQuotas(request)); }
+    /** PUT /v1/quotas */
+    public ApiResponse setQuota(ApiRequest request) { return call("SetQuota", "PUT", "/v1/quotas", "application/json", request); }
+    public CompletableFuture<ApiResponse> setQuotaAsync(ApiRequest request) { return async(() -> setQuota(request)); }
     /** GET /v1/reports/audit */
     public ApiResponse audit(ApiRequest request) { return call("Audit", "GET", "/v1/reports/audit", "application/json", request); }
     public CompletableFuture<ApiResponse> auditAsync(ApiRequest request) { return async(() -> audit(request)); }
@@ -408,6 +453,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/search */
     public ApiResponse hybridSearch(ApiRequest request) { return call("HybridSearch", "POST", "/v1/search", "application/json", request); }
     public CompletableFuture<ApiResponse> hybridSearchAsync(ApiRequest request) { return async(() -> hybridSearch(request)); }
+    /** GET /v1/session-holds */
+    public ApiResponse listSessionHolds(ApiRequest request) { return call("ListSessionHolds", "GET", "/v1/session-holds", "application/json", request); }
+    public CompletableFuture<ApiResponse> listSessionHoldsAsync(ApiRequest request) { return async(() -> listSessionHolds(request)); }
+    /** POST /v1/session-holds */
+    public ApiResponse changeSessionHold(ApiRequest request) { return call("ChangeSessionHold", "POST", "/v1/session-holds", "application/json", request); }
+    public CompletableFuture<ApiResponse> changeSessionHoldAsync(ApiRequest request) { return async(() -> changeSessionHold(request)); }
     /** GET /v1/sessions/{id} */
     public ApiResponse getSession(ApiRequest request) { return call("GetSession", "GET", "/v1/sessions/{id}", "application/json", request); }
     public CompletableFuture<ApiResponse> getSessionAsync(ApiRequest request) { return async(() -> getSession(request)); }

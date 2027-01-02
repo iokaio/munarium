@@ -4,12 +4,14 @@
 ## Audit export to security monitoring
 
 Server can [export audit metadata](../../server/docs/ops/audit-export.md)
-from PostgreSQL to HTTPS receivers and OTLP logs over HTTP. Each
+from PostgreSQL to HTTPS receivers, OTLP logs over HTTP and syslog over TLS. Each
 destination has an ordered chain of stored batches. A receiver can
 check for missing or changed batches and see known capture and retention
 gaps. Records never captured by Server cannot be proven by this chain.
 
-Syslog over TLS and export from the Matrix journal remain open.
+Matrix can [export journal metadata](../../matrix/docs/ops/audit-export.md)
+in the same three forms. Its operator file, store and chains are independent
+of Server. Both components leave export off by default.
 
 ## Compliance mapping and security assurance
 

@@ -344,6 +344,7 @@ pub(crate) struct Transport {
     host: String,
     client: Client,
     provider: Result<Provider>,
+    pub(crate) metrics: &'static munarium_matrix_adapter::source_metrics::SourceMetrics,
     retry_quota: AtomicU32,
     emulator: bool,
     class_bound: bool,
@@ -421,6 +422,7 @@ impl Transport {
                 Refusal::source_unavailable("cannot initialize DynamoDB HTTP transport")
             })?,
             provider,
+            metrics: &munarium_matrix_adapter::source_metrics::DYNAMODB,
             retry_quota: AtomicU32::new(MAX_RETRY_TOKENS),
             emulator: false,
             class_bound: false,
@@ -645,6 +647,9 @@ impl Transport {
             let Some(kind) = RetryKind::classify(status, code.as_deref()) else {
                 return Err(unavailable.into());
             };
+            if matches!(kind, RetryKind::Throttle) {
+                self.metrics.throttled();
+            }
             match self.wait_to_retry(attempt, kind, &hints).await? {
                 Some(cost) => last_retry_cost = cost,
                 None => {

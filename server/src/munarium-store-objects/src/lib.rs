@@ -44,10 +44,18 @@
 )]
 
 pub mod artifacts;
+pub mod audit_bodies;
 pub use artifacts::ObjectArtifactStore;
 
+pub mod inspect;
+pub mod move_target;
+mod parts;
+
 use async_trait::async_trait;
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{
+    buffered, SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReadResult,
+    SourceReceiver, SourceStore, SourceWrite, SourceWriteResult,
+};
 use munarium_core::{KernelError, Result};
 use object_store::aws::AmazonS3Builder;
 use object_store::azure::MicrosoftAzureBuilder;
@@ -121,6 +129,7 @@ impl AzureConfig {
 /// One adapter over any [`ObjectStore`]; which backend it is shows only in
 /// `backend_id` and the recorded-URI shape.
 pub struct ObjectSourceStore {
+    move_identity: Option<String>,
     store: Arc<dyn ObjectStore>,
     backend_id: &'static str,
     /// Everything before the blob name in a recorded URI, no trailing '/'.
@@ -133,6 +142,8 @@ pub struct ObjectSourceStore {
     /// compatibility — rows must stay byte-identical). Other backends record
     /// the raw logical path, like `mem://` and `pg://` always have.
     percent_encode_uri_path: bool,
+    /// Originals above this size are written in pieces of it.
+    piece: usize,
 }
 
 /// reqwest 0.13's `rustls-no-provider` build path (chosen to keep aws-lc-rs
@@ -148,6 +159,11 @@ fn ensure_rustls_provider() {
 }
 
 impl ObjectSourceStore {
+    pub fn with_move_identity(mut self, identity: String) -> Self {
+        self.move_identity = Some(identity);
+        self
+    }
+
     async fn read_blob(&self, key: &SourceKey) -> Result<object_store::GetResult> {
         let path = Self::object_path(key)?;
         match self.store.get(&path).await {
@@ -197,8 +213,10 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "s3",
             uri_prefix: format!("s3://{}", cfg.bucket),
+            move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
+            piece: parts::CLOUD_PIECE,
         })
     }
 
@@ -252,8 +270,10 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "az",
             uri_prefix: format!("{}/{}", cfg.endpoint().trim_end_matches('/'), cfg.container),
+            move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: true,
+            piece: parts::CLOUD_PIECE,
         })
     }
 
@@ -275,8 +295,10 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "gcs",
             uri_prefix: format!("gs://{}", cfg.bucket),
+            move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
+            piece: parts::CLOUD_PIECE,
         })
     }
 
@@ -299,8 +321,10 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "file",
             uri_prefix: format!("file:///{}", normalized.trim_start_matches('/')),
+            move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
+            piece: parts::FILE_PIECE,
         })
     }
 
@@ -314,9 +338,19 @@ impl ObjectSourceStore {
             store,
             backend_id,
             uri_prefix,
+            move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
+            piece: parts::CLOUD_PIECE,
         }
+    }
+
+    fn attributes(&self, media_type: &str) -> Attributes {
+        let mut attributes = Attributes::new();
+        if self.attach_content_type && !media_type.is_empty() {
+            attributes.insert(Attribute::ContentType, media_type.to_string().into());
+        }
+        attributes
     }
 
     fn object_path(key: &SourceKey) -> Result<ObjectPath> {
@@ -377,17 +411,36 @@ pub fn encode_blob_path(path: &str) -> String {
 impl SourceStore for ObjectSourceStore {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
         let path = Self::object_path(key)?;
-        let mut opts = PutOptions::default();
-        if self.attach_content_type && !media_type.is_empty() {
-            let mut attributes = Attributes::new();
-            attributes.insert(Attribute::ContentType, media_type.to_string().into());
-            opts.attributes = attributes;
-        }
+        let opts = PutOptions {
+            attributes: self.attributes(media_type),
+            ..Default::default()
+        };
         self.store
             .put_opts(&path, PutPayload::from(bytes.to_vec()), opts)
             .await
             .map_err(|e| self.storage_err("PUT", key, e))?;
         Ok(self.recorded_uri(key))
+    }
+
+    async fn begin_write<'a>(
+        &'a self,
+        key: &'a SourceKey,
+        media_type: &'a str,
+        expected: usize,
+        limit: usize,
+    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+        if self.write_piece(expected) == expected {
+            return buffered(self, key, media_type, expected, limit);
+        }
+        parts::begin(self, key, media_type, expected, limit).await
+    }
+
+    fn write_piece(&self, len: usize) -> usize {
+        len.min(self.piece)
+    }
+
+    fn largest(&self) -> u64 {
+        munarium_core::sources::DOCUMENT_LIMIT
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
@@ -422,6 +475,49 @@ impl SourceStore for ObjectSourceStore {
             ));
         }
         Ok(bytes)
+    }
+
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        // Read the metadata and body from one GET, including for an empty object.
+        let result = self.read_blob(key).await?;
+        let total = result.meta.size;
+        let mut stream = result.into_stream();
+        let mut hash = SourceHasher::default();
+        while let Some(part) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            let part = part.map_err(|e| self.storage_err("GET", key, e))?;
+            for chunk in part.chunks(munarium_core::sources::SOURCE_WINDOW) {
+                hash.update(chunk);
+            }
+        }
+        Ok(hash.finish(total))
+    }
+
+    async fn read_to(
+        &self,
+        key: &SourceKey,
+        len: u64,
+        sink: &mut dyn SourceReceiver,
+    ) -> SourceReadResult {
+        let result = self.read_blob(key).await?;
+        if result.meta.size != len {
+            return Err(SourceReadError::Integrity);
+        }
+        let mut stream = result.into_stream();
+        let mut offset = 0;
+        while let Some(part) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            let part = part.map_err(|e| self.storage_err("GET", key, e))?;
+            if part.len() as u64 > len - offset {
+                return Err(SourceReadError::Integrity);
+            }
+            for chunk in part.chunks(munarium_core::sources::SOURCE_WINDOW) {
+                sink.receive(offset, chunk.to_vec()).await?;
+                offset += chunk.len() as u64;
+            }
+        }
+        if offset != len {
+            return Err(SourceReadError::Integrity);
+        }
+        Ok(())
     }
 
     async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {
@@ -467,6 +563,9 @@ impl SourceStore for ObjectSourceStore {
         }
     }
 
+    fn store_identity(&self) -> &str {
+        self.move_identity.as_deref().unwrap_or(self.backend_id)
+    }
     fn backend_id(&self) -> &'static str {
         self.backend_id
     }

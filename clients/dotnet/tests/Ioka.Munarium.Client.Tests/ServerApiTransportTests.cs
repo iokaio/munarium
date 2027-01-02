@@ -7,6 +7,21 @@ namespace Ioka.Munarium.Client.Tests;
 
 public class ServerApiTransportTests
 {
+    [Fact]
+    public void ReportPagesPreserveFiltersOnBothTransports()
+    {
+        var response = new ApiResponse(200, "application/json", "{\"next_cursor\":\"a_B-2\"}"u8.ToArray());
+        var first = new ApiRequest { Query = [new("window", "1h")] }.WithReportPage(1, "old");
+        var page = first.WithReportPage(1000, response.NextReportCursor());
+        Assert.Equal("/v1/reports/endpoints?window=1h&limit=1000&cursor=a_B-2",
+            ServerApiClient.UriFor("/v1/reports/endpoints", page));
+        Assert.Equal(page.Query, ServerApiClient.Proto(page).QueryParameters
+            .Select(p => new KeyValuePair<string, string>(p.Name, p.Value)));
+        Assert.Equal("old", first.Query.Last().Value);
+        Assert.DoesNotContain(page.WithReportPage(20).Query, p => p.Key == "cursor");
+        Assert.Null(new ApiResponse(200, "application/json", "{}"u8.ToArray()).NextReportCursor());
+    }
+
     private sealed class DownloadHandler(string text, string digest, int status) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

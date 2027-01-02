@@ -53,9 +53,11 @@ checks, not measured capacity.
 | `LENS_MAX_ITEMS` | `64` | 1 to 4096 | Most embedding inputs or rerank documents per request |
 | `LENS_MAX_INPUT_TOKENS` | `512` | 1 to 1048576; the gte models need 3 to 8192 or the stage does not load | Most tokens per input, or per query and document pair, including special tokens |
 | `LENS_MAX_BATCH_TOKENS` | `16384` | 1 to 16777216 | Most tokens per request |
+| `LENS_MAX_CALL_TOKENS` | Smaller of the input and request token limits (normally 512) | From that default to the request token limit | Most positions including padding per model call. |
+| `LENS_MODEL_THREADS` | Available processors divided among configured GTE stages, at least one | 1 to 1024 | ONNX Runtime intra-operation threads per stage. |
 | `LENS_MAX_IN_FLIGHT` | `4` | 1 to 1024 | Concurrent executions per stage |
-| `LENS_MAX_QUEUE` | `16` | 0 to 65536 | Requests that may wait for a slot per stage |
-| `LENS_QUEUE_TIMEOUT_MS` | `1000` | 1 to 60000 | Longest wait for a slot before 503 `overloaded` |
+| `LENS_MAX_QUEUE` | `16` | 0 to 65536 | Requests allowed in each preparation and execution queue per stage |
+| `LENS_QUEUE_TIMEOUT_MS` | `1000` | 1 to 60000 | Applies separately to each wait for a tokenizer and for execution. Either timeout returns 503 `overloaded` |
 
 ## Variables that no longer exist
 

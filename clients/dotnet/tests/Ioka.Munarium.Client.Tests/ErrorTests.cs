@@ -16,6 +16,22 @@ public class ErrorTests
          "status": {{status}}, "detail": "{{slug}} detail"{{extra}}}
         """;
 
+    [Theory]
+    [InlineData("requests_per_minute", 2, true)]
+    [InlineData("requests_per_minute", 0, false)]
+    [InlineData("ingested_bytes_per_day", 1, false)]
+    [InlineData("stored_bytes", 1, false)]
+    [InlineData("unknown", 1, false)]
+    public void OnlyMinuteQuotaCanRepeat(string quota, int seconds, bool repeat)
+    {
+        var body = ProblemJson("quota-exceeded", 429, $",\"quota\":\"{quota}\"");
+        var error = Errors.FromProblem(429, body, TimeSpan.FromSeconds(seconds));
+        Assert.Equal("quota-exceeded", error.Slug);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), error.RetryAfter);
+        Assert.Equal(repeat, Retry.Retryable(RetryClass.Command, error));
+        Assert.Equal(repeat, Retry.Retryable(RetryClass.Read, error));
+    }
+
     private sealed class BusyHandler : HttpMessageHandler
     {
         public int Calls { get; private set; }

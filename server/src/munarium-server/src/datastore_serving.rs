@@ -8,7 +8,6 @@
 //! datastore readiness dependency at all. Warming is asynchronous and
 //! bounded; the readiness probe reads maintained state and performs no I/O.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,16 +16,20 @@ use munarium_datastore::hydrate::{CacheBudget, L1Cache, Residency};
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
 use munarium_retrieval::damage::{DamageContext, DamageGuard, DamageMode, FailureSite};
-use munarium_retrieval::executor::ArtifactExecutor;
+use munarium_retrieval::executor::{open_places, ArtifactExecutor, L0Cache, OpenFailure};
+use munarium_retrieval::groups::{IndexLists, Share};
+use munarium_retrieval::holders::{HeldIndexes, IndexHolders, NamedArtifact};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
-use munarium_retrieval::RequiredVersionsPolicy;
+use munarium_retrieval::{Activation, RequiredVersionsPolicy, Retrieval, Scope};
 use munarium_store_pg::artifact_damage::ArtifactDamageLedger;
 use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
+use munarium_store_pg::search_servers;
 
 use crate::datastore_builds::tenant_path_hash;
 use crate::error::ApiError;
+use crate::search_servers::{Role, SearchServers};
 use crate::state::AppState;
 use munarium_api_types as dto;
 
@@ -43,13 +46,20 @@ pub struct DatastoreParts {
     /// The process-wide open-shard tier (L0). One per process, like the L1
     /// cache: per-request opens are the cost it exists to remove, and a
     /// per-tenant L0 would re-pay that cost once per tenant.
-    pub l0: Arc<munarium_retrieval::executor::L0Cache>,
+    pub l0: Arc<L0Cache>,
     pub stores: Arc<dyn ArtifactStoreFactory>,
     pub reader: ReaderCapabilities,
     pub limits: Limits,
     /// Durable artifact damage handling (ClearView ART1/ART2). Process-wide,
     /// like the caches; `off` unless MUNARIUM_ARTIFACT_DAMAGE_MODE says so.
     pub damage: Arc<DamageGuard>,
+    /// The search Servers that hold the indexes. `None`: this process opens
+    /// them itself.
+    pub holders: Option<Arc<dyn IndexHolders>>,
+    /// The parts of each index that this process holds. `None`: all.
+    pub share: Option<Share>,
+    /// The lists of the indexes that it holds in part.
+    pub lists: Arc<IndexLists>,
 }
 
 impl std::fmt::Debug for DatastoreParts {
@@ -58,11 +68,19 @@ impl std::fmt::Debug for DatastoreParts {
     }
 }
 
+/// Without a number from the deployer, memory is the limit. The number only
+/// keeps the files of very many small indexes within what Linux lets a process
+/// map (65,530), at about ten for each artifact.
+fn open_indexes(count: Option<String>, bytes: u64) -> L0Cache {
+    let count = count.and_then(|v| v.parse().ok()).unwrap_or(1000);
+    L0Cache::with_memory(count, bytes)
+}
+
+/// Local artifacts that nobody needed for this time are removed.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 impl DatastoreParts {
-    /// Build the parts, or say exactly why there are none. Shared by shadow
-    /// and serving arming; the mode gate is the CALLER's, because which modes
-    /// need parts is the caller's contract.
-    pub fn build(config: &crate::config::Config) -> std::result::Result<Arc<Self>, String> {
+    fn local_cache() -> std::result::Result<L1Cache, String> {
         let local_root = std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
             .map_err(|_| "MUNARIUM_DATASTORE_LOCAL_ROOT is unset".to_string())?;
         let high = std::env::var("MUNARIUM_DATASTORE_L1_HIGH_WATERMARK")
@@ -74,8 +92,25 @@ impl DatastoreParts {
             .and_then(|v| v.parse().ok())
             .unwrap_or(6 * 1024 * 1024 * 1024u64);
         let budget = CacheBudget::new(high, low).map_err(|e| e.to_string())?;
-        let cache = L1Cache::new(std::path::Path::new(&local_root).join("l1"), budget)
-            .map_err(|e| e.to_string())?;
+        L1Cache::new(std::path::Path::new(&local_root).join("l1"), budget)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Build the parts, or say exactly why there are none. Shared by shadow
+    /// and serving arming; the mode gate is the CALLER's, because which modes
+    /// need parts is the caller's contract.
+    pub fn build(
+        config: &crate::config::Config,
+        index_memory: u64,
+        role: &Role,
+    ) -> std::result::Result<Arc<Self>, String> {
+        let (cache, holders) = match role {
+            Role::Serving(calls) => {
+                let servers: Arc<dyn IndexHolders> = Arc::new(SearchServers::new(calls.clone()));
+                (L1Cache::elsewhere(), Some(servers))
+            }
+            Role::Combined | Role::Search(_) => (Self::local_cache()?, None),
+        };
         let stores = crate::datastore_builds::artifact_store_factory(&config.source_store)
             .map_err(|e| e.to_string())?;
         // An unknown mode is a refusal, not a silent `off`: an operator who
@@ -130,10 +165,10 @@ impl DatastoreParts {
         Ok(Self::from_parts(
             Arc::new(cache),
             stores,
-            std::env::var("MUNARIUM_DATASTORE_L0_OPEN_SHARDS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(8),
+            open_indexes(
+                std::env::var("MUNARIUM_DATASTORE_L0_OPEN_SHARDS").ok(),
+                index_memory,
+            ),
             Arc::new({
                 let guard = DamageGuard::new(mode, verifier);
                 let guard = match signing_key {
@@ -147,7 +182,62 @@ impl DatastoreParts {
                     None => guard,
                 }
             }),
+            holders,
+            role.share(),
         ))
+    }
+
+    /// Take the local directory for this process, keep the artifacts that an
+    /// earlier one left there, and remove later what nobody asked for.
+    pub(crate) fn take_local_directory(
+        &self,
+        workers: &crate::lifecycle::Workers,
+    ) -> std::result::Result<(), munarium_datastore::Error> {
+        if self.cache.root().is_none() {
+            return Ok(());
+        }
+        let removed = self.cache.reconcile_startup()?;
+        let found = self.cache.disk_reuse().waiting;
+        if found + removed > 0 {
+            tracing::info!(
+                found,
+                bytes = self.cache.used_bytes(),
+                removed,
+                "local datastore artifacts of an earlier run; each is checked before its first use"
+            );
+        }
+        if found == 0 {
+            return Ok(());
+        }
+        let cache = Arc::clone(&self.cache);
+        workers.start(async move {
+            loop {
+                tokio::time::sleep(QUIET / 6).await;
+                let cache = Arc::clone(&cache);
+                let discard = move || cache.discard_unchecked(QUIET);
+                match tokio::task::spawn_blocking(discard).await {
+                    Ok(Ok(left)) if left.waiting > 0 => {}
+                    Ok(Ok(done)) if done.rejected > 0 => {
+                        tracing::warn!(
+                            reused = done.reused,
+                            rejected = done.rejected,
+                            "local datastore artifacts differed from their manifest or could not \
+                             be read, and were fetched again; check the local disk"
+                        );
+                        return;
+                    }
+                    Ok(Ok(done)) => {
+                        tracing::info!(reused = done.reused, "local datastore artifacts settled");
+                        return;
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "removing unused local datastore artifacts failed");
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Ok(())
     }
 
     /// Assemble parts from already-built pieces. `build` uses it after
@@ -156,17 +246,61 @@ impl DatastoreParts {
     pub fn from_parts(
         cache: Arc<L1Cache>,
         stores: Arc<dyn ArtifactStoreFactory>,
-        l0_open_shards: usize,
+        l0: L0Cache,
         damage: Arc<DamageGuard>,
+        holders: Option<Arc<dyn IndexHolders>>,
+        share: Option<Share>,
     ) -> Arc<Self> {
         Arc::new(Self {
             cache,
-            l0: Arc::new(munarium_retrieval::executor::L0Cache::new(l0_open_shards)),
+            l0: Arc::new(l0),
             stores,
             reader: ReaderCapabilities::v1(),
             limits: Limits::default(),
             damage,
+            holders,
+            share,
+            lists: Arc::default(),
         })
+    }
+
+    /// The indexes of this process, for searches of other Servers.
+    pub(crate) fn held(&self) -> Arc<HeldIndexes> {
+        Arc::new(HeldIndexes {
+            cache: Arc::clone(&self.cache),
+            l0: Arc::clone(&self.l0),
+            reader: self.reader.clone(),
+            limits: self.limits,
+            share: self.share.clone(),
+            lists: Arc::clone(&self.lists),
+        })
+    }
+
+    /// The artifacts of an index that this process holds, by their places: one
+    /// entry for each different share.
+    fn places(&self, artifacts: &[NamedArtifact]) -> Vec<Vec<usize>> {
+        match &self.share {
+            None => vec![(0..artifacts.len()).collect()],
+            Some(share) => share.of(artifacts),
+        }
+    }
+
+    /// What this process holds of an index, whether or not it opens.
+    fn own(&self, tenant: &str, target: &warmer::Target) -> Vec<ArtifactCacheKey> {
+        let pins = target.sources.iter().map(|source| &source.pin);
+        let artifacts: Vec<_> = pins
+            .map(|pin| NamedArtifact {
+                index_version_id: pin.index_version_id.clone(),
+                artifact_id: pin.artifact_id.clone(),
+            })
+            .collect();
+        let domain = tenant_path_hash(tenant);
+        let places = self.places(&artifacts).into_iter().flatten();
+        let own = places.filter_map(|at| artifacts.get(at)).map(|a| {
+            let (version, artifact) = (a.index_version_id.clone(), a.artifact_id.clone());
+            ArtifactCacheKey::new(domain.clone(), version, artifact)
+        });
+        own.collect()
     }
 
     /// The tenant's damage handle, when damage handling is on.
@@ -188,6 +322,7 @@ impl DatastoreParts {
             limits: self.limits,
             isolation_domain: tenant_path_hash(tenant),
             damage: self.damage_context(pool, tenant),
+            holders: self.holders.clone(),
         }
     }
 
@@ -203,6 +338,8 @@ impl DatastoreParts {
 // ---------------------------------------------------------------------------
 // Readiness
 // ---------------------------------------------------------------------------
+
+const SEARCH_WAIT: &str = "waiting for an answer of the search Servers";
 
 /// The maintained readiness state the probe reads. No I/O in the getters —
 /// §13.3's rule that the readiness endpoint reads state rather than checking
@@ -224,7 +361,8 @@ pub struct DatastoreReadiness {
 impl Default for DatastoreReadiness {
     fn default() -> Self {
         Self {
-            ready: AtomicBool::new(false),
+            // Only a serving replica starts a warmer and needs its verdict.
+            ready: AtomicBool::new(true),
             selected_scopes: AtomicI64::new(0),
             blocking: Mutex::new(vec!["not yet swept".into()]),
         }
@@ -232,11 +370,14 @@ impl Default for DatastoreReadiness {
 }
 
 impl DatastoreReadiness {
-    /// Whether this replica may admit traffic, as far as the datastore is
-    /// concerned. True when nothing is selected — no dependency — and true
-    /// when everything selected is open.
+    /// Close admission synchronously, before the first sweep can be scheduled.
+    /// A failed set read leaves this initial verdict in place.
+    pub(crate) fn begin_warming(&self) {
+        self.ready.store(false, Ordering::Release);
+    }
+
     pub fn admits(&self) -> bool {
-        self.selected_scopes.load(Ordering::Relaxed) == 0 || self.ready.load(Ordering::Relaxed)
+        self.ready.load(Ordering::Acquire)
     }
 
     pub fn selected_scopes(&self) -> i64 {
@@ -263,329 +404,470 @@ impl DatastoreReadiness {
         self.record(1, vec!["datastore-infrastructure-missing".into()]);
     }
 
+    /// This process opens no index, so none can keep it from serving.
+    pub(crate) fn mark_held_elsewhere(&self) {
+        self.record(0, Vec::new());
+    }
+
+    /// A Server that holds no index and starts is not ready before the search
+    /// Servers of `groups` have answered it.
+    pub(crate) fn wait_for_search_servers(&self, groups: &str) {
+        let why = match groups {
+            "" => SEARCH_WAIT.to_owned(),
+            groups => format!("{SEARCH_WAIT}: {groups}"),
+        };
+        self.record(0, vec![why]);
+    }
+
+    pub(crate) fn end_search_wait(&self) {
+        self.record(0, Vec::new());
+    }
+
+    /// What `/readyz` names while this Server waits for search Servers.
+    pub(crate) fn search_wait(&self) -> Option<String> {
+        let first = self.blocking_list().first().cloned();
+        first.filter(|why| !self.admits() && why.starts_with(SEARCH_WAIT))
+    }
+
     fn record(&self, selected: i64, blocking: Vec<String>) {
         self.selected_scopes.store(selected, Ordering::Relaxed);
-        self.ready.store(blocking.is_empty(), Ordering::Relaxed);
+        let ready = blocking.is_empty();
         *self.blocking_list() = blocking;
+        self.ready.store(ready, Ordering::Release);
     }
 }
 
-/// One warmer sweep: enumerate every datastore-selected scope across tenants,
-/// hydrate-and-open its serving-required set, prewarm `staged` bindings where
-/// asked, and record readiness. Returns the blocking diagnostics.
-///
-/// The sweep also HEARTBEATS this node into `retrieval_node_snapshots`, which
-/// is what makes the admin fleet table and the promotion gate's observed
-/// counts real rather than perpetually `unknown`.
-pub async fn warm_once(
+use munarium_retrieval::executor::ArtifactSource;
+use munarium_store_pg::warmer::{self, Heartbeat, Observation};
+use std::collections::HashMap;
+
+type Observations = HashMap<ArtifactCacheKey, Observation>;
+
+pub(crate) struct Warmer {
+    boot: uuid::Uuid,
+    // Evidence of a successful probe, independent of L0 eviction. Check
+    // membership and the local residency of every part again on each pass.
+    opened: HashMap<ArtifactCacheKey, Vec<ArtifactCacheKey>>,
+    published: Option<Observations>,
+    completed: bool,
+    /// What did not open since the last complete look at all indexes.
+    failed: HashMap<ArtifactCacheKey, String>,
+    /// After this time a pass starts no other index.
+    pub(crate) turn: std::time::Duration,
+}
+
+impl Default for Warmer {
+    fn default() -> Self {
+        Self {
+            boot: uuid::Uuid::new_v4(),
+            opened: HashMap::new(),
+            published: None,
+            completed: false,
+            failed: HashMap::new(),
+            turn: refresh_interval(),
+        }
+    }
+}
+
+struct Pending {
+    /// A version waits for it.
+    waiting: bool,
+    sources: Arc<Vec<ArtifactSource>>,
+    places: Vec<Vec<usize>>,
+    /// The artifacts at these places, each once.
+    members: Vec<ArtifactCacheKey>,
+    observation: Observation,
+    gate: Option<String>,
+    residency: Residency,
+}
+
+fn resident_bytes<'a>(
+    parts: &DatastoreParts,
+    mut keys: impl Iterator<Item = &'a ArtifactCacheKey>,
+) -> Option<i64> {
+    keys.try_fold(0i64, |bytes, key| {
+        if parts.cache.is_quarantined(key) {
+            return None;
+        }
+        bytes.checked_add(i64::try_from(parts.cache.resident(key)?.bytes).ok()?)
+    })
+}
+
+impl Warmer {
+    async fn publish(
+        &mut self,
+        state: &AppState,
+        parts: &DatastoreParts,
+        pool: &sqlx::PgPool,
+        observations: &Observations,
+    ) {
+        let readiness = state.datastore_readiness();
+        let zone = crate::search_servers::zone();
+        let (group, lists) = state.server_role().membership().unzip();
+        let count = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
+        let free = parts.cache.root().and_then(|root| {
+            let free = munarium_retrieval::direct::free_bytes(root);
+            free.inspect_err(|e| tracing::warn!(error = %e, "the free disk was not read"))
+                .ok()
+        });
+        let heartbeat = Heartbeat {
+            environment: &state.deployment_environment_id(),
+            node: &state.config.instance_id,
+            role: state.server_role().as_str(),
+            zone: zone.as_deref(),
+            plane: std::env::var("MUNARIUM_DEPLOYMENT_PLANE").unwrap_or_else(|_| "rest".into()),
+            revision: std::env::var("MUNARIUM_DEPLOYMENT_REVISION")
+                .unwrap_or_else(|_| "local".into()),
+            mode: state.retrieval_mode_str(),
+            engines: crate::state::compiled_engines(),
+            admission: if readiness.admits() {
+                "ready"
+            } else {
+                "warming"
+            },
+            blocking: readiness.blocking(),
+            used: count(parts.cache.used_bytes()),
+            largest: parts.cache.largest_bytes().map(count),
+            free: free.map(count),
+            group,
+            lists: lists.unwrap_or_default(),
+            boot: self.boot,
+            stale_after: crate::storage_api::STALE_AFTER_SECS as f64,
+        };
+        let changed = (self.published.as_ref() != Some(observations))
+            .then(|| observations.values().cloned().collect::<Vec<_>>());
+        match heartbeat.publish(pool, changed.as_deref()).await {
+            Ok(()) if changed.is_some() => self.published = Some(observations.clone()),
+            Ok(()) => {}
+            Err(e) => {
+                // An ambiguous commit must resend the complete set next time.
+                self.published = None;
+                tracing::warn!(error = %e, "node residency publication failed");
+            }
+        }
+    }
+}
+
+/// Load the complete serving set in one snapshot, then check this replica's
+/// local state. A prewarm failure never blocks admission. `true`: some of it was
+/// not looked at yet, so do the next pass at once.
+pub(crate) async fn warm_once(
     state: &AppState,
     parts: &Arc<DatastoreParts>,
-    opened: &mut HashSet<ArtifactCacheKey>,
-) -> Result<()> {
-    let Some(pool) = state.pg_pool() else {
-        return Err(KernelError::InvalidInput(
-            "datastore readiness requires the postgres store".into(),
-        ));
-    };
-
-    // Environment-scoped enumeration across tenants. Raw SQL rather than the
-    // tenant-scoped selector, because readiness is a PROCESS property: this
-    // replica serves every tenant, so every tenant's selected scopes bind it.
-    let rows = sqlx::query_as::<_, (String, String, String, String, bool)>(
-        "SELECT tenant_id, scope_kind, scope_id, required_versions_policy, prewarm_staged
-           FROM retrieval_rollout WHERE serving = 'datastore' OR prewarm_staged",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-
+    warmer: &mut Warmer,
+) -> Result<bool> {
+    let pool = state.pg_pool().ok_or_else(|| {
+        KernelError::InvalidInput("datastore readiness requires the postgres store".into())
+    })?;
     let horizon =
         i64::try_from(state.datastore_capabilities().pin_horizon_secs).unwrap_or(i64::MAX);
-    let mut selected = 0i64;
-    let mut blocking: Vec<String> = Vec::new();
-
-    for (tenant, scope_kind, scope_id, policy, prewarm) in &rows {
-        let selector = RolloutSelector::new(pool.clone(), tenant);
-        let entry = match selector.get(scope_kind, scope_id).await? {
-            Some(e) => e,
-            None => continue,
-        };
-        let is_selected = entry.serving == "datastore";
-        if is_selected {
-            selected += 1;
-        }
-
-        // Hashed diagnostic key: enough for an operator to correlate with
-        // their own selector rows, nothing for anyone else.
+    let scopes = warmer::scopes(pool, horizon).await?;
+    let mut selected = 0;
+    let mut blocking = Vec::new();
+    let mut observations = Observations::new();
+    let mut pending = Vec::new();
+    let mut proven = HashMap::new();
+    let mut heads = std::collections::HashSet::new();
+    // Also what does not open now: searches can still use the rest of it.
+    let mut needed_here = std::collections::HashSet::new();
+    for scope in scopes {
+        let tenant = &scope.tenant;
         let scope_hash = {
             use sha2::Digest as _;
-            let d = sha2::Sha256::digest(format!("{tenant}/{scope_kind}/{scope_id}").as_bytes());
+            let d =
+                sha2::Sha256::digest(format!("{tenant}/{}/{}", scope.kind, scope.id).as_bytes());
             hex::encode(d)[..12].to_string()
         };
-
-        let retrieval = state.retrieval_for(tenant)?;
-        let parsed_policy = RequiredVersionsPolicy::parse(policy)?;
-        let required = match scope_kind.as_str() {
-            "collection" => {
-                retrieval
-                    .reference()
-                    .required_versions(scope_id, parsed_policy, horizon)
-                    .await
+        needed_here.extend(scope.targets.iter().flat_map(|t| parts.own(tenant, t)));
+        selected += i64::from(scope.selected);
+        let Ok(policy) = RequiredVersionsPolicy::parse(&scope.policy) else {
+            if scope.selected {
+                blocking.push(format!("{scope_hash}:unsupported-required-versions-policy"));
             }
-            "shape" => {
-                retrieval
-                    .reference()
-                    .required_versions_for_shape(scope_id, parsed_policy, horizon)
-                    .await
+            continue;
+        };
+        if !matches!(scope.kind.as_str(), "collection" | "shape") {
+            if scope.selected {
+                blocking.push(format!(
+                    "{scope_hash}:unsupported-scope-kind-{}",
+                    scope.kind
+                ));
             }
-            other => {
-                // A scope kind the warmer cannot prove open must not be
-                // admitted on hope; refusing readiness is the honest posture.
-                if is_selected {
-                    blocking.push(format!("{scope_hash}:unsupported-scope-kind-{other}"));
+            continue;
+        }
+        if policy == RequiredVersionsPolicy::ActiveAndPinned
+            || (policy == RequiredVersionsPolicy::ActivePinnedAndHorizon && horizon <= 0)
+        {
+            if scope.selected {
+                blocking.push(format!(
+                    "{scope_hash}:required-versions:invalid pin horizon or policy"
+                ));
+            }
+            continue;
+        }
+        let damage = parts.damage_context(pool, tenant);
+        for target in scope.targets {
+            // A version that waits for search Servers answers nobody yet.
+            let needed = target.serving && !target.waiting;
+            let gate = scope.selected && needed;
+            let version = &target.version;
+            let Some(head) = target.sources.first() else {
+                if gate {
+                    blocking.push(format!(
+                        "{scope_hash}:{}:no-serving-binding",
+                        short(version)
+                    ));
+                }
+                continue;
+            };
+            if target.sources.iter().any(|s| s.state != "verified") {
+                if gate {
+                    blocking.push(format!(
+                        "{scope_hash}:{}:artifact-not-verified",
+                        short(version)
+                    ));
                 }
                 continue;
             }
-        };
-        let required = match required {
-            Ok(r) => r,
-            Err(e) => {
-                if is_selected {
-                    blocking.push(format!("{scope_hash}:required-versions:{e}"));
-                }
-                continue;
-            }
-        };
-
-        let catalog = ArtifactCatalog::new(pool.clone(), tenant);
-        for version in &required {
-            if version.retention_unavailable {
-                continue;
-            }
-            // The serving set gates readiness; the staged set prewarms and
-            // never does (§9.1).
-            for (slot, residency, gate) in [
-                (
-                    BindingSlot::Serving,
-                    Residency::ServingRequired,
-                    is_selected,
-                ),
-                (BindingSlot::Staged, Residency::StagedPrewarm, false),
-            ] {
-                if slot == BindingSlot::Staged && !(*prewarm || is_selected) {
+            let sources = target
+                .sources
+                .iter()
+                .map(|s| {
+                    let pin = &s.pin;
+                    Ok(ArtifactSource {
+                        index_version_id: pin.index_version_id.clone(),
+                        artifact_id: pin.artifact_id.clone(),
+                        key: ArtifactCacheKey::new(
+                            tenant_path_hash(tenant),
+                            pin.index_version_id.clone(),
+                            pin.artifact_id.clone(),
+                        ),
+                        store: parts.stores.store_for_prefix(&s.uri)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>();
+            let sources = match sources {
+                Ok(s) => s,
+                Err(e) => {
+                    if gate {
+                        blocking.push(format!("{scope_hash}:store: {e}"));
+                    }
                     continue;
                 }
-                let binding = match catalog.binding(&version.index_version_id, slot).await? {
-                    Some(b) => b,
-                    None => {
-                        if gate {
-                            blocking.push(format!(
-                                "{scope_hash}:{}:no-serving-binding",
-                                short(&version.index_version_id)
-                            ));
-                        }
-                        continue;
-                    }
-                };
-                let row = match catalog
-                    .artifact(&version.index_version_id, &binding.artifact_id)
-                    .await?
-                {
-                    Some(r) if r.state == ArtifactState::Verified => r,
-                    _ => {
-                        if gate {
-                            blocking.push(format!(
-                                "{scope_hash}:{}:artifact-not-verified",
-                                short(&version.index_version_id)
-                            ));
-                        }
-                        continue;
-                    }
-                };
-
-                let key = ArtifactCacheKey::new(
-                    tenant_path_hash(tenant),
-                    version.index_version_id.clone(),
-                    binding.artifact_id.clone(),
-                );
-                let env = state.deployment_environment_id();
-                let node = state.config.instance_id.clone();
-                let damage = parts.damage_context(pool, tenant);
-                if let Some(damage) = &damage {
-                    // A fleet-blocked pin is not hydrated or opened. It does
-                    // not withdraw this replica's readiness: every replica
-                    // refuses the pin alike, and taking the fleet out of
-                    // service for one blocked artifact would turn an
-                    // integrity incident into an outage of every other scope.
-                    // Reads of the pin fail with datastore-unavailable.
-                    match damage
-                        .admit(
-                            &version.index_version_id,
-                            &binding.artifact_id,
-                            &key,
-                            &parts.cache,
-                            &parts.l0,
-                        )
-                        .await
-                    {
-                        Ok(a) if a.blocked_by.is_some() => {
-                            opened.remove(&key);
-                            record_residency(
-                                pool,
-                                &env,
-                                &node,
-                                tenant,
-                                &version.index_version_id,
-                                &binding.artifact_id,
-                                &row.engine_id,
-                                "blocked",
-                                None,
-                            )
-                            .await;
-                            continue;
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            if gate {
-                                blocking.push(format!(
-                                    "{scope_hash}:{}:integrity-check:{e}",
-                                    short(&version.index_version_id)
-                                ));
-                            }
-                            continue;
-                        }
-                    }
+            };
+            let key = sources[0].key.clone();
+            heads.insert(key.clone());
+            let mut observation = Observation {
+                tenant: tenant.clone(),
+                version: version.clone(),
+                artifact: key.artifact_id.clone(),
+                engine: head.engine.clone(),
+                state: "open",
+                bytes: None,
+            };
+            if let Some(damage) = &damage {
+                for (source, row) in sources.iter().zip(&target.sources) {
+                    damage.apply_clearance(&source.key, &row.pin, &parts.cache, &parts.l0);
                 }
-                if let Some(resident) = parts.cache.resident(&key) {
-                    if opened.contains(&key) {
-                        // Still resident and previously proven open: refresh
-                        // the residency row so its freshness reflects THIS
-                        // sweep, not the sweep that first opened it.
-                        record_residency(
-                            pool,
-                            &env,
-                            &node,
-                            tenant,
-                            &version.index_version_id,
-                            &binding.artifact_id,
-                            &row.engine_id,
-                            "open",
-                            Some(resident.bytes as i64),
-                        )
-                        .await;
-                        continue;
-                    }
+                // A fleet block refuses this pin on every node. Retain the
+                // existing readiness rule for unrelated scopes.
+                if target.sources.iter().any(|s| s.pin.blocked_by.is_some()) {
+                    observation.state = "blocked";
+                    observations.insert(key, observation);
+                    continue;
                 }
-                let store = match parts.stores.store_for_prefix(&row.artifact_uri) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        if gate {
-                            blocking.push(format!("{scope_hash}:store:{e}"));
-                        }
-                        continue;
-                    }
-                };
-                let cache = Arc::clone(&parts.cache);
-                let reader = parts.reader.clone();
-                let limits = parts.limits;
-                let artifact_id = binding.artifact_id.clone();
-                let key_for_task = key.clone();
-                let audit_store = Arc::clone(&store);
-                let was_quarantined = parts.cache.is_quarantined(&key);
-                let outcome = tokio::task::spawn_blocking(move || {
-                    let resident = cache
-                        .hydrate(&key_for_task, store.as_ref(), &reader, &limits, residency)
-                        .map_err(|e| (FailureSite::Hydrate, e))?;
-                    // Openable is part of the admission bar (§9.2): hydrated
-                    // bytes that cannot open are not capacity.
-                    let local = munarium_datastore::store::LocalFileStore::new(&resident.path)
-                        .map_err(|e| (FailureSite::Open, e))?;
-                    munarium_datastore::shard::OpenShard::open(
-                        &local,
-                        &artifact_id,
-                        &reader,
-                        &limits,
+            }
+            let named: Vec<_> = sources.iter().map(ArtifactSource::named).collect();
+            let places = parts.places(&named);
+            let own: std::collections::BTreeSet<_> = places.iter().flatten().collect();
+            let members: Vec<_> = own.into_iter().map(|at| sources[*at].key.clone()).collect();
+            if warmer.opened.get(&key) == Some(&members) {
+                if let Some(bytes) = resident_bytes(parts, members.iter()) {
+                    observation.bytes = Some(bytes);
+                    observations.insert(key.clone(), observation);
+                    proven.insert(key, members);
+                    continue;
+                }
+            }
+            pending.push(Pending {
+                waiting: target.waiting,
+                sources: Arc::new(sources),
+                places,
+                members,
+                observation,
+                gate: gate.then(|| format!("{scope_hash}:{}", short(version))),
+                residency: if needed {
+                    Residency::ServingRequired
+                } else {
+                    Residency::StagedPrewarm
+                },
+            });
+        }
+    }
+    parts.lists.keep(&heads);
+    // A new version waits for every search Server, also for one that fetches
+    // indexes for hours. So its parts come first, and what remains is looked at
+    // again after a while. What failed comes last, or it could hold up the rest.
+    pending.sort_by_key(|p| (warmer.failed.contains_key(&p.sources[0].key), !p.waiting));
+    let started = std::time::Instant::now();
+    let mut left = false;
+    if !pending.is_empty() {
+        // A single slow hydration must not carry a missing artifact forward
+        // as open, or age out the rest of the fleet's promotion evidence.
+        // After startup keep the last completed readiness verdict during
+        // hydration. Otherwise simultaneous refreshes drain the entire fleet.
+        if !warmer.completed {
+            let mut before = blocking.clone();
+            before.extend(
+                pending
+                    .iter()
+                    .filter_map(|p| p.gate.as_ref().map(|g| format!("{g}:hydrating"))),
+            );
+            state.datastore_readiness().record(selected, before);
+        }
+        for p in &pending {
+            let key = &p.sources[0].key;
+            let mut waiting = p.observation.clone();
+            waiting.state = warmer
+                .published
+                .as_ref()
+                .and_then(|last| last.get(key))
+                .filter(|old| old.state == "quarantined")
+                .map_or("hydrating", |old| old.state);
+            observations.insert(key.clone(), waiting);
+        }
+        warmer.publish(state, parts, pool, &observations).await;
+    }
+    for Pending {
+        sources,
+        places,
+        members,
+        mut observation,
+        gate,
+        residency,
+        ..
+    } in pending
+    {
+        if started.elapsed() > warmer.turn {
+            let failed = warmer.failed.get(&sources[0].key);
+            left |= failed.is_none();
+            let why = failed.map_or("hydrating", String::as_str);
+            blocking.extend(gate.map(|g| format!("{g}:{why}")));
+            continue;
+        }
+        let key = sources[0].key.clone();
+        let damage = parts.damage_context(pool, &observation.tenant);
+        let cache = Arc::clone(&parts.cache);
+        let reader = parts.reader.clone();
+        let limits = parts.limits;
+        let quarantined: Vec<bool> = sources
+            .iter()
+            .map(|source| parts.cache.is_quarantined(&source.key))
+            .collect();
+        let to_open = Arc::clone(&sources);
+        let probe = parts.l0.probe();
+        let lists = Arc::clone(&parts.lists);
+        let outcome = tokio::task::spawn_blocking(move || {
+            // Openable is part of the admission bar (§9.2): hydrated
+            // bytes that cannot open are not capacity.
+            places.iter().try_for_each(|places| {
+                let sources = to_open.as_slice();
+                open_places(
+                    &cache, &probe, &lists, sources, places, &reader, &limits, residency,
+                )
+                .map(|_| ())
+            })
+        })
+        .await;
+        if let (
+            Some(damage),
+            Ok(Err(OpenFailure {
+                error: munarium_datastore::Error::Integrity(m),
+                at: (at, site),
+            })),
+        ) = (&damage, &outcome)
+        {
+            if *site != FailureSite::Hydrate || !quarantined[*at] {
+                let source = &sources[*at];
+                damage
+                    .on_integrity_failure(
+                        &source.index_version_id,
+                        &source.artifact_id,
+                        &source.key,
+                        *site,
+                        m,
+                        &parts.cache,
+                        &parts.l0,
+                        Arc::clone(&source.store),
+                        &parts.reader,
+                        &parts.limits,
                     )
-                    .map(|_| ())
-                    .map_err(|e| (FailureSite::Open, e))
-                })
-                .await;
-                if let (Some(damage), Ok(Err((site, munarium_datastore::Error::Integrity(m))))) =
-                    (&damage, &outcome)
-                {
-                    if *site != FailureSite::Hydrate || !was_quarantined {
-                        damage
-                            .on_integrity_failure(
-                                &version.index_version_id,
-                                &binding.artifact_id,
-                                &key,
-                                *site,
-                                m,
-                                &parts.cache,
-                                &parts.l0,
-                                audit_store,
-                                &parts.reader,
-                                &parts.limits,
-                            )
-                            .await;
-                    }
+                    .await;
+            }
+        }
+        let outcome = outcome.map(|r| r.map_err(|failure| failure.error));
+
+        match outcome {
+            Ok(Ok(())) => {
+                observation.bytes = resident_bytes(parts, members.iter());
+                if observation.bytes.is_some() {
+                    proven.insert(key.clone(), members);
+                    observations.insert(key, observation);
+                } else if let Some(g) = gate {
+                    blocking.push(format!("{g}:not-resident"));
                 }
-                let outcome = outcome.map(|r| r.map_err(|(_, e)| e));
-                match outcome {
-                    Ok(Ok(())) => {
-                        let bytes = parts.cache.resident(&key).map(|r| r.bytes as i64);
-                        record_residency(
-                            pool,
-                            &env,
-                            &node,
-                            tenant,
-                            &version.index_version_id,
-                            &binding.artifact_id,
-                            &row.engine_id,
-                            "open",
-                            bytes,
-                        )
-                        .await;
-                        opened.insert(key);
-                    }
-                    Ok(Err(e)) => {
-                        let residency = match &e {
-                            munarium_datastore::Error::Integrity(_) => "quarantined",
-                            _ => "hydrating",
-                        };
-                        record_residency(
-                            pool,
-                            &env,
-                            &node,
-                            tenant,
-                            &version.index_version_id,
-                            &binding.artifact_id,
-                            &row.engine_id,
-                            residency,
-                            None,
-                        )
-                        .await;
-                        if gate {
-                            blocking.push(format!(
-                                "{scope_hash}:{}:{e}",
-                                short(&version.index_version_id)
-                            ));
-                        }
-                    }
-                    Err(e) => {
-                        if gate {
-                            blocking.push(format!("{scope_hash}:task:{e}"));
-                        }
-                    }
+            }
+            Ok(Err(e)) => {
+                warmer.failed.insert(key.clone(), e.to_string());
+                observation.state = match &e {
+                    munarium_datastore::Error::Integrity(_) => "quarantined",
+                    _ => "hydrating",
+                };
+                observations.insert(key, observation);
+                if let Some(g) = gate {
+                    blocking.push(format!("{g}:{e}"));
+                }
+            }
+            Err(e) => {
+                if let Some(g) = gate {
+                    blocking.push(format!("{g}:task:{e}"));
                 }
             }
         }
     }
 
-    state.datastore_readiness().record(selected, blocking);
-    heartbeat(state, parts, pool).await;
+    // Opening a new artifact may have evicted a previously observed part.
+    // Never extend that proof to the final confirmation.
+    proven.retain(|key, members| {
+        let Some(bytes) = resident_bytes(parts, members.iter()) else {
+            observations.remove(key);
+            return false;
+        };
+        if let Some(open) = observations.get_mut(key) {
+            open.bytes = Some(bytes);
+        }
+        true
+    });
+    if !left {
+        warmer.failed.clear();
+        if parts.share.is_some() || matches!(state.server_role(), Role::Search(_)) {
+            for key in parts.cache.need_only(&needed_here, QUIET) {
+                parts.l0.remove(&key);
+                if let Err(error) = parts.cache.evict_unused(&key, QUIET) {
+                    tracing::warn!(artifact = %key, %error, "an unused local artifact stays");
+                }
+            }
+        }
+    }
+    warmer.opened = proven;
+    // The verdict of the last complete pass holds until the next one.
+    if !(left && warmer.completed) {
+        state.datastore_readiness().record(selected, blocking);
+    }
+    warmer.completed |= !left;
+    warmer.publish(state, parts, pool, &observations).await;
     verify_repairs(parts, pool).await;
-    Ok(())
+    Ok(left)
 }
 
 /// Verify preauthorized repair attempts as this replica's verifier (ART2)
@@ -618,115 +900,93 @@ pub async fn verify_repairs(parts: &Arc<DatastoreParts>, pool: &sqlx::PgPool) {
     }
 }
 
+/// The error stays until someone changes the version or its sources.
+fn lasts(error: &KernelError) -> bool {
+    !matches!(
+        error,
+        KernelError::Storage(_)
+            | KernelError::DatastoreUnavailable(_)
+            | KernelError::Overloaded(_)
+            | KernelError::RateLimited(_)
+            | KernelError::HeadConflict { .. }
+    )
+}
+
+/// Activate the versions that every live search Server has open now, and give
+/// up those that can no longer become active.
+pub(crate) async fn activate_waiting(
+    pool: &sqlx::PgPool,
+    gate: &search_servers::Gate,
+    retrieval: impl Fn(&str) -> Result<Retrieval>,
+) -> Result<()> {
+    for wait in gate.waits(pool).await? {
+        let scope = match wait.scope_kind.as_str() {
+            "collection" => Scope::Collection(&wait.scope_id),
+            _ => Scope::Shape(&wait.scope_id),
+        };
+        let servable = retrieval(&wait.tenant)?
+            .servable(scope, &wait.version)
+            .await;
+        if let Some(error) = servable.err().filter(lasts) {
+            tracing::warn!(%error, version = %wait.version, scope = %wait.scope_id, "a version no longer waits: it cannot become active");
+            search_servers::give_up(pool, &wait, &error.to_string()).await?;
+        }
+    }
+    for search_servers::Ready { wait, listed, live } in gate.ready(pool).await? {
+        let retrieval = retrieval(&wait.tenant)?;
+        let expected = wait.expected_active.as_deref();
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let result = if wait.scope_kind == "collection" {
+            retrieval
+                .activate_collection_index_cas_in(&mut tx, &wait.scope_id, &wait.version, expected)
+                .await
+        } else {
+            retrieval
+                .activate_index_cas_in(&mut tx, &wait.scope_id, &wait.version, expected)
+                .await
+        };
+        match result {
+            Ok(Activation::Active) => {
+                tracing::info!(version = %wait.version, scope = %wait.scope_id, "a version that waited for the search Servers is active");
+                if live < i64::from(listed) {
+                    tracing::warn!(version = %wait.version, live, listed, "a version became active while search Servers are missing");
+                }
+            }
+            // A new wait for the same version can have replaced this one.
+            Ok(Activation::Waits) => {}
+            Ok(Activation::Changed) => {
+                tracing::info!(version = %wait.version, scope = %wait.scope_id, "a version no longer waits: another one became active");
+                search_servers::forget(&mut *tx, &wait).await?;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, version = %wait.version, "a version that waited did not become active");
+                continue;
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn short(version: &str) -> String {
     version.chars().take(12).collect()
 }
 
-/// Upsert this node's row in `retrieval_node_snapshots`. Failure is logged,
-/// never fatal: a heartbeat that could take readiness down would invert its
-/// purpose.
-async fn heartbeat(state: &AppState, parts: &Arc<DatastoreParts>, pool: &sqlx::PgPool) {
-    let readiness = state.datastore_readiness();
-    let admission = if readiness.admits() {
-        "ready"
-    } else {
-        "warming"
-    };
-    let result = sqlx::query(
-        // started_at rides the INSERT only (the conflict path leaves it): the
-        // first successful heartbeat is a fine approximation of process
-        // start. The column is NOT NULL with no default, and omitting it
-        // meant a FRESH node row could never insert — heartbeats had been
-        // failing on every new replica since 0026, masked by tests that
-        // insert their own rows and a fleet gate that treats zero reporting
-        // nodes permissively.
-        "INSERT INTO retrieval_node_snapshots
-             (environment_id, node_id, plane, deployment_revision, retrieval_mode,
-              compiled_engines, format_min, format_max, admission_state,
-              blocking_scope_hashes, l1_used_bytes, l1_budget_bytes, local_root_health,
-              started_at, last_seen_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now(), now())
-         ON CONFLICT (environment_id, node_id) DO UPDATE SET
-              plane = EXCLUDED.plane,
-              deployment_revision = EXCLUDED.deployment_revision,
-              retrieval_mode = EXCLUDED.retrieval_mode,
-              admission_state = EXCLUDED.admission_state,
-              blocking_scope_hashes = EXCLUDED.blocking_scope_hashes,
-              l1_used_bytes = EXCLUDED.l1_used_bytes,
-              l1_budget_bytes = EXCLUDED.l1_budget_bytes,
-              local_root_health = EXCLUDED.local_root_health,
-              last_seen_at = now()",
-    )
-    .bind(state.deployment_environment_id())
-    .bind(&state.config.instance_id)
-    .bind(std::env::var("MUNARIUM_DEPLOYMENT_PLANE").unwrap_or_else(|_| "rest".into()))
-    .bind(std::env::var("MUNARIUM_DEPLOYMENT_REVISION").unwrap_or_else(|_| "local".into()))
-    .bind(state.retrieval_mode_str())
-    // The SAME answer the admin page and the capability check give: this row
-    // used to hard-code a third engine list (`flat-cosine`, a name no code
-    // path produces) that disagreed with `compiled_engines()`.
-    .bind(crate::state::compiled_engines())
-    .bind(1i32)
-    .bind(1i32)
-    .bind(admission)
-    .bind(readiness.blocking())
-    .bind(parts.cache.used_bytes() as i64)
-    .bind(0i64)
-    .bind("ok")
-    .execute(pool)
-    .await;
-    if let Err(e) = result {
-        tracing::warn!(error = %e, "node heartbeat failed");
-    }
-}
-
-/// Upsert one artifact's residency on THIS node. Failure is logged, never
-/// fatal — the row is observability and gate evidence, not serving state.
-#[allow(clippy::too_many_arguments)]
-async fn record_residency(
-    pool: &sqlx::PgPool,
-    environment_id: &str,
-    node_id: &str,
-    tenant: &str,
-    index_version_id: &str,
-    artifact_id: &str,
-    engine_id: &str,
-    state: &str,
-    local_bytes: Option<i64>,
-) {
-    let result = sqlx::query(
-        "INSERT INTO index_artifact_residency_snapshots
-             (environment_id, node_id, tenant_id, index_version_id, artifact_id,
-              engine_id, residency_state, local_bytes, last_seen_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
-         ON CONFLICT (environment_id, node_id, tenant_id, index_version_id, artifact_id)
-         DO UPDATE SET residency_state = EXCLUDED.residency_state,
-                       engine_id = EXCLUDED.engine_id,
-                       local_bytes = EXCLUDED.local_bytes,
-                       last_seen_at = now()",
-    )
-    .bind(environment_id)
-    .bind(node_id)
-    .bind(tenant)
-    .bind(index_version_id)
-    .bind(artifact_id)
-    .bind(engine_id)
-    .bind(state)
-    .bind(local_bytes)
-    .execute(pool)
-    .await;
-    if let Err(e) = result {
-        tracing::warn!(error = %e, "residency snapshot upsert failed");
-    }
+/// How often a process looks for changes of the serving set.
+pub(crate) fn refresh_interval() -> std::time::Duration {
+    let set = std::env::var("MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS").ok();
+    let ms = set.and_then(|v| v.parse().ok()).unwrap_or(15_000u64);
+    std::time::Duration::from_millis(ms.max(1_000))
 }
 
 /// The warmer loop: sweep, record, repeat. Spawned only in `datastore` mode.
 pub fn spawn_warmer(state: &Arc<AppState>, parts: Arc<DatastoreParts>) {
-    let interval_ms = std::env::var("MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(15_000u64)
-        .max(1_000);
+    state.datastore_readiness().begin_warming();
     let startup_deadline_ms = std::env::var("MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -736,11 +996,20 @@ pub fn spawn_warmer(state: &Arc<AppState>, parts: Arc<DatastoreParts>) {
     state.workers.start(async move {
         let started = std::time::Instant::now();
         let mut alerted = false;
-        let mut opened: HashSet<ArtifactCacheKey> = HashSet::new();
+        let mut warmer = Warmer::default();
         loop {
             let Some(state) = weak.upgrade() else { return };
-            if let Err(e) = warm_once(&state, &parts, &mut opened).await {
+            let left = warm_once(&state, &parts, &mut warmer).await;
+            let left = left.unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "datastore readiness sweep failed");
+                false
+            });
+            if let (Role::Search(_), Some(pool)) = (state.server_role(), state.pg_pool()) {
+                let gate = state.server_role().gate(state.deployment_environment_id());
+                let retrieval = |tenant: &str| state.retrieval_for(tenant);
+                if let Err(e) = activate_waiting(pool, &gate, retrieval).await {
+                    tracing::warn!(error = %e, "versions that wait for the search Servers were not read");
+                }
             }
             let readiness = state.datastore_readiness();
             if !readiness.admits()
@@ -756,7 +1025,9 @@ pub fn spawn_warmer(state: &Arc<AppState>, parts: Arc<DatastoreParts>) {
                 );
             }
             drop(state);
-            tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
+            if !left {
+                tokio::time::sleep(refresh_interval()).await;
+            }
         }
     });
 }
@@ -948,9 +1219,7 @@ pub async fn op_rollout_set(
 }
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool> {
-    state.pg_pool().ok_or_else(|| {
-        KernelError::InvalidInput("the rollout selector requires the postgres store".into())
-    })
+    crate::postgres_only::ROLLOUT.pool(state)
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,6 +1368,7 @@ mod tests {
                 file_count: 1,
                 built_by: None,
                 attempt_id: None,
+                parts: Vec::new(),
             })
             .await
             .unwrap();

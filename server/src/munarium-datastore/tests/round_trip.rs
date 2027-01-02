@@ -135,6 +135,366 @@ fn bounded_seal_preserves_record_and_vector_bytes_and_rejects_substitution() {
     ));
 }
 
+/// Both writers put the documents into the artifact, and a filter selects the
+/// same passages in both engines. A document list that lacks a passage's
+/// document is refused, and an artifact without one says so.
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn a_document_filter_needs_nothing_from_outside_the_artifact() {
+    use munarium_datastore::documents::{DocumentFacts, DocumentRestriction};
+    use munarium_datastore::lexical::{LexicalPlan, PlanTerm};
+
+    let facts = |id: &str, date: &str| DocumentFacts {
+        source_id: id.into(),
+        source_path: format!("corpus/{id}.md"),
+        media_type: "text/markdown".into(),
+        content_sha256: "a".repeat(64),
+        document_date: Some(date.into()),
+    };
+    let documents = vec![facts("s2", "2024-02-02"), facts("s1", "2024-01-01")];
+    let later = DocumentRestriction {
+        date_from: Some("2024-02-01".into()),
+        ..Default::default()
+    };
+    let (memory_dir, bounded_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let memory = LocalFileStore::new(memory_dir.path()).unwrap();
+    let bounded = LocalFileStore::new(bounded_dir.path()).unwrap();
+
+    let mut writer = ShardWriter::new(Some(3))
+        .with_documents(documents.clone())
+        .unwrap();
+    for c in fixture() {
+        writer.add(c).unwrap();
+    }
+    let first = writer.seal(&spec(), &plan(), &memory).unwrap();
+    first.publish_manifest(&memory).unwrap();
+    let mut writer = ShardWriter::bounded(Some(3), bounded.clone(), 1024 * 1024)
+        .unwrap()
+        .with_documents(documents.clone())
+        .unwrap();
+    for c in fixture() {
+        writer.add(c).unwrap();
+    }
+    let second = writer.seal(&spec(), &plan()).unwrap();
+    second.publish_manifest(&bounded).unwrap();
+
+    for (store, sealed) in [(&memory, first), (&bounded, second)] {
+        let shard = OpenShard::open(
+            store,
+            &sealed.artifact_id,
+            &ReaderCapabilities::v1(),
+            &Limits::default(),
+        )
+        .unwrap();
+        let rows = std::sync::Arc::new(shard.select(&later).unwrap());
+        assert_eq!(rows.iter().collect::<Vec<_>>(), [2]);
+        // Without the filter the nearest passage is one of the other document.
+        let near = shard
+            .vector_candidates_in(&[1.0, 0.0, 0.0], 1, Some(&rows))
+            .unwrap();
+        assert_eq!(near.candidates[0].chunk_id, "s2#0");
+        let terms = ["congress", "newspapers"].map(|t| shard.analyze(t).unwrap());
+        let query = LexicalPlan {
+            terms: terms.into_iter().flatten().map(PlanTerm::user).collect(),
+            ..Default::default()
+        };
+        let found = shard.lexical_candidates_in(&query, 3, Some(&rows)).unwrap();
+        let ids: Vec<_> = found
+            .candidates
+            .iter()
+            .map(|c| c.chunk_id.as_str())
+            .collect();
+        assert_eq!(ids, ["s2#0"]);
+    }
+
+    let mut writer = ShardWriter::new(Some(3))
+        .with_documents(documents[..1].to_vec())
+        .unwrap();
+    let refused = writer.add(fixture().remove(0)).unwrap_err();
+    assert!(refused.to_string().contains("the list of documents lacks"));
+
+    let older = tempfile::tempdir().unwrap();
+    let (store, id) = build_into(older.path());
+    let shard =
+        OpenShard::open(&store, &id, &ReaderCapabilities::v1(), &Limits::default()).unwrap();
+    assert!(shard.select(&later).is_none());
+}
+
+/// Twelve documents of two passages. Changed documents have other words, other
+/// vectors and another date, but the same ids. Each has one word of its own.
+#[cfg(feature = "lexical-tantivy")]
+fn document(
+    n: usize,
+    changed: bool,
+) -> (
+    munarium_datastore::documents::DocumentFacts,
+    Vec<PreparedChunk>,
+) {
+    let id = format!("d{n:02}");
+    let words = ["harbor", "ledger", "granite", "orchard", "signal"];
+    let chunks = (0..2usize).map(|ordinal| {
+        let shift = n + ordinal + usize::from(changed) * 2;
+        let text = (0..=shift % 4).map(|i| words[(shift * 3 + i * i) % words.len()]);
+        let text = format!("{id} {} passage", text.collect::<Vec<_>>().join(" "));
+        let angle = shift as f32 * 0.37;
+        let vector = vec![angle.cos(), angle.sin(), 0.2];
+        let name = format!("{id}#{ordinal}");
+        chunk(&name, &id, ordinal as u32, &text, Some(vector))
+    });
+    let facts = munarium_datastore::documents::DocumentFacts {
+        source_id: id.clone(),
+        source_path: format!("corpus/{id}.md"),
+        media_type: "text/markdown".into(),
+        content_sha256: if changed { "b" } else { "a" }.repeat(64),
+        document_date: Some(format!("2024-{:02}-01", n + 1)),
+    };
+    (facts, chunks.collect())
+}
+
+/// An index in three parts answers exactly as one artifact with the same
+/// documents: the same passages, the same scores and the same filters.
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn an_index_in_parts_answers_as_one_artifact() {
+    use munarium_datastore::documents::DocumentRestriction;
+    use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
+    use munarium_datastore::parts::{IndexList, OpenParts, PartRef, FEATURE_BIT};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str, documents: &[(usize, bool)], parts: Vec<PartRef>, passages: u64| {
+        let (facts, chunks): (Vec<_>, Vec<_>) =
+            documents.iter().map(|&(n, c)| document(n, c)).unzip();
+        let mut writer = ShardWriter::new(Some(3)).with_documents(facts).unwrap();
+        for c in chunks.into_iter().flatten() {
+            writer.add(c).unwrap();
+        }
+        let mut plan = plan();
+        if !parts.is_empty() {
+            plan.envelope.feature_bits.push(FEATURE_BIT.into());
+            writer = writer.with_parts(parts, passages);
+        }
+        let store = LocalFileStore::new(dir.path().join(name)).unwrap();
+        let sealed = writer.seal(&spec(), &plan, &store);
+        let sealed = sealed.unwrap();
+        sealed.publish_manifest(&store).unwrap();
+        let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+        Arc::new(OpenShard::open(&store, &sealed.artifact_id, &reader, &limits).unwrap())
+    };
+    let part = |shard: &OpenShard, excluded: &[&str]| PartRef {
+        index_version_id: "iv".into(),
+        artifact_id: shard.artifact_id.clone(),
+        passages: shard.records().len() as u64,
+        excluded: excluded.iter().map(|id| id.to_string()).collect(),
+    };
+
+    // d01 and d06 were replaced, d03 was removed, and d10 and d11 are new.
+    // Nothing of the third part counts.
+    let first = open("first", &[0, 1, 2, 3, 4].map(|n| (n, false)), vec![], 0);
+    let second = open("second", &[5, 6, 7, 8, 9].map(|n| (n, false)), vec![], 0);
+    let third = open("third", &[(3, true)], vec![], 0);
+    let listed_parts = vec![
+        part(&first, &["d01", "d03"]),
+        part(&second, &["d06"]),
+        part(&third, &["d03"]),
+    ];
+    let newest = [(1, true), (6, true), (10, false), (11, false)];
+    let head = open("head", &newest, listed_parts.clone(), 22);
+    let parts = OpenParts::open(
+        Arc::clone(&head),
+        vec![Arc::clone(&first), Arc::clone(&second), Arc::clone(&third)],
+    )
+    .unwrap();
+    let all: Vec<_> = (0..12)
+        .filter(|n| *n != 3)
+        .map(|n| (n, n == 1 || n == 6))
+        .collect();
+    let whole = OpenParts::open(open("whole", &all, vec![], 0), vec![]).unwrap();
+
+    let later = DocumentRestriction {
+        date_from: Some("2024-06-01".into()),
+        ..Default::default()
+    };
+    let listed = ["d01", "d03", "d09"].map(String::from).into();
+    let terms = ["harbor", "granite", "signal", "d03"]
+        .map(PlanTerm::user)
+        .to_vec();
+    let plain = LexicalPlan {
+        terms,
+        ..Default::default()
+    };
+    let demoted = LexicalPlan {
+        demotions: vec![Demotion {
+            contains: "harbor".into(),
+            multiplier: 0.3,
+        }],
+        ..plain.clone()
+    };
+    let phrase = LexicalPlan {
+        phrases: vec![["harbor", "passage"].map(PlanTerm::user).to_vec()],
+        ..plain.clone()
+    };
+    for filter in [None, Some(false), Some(true)] {
+        let rows = |index: &OpenParts| match filter? {
+            false => index.select(&later),
+            true => Some(index.rows_of(&listed)),
+        };
+        let (in_parts, in_one) = (rows(&parts), rows(&whole));
+        for plan in [&plain, &demoted, &phrase] {
+            let found = parts.lexical_candidates_in(plan, 30, in_parts.as_ref(), &|| false);
+            let expected = whole.lexical_candidates_in(plan, 30, in_one.as_ref(), &|| false);
+            let (found, expected) = (found.unwrap().candidates, expected.unwrap().candidates);
+            assert!(!expected.is_empty());
+            assert_eq!(found, expected);
+        }
+        let near = [0.3, 0.9, 0.2];
+        let found = parts.vector_candidates_in(&near, 5, in_parts.as_ref(), &|| false);
+        let expected = whole.vector_candidates_in(&near, 5, in_one.as_ref(), &|| false);
+        let (found, expected) = (found.unwrap().candidates, expected.unwrap().candidates);
+        assert!(!expected.is_empty());
+        assert_eq!(found, expected);
+    }
+    let store = LocalFileStore::new(dir.path().join("head")).unwrap();
+    let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+    let list = IndexList::read(&store, &head.artifact_id, &reader, &limits).unwrap();
+    assert_eq!(list.passages(), 22);
+    places_answer_as_one(
+        &parts,
+        &list,
+        [&head, &first, &second, &third].map(Arc::clone),
+        &[None, Some(later)],
+        &[&plain, &demoted, &phrase],
+    );
+
+    let text = |index: &OpenParts, id| index.record(id).unwrap().map(|r| r.text);
+    assert_eq!(text(&parts, "d01#0"), text(&whole, "d01#0"));
+    assert_ne!(
+        text(&parts, "d01#0"),
+        first.record("d01#0").unwrap().map(|r| r.text)
+    );
+    assert_eq!(text(&parts, "d03#0"), None);
+
+    // A missing part, another part and a document that counts twice.
+    let refused = |others: Vec<Arc<OpenShard>>| OpenParts::open(Arc::clone(&head), others);
+    let [a, b, c] = [&first, &second, &third].map(Arc::clone);
+    assert!(refused(vec![a.clone(), b.clone()]).is_err());
+    assert!(refused(vec![b.clone(), a.clone(), c]).is_err());
+    let both = vec![part(&first, &[]), listed_parts[1].clone()];
+    let twice = open("twice", &newest, both, 22);
+    let error = OpenParts::open(twice, vec![a, b]).unwrap_err();
+    assert!(error.to_string().contains("counts in two parts"));
+    // A part whose words were cut otherwise.
+    let store = LocalFileStore::new(dir.path().join("other")).unwrap();
+    let (facts, chunks) = document(0, false);
+    let mut writer = ShardWriter::new(Some(3))
+        .with_documents(vec![facts])
+        .unwrap();
+    for c in chunks {
+        writer.add(c).unwrap();
+    }
+    let mut other = spec();
+    other.lexical_analysis.stemmer = "another".into();
+    let sealed = writer.seal(&other, &plan(), &store).unwrap();
+    sealed.publish_manifest(&store).unwrap();
+    let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+    let other = OpenShard::open(&store, &sealed.artifact_id, &reader, &limits).unwrap();
+    let differs = open("differs", &newest, vec![part(&other, &[])], 10);
+    let error = OpenParts::open(differs, vec![Arc::new(other)]).unwrap_err();
+    assert!(
+        error.to_string().contains("analyzed or embedded"),
+        "{error}"
+    );
+    // A list that lacks a part, and a search of the head alone.
+    let short = open("short", &newest, vec![listed_parts[0].clone()], 22);
+    let error = OpenParts::open(short, vec![first]).unwrap_err();
+    assert!(error.to_string().contains("its parts have 14"), "{error}");
+    assert!(head.lexical_candidates(&plain, 5).is_err());
+    assert!(head.vector_candidates(&[0.3, 0.9, 0.2], 5).is_err());
+}
+
+/// Divide the artifacts of `whole` over three places in every way. The figures
+/// and the passages that the places find give the answer of `whole`.
+#[cfg(feature = "lexical-tantivy")]
+fn places_answer_as_one(
+    whole: &munarium_datastore::parts::OpenParts,
+    list: &munarium_datastore::parts::IndexList,
+    artifacts: [std::sync::Arc<OpenShard>; 4],
+    filters: &[Option<munarium_datastore::documents::DocumentRestriction>],
+    plans: &[&munarium_datastore::lexical::LexicalPlan],
+) {
+    use munarium_datastore::fusion::{fuse, FusionWeights};
+    use munarium_datastore::parts::{merge_nearest, merge_words, OpenParts};
+
+    let never = || false;
+    let near = [0.3, 0.9, 0.2];
+    let mut equal_scores = false;
+    for divided in 0..81usize {
+        let place_of = |at: usize| divided / 3usize.pow(at as u32) % 3;
+        let held = |place| {
+            let own = (0..4).filter(|at| place_of(*at) == place);
+            own.map(|at| (at, std::sync::Arc::clone(&artifacts[at])))
+                .collect::<Vec<_>>()
+        };
+        let places: Vec<OpenParts> = (0..3)
+            .map(held)
+            .filter(|held| !held.is_empty())
+            .map(|held| OpenParts::open_some(list, held).unwrap())
+            .collect();
+        for (filter, plan) in filters
+            .iter()
+            .flat_map(|f| plans.iter().map(move |p| (f, p)))
+        {
+            let rows = |index: &OpenParts| filter.as_ref().and_then(|f| index.select(f));
+            let of_all = rows(whole);
+            // The smaller one cuts between passages with the same score.
+            for limit in [3, 30] {
+                let mut figures = places.iter().map(|p| p.statistics(plan).unwrap());
+                let mut sum = figures.next().unwrap();
+                figures.for_each(|other| sum.add(&other).unwrap());
+                assert_eq!(sum.passages, list.passages());
+                assert!(sum.cover(plan));
+                let words = merge_words(
+                    plan,
+                    limit,
+                    filter.is_some(),
+                    places.iter().map(|place| {
+                        let rows = rows(place);
+                        let found = place.find_words(plan, limit, rows.as_ref(), &sum, &never);
+                        found.unwrap()
+                    }),
+                );
+                let expected = whole.lexical_candidates_in(plan, limit, of_all.as_ref(), &never);
+                let expected = expected.unwrap();
+                assert_eq!(words.candidates, expected.candidates);
+                assert_eq!(words.diagnostics, expected.diagnostics);
+                let scores = expected.candidates.windows(2);
+                equal_scores |= scores.into_iter().any(|two| two[0].score == two[1].score);
+
+                let nearest = places.iter().map(|place| {
+                    let rows = rows(place);
+                    place.vector_candidates_in(&near, limit, rows.as_ref(), &never)
+                });
+                let nearest = merge_nearest(limit, nearest.collect::<Result<_, _>>().unwrap());
+                let by_vector = whole.vector_candidates_in(&near, limit, of_all.as_ref(), &never);
+                let by_vector = by_vector.unwrap();
+                assert_eq!(nearest.candidates, by_vector.candidates);
+                let weights = FusionWeights::default();
+                assert_eq!(
+                    fuse(&words.candidates, &nearest.candidates, &weights),
+                    fuse(&expected.candidates, &by_vector.candidates, &weights)
+                );
+            }
+        }
+        if places.len() > 1 {
+            assert!(places
+                .iter()
+                .all(|p| !p.is_whole()
+                    && p.lexical_candidates_in(plans[0], 3, None, &never).is_err()));
+        }
+    }
+    assert!(equal_scores);
+}
+
 #[cfg(feature = "lexical-tantivy")]
 #[test]
 fn bounded_seal_removes_its_scratch_after_duplicate_or_quota_failure() {
@@ -308,7 +668,7 @@ fn build_seal_reopen_verify_and_query_with_no_server() {
     assert_eq!(shard.manifest.counts.dimensions, Some(3));
 
     // Records answer a citation without any source metadata.
-    let r = shard.record("s1#1").expect("record present");
+    let r = shard.record("s1#1").unwrap().expect("record present");
     assert_eq!(r.source_path, "corpus/s1.md");
     assert!(r.text.contains("washington"));
 
@@ -380,7 +740,7 @@ fn assert_json_artifact(root: &std::path::Path) {
     let store = LocalFileStore::new(root).unwrap();
     let shard =
         OpenShard::open(&store, &id, &ReaderCapabilities::v1(), &Limits::default()).unwrap();
-    let record = shard.record("s1#1").unwrap();
+    let record = shard.record("s1#1").unwrap().unwrap();
     assert_eq!(record.source_id, "s1");
     assert_eq!(record.source_path, "corpus/s1.md");
     assert!(record.text.contains("washington"));
@@ -740,6 +1100,99 @@ fn diskann_plan() -> ArtifactBuildPlan {
     p
 }
 
+/// Text and full vectors stay in the files, and every answer is the one that
+/// the same artifact gives from memory. The approximate engine may visit other
+/// passages. What it returns has the exact distance.
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn an_artifact_in_mapped_files_answers_as_one_in_memory() {
+    use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
+    use std::collections::HashMap;
+
+    const COUNT: usize = 1_200;
+    let vector = |n: usize| {
+        let (a, b) = (n as f32 * 2.399, (n % 97) as f32 / 97.0);
+        vec![a.cos() * (1.0 + b), a.sin(), b - 0.5]
+    };
+    let plans = [
+        plan(),
+        #[cfg(feature = "vector-diskann")]
+        diskann_plan(),
+    ];
+    for plan in plans {
+        let exact = plan.vector.as_ref().unwrap().kind == VectorKind::Exact;
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalFileStore::new(dir.path().join("a")).unwrap();
+        let mut writer = ShardWriter::new(Some(3));
+        for n in 0..COUNT {
+            let source = format!("d{:03}", n / 4);
+            let place = ["harbor", "granite", "signal"][n % 3];
+            let text = format!("passage {n} names the {place} of {}", n % 41);
+            let id = format!("{source}#{}", n % 4);
+            writer
+                .add(chunk(&id, &source, (n % 4) as u32, &text, Some(vector(n))))
+                .unwrap();
+        }
+        let sealed = writer.seal(&spec(), &plan, &store).unwrap();
+        sealed.publish_manifest(&store).unwrap();
+        let open = |store: &LocalFileStore| {
+            let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+            OpenShard::open(store, &sealed.artifact_id, &reader, &limits).unwrap()
+        };
+        let held = open(&store);
+        let mapped = open(&LocalFileStore::mapped(store.root()).unwrap());
+        if cfg!(unix) {
+            // The cache may remove the files of an artifact that is open.
+            std::fs::remove_dir_all(store.root()).unwrap();
+            assert!(mapped.resident_bytes() < held.resident_bytes() * 2 / 3);
+        }
+
+        let few = held.rows_of(&["d010", "d150", "d299"].map(String::from).into());
+        let (mut same, mut all) = (0, 0);
+        for n in (0..COUNT).step_by(61) {
+            let mut query = vector(n);
+            query[2] += 0.05;
+            let of = |shard: &OpenShard, rows| {
+                let batch = shard.vector_candidates_in(&query, 10, rows);
+                batch.unwrap().candidates
+            };
+            assert_eq!(of(&mapped, Some(&few)), of(&held, Some(&few)));
+            let (found, expected) = (of(&mapped, None), of(&held, None));
+            assert_eq!(found.len(), 10);
+            if exact {
+                assert_eq!(found, expected);
+            }
+            let expected: HashMap<_, _> = expected
+                .into_iter()
+                .map(|c| (c.chunk_id, c.score))
+                .collect();
+            for c in found {
+                all += 1;
+                same += usize::from(expected.get(&c.chunk_id) == Some(&c.score));
+            }
+        }
+        assert!(same * 100 >= all * 95, "{same} of {all}");
+
+        let plan = LexicalPlan {
+            terms: ["harbor", "17"].map(PlanTerm::user).to_vec(),
+            demotions: vec![Demotion {
+                contains: "of 17".into(),
+                multiplier: 0.2,
+            }],
+            ..Default::default()
+        };
+        let words = |shard: &OpenShard| shard.lexical_candidates(&plan, 20).unwrap();
+        assert_eq!(words(&mapped), words(&held));
+        assert_eq!(
+            mapped.record("d150#2").unwrap(),
+            held.record("d150#2").unwrap()
+        );
+        assert!(mapped.record("d300#0").unwrap().is_none());
+        let read = mapped.records().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(read.len(), COUNT);
+    }
+}
+
 #[cfg(feature = "lexical-tantivy")]
 #[cfg(feature = "vector-diskann")]
 #[test]
@@ -1009,8 +1462,8 @@ fn concurrent_generation_build_does_not_change_an_open_pin() {
     )
     .unwrap();
     assert_ne!(old.artifact_id, new.artifact_id);
-    assert!(new.record("s1#0").is_none());
-    assert!(old.record("s1#0").is_some());
+    assert!(new.record("s1#0").unwrap().is_none());
+    assert!(old.record("s1#0").unwrap().is_some());
     thread.join().unwrap();
 }
 

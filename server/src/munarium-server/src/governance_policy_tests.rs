@@ -21,7 +21,7 @@ async fn propose(
 ) -> crate::service::CommandOutcome {
     crate::service::append_events(
         store,
-        &munarium_shapes::ShapeRegistry::default(),
+        &crate::validation_cache::shape_registry(1 << 20),
         "test",
         version,
         &[req],
@@ -227,7 +227,7 @@ async fn governance_policy_postgres_contract() {
             .status,
         ClaimStatus::Disputed
     );
-    let other = store.with_tenant(&format!("other-{tenant}")).await.unwrap();
+    let other = store.with_tenant(&format!("other-{tenant}"));
     assert!(other.version_metadata(&child).await.is_err());
     // An old binary has no transaction-local writer marker.
     assert!(sqlx::query("INSERT INTO anchors (tenant_id,id,version_id,detail_key,locked_value,status,seq) VALUES ($1,'old-writer',$2,'file.path','x','locked',999)")

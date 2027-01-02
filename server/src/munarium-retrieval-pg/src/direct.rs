@@ -24,6 +24,7 @@
 //! The same prepared chunks then feed the datastore sink, which is the other
 //! half of §7.2: one extraction/embedding pass, two indexes.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -35,11 +36,13 @@ use tokio::io::{AsyncReadExt, BufReader};
 
 use munarium_core::retrieval::CollectionInfo;
 use munarium_core::{KernelError, Result};
+use munarium_extract::{PageRegions, RegionMissing};
 
 use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
 pub use crate::collection_retention::RetentionExclusions;
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
+use crate::in_parts::{may_hold_number_form, OnlyInParts, WholePassage};
 use crate::index_build_metrics::{
     IndexBuildPhase, IndexBuildTimer, NoopSourceReadMetrics, SourceReadMetrics, SpoolWorker,
 };
@@ -53,6 +56,9 @@ pub struct PreparedSource {
     pub filename: String,
     pub content_hash: String,
     pub media_type: String,
+    pub bytes_len: i64,
+    /// The calendar date stated at upload, as `YYYY-MM-DD`.
+    pub document_date: Option<String>,
 }
 
 /// One extracted-and-embedded chunk, engine-neutral.
@@ -77,7 +83,7 @@ pub struct PreparedExtraction {
     pub method: Option<String>,
     pub extracted_text_sha256: Option<String>,
     /// The raw extraction result, kept so the commit can record it through
-    /// the same `record_extraction` the ordinary build uses.
+    /// the same `note_extraction` the ordinary build uses.
     pub(crate) raw: munarium_extract::Extracted,
     located_outcome: Option<(PreparedSource, SourceOutcome)>,
 }
@@ -123,6 +129,10 @@ pub struct DirectSpoolLimits {
     parallel_sources: usize,
     preparation_bytes: usize,
     spool_bytes: u64,
+    seal_bytes: u64,
+    /// Each attempt takes a share of the disk that is free when it starts.
+    /// `spool_bytes` then counts only if that cannot be read.
+    shares_disk: bool,
 }
 
 impl DirectSpoolLimits {
@@ -151,7 +161,21 @@ impl DirectSpoolLimits {
             parallel_sources,
             preparation_bytes,
             spool_bytes,
+            seal_bytes: 0,
+            shares_disk: false,
         })
+    }
+
+    /// Let each attempt take a share of the disk that is free at its start.
+    pub fn sharing_disk(mut self) -> Self {
+        self.shares_disk = true;
+        self
+    }
+
+    /// Spool bytes that an attempt which follows the disk would get now,
+    /// beside the live attempts. None if the disk cannot be read.
+    pub fn disk_share(self, staging_root: &Path) -> Option<u64> {
+        space::current_share(staging_root, self, |path| fs4::available_space(path))
     }
 
     /// Parallel sources, total preparation bytes and temporary disk quota.
@@ -161,6 +185,12 @@ impl DirectSpoolLimits {
             self.preparation_bytes,
             self.spool_bytes,
         )
+    }
+
+    /// Include temporary sealing space in the same volume check.
+    pub fn with_seal_budget(mut self, bytes: u64) -> Self {
+        self.seal_bytes = bytes;
+        self
     }
 
     fn slot_bytes(self) -> usize {
@@ -199,10 +229,69 @@ impl SpooledBuild {
         }
         Ok(())
     }
+
+    fn audits(&self) -> SpoolAudits<'_> {
+        let located = self.summary.outcomes.iter();
+        SpoolAudits {
+            exact: self.summary.exact,
+            sources: located
+                .filter_map(|outcome| outcome.located_outcome.as_ref())
+                .map(|(pinned, receipt)| {
+                    let audit = SpanAudit::default();
+                    (pinned.source_id.as_str(), (pinned, receipt, audit))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Compares the passages of a spool with the receipts of their documents.
+struct SpoolAudits<'a> {
+    exact: bool,
+    sources: HashMap<&'a str, (&'a PreparedSource, &'a SourceOutcome, SpanAudit)>,
+}
+
+impl SpoolAudits<'_> {
+    fn add(&mut self, chunk: &BuiltChunk) -> Result<()> {
+        if !self.exact {
+            return Ok(());
+        }
+        let source = self.sources.get_mut(chunk.source_id.as_str());
+        let (source, _, audit) = source.ok_or_else(|| {
+            KernelError::Storage("prepared chunks include an unknown source".into())
+        })?;
+        audit_prepared_chunk(audit, source, chunk)
+    }
+
+    fn finish(self) -> Result<()> {
+        let mut sources = self.sources.values();
+        if sources.any(|(_, receipt, audit)| !receipt.matches(audit)) {
+            return Err(KernelError::Storage(
+                "prepared chunks differ from their source outcome".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+mod space;
+
+/// The bytes that this process can still write where `path` is.
+pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    fs4::available_space(path)
+}
+
+/// A queued attempt's process reservation. Source tasks and blocking work
+/// keep their own references so a cancelled future cannot return bytes
+/// that are still in use. Only the builder interprets admission outcomes.
+pub trait DirectBuildGuard: Send + Sync {
+    fn insufficient_space(&self);
+    fn unavailable_space(&self);
 }
 
 const SPOOL_DIR: &str = "direct-spool-v1";
 const OWNER_LOCK: &str = "owner.lock";
+const ROOT_LOCK: &str = "reclaim.lock";
 const CHUNKS_FILE: &str = "chunks";
 
 fn spool_io(e: io::Error) -> KernelError {
@@ -245,7 +334,7 @@ fn spool_root_lock(staging_root: &Path) -> Result<(PathBuf, File)> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root.join("reclaim.lock"))
+        .open(root.join(ROOT_LOCK))
         .map_err(spool_io)?;
     guard.lock().map_err(spool_io)?;
     Ok((root, guard))
@@ -297,7 +386,7 @@ pub async fn reclaim_direct_spools(staging_root: PathBuf) -> Result<usize> {
 }
 
 fn remove_spool_dir(dir: &Path) -> io::Result<bool> {
-    for name in [CHUNKS_FILE, OWNER_LOCK] {
+    for name in [CHUNKS_FILE, space::QUOTA, OWNER_LOCK] {
         match fs::remove_file(dir.join(name)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -316,21 +405,36 @@ fn spool_task(e: tokio::task::JoinError) -> KernelError {
 }
 
 struct DirectSpool {
+    _guard: Option<std::sync::Arc<dyn DirectBuildGuard>>,
     dir: PathBuf,
     owner: Option<File>,
     bytes: u64,
+    passages: u64,
     limits: DirectSpoolLimits,
 }
 
 impl DirectSpool {
-    fn create(staging_root: &Path, limits: DirectSpoolLimits) -> Result<Self> {
+    fn create(
+        staging_root: &Path,
+        limits: DirectSpoolLimits,
+        guard: Option<std::sync::Arc<dyn DirectBuildGuard>>,
+    ) -> Result<Self> {
         let (root, _guard) = spool_root_lock(staging_root)?;
+        let mut limits = limits;
+        limits.spool_bytes = space::check(
+            &root,
+            limits,
+            |path| fs4::available_space(path),
+            guard.as_deref(),
+        )?;
         let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
         fs::create_dir(&dir).map_err(spool_io)?;
         let mut spool = Self {
+            _guard: guard,
             dir,
             owner: None,
             bytes: 0,
+            passages: 0,
             limits,
         };
         let owner = OpenOptions::new()
@@ -341,6 +445,7 @@ impl DirectSpool {
             .map_err(spool_io)?;
         owner.lock().map_err(spool_io)?;
         spool.owner = Some(owner);
+        space::record(&spool.dir, limits).map_err(spool_io)?;
         File::create_new(spool.dir.join(CHUNKS_FILE)).map_err(spool_io)?;
         Ok(spool)
     }
@@ -399,9 +504,7 @@ impl DirectSpool {
                         )
                     ))
                 })?;
-            writer.write_all(&length.to_le_bytes()).map_err(spool_io)?;
-            writer.write_all(&digest).map_err(spool_io)?;
-            writer.write_all(&record.bytes).map_err(spool_io)?;
+            write_frame(&mut writer, length, &digest, &record.bytes)?;
             ordinal += 1;
             if let Some(metrics) = metrics {
                 metrics.foreground(IndexBuildPhase::Prepare);
@@ -412,6 +515,7 @@ impl DirectSpool {
             metrics.foreground(IndexBuildPhase::Stage);
         }
         writer.flush().map_err(spool_io)?;
+        self.passages += ordinal as u64;
         Ok((outcome, ordinal))
     }
 
@@ -437,6 +541,12 @@ impl DirectSpool {
             .map_err(spool_io)?;
         Ok(self)
     }
+}
+
+fn write_frame(writer: &mut impl Write, length: u32, digest: &[u8], bytes: &[u8]) -> Result<()> {
+    writer.write_all(&length.to_le_bytes()).map_err(spool_io)?;
+    writer.write_all(digest).map_err(spool_io)?;
+    writer.write_all(bytes).map_err(spool_io)
 }
 
 fn check_preparation_stop(stop: &crate::Cancellation, fence: &JobFence) -> Result<()> {
@@ -661,6 +771,8 @@ impl SpoolSourceBudget {
             (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
             (_, Some(note)) => Some(note[..note.floor_char_boundary(MAX_NOTE_BYTES)].to_owned()),
         };
+        let text_len = extracted.text.len();
+        let regions_bytes = extracted.layout.bytes();
         let charge = extracted
             .text
             .capacity()
@@ -670,9 +782,17 @@ impl SpoolSourceBudget {
                     .capacity()
                     .saturating_mul(size_of::<munarium_extract::PageSpan>()),
             )
-            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity))
-            .saturating_add(located.coordinate_bytes());
-        if charge > self.slot_bytes / 2 {
+            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity));
+        let limit = self.slot_bytes / 2;
+        // Rectangles are an addition to the text. Leave them out before
+        // refusing a document that fits without them.
+        if let munarium_extract::Layout::Measured(regions) = &mut located.extracted.layout {
+            if charge.saturating_add(regions_bytes) > limit {
+                **regions = PageRegions::missing(text_len, RegionMissing::TooManyLines);
+            }
+        }
+        let charge = charge.saturating_add(located.coordinate_bytes());
+        if charge > limit {
             return Err(KernelError::Storage(format!(
                 "extraction exceeds direct-build output limit per slot: {}",
                 munarium_limits::Limit::BuildMemory
@@ -827,6 +947,8 @@ impl PgRetrieval {
                     filename: r.get("filename"),
                     content_hash: r.get("content_hash"),
                     media_type: r.get("media_type"),
+                    bytes_len: r.get("bytes_len"),
+                    document_date: r.get("document_date"),
                 },
             })
             .collect();
@@ -896,8 +1018,9 @@ impl PgRetrieval {
         timer.intended_sources(source_count);
         check_preparation_stop(stop, fence)?;
         timer.phase(IndexBuildPhase::Stage);
+        let guard = self.direct_guard.clone();
         let mut spool =
-            tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits))
+            tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits, guard))
                 .await
                 .map_err(spool_task)??;
         // A dropped build cancels its own spooling task or isolated child
@@ -1263,7 +1386,15 @@ impl PgRetrieval {
                 KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
             })?;
         }
+        let only_in_parts = match spooled {
+            Some(spooled) => self.passages_only_in_parts(spooled).await?,
+            None => None,
+        };
         let mut tx = self.pool().begin().await.map_err(storage_err)?;
+        munarium_store_pg::source_retention::build_checks_retention(&mut tx).await?;
+        if let Some(running) = self.worker_defaults {
+            munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
+        }
         if let Some(fence) = fence {
             if !lock_generation(&mut tx, fence).await? {
                 // Dropping `tx` releases the lock; nothing was written.
@@ -1283,12 +1414,13 @@ impl PgRetrieval {
             .sources
             .iter()
             .map(|s| {
-                [
-                    s.source_id.as_str(),
-                    s.filename.as_str(),
-                    s.media_type.as_str(),
-                    s.content_hash.as_str(),
-                ]
+                crate::filter_sources::filter_source(
+                    &s.source_id,
+                    &s.filename,
+                    &s.media_type,
+                    &s.content_hash,
+                    s.document_date.as_deref(),
+                )
             })
             .collect();
         if !build.exclusions.is_empty() {
@@ -1315,7 +1447,7 @@ impl PgRetrieval {
         .await
         .map_err(storage_err)?
         .rows_affected();
-        // The direct spec already includes both path and media type. A
+        // The direct spec already includes path, media type and date. A
         // different snapshot under this same spec ID cannot be a replay.
         if !self
             .record_filter_sources(&mut tx, collection_id, index_id, &snapshot)
@@ -1326,6 +1458,7 @@ impl PgRetrieval {
             ));
         }
         if inserted == 0 {
+            self.complete_rows(&mut tx, collection_id, index_id).await?;
             self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
                 .await?;
             // A replay can have attached metadata to a pre-upgrade version.
@@ -1348,19 +1481,49 @@ impl PgRetrieval {
             .map_err(storage_err)?;
         }
 
-        if let Some(spooled) = spooled {
-            self.insert_spooled_rows(&mut tx, index_id, spooled).await?;
+        if let (Some(spooled), Some(passages)) = (spooled, &only_in_parts) {
+            self.record_spooled_outcomes(&mut tx, index_id, spooled)
+                .await?;
+            self.keep_in_parts(&mut tx, collection_id, index_id, passages)
+                .await?;
         } else {
-            self.insert_prepared_rows(&mut tx, collection_id, index_id, build)
+            let unchanged = self
+                .adopt_base(&mut tx, collection_id, index_id, &manifest)
+                .await?;
+            if let Some(spooled) = spooled {
+                self.insert_spooled_rows(&mut tx, index_id, spooled, &unchanged)
+                    .await?;
+            } else {
+                self.insert_prepared_rows(&mut tx, collection_id, index_id, build, &unchanged)
+                    .await?;
+            }
+        }
+        if fence.is_some() && only_in_parts.is_none() {
+            // This must use the connection that holds the claim lock.
+            self.record_lexeme_frequency_in(&mut tx, collection_id, index_id)
                 .await?;
         }
+        // The rows of the sources are held from here to the commit.
+        let states: Vec<_> = build
+            .sources
+            .iter()
+            .zip(&build.outcomes)
+            .map(|(source, outcome)| {
+                self.note_extraction(&source.source_id, &source.content_hash, &outcome.raw)
+            })
+            .collect();
+        // The committed chunks of a spool represent its frozen snapshot, so
+        // none of its sources may have changed.
+        if self.write_extraction_states(&mut tx, &states).await? != states.len()
+            && spooled.is_some()
+        {
+            return Err(KernelError::Storage(
+                "source changed before direct-build commit".into(),
+            ));
+        }
+        // After the long work: a denial waits from here to the commit.
         self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
             .await?;
-
-        if fence.is_some() {
-            self.record_direct_lexeme_frequency(&mut tx, collection_id, index_id)
-                .await?;
-        }
         if let Some(spooled) = spooled {
             spooled.check_stop()?;
         }
@@ -1368,6 +1531,9 @@ impl PgRetrieval {
         tx.commit().await.map_err(storage_err)?;
         timer.committed();
         timer.phase(IndexBuildPhase::Maintenance);
+        if only_in_parts.is_some() {
+            return Ok(true);
+        }
 
         if fence.is_none() {
             self.record_lexeme_frequency(collection_id, index_id)
@@ -1389,13 +1555,14 @@ impl PgRetrieval {
         collection_id: &str,
         index_id: &str,
         build: &PreparedBuild,
+        unchanged: &HashSet<String>,
     ) -> Result<()> {
         if build.outcomes.len() != build.sources.len() {
             return Err(KernelError::Storage(
                 "prepared build omits source outcomes".into(),
             ));
         }
-        let mut chunks_by_source = std::collections::HashMap::<&str, Vec<&BuiltChunk>>::new();
+        let mut chunks_by_source = HashMap::<&str, Vec<&BuiltChunk>>::new();
         for chunk in &build.chunks {
             chunks_by_source
                 .entry(&chunk.source_id)
@@ -1411,8 +1578,6 @@ impl PgRetrieval {
                     "prepared extraction belongs to a different source".into(),
                 ));
             }
-            self.record_extraction(&mut **tx, &outcome.source_id, &outcome.raw)
-                .await?;
             if let Some((pinned, receipt)) = &outcome.located_outcome {
                 let mut audit = SpanAudit::default();
                 for chunk in &chunks {
@@ -1432,6 +1597,9 @@ impl PgRetrieval {
                     receipt,
                 )
                 .await?;
+            }
+            if unchanged.contains(&source.source_id) {
+                continue;
             }
             self.record_chunk_provenance(
                 tx,
@@ -1453,6 +1621,9 @@ impl PgRetrieval {
 
         let mut batch = ChunkBatch::default();
         for c in &build.chunks {
+            if unchanged.contains(&c.source_id) {
+                continue;
+            }
             batch.push(
                 c.chunk_id.clone(),
                 &c.source_id,
@@ -1474,39 +1645,68 @@ impl PgRetrieval {
             .await
     }
 
-    async fn insert_spooled_rows(
+    /// What to record of a build that keeps its passages only in the parts of
+    /// the index, or `None` if they go to PostgreSQL.
+    async fn passages_only_in_parts(&self, build: &SpooledBuild) -> Result<Option<OnlyInParts>> {
+        let limits = &build.spool.limits;
+        // A seal with a byte budget makes one artifact of any size.
+        let Some(_) = self
+            .passages_in_parts_from
+            .filter(|from| build.spool.passages >= *from && limits.seal_bytes == 0)
+        else {
+            return Ok(None);
+        };
+        let mut audits = build.audits();
+        let mut found = OnlyInParts::default();
+        let (mut numbered, mut numbered_bytes) = (Vec::new(), 0);
+        let mut reader = build.spool.reader().await?;
+        while let Some((c, _)) = reader.next_chunk().await? {
+            build.check_stop()?;
+            audits.add(&c)?;
+            i32::try_from(c.ordinal).map_err(|_| {
+                KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
+            })?;
+            let passage = WholePassage {
+                chunk_id: &c.chunk_id,
+                ordinal: c.ordinal,
+                text_sha256: Sha256::digest(c.text.as_bytes()).into(),
+                source_hash: &c.source_content_hash,
+                source_path: &c.source_path,
+                metadata: &c.metadata,
+                embedding: Some(&c.embedding),
+            }
+            .sha256();
+            found.documents.entry(c.source_id).or_default().add(passage);
+            if may_hold_number_form(&c.text) {
+                if numbered.len() >= CHUNK_INSERT_BATCH
+                    || numbered_bytes + c.text.len() > limits.slot_bytes()
+                {
+                    self.find_number_forms(&numbered, &mut found.number_forms)
+                        .await?;
+                    numbered.clear();
+                    numbered_bytes = 0;
+                }
+                numbered_bytes += c.text.len();
+                numbered.push(c.text);
+            }
+        }
+        audits.finish()?;
+        self.find_number_forms(&numbered, &mut found.number_forms)
+            .await?;
+        Ok(Some(found))
+    }
+
+    /// What the build found in each document. The document must still be the
+    /// one that was read.
+    async fn record_spooled_outcomes(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         index_id: &str,
         build: &SpooledBuild,
     ) -> Result<()> {
-        let mut audits = std::collections::HashMap::new();
         for (source, outcome) in build.summary.sources.iter().zip(&build.summary.outcomes) {
             build.check_stop()?;
-            // The committed chunks represent the frozen snapshot. Never
-            // write its extraction status onto a replacement source row.
-            let still_current: Option<bool> = sqlx::query_scalar(
-                "SELECT content_hash = $3 FROM sources
-                  WHERE tenant_id = $1 AND source_id = $2 FOR UPDATE",
-            )
-            .bind(&self.tenant_id)
-            .bind(&source.source_id)
-            .bind(&source.content_hash)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(storage_err)?;
-            if still_current != Some(true) {
-                return Err(KernelError::Storage(
-                    "source changed before direct-build commit".into(),
-                ));
-            }
-            self.record_extraction(&mut **tx, &source.source_id, &outcome.raw)
-                .await?;
-            if let Some((pinned, receipt)) = &outcome.located_outcome {
-                audits.insert(
-                    pinned.source_id.as_str(),
-                    (pinned, receipt, SpanAudit::default()),
-                );
+            if let Some((_, receipt)) = &outcome.located_outcome {
                 self.record_source_outcome(
                     tx,
                     index_id,
@@ -1518,18 +1718,27 @@ impl PgRetrieval {
                 .await?;
             }
         }
+        Ok(())
+    }
 
+    async fn insert_spooled_rows(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        index_id: &str,
+        build: &SpooledBuild,
+        unchanged: &HashSet<String>,
+    ) -> Result<()> {
+        self.record_spooled_outcomes(tx, index_id, build).await?;
+        let mut audits = build.audits();
         let mut reader = build.spool.reader().await?;
         let mut batch = ChunkBatch::default();
         let mut provenance = Vec::new();
         let mut batch_bytes = 0;
         while let Some((c, bytes)) = reader.next_chunk().await? {
             build.check_stop()?;
-            if build.summary.exact {
-                let (source, _, audit) = audits.get_mut(c.source_id.as_str()).ok_or_else(|| {
-                    KernelError::Storage("prepared chunks include an unknown source".into())
-                })?;
-                audit_prepared_chunk(audit, source, &c)?;
+            audits.add(&c)?;
+            if unchanged.contains(&c.source_id) {
+                continue;
             }
             if batch_bytes + bytes > build.spool.limits.slot_bytes()
                 || batch.len() >= CHUNK_INSERT_BATCH
@@ -1562,14 +1771,7 @@ impl PgRetrieval {
             );
             batch_bytes += bytes;
         }
-        if audits
-            .values()
-            .any(|(_, outcome, audit)| !outcome.matches(audit))
-        {
-            return Err(KernelError::Storage(
-                "prepared chunks differ from their source outcome".into(),
-            ));
-        }
+        audits.finish()?;
         self.flush_spooled_batch(
             tx,
             &build.collection_id,
@@ -1605,49 +1807,6 @@ impl PgRetrieval {
         Ok(())
     }
 
-    async fn record_direct_lexeme_frequency(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        collection_id: &str,
-        index_id: &str,
-    ) -> Result<()> {
-        // Same threshold and sentinel as the ordinary build. This variant
-        // must use the connection holding the claim lock.
-        let literal = |value: &str| value.replace('\'', "''");
-        let inner = format!(
-            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
-             AND index_version_id = '{}'",
-            literal(&self.tenant_id),
-            literal(collection_id),
-            literal(index_id),
-        );
-        sqlx::query(
-            "WITH total AS (
-                    SELECT count(*)::int AS n FROM collection_chunks
-                     WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
-                 ), inserted AS (
-                    INSERT INTO index_lexeme_frequency
-                        (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                    SELECT $1, $2, $3, s.word, s.ndoc, total.n
-                      FROM ts_stat($4::text) AS s, total
-                     WHERE s.ndoc >= GREATEST(2, total.n / 100)
-                    ON CONFLICT DO NOTHING
-                 )
-                 INSERT INTO index_lexeme_frequency
-                     (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                 SELECT $1, $2, $3, '', 0, total.n FROM total
-                 ON CONFLICT DO NOTHING",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(inner)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage_err)?;
-        Ok(())
-    }
-
     /// Compare-and-swap activation (§7.3 logical activation, steps 2–6): flip
     /// the active pointer to `index_id` only if the CURRENT active version is
     /// still `expected_active` (`None` = "no version was active").
@@ -1662,14 +1821,28 @@ impl PgRetrieval {
         expected_active: Option<&str>,
     ) -> Result<bool> {
         let mut tx = self.pool().begin().await.map_err(storage_err)?;
+        let activated = self
+            .activate_collection_index_cas_in(&mut tx, collection_id, index_id, expected_active)
+            .await?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(activated)
+    }
+
+    /// Preserve the action checks and locks when consuming a console approval.
+    pub async fn activate_collection_index_cas_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        collection_id: &str,
+        index_id: &str,
+        expected_active: Option<&str>,
+    ) -> Result<bool> {
         // Serialize activations per collection with an advisory lock. The
         // `FOR UPDATE` below locks the CURRENT active row, which is enough
         // when one exists — but when nothing is active it locks nothing, and
         // two concurrent CAS calls with `expected_active = None` would both
         // compare equal, both proceed, and both report `Ok(true)` while only
         // the last writer's version stayed active.
-        self.lock_collection_activation(&mut tx, collection_id)
-            .await?;
+        self.lock_collection_activation(tx, collection_id).await?;
         // Lock the collection's version rows so a concurrent activation
         // serializes against this comparison rather than racing it.
         let current: Option<String> = sqlx::query_scalar(
@@ -1679,13 +1852,13 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(storage_err)?;
         if current.as_deref() != expected_active {
             return Ok(false);
         }
-        self.prepare_collection_activation(&mut tx, collection_id, index_id)
+        self.prepare_collection_activation(tx, collection_id, index_id)
             .await?;
 
         sqlx::query(
@@ -1694,7 +1867,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
         let updated = sqlx::query(
@@ -1706,7 +1879,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(index_id)
         .bind(collection_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
         if updated.rows_affected() == 0 {
@@ -1715,7 +1888,6 @@ impl PgRetrieval {
                 id: index_id.to_string(),
             });
         }
-        tx.commit().await.map_err(storage_err)?;
         Ok(true)
     }
 
@@ -1741,6 +1913,29 @@ impl PgRetrieval {
 mod tests {
     use super::*;
     use crate::chunk_text;
+
+    #[test]
+    fn volume_filling_after_admission_still_reports_a_storage_error() {
+        struct FullAfterHeader(bool);
+        impl Write for FullAfterHeader {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0 {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                self.0 = true;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut disk = FullAfterHeader(false);
+        assert!(matches!(
+            write_frame(&mut disk, 1, &[0; 32], b"x"),
+            Err(KernelError::Storage(_))
+        ));
+        assert!(disk.0);
+    }
 
     #[test]
     fn direct_spool_limits_accept_only_the_documented_boundaries() {

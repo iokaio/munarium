@@ -19,12 +19,14 @@ sources are the guide chapters and script comments cited inline.
 
 | Symptom | Meaning | Fix |
 |---|---|---|
-| 400 `uid-required` | the contract: every /v1 call carries `X-Munarium-Uid` | send the header (no request id on this rejection — it is pre-span, a documented sharp edge) |
+| PostgreSQL `out of shared memory` with a hint about `max_locks_per_transaction` | concurrent operations or a scan across collections exhausted shared lock space | check [partition and index locks](index-deletion-runbook.md#postgresql-lock-capacity) before changing the setting |
+| 400 `uid-required` | the contract: every /v1 call carries `X-Munarium-Uid` | send the header and use the returned request ID to find the refusal in the logs |
 | 403 `uid-mismatch` | JWT `sub` disagrees with the asserted uid | use the token owner's uid |
+| 500 `storage-error` with `idle-in-transaction timeout` in the log | PostgreSQL ended a transaction in which this instance sent nothing for 60 seconds, or for the shorter time set by the operator. Nothing of it was saved | look for a stalled host, a storage or network fault, or a limit that is too short; then retry. See [limits for silent connections](../guides/server-1.7.md#check-database-limits-and-connection-poolers) |
 | 409 `head-conflict` | NORMAL optimistic concurrency, not an error to page on | read again, decide again, retry with a fresh Idempotency-Key |
 | 422 `idempotency-mismatch` | same key, different body | new key for new work; byte-identical replay returns the recorded response |
 | 409 `session-not-open` | turn against a closed/expired session (2026-08-17) | open a new session; the detail names the actual state |
-| 409 `run-locked` | this runbook run is executing on ANOTHER instance (the cluster advisory lock, 2026-08-17) | poll `GET /v1/runs/{run_id}`; retry when settled — see [clustering.md](clustering.md) for the crash-orphan diagnosis |
+| 409 `run-locked` | this runbook run is executing on ANOTHER instance, another instance took it over after this one lost the database, or its Server stopped less than a minute ago | poll `GET /v1/runs/{run_id}`; retry when settled. Another instance [continues an interrupted run](clustering.md#diagnosing-a-crash-orphaned-run) |
 | 503 `overloaded` + `Retry-After: 1` | the instance is at `MUNARIUM_MAX_CONCURRENCY` in-flight /v1 requests, or (opt-in) at its `MUNARIUM_HEAVY_CONCURRENCY` heavy bound | honor Retry-After; if chronic, raise the ceiling or add instances. `munarium_admission_shed_total{class}` shows which class was shed; see [admission classes](admission.md) |
 | 400 naming a chronology rules asset | a version armed `chronology_rules` metadata but the asset is not applied | `POST /v1/chronology-rules` (or `mmctl apply -f`) the asset first — arming fails loud by design |
 
@@ -60,7 +62,8 @@ sources are the guide chapters and script comments cited inline.
    non-secret configuration — the fastest way to confirm what the instance
    actually booted with.
 5. **`x-munarium-request-id`** from the failing response → `MUNARIUM_LOG`
-   span → `GET /v1/reports/audit` row (mgmt). One id, three surfaces.
+   span → `GET /v1/reports/audit` row (mgmt) when captured. Early refusals
+   can carry an ID without a row. Check tenant and time for reused IDs.
 6. **`/healthai`** — six PAID model probes; a diagnostic, never a
    monitor loop.
 

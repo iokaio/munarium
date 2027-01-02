@@ -281,6 +281,24 @@ impl BudgetStore for MemBudgetStore {
         Ok(out)
     }
 
+    async fn evidence_page(
+        &self,
+        tenant: &str,
+        day: &str,
+        after: Option<&str>,
+        fetch: usize,
+    ) -> Result<Vec<BudgetEvidence>> {
+        let rows = self.rows.lock().await;
+        let mut sorted: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.tenant == tenant && r.day == day && after.is_none_or(|k| r.id.as_str() > k)
+            })
+            .collect();
+        sorted.sort_unstable_by_key(|r| &r.id);
+        Ok(sorted.into_iter().take(fetch).map(Row::evidence).collect())
+    }
+
     async fn release(&self, reservation: &BudgetReservation) -> Result<()> {
         let mut rows = self.rows.lock().await;
         if let Some(row) = rows.iter_mut().find(|r| {

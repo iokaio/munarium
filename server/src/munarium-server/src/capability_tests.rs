@@ -136,7 +136,11 @@ async fn memory_identity_is_per_start_and_coverage_is_local() {
     assert_eq!(a.get("recovery_epoch"), Some(&Value::Null));
     assert_eq!(a["coverage"], "answering_replica");
     assert_eq!(a["report_version"], 1);
-    assert_eq!(a["catalogue_version"], 3);
+    assert_eq!(a["catalogue_version"], 4);
+    assert_eq!(
+        observation(&a, "server.certified.answers.1")["status"],
+        "unavailable"
+    );
     assert_eq!(
         observation(&a, "server.audit.export.1")["status"],
         "disabled"
@@ -352,7 +356,7 @@ async fn a_report_token_grants_neither_writes_nor_issuance() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable MUNARIUM_TEST_DATABASE_URL"]
+#[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
 async fn postgres_replica_history_and_tenant_observations() {
     let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap();
     let mut cfg = config(Some(url));
@@ -432,17 +436,18 @@ async fn postgres_replica_history_and_tenant_observations() {
 
     sqlx::query("INSERT INTO provider_configs(tenant_id,name,yaml) VALUES ($1,'private-provider','private-config')")
         .bind(&south).execute(pool).await.unwrap();
-    let issued = crate::tokens_api::op_issue_token(
-        &a,
-        "operator",
-        &north,
-        serde_json::from_value(
-            serde_json::json!({"uid":"app-user","access_level":0,"scopes":[SCOPE]}),
+    let issued = a
+        .tokens
+        .issue(
+            "operator",
+            &north,
+            serde_json::from_value(
+                serde_json::json!({"uid":"app-user","access_level":0,"scopes":[SCOPE]}),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     let counts = "SELECT (SELECT count(*) FROM ledger_events WHERE tenant_id=$1),
                 (SELECT count(*) FROM access_tokens WHERE tenant_id=$1),
                 (SELECT count(*) FROM provider_configs WHERE tenant_id IN ($1,$2)),

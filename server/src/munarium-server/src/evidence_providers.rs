@@ -46,6 +46,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::body_budget::waiting::{read_remote, Unread, Wait};
 use async_trait::async_trait;
 use munarium_core::hierarchy::{
     CountBlock, EvidenceBlock, EvidenceLayer, EvidenceProvider, EvidenceRefusal, QueryIntent,
@@ -88,6 +89,12 @@ fn refuse(code: &str, message: impl Into<String>, source: Option<&str>) -> Evide
 /// session must not silently disagree because an ingest landed between them.
 pub struct FactProvider {
     pub store: Arc<dyn munarium_core::storage::StorageBackend>,
+    pub tenant: String,
+}
+
+/// The memory version that a fact layer reads: the first one it names.
+pub(crate) fn fact_version(sources: &[String]) -> Option<&str> {
+    sources.iter().find_map(|s| s.strip_prefix("facts:"))
 }
 
 #[async_trait]
@@ -107,7 +114,7 @@ impl EvidenceProvider for FactProvider {
         //
         // [gap] A session cannot yet pin its own version — sessions carry no
         // version binding — so the pin is per runbook, not per conversation.
-        let Some(version_id) = layer.sources.iter().find_map(|s| s.strip_prefix("facts:")) else {
+        let Some(version_id) = fact_version(&layer.sources) else {
             return Ok(refuse(
                 REFUSAL_UNBOUND,
                 "this layer names no memory version",
@@ -121,11 +128,31 @@ impl EvidenceProvider for FactProvider {
                 .iter()
                 .find(|s| s.starts_with("scope:"))
                 .map(|s| s.trim_start_matches("scope:").to_string()),
+            // One more shows whether there are others.
+            limit: layer.newest_facts.map(|n| n.saturating_add(1)),
             ..Default::default()
         };
-        match self.store.slice_facts(version_id, &q).await {
-            Ok(claims) => Ok(EvidenceBlock::FactSlice { claims }),
-            Err(KernelError::NotFound { .. }) => Ok(refuse(
+        // A lineage that the MCP set policy hides answers like an unknown one.
+        let visible =
+            crate::mcp_set_policy::lineage_visible(self.store.as_ref(), &self.tenant, version_id);
+        let claims = match visible.await {
+            Ok(true) => self.store.slice_facts(version_id, &q).await.map(Some),
+            Ok(false) => Ok(None),
+            Err(e) => Err(e),
+        };
+        match claims {
+            Ok(Some(mut claims)) => {
+                let older = match layer.newest_facts {
+                    Some(newest) => claims.len().saturating_sub(newest),
+                    None => 0,
+                };
+                claims.drain(..older);
+                Ok(EvidenceBlock::FactSlice {
+                    claims,
+                    truncated: older > 0,
+                })
+            }
+            Ok(None) | Err(KernelError::NotFound { .. }) => Ok(refuse(
                 REFUSAL_UNAVAILABLE,
                 "the pinned memory version is not readable",
                 None,
@@ -242,6 +269,8 @@ pub struct SessionAuthorization {
 
 pub struct MatrixProvider {
     pub memory: Arc<crate::body_budget::Budget>,
+    /// The longest time that one reply waits for room in `memory`.
+    pub memory_wait: Duration,
     pub http: reqwest::Client,
     pub base_url: String,
     pub token: Option<String>,
@@ -310,6 +339,20 @@ impl EvidenceProvider for MatrixProvider {
     /// property that makes SQL injection structurally impossible here rather
     /// than merely defended against.
     async fn fetch(&self, layer: &EvidenceLayer, intent: &QueryIntent) -> Result<EvidenceBlock> {
+        // Wait only as long as the requesting client. Dropping the
+        // HTTP future also cancels an in-progress response body.
+        crate::interactions::client::read(self.fetch_matrix(layer, intent))
+            .await
+            .ok_or_else(|| KernelError::Storage("Matrix request cancelled".into()))?
+    }
+}
+
+impl MatrixProvider {
+    async fn fetch_matrix(
+        &self,
+        layer: &EvidenceLayer,
+        intent: &QueryIntent,
+    ) -> Result<EvidenceBlock> {
         let Some((view_name, view)) = layer.sources.iter().find_map(|s| {
             s.strip_prefix("matrix:")
                 .and_then(|v| self.views.get(v).map(|b| (v, b)))
@@ -334,10 +377,10 @@ impl EvidenceProvider for MatrixProvider {
             ));
         }
 
-        let deadline = layer
-            .deadline_ms
-            .map(Duration::from_millis)
-            .unwrap_or_else(|| Duration::from_secs(10));
+        // A runbook published before this limit existed can have a larger value.
+        let limit = munarium_limits::Limit::LayerDeadline;
+        let deadline = layer.deadline_ms.unwrap_or(limit.default_value());
+        let deadline = Duration::from_millis(deadline.min(limit.max()));
 
         // The contract's QueryIntent. Not a bare question: Matrix executes a
         // PRE-DECLARED contract and needs the authorization snapshot to pick
@@ -381,10 +424,14 @@ impl EvidenceProvider for MatrixProvider {
             rb = rb.bearer_auth(t);
         }
 
+        let until = tokio::time::Instant::now() + deadline;
         // A client disconnect drops this future, which drops the request and
         // cancels the connection. No detached task keeps spending Matrix
         // budget for an answer nobody will read.
-        let resp = match rb.send().await {
+        let resp = match munarium_providers::request_context::outgoing(rb, None)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) if e.is_timeout() => {
                 self.breaker.record_failure();
@@ -407,27 +454,18 @@ impl EvidenceProvider for MatrixProvider {
         };
 
         let status = resp.status();
-        let bytes = match crate::body_budget::remote(
-            &self.memory,
-            resp,
-            crate::body_budget::MATRIX_REPLY_BYTES,
-        )
-        .await
-        {
-            Ok(b) => b,
-            Err(None) => {
+        let wait = Wait::new(self.memory_wait, until);
+        let bytes = match read_remote(&self.memory, resp, wait).await {
+            Ok(bytes) => bytes,
+            Err(unread) => {
+                if matches!(unread, Unread::NoRoom(_)) {
+                    self.note("no_memory");
+                }
                 return Ok(refuse(
                     REFUSAL_UNAVAILABLE,
-                    "Matrix response exceeds its size limit",
+                    unread.to_string(),
                     Some(view_name),
-                ))
-            }
-            Err(Some(_)) => {
-                return Ok(refuse(
-                    REFUSAL_UNAVAILABLE,
-                    "Matrix response interrupted",
-                    Some(view_name),
-                ))
+                ));
             }
         };
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -975,8 +1013,8 @@ mod tests {
     }
 
     /// S-22: no Matrix or inference client is built outside the outbound
-    /// builder. Every production file of the server crate is scanned: the
-    /// module tree is walked from `main.rs` through its `mod` declarations
+    /// builder. Every production file of the server crate is scanned: both
+    /// `main.rs` and `lib.rs` are walked through their `mod` declarations
     /// (following `#[path]`), and a module declared `#[cfg(test)]` is not
     /// production code. Inside each file, `#[cfg(test)]` items are skipped and
     /// everything else is read, wherever it sits. The `openai-compatible`
@@ -992,8 +1030,11 @@ mod tests {
              CA with built-in roots off, not a Matrix or inference target",
         )];
         let mut files = production_files(&root.join("src/main.rs"));
+        files.extend(production_files(&root.join("src/lib.rs")));
         assert!(files.len() > 50, "the module walk found {files:?}");
         for expected in [
+            "main.rs",
+            "lib.rs",
             "evidence_providers.rs",
             "evidence_hierarchy.rs",
             "runbooks_api.rs",
@@ -1186,6 +1227,7 @@ mod tests {
     fn matrix_only_serves_matrix_prefixed_sources() {
         let p = MatrixProvider {
             memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::new(),
             base_url: "http://localhost:8180".into(),
             token: None,
@@ -1202,6 +1244,7 @@ mod tests {
     async fn an_unbound_layer_refuses_rather_than_calling_anything() {
         let p = MatrixProvider {
             memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::new(),
             // Deliberately unroutable: reaching the network would be the bug.
             base_url: "http://127.0.0.1:1".into(),
@@ -1219,6 +1262,7 @@ mod tests {
             context_char_budget: None,
             preserve_complete_result: false,
             deadline_ms: None,
+            newest_facts: None,
         };
         let intent = QueryIntent {
             question: "q".into(),
@@ -1234,11 +1278,110 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn disconnect_cancels_matrix_wait_and_commits_one_outcome() {
+        use tokio::io::AsyncReadExt;
+        use tower::ServiceExt;
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let state = crate::AppState::new(cfg).await.unwrap();
+        let memory = || {
+            (
+                state.memory.current.load(Ordering::Relaxed),
+                state.audit_memory.current.load(Ordering::Relaxed),
+            )
+        };
+        let baseline = memory();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = Arc::new(MatrixProvider {
+            memory: state.memory.clone(),
+            memory_wait: Duration::from_secs(60),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            token: None,
+            auth: test_auth(),
+            views: test_views(),
+            breaker: Arc::new(CircuitBreaker::default()),
+            metrics: state.metrics.clone(),
+        });
+        let handler = move || async move {
+            let layer = EvidenceLayer {
+                name: "register".into(),
+                sources: vec!["matrix:revenue_by_region".into()],
+                requirement: munarium_core::hierarchy::LayerRequirement::Required,
+                role: munarium_core::hierarchy::AnswerRole::Controlling,
+                context_char_budget: None,
+                preserve_complete_result: false,
+                deadline_ms: Some(60000),
+                newest_facts: None,
+            };
+            let intent = QueryIntent {
+                question: "q".into(),
+                kind: None,
+                explicit: true,
+                selections: Default::default(),
+            };
+            let _ = provider.fetch(&layer, &intent).await;
+            "finished"
+        };
+        let app = axum::Router::new()
+            .route("/v1/sessions/{id}/turns", axum::routing::post(handler))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                crate::middleware::capture,
+            ));
+        let request = axum::http::Request::post("/v1/sessions/ses-test/turns")
+            .header("content-type", "application/json")
+            .header("x-munarium-uid", "matrix-reader")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let mut pending = tokio::spawn(app.oneshot(request));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut socket, _) = tokio::select! {
+                result=&mut pending=>panic!("dispatch ended before Matrix with {}",result.unwrap().unwrap().status()),
+                accepted=listener.accept()=>accepted.unwrap(),
+            };
+            let mut buf = [0u8; 2048];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            pending.abort();
+            let _ = pending.await;
+            loop {
+                match socket.read(&mut buf).await {
+                    Ok(0) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(e) => panic!("Matrix socket: {e}"),
+                    Ok(_) => {}
+                }
+            }
+            while memory() != baseline
+                || state
+                    .admission
+                    .rest
+                    .usage()
+                    .iter()
+                    .any(|(_, _, used)| *used != 0)
+            {
+                tokio::task::yield_now().await;
+            }
+            let rows: Vec<Option<i32>> = sqlx::query_scalar(
+                "SELECT status FROM audit_interactions WHERE uid='matrix-reader'",
+            )
+            .fetch_all(state.pg_pool().unwrap())
+            .await
+            .unwrap();
+            assert_eq!(rows, vec![Some(499)]);
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
     async fn an_open_circuit_refuses_without_a_call() {
         let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_secs(60)));
         breaker.record_failure();
         let p = MatrixProvider {
             memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::new(),
             base_url: "http://127.0.0.1:1".into(),
             token: None,
@@ -1255,6 +1398,7 @@ mod tests {
             context_char_budget: None,
             preserve_complete_result: false,
             deadline_ms: None,
+            newest_facts: None,
         };
         let intent = QueryIntent {
             question: "q".into(),
@@ -1267,6 +1411,40 @@ mod tests {
         let block = p.fetch(&layer, &intent).await.expect("refusal, not error");
         match block {
             EvidenceBlock::Refusal(r) => assert_eq!(r.code, REFUSAL_CIRCUIT_OPEN),
+            other => panic!("expected a refusal, got {}", other.kind_str()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_layer_of_a_published_runbook_waits_no_longer_than_the_limit() {
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {{ name: old, version: 1 }}\nspec:\n  collections: [{{ name: a, shape: article@1 }}]\n  dataViews: [{{ name: revenue_by_region, contract: revenue_by_region@1 }}]\n  retrieval: {{ researchProfiles: [{{ name: p, layers: [{{ name: register, sources: [\"matrix:revenue_by_region\"], deadlineMs: {} }}] }}] }}\n  steps: [{{ buildIndex: {{}} }}]\n",
+            u64::MAX
+        );
+        let stored = munarium_runbooks::parse_runbook(&yaml).expect("a stored runbook still loads");
+        let retrieval = stored.spec.retrieval.expect("the runbook has profiles");
+        let intent = QueryIntent {
+            question: "q".into(),
+            kind: None,
+            explicit: true,
+            selections: Default::default(),
+        };
+        let plan =
+            crate::evidence_hierarchy::build_plan(&retrieval.research_profiles[0], intent.clone());
+        let p = MatrixProvider {
+            memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: "http://127.0.0.1:1".into(),
+            token: None,
+            auth: test_auth(),
+            views: test_views(),
+            breaker: Arc::new(CircuitBreaker::default()),
+            metrics: Arc::new(crate::metrics::Metrics::default()),
+        };
+        let block = p.fetch(&plan.layers[0], &intent).await;
+        match block.expect("refusal, not error") {
+            EvidenceBlock::Refusal(r) => assert_eq!(r.code, REFUSAL_UNAVAILABLE),
             other => panic!("expected a refusal, got {}", other.kind_str()),
         }
     }

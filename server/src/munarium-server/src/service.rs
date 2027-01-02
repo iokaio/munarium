@@ -15,6 +15,7 @@ use munarium_core::ledger::FactQuery;
 use munarium_core::storage::{load_snapshot, NewClaim, StorageBackend};
 use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct CommandOutcome {
     pub claims: Vec<Claim>,
@@ -79,6 +80,51 @@ fn shape_findings(
     findings
 }
 
+/// How the gates of this process have read since its start: `keyed`, `whole`,
+/// and both with an `equal` or a `different` result.
+pub(crate) static GATE_READS: [(&str, AtomicU64); 4] = [
+    ("keyed", AtomicU64::new(0)),
+    ("whole", AtomicU64::new(0)),
+    ("equal", AtomicU64::new(0)),
+    ("different", AtomicU64::new(0)),
+];
+
+/// What the gates see of the lineage at `pin`. The chronology gate resolves its
+/// timeline over all subjects, so a version with such rules reads everything.
+async fn gate_snapshot(
+    store: &dyn StorageBackend,
+    version_id: &str,
+    pin: Seq,
+    candidate: &Candidate,
+    chronology: Option<&munarium_core::chrono_gate::ChronologyRules>,
+) -> Result<MeshSnapshot> {
+    let view = match chronology {
+        Some(_) => None,
+        None => {
+            let need = munarium_core::gates::GateNeed::of(candidate);
+            store.gate_view(version_id, pin, &need).await?
+        }
+    };
+    let read = match view.as_ref().map(|view| view.compared) {
+        Some(None) => 0,
+        None => 1,
+        Some(Some(true)) => 2,
+        Some(Some(false)) => 3,
+    };
+    GATE_READS[read].1.fetch_add(1, Ordering::Relaxed);
+    if read == 3 {
+        tracing::warn!(
+            version = version_id,
+            seq = pin,
+            "the gates read by key differ from the whole view, which decides"
+        );
+    }
+    match view {
+        Some(view) => view.snapshot,
+        None => load_snapshot(store, version_id, None, None, Some(pin)).await,
+    }
+}
+
 /// Gate + append a batch as ONE candidate unit (ProposeClaim is a batch of 1).
 pub async fn append_events(
     store: &dyn StorageBackend,
@@ -116,11 +162,6 @@ pub async fn append_events(
         }
 
         let scope = claims.iter().find_map(|c| c.scope_path.clone());
-        let snapshot = load_snapshot(store, version_id, None, None, Some(head_now)).await?;
-        let metadata = store.version_metadata(version_id).await?;
-        let policy =
-            munarium_core::governance::GovernancePolicy::from_stored_metadata(metadata.as_ref())?;
-        let comparisons = policy.comparisons()?;
         let mut candidate = Candidate {
             scope_path: scope,
             text: candidate_text.unwrap_or_default().to_string(),
@@ -139,6 +180,12 @@ pub async fn append_events(
                 _ => candidate.claims.push(p),
             }
         }
+
+        let snapshot = gate_snapshot(store, version_id, head_now, &candidate, chronology).await?;
+        let metadata = store.version_metadata(version_id).await?;
+        let policy =
+            munarium_core::governance::GovernancePolicy::from_stored_metadata(metadata.as_ref())?;
+        let comparisons = policy.comparisons()?;
 
         let mut findings = run_gates_with_policies(&snapshot, &candidate, &comparisons);
         // The sixth gate (2026-08-17, §13 entry 13): runs only when the
@@ -248,8 +295,16 @@ pub async fn get_findings(
     version_id: &str,
     q: &munarium_core::storage::FindingsQuery,
 ) -> Result<dto::FindingsResponse> {
-    let rows = store.findings(version_id, q).await?;
+    let most = q.limit.unwrap_or(1_000);
+    let mut q = q.clone();
+    q.limit = Some(match most {
+        // The store takes a signed number.
+        most if most < i64::MAX as usize => most + 1,
+        most => most,
+    });
+    let mut rows = store.findings(version_id, &q).await?;
     Ok(dto::FindingsResponse {
+        truncated: crate::report_page::cut(&mut rows, most),
         findings: rows
             .into_iter()
             .map(|r| dto::StoredFindingDto {
@@ -268,8 +323,8 @@ pub async fn slice_facts(
     statuses: Vec<ClaimStatus>,
     limit: Option<usize>,
 ) -> Result<dto::FactsResponse> {
-    let facts = store
-        .slice_facts(
+    let (facts, head_seq) = store
+        .facts_and_head(
             version_id,
             &FactQuery {
                 scope_prefix,
@@ -279,7 +334,6 @@ pub async fn slice_facts(
             },
         )
         .await?;
-    let head_seq = store.head(version_id).await?;
     Ok(dto::FactsResponse {
         facts: facts.into_iter().map(convert).collect(),
         as_of_seq: as_of_seq.unwrap_or(0),
@@ -314,18 +368,16 @@ pub async fn compose_context(
     }
     let snapshot = load_snapshot(store, version_id, None, fact_limit, as_of_seq).await?;
     let ctx = compose(&snapshot, scope, budget_tokens);
+    drop(snapshot);
     Ok(dto::ComposedContextDto {
-        sections: ctx
-            .sections
-            .iter()
-            .map(|(title, body)| dto::SectionDto {
-                title: title.clone(),
-                body: body.clone(),
-            })
-            .collect(),
         text: ctx.text(),
         estimated_tokens: ctx.estimated_tokens(),
         content_hash: ctx.content_hash(),
+        sections: ctx
+            .sections
+            .into_iter()
+            .map(|(title, body)| dto::SectionDto { title, body })
+            .collect(),
         as_of_seq: as_of_seq.unwrap_or(0),
     })
 }

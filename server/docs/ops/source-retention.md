@@ -21,9 +21,23 @@ Paths use the existing 1–1024-byte source validation; `evidence/` is reserved.
 | Action | Effect |
 |---|---|
 | `deny` | Permanently deny this path, including replacement content at the same identity |
-| `deny-and-erase-pg-original` | Deny and durably enqueue deletion of the PostgreSQL original bytes and linked extraction cache entries. Requires an existing source whose recorded backend is `pg` |
+| `deny-and-erase-pg-original` | Deny and durably enqueue deletion of the PostgreSQL original bytes and linked extraction cache entries. Requires an existing PostgreSQL source, including a recorded return to PostgreSQL as described below |
 | `hold` | Preserve the original against this cleanup process; may precede source upload or denial |
 | `release-hold` | Release that hold; does not release denial or recreate erased bytes |
+
+If a source was denied after its address changed, the denial freezes that
+address. After rollback, offline abandonment or a completed move, a closed
+switch can still record a PostgreSQL copy of the same tenant, source ID
+and path. PostgreSQL must be active and the copy must remain unretired.
+The cleaner checks again under the path lock. Holds, shared ownership
+and outstanding copies still block cleanup. Request erasure of the
+recorded PostgreSQL original before retiring its external copies.
+
+The retention response appends `external=` and the outstanding store
+identities to `cleanup_blocked`. The `originals status` report lists these
+identities in `outstanding_external_stores`. Follow the owner procedure for
+each external location. Removing the PostgreSQL bytes alone cannot
+confirm that those copies are gone.
 
 There is no undeny operation. A hold never grants access and cannot be placed
 after original cleanup completed. Non-PostgreSQL originals support denial, but
@@ -63,6 +77,12 @@ backfill reports retired versions refused by retention as `retention-unavailable
 Those versions require no artifact for rollout. The current version still needs
 to pass its retention and artifact checks.
 
+In an [index in parts](../guides/datastore.md#indexes-in-parts), the next
+version after a denial keeps no part that holds the denied document. Its other
+documents are written again without it. The older artifact stays in storage,
+and no permitted version reads it. See
+[index files with erased passages](#index-files-with-erased-passages).
+
 The check reads durable state outside artifact caches. Warm L0, reopened L1,
 cold hydration and historical/retired pins cannot bypass it. Source reads,
 replacement uploads, direct builds and mirror/backfill exports also enforce the
@@ -90,7 +110,14 @@ operator responsibility, not an automatic cascade. Failed transactions remain
 pending and are retried; `storage-error` identifies a failed sweep without
 publishing database error text.
 
-Deleting `source_blobs` bytes and linked extraction cache entries and marking
+A write pause or outstanding original location sets `cleanup_blocked` to
+`move-cleanup-pending` when no hold or shared owner already blocks removal.
+Once denial takes effect, linked extraction cache entries can be removed
+independently under the same hold and ownership checks. Evidence byte
+purges also wait for the pause to end. A purge request records work to do.
+Retirement must check holds and owners again before deleting bytes.
+
+Deleting `source_blobs` bytes and marking
 `completed` share one transaction and the same path lock used by holds and
 cache access. A hold that wins the race protects the bytes;
 a hold after deletion is refused. A failed delete commits neither completion
@@ -107,6 +134,42 @@ Trusted management audit views may retain historical session/interaction content
 retention is not permission for a data-plane read. No all-copy erasure or
 regulatory retention claim is made. Existing sealed-evidence holds/purge ordering
 are unchanged; source controls cannot target its reserved namespace.
+
+## Index files with erased passages
+
+An index file in the artifact store is never changed. So after
+`deny-and-erase-pg-original` the passages of the document stay in the files of
+each index version that has the document, until
+[Server removes these files](../guides/datastore.md#removal-of-unused-index-files).
+They wait for the recovery window, because a restored database still needs them.
+
+To see what is left, run this command with the same environment variables as a
+Server. It only reads:
+
+```console
+munarium-server erased-index-files
+```
+
+It writes one line of JSON for each artifact, with its version, its size, the IDs
+of the documents and what it waits for. The exit status is 0 if there is none and 3 if
+there are some.
+
+| `stays` | What ends it |
+|---|---|
+| `hold` | The end of the hold on the document |
+| `active` | A new index version. Server does not start the build by itself, because embeddings can cost money |
+| `old` | The end of `MUNARIUM_DATASTORE_RETIRED_RETENTION`, then of the recovery window. Without a recovery window the files stay. They also stay if sessions never expire and the retention is not set |
+| `given-up` | The end of the recovery window, with its day in `waits_for` |
+
+In mode `postgres` Server removes no index file. Run the command with the
+`MUNARIUM_RETRIEVAL_MODE` of the Server: for `old` and `given-up` it then names
+the mode in `waits_for`, and not the window or the retention.
+
+The report names every artifact that can have such passages. In an index in parts
+the document is in one artifact only, and the database does not know in which one.
+`documents` is null for a version of which nothing tells any more which
+documents it had. Copies that the object store keeps as earlier versions, caches
+of Servers and backups are not in the report.
 
 ## Restore, upgrade and rollback
 
@@ -143,3 +206,16 @@ denial, retained audit history and zero provider calls after denial.
 These local/CI fixtures do not qualify database crashes, power loss, cloud object
 erasure or an actual operational backup restoration. Those require separately
 owned environments and evidence.
+
+## Cleanup after moving originals
+
+Denial applies immediately to every copy. A pending PostgreSQL erasure
+remains pending while an old location, an unverified transfer or an
+interrupted upload can still hold bytes. Check the IDs and both counts
+in `originals status`. For denied external originals the storage owner
+must remove the copies, versions and upload parts. Follow the
+[retirement procedure](../guides/source-stores.md#retiring-copies-after-a-live-move).
+A hold still prevents confirmation. The active store never receives
+a retirement record. Only the ordinary PostgreSQL cleaner reports
+`completed`, after the other copies have been accounted for and
+the original PostgreSQL bytes removed. A denied source stays denied.

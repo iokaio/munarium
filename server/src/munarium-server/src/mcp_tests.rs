@@ -23,6 +23,15 @@ use tower::ServiceExt;
 const SECRET: &[u8] = b"mcp-test-secret-0123456789abcdef";
 const RW: &str = "mcp-test-rw";
 
+#[path = "transcript_access_tests.rs"]
+mod transcript_access;
+#[path = "turn_access_tests.rs"]
+mod turn_access;
+
+#[cfg(feature = "code-mode")]
+#[path = "mcp_compute_tests.rs"]
+mod compute_tests;
+
 fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config {
     Config {
         http_addr: "127.0.0.1:0".into(),
@@ -131,6 +140,21 @@ struct Reply {
     body: Value,
 }
 
+fn is_html(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"))
+}
+
+impl Reply {
+    fn html_bytes(&self) -> &[u8] {
+        assert!(is_html(&self.headers), "expected an HTML console page");
+        &self.bytes
+    }
+}
+
 async fn send_raw(
     router: &axum::Router,
     method: &str,
@@ -164,10 +188,26 @@ async fn send_at(
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
+    // The console tests read the HTML pages as bytes.
+    let body = if bytes.is_empty() || is_html(&headers) {
+        Value::Null
+    } else {
+        // A literal object key can look like serde_json's private number marker.
+        serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "invalid MCP JSON (HTTP {status}, content type {:?}) at line {}, column {}",
+                    headers.get("content-type"),
+                    e.line(),
+                    e.column()
+                )
+            })
+            .0
+    };
     Reply {
         status,
         headers,
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        body,
         bytes,
     }
 }
@@ -298,13 +338,97 @@ async fn default_off_registers_no_route() {
     assert_eq!(counter(&state, "munarium_mcp_requests_total", ""), 0);
 }
 
+#[tokio::test]
+async fn larger_mcp_body_is_authenticated_and_charged_at_the_configured_limit() {
+    let token = token("tenant-m", "u", 0, &["mcp", "query"], None);
+    for (settings, cap) in [
+        (enabled(), 4_194_304usize),
+        (
+            McpSettings {
+                input_max_bytes: 1_048_576,
+                ..enabled()
+            },
+            1_048_576,
+        ),
+    ] {
+        let state = mem_state(settings).await;
+        let router = crate::rest::router(state.clone());
+        let mut headers = JSON_HEADERS.to_vec();
+        headers.extend([
+            ("mcp-protocol-version", MODERN),
+            ("mcp-method", "server/discover"),
+        ]);
+        let mut body = serde_json::to_vec(&modern("server/discover", json!({}))).unwrap();
+        body.resize(cap, b' ');
+        let exactly = send_raw(&router, "POST", Some(&token), &headers, body.clone()).await;
+        assert_eq!(exactly.status, 200, "{}", exactly.body);
+        if cap > crate::body_budget::SMALL {
+            let peak = state.memory.peak.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(
+                peak >= (2 * cap) as u64,
+                "charged {peak} for input and parse of {cap}"
+            );
+        }
+        body.push(b' ');
+        let too_big = send_raw(&router, "POST", Some(&token), &headers, body).await;
+        assert_eq!(too_big.status, 413);
+        let message = too_big.body.to_string();
+        assert!(
+            message.contains("mcp.input_bytes") && message.contains(&cap.to_string()),
+            "{message}"
+        );
+        let _held = state.memory.reserve(state.memory.limit as usize).unwrap();
+        for (auth, status) in [(false, 401), (true, 503)] {
+            if auth && cap <= 2_097_152 {
+                continue;
+            }
+            let mut req = axum::http::Request::post("/mcp").header("content-length", cap);
+            for &(name, value) in &headers {
+                req = req.header(name, value);
+            }
+            if auth {
+                req = req.header("authorization", format!("Bearer {token}"));
+            }
+            let unread = axum::body::Body::from_stream(tokio_stream::iter(std::iter::from_fn(
+                || -> Option<Result<bytes::Bytes, std::io::Error>> {
+                    panic!("MCP read a refused body")
+                },
+            )));
+            assert_eq!(
+                router
+                    .clone()
+                    .oneshot(req.body(unread).unwrap())
+                    .await
+                    .unwrap()
+                    .status(),
+                status
+            );
+        }
+    }
+}
+
 #[test]
 fn settings_default_off_and_validate() {
     let none = McpSettings::from_lookup(|_| None).unwrap();
     assert!(!none.enabled && !none.paid_tools);
     assert_eq!(none.execution, Execution::Enabled);
     assert_eq!(none.result_max_bytes, 262_144);
-    assert_eq!(none.input_max_bytes, 1_048_576);
+    assert_eq!(none.input_max_bytes, 4_194_304);
+    for n in [1024, 1_048_576, 2_097_152, 4_194_304] {
+        let settings = McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_INPUT_MAX_BYTES").then(|| n.to_string())
+        })
+        .unwrap();
+        assert_eq!(settings.input_max_bytes, n);
+    }
+    for n in [1023, 4_194_305] {
+        let message = McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_INPUT_MAX_BYTES").then(|| n.to_string())
+        })
+        .err()
+        .unwrap();
+        assert!(message.contains("MUNARIUM_MCP_INPUT_MAX_BYTES"));
+    }
     assert!(none.generation.is_empty());
     let bad = |k: &'static str, v: &'static str| {
         McpSettings::from_lookup(move |key| (key == k).then(|| v.to_string())).is_err()
@@ -547,6 +671,7 @@ fn tool_sets_settings_and_file_validate_even_when_mcp_is_off() {
             "unknown entry member",
             r#"{"version":1,"sets":[{"tenant":"north-library","name":"research","enabled":false,"extra":1}]}"#,
         ),
+        #[cfg(not(feature = "code-mode"))]
         (
             "unshipped built-in evidence",
             r#"{"version":1,"sets":[{"tenant":"north-library","name":"evidence","enabled":true}]}"#,
@@ -1612,20 +1737,138 @@ async fn a3_protocol_fixtures_for_both_revisions() {
     assert!(l.body["result"].get("resultType").is_none());
     assert!(l.body["result"].get("ttlMs").is_none());
     assert!(l.body["result"].get("cacheScope").is_none());
-    let bad_init = send_raw(
+}
+
+#[tokio::test]
+async fn legacy_initialize_negotiates_only_the_handshake() {
+    let router = crate::rest::router(mem_state(enabled()).await);
+    let t = token("tenant-m", "u", 0, &["mcp", "query"], None);
+    let request = |params: Value| {
+        serde_json::to_vec(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}),
+        )
+        .unwrap()
+    };
+    let offer = |v: &str| request(json!({"protocolVersion": v, "capabilities": {}}));
+    let init = send_raw(&router, "POST", Some(&t), JSON_HEADERS, offer(LEGACY)).await;
+    assert_eq!(init.status, 200);
+    assert_eq!(init.body["result"]["protocolVersion"], LEGACY);
+    for v in [
+        "2024-11-05",
+        "2025-03-26",
+        "2025-06-18",
+        "2099-01-01",
+        MODERN,
+    ] {
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, offer(v)).await;
+        assert_eq!(r.status, 200, "{v}: {}", r.body);
+        assert_eq!(r.body, init.body, "{v}");
+    }
+
+    // The negotiated version is required on subsequent requests.
+    let listed = legacy(&router, &t, "tools/list", json!({})).await;
+    assert_eq!(listed.status, 200);
+    assert!(!tool_names(&listed).is_empty());
+    for version in [None, Some("2025-06-18")] {
+        let mut headers = JSON_HEADERS.to_vec();
+        if let Some(v) = version {
+            headers.push(("mcp-protocol-version", v));
+        }
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let r = send_raw(
+            &router,
+            "POST",
+            Some(&t),
+            &headers,
+            serde_json::to_vec(&list).unwrap(),
+        )
+        .await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.body["error"]["code"], -32022);
+    }
+
+    for params in [
+        json!({}),
+        json!({"protocolVersion": 5}),
+        json!({"protocolVersion": null}),
+    ] {
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, request(params)).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.body["error"]["code"], -32602);
+        assert_eq!(
+            r.body["error"]["data"]["supported"],
+            json!([MODERN, LEGACY])
+        );
+    }
+
+    // Modern metadata never selects the legacy handshake.
+    let mut headers = JSON_HEADERS.to_vec();
+    headers.extend([
+        ("mcp-method", "initialize"),
+        ("mcp-protocol-version", "2025-06-18"),
+    ]);
+    let body = request(json!({"protocolVersion": LEGACY, "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2025-06-18",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    }}));
+    let r = send_raw(&router, "POST", Some(&t), &headers, body).await;
+    assert_eq!(r.status, 400);
+    assert_eq!(r.body["error"]["code"], -32022);
+    let r = rpc(
         &router,
+        &t,
+        "initialize",
+        json!({"protocolVersion": LEGACY}),
+    )
+    .await;
+    assert_eq!(r.status, 404);
+    assert_eq!(r.body["error"]["code"], -32601);
+    for meta in [
+        json!({"io.modelcontextprotocol/protocolVersion": null}),
+        json!({"io.modelcontextprotocol/protocolVersion": 5}),
+    ] {
+        let body = request(json!({"protocolVersion": "2025-06-18", "_meta": meta}));
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, body).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.body["error"]["code"], -32602);
+    }
+
+    // Capabilities alone do not name a modern revision.
+    for v in [LEGACY, "2025-06-18"] {
+        let body = request(json!({"protocolVersion": v, "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }}));
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, body).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, init.body);
+    }
+
+    let body = offer("2025-06-18");
+    let r = send_raw(&router, "POST", None, JSON_HEADERS, body.clone()).await;
+    assert_eq!(r.status, 401);
+    let named = crate::rest::router(mem_state(McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"support-desk","enabled":true,"version":1,"tools":["search"]}]}"#,
+            ).unwrap(),
+        )),
+        ..enabled()
+    }).await);
+    let r = send_at(
+        &named,
+        "/mcp/support-desk",
         "POST",
         Some(&t),
         JSON_HEADERS,
-        serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26", "capabilities": {}}}))
-        .unwrap(),
+        body,
     )
     .await;
-    assert_eq!(
-        bad_init.body["error"]["data"]["supported"],
-        json!([MODERN, LEGACY])
-    );
+    assert_eq!(r.status, 403);
+    assert!(r.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/mcp-set-not-granted"));
 }
 
 #[tokio::test]
@@ -1771,6 +2014,711 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
     );
 }
 
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
+    check_evidence_set(None).await;
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_evidence_set_with_queue_exposes_the_scoped_schema() {
+    check_evidence_set(Some(&required_database())).await;
+}
+
+// Run the same access checks with and without a configured worker. Only the
+// PostgreSQL fixture can start the queue and show the tool to a scoped caller.
+#[cfg(feature = "code-mode")]
+async fn file_set_state(url: Option<&str>, mut settings: McpSettings) -> Arc<AppState> {
+    let Some(url) = url else {
+        return mem_state(settings).await;
+    };
+    settings.compute = Some(crate::mcp_compute::test_config());
+    let instance = format!("file-{}", uuid::Uuid::new_v4().simple());
+    tool_sets_pg_app(url, "tenant-m", &instance, settings)
+        .await
+        .0
+}
+
+#[cfg(feature = "code-mode")]
+async fn check_evidence_set(url: Option<&str>) {
+    use crate::mcp_tool_sets::{builtin, ToolSetsFile};
+    let set = builtin("evidence").expect("compiled evidence set");
+    assert_eq!(set.tools, ["get_evidence", "compute_evidence"]);
+    assert_eq!(set.version, 1);
+    let tenant = "tenant-m";
+    let all = ["mcp", "evidence_read", "evidence_code"];
+    let reader = token_with_sets(tenant, "reader", &all, Some(&["evidence", "research"]));
+    let path = "/mcp/evidence";
+    let state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    })
+    .await;
+    let router = crate::rest::router(state);
+    assert_eq!(
+        rpc_on(&router, path, &reader, "tools/list", json!({}))
+            .await
+            .status,
+        404
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path_name = dir.path().join("evidence.json");
+    let bytes=br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"evidence","enabled":true}],
+        "compute_evidence":[{"tenant":"tenant-m","enabled":true,"changed_by":"ops","decision_id":"decision-1"}]}"#;
+    std::fs::write(&path_name, bytes).unwrap();
+    let mut file = ToolSetsFile::parse(bytes).unwrap();
+    file.path = Some(path_name);
+    let router = crate::rest::router(
+        file_set_state(
+            url,
+            McpSettings {
+                tool_sets_enabled: true,
+                tool_sets_file: Some(Arc::new(file)),
+                ..enabled()
+            },
+        )
+        .await,
+    );
+    let args =
+        json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}});
+    let mcp_only = token_with_sets(tenant, "reader", &["mcp"], Some(&["evidence"]));
+    for params in [
+        args.clone(),
+        json!({"name":"compute_evidence"}),
+        json!({"name":"compute_evidence","arguments":null}),
+    ] {
+        let call = rpc_on(&router, path, &mcp_only, "tools/call", params).await;
+        assert_eq!(problem_slug(&call.body["result"]), "scope-missing");
+        assert!(call.body["result"]["structuredContent"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("evidence_read"));
+    }
+    for missing in ["evidence_code", "evidence_read"] {
+        let scopes = all
+            .into_iter()
+            .filter(|s| *s != missing)
+            .collect::<Vec<_>>();
+        let tok = token_with_sets(tenant, "reader", &scopes, Some(&["evidence"]));
+        let list = rpc_on(&router, path, &tok, "tools/list", json!({})).await;
+        assert!(!tool_names(&list).iter().any(|n| n == "compute_evidence"));
+        let call = rpc_on(&router, path, &tok, "tools/call", args.clone()).await;
+        assert_eq!(problem_slug(&call.body["result"]), "scope-missing");
+    }
+    for invalid in [Value::Null, json!(42), json!([])] {
+        let call = rpc_on(
+            &router,
+            path,
+            &reader,
+            "tools/call",
+            json!({"name":"compute_evidence","arguments":invalid}),
+        )
+        .await;
+        assert_eq!(problem_slug(&call.body["result"]), "invalid-input");
+    }
+    let old = token_with_sets(tenant, "reader", &all, None);
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/list" {
+            json!({})
+        } else {
+            args.clone()
+        };
+        assert_eq!(
+            rpc_on(&router, path, &old, method, params).await.status,
+            403
+        );
+    }
+    assert_eq!(
+        rpc_on(&router, "/mcp", &reader, "tools/call", args.clone())
+            .await
+            .body["error"]["code"],
+        -32602
+    );
+    let list = rpc_on(&router, path, &reader, "tools/list", json!({})).await;
+    if url.is_none() {
+        assert_eq!(tool_names(&list), ["get_evidence"]);
+        return;
+    }
+    assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
+    let entry = &list.body["result"]["tools"][1];
+    assert_eq!(
+        entry["description"],
+        r#"Compute over one sealed evidence table. If a required fact, period or weight is missing, say the table cannot answer. Never substitute a similar column or assume zero. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more."#
+    );
+    assert_eq!(
+        entry["annotations"],
+        json!({"title":"Compute over sealed evidence","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})
+    );
+    let schema = &entry["inputSchema"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["mode", "evidence_id"]));
+    assert_eq!(schema["properties"]["program"]["maxLength"], 8192);
+    assert_eq!(schema["properties"]["column_offset"]["minimum"], 0);
+    assert_eq!(schema["properties"]["column_offset"]["type"], "integer");
+    assert_eq!(schema.as_object().unwrap().len(), 4);
+    assert_eq!(schema["type"], "object");
+    assert_eq!(
+        schema["properties"]["mode"]["enum"],
+        json!(["describe", "run"])
+    );
+    for (field, words) in [
+        ("mode", &["describe", "run", "artifact_hash", "program"][..]),
+        (
+            "column_offset",
+            &["describe", "artifact_hash", "next_column_offset"][..],
+        ),
+        ("artifact_hash", &["column_offset", "program", "run"][..]),
+        ("program", &["run only"][..]),
+    ] {
+        let detail = schema["properties"][field]["description"].as_str().unwrap();
+        for word in words {
+            assert!(detail.contains(word), "{field}: {word}");
+        }
+    }
+    assert_eq!(
+        entry["outputSchema"]["oneOf"][0]["properties"]["total_columns"]["minimum"],
+        0
+    );
+    assert_eq!(
+        entry["outputSchema"]["oneOf"][0]["properties"]["next_column_offset"]["minimum"],
+        1
+    );
+    assert!(entry["outputSchema"].is_object());
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn code_mode_evidence_enablement_is_tenant_scoped_and_reviewed() {
+    use crate::mcp_tool_sets::*;
+    let state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    })
+    .await;
+    state
+        .mcp
+        .tool_sets_test_backend
+        .get_or_init(Default::default);
+    let tenant = "tenant-m";
+    let change = ReviewedToolSetChange {
+        name: EVIDENCE.into(),
+        tools: vec![],
+        action: ReviewedToolSetAction::Enable,
+        expected: ExpectedToolSetState::Builtin { enabled: false },
+    };
+    for name in [tenant, "other"] {
+        assert!(
+            !load_tenant_snapshot(&state, name)
+                .await
+                .unwrap()
+                .evidence_enabled
+        );
+        assert!(resolve_for_request(&state, name, EVIDENCE, true)
+            .await
+            .is_err());
+    }
+    apply_reviewed_change(&state, tenant, &change, "ops", "enable-1")
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_reviewed_change(&state, tenant, &change, "ops", "enable-2").await,
+        Err(ApplyToolSetError::Stale(_))
+    ));
+    assert!(resolve_for_request(&state, tenant, EVIDENCE, true)
+        .await
+        .is_ok());
+    assert!(resolve_for_request(&state, "other", EVIDENCE, true)
+        .await
+        .is_err());
+    apply_reviewed_change(
+        &state,
+        tenant,
+        &ReviewedToolSetChange {
+            action: ReviewedToolSetAction::Disable,
+            expected: ExpectedToolSetState::Builtin { enabled: true },
+            ..change
+        },
+        "ops",
+        "disable-1",
+    )
+    .await
+    .unwrap();
+    assert!(resolve_for_request(&state, tenant, EVIDENCE, true)
+        .await
+        .is_err());
+    assert!(ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"research","enabled":true,"version":1,"tools":["compute_evidence"]}]}"#).is_err());
+    assert!(ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"science","enabled":true,"version":1,"tools":["compute_evidence"]}]}"#).is_ok());
+    let mut seven = RESEARCH_TOOLS
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>();
+    seven.push("compute_evidence".into());
+    assert!(validate_tools(&seven).is_ok());
+    seven.push("status".into());
+    assert!(validate_tools(&seven).is_err());
+}
+
+#[cfg(not(feature = "code-mode"))]
+#[test]
+fn previous_catalog_omits_compute_from_saved_sets() {
+    assert!(crate::mcp_tool_sets::ToolSetsFile::parse(
+        br#"{"version":1,"sets":[],"compute_evidence":[]}"#
+    )
+    .is_err());
+    use crate::mcp_tool_sets::*;
+    assert!(builtin("evidence").is_none());
+    assert_eq!(
+        resolve_tool_list(&["get_evidence".into(), "compute_evidence".into()]),
+        Ok(vec!["get_evidence"])
+    );
+    assert!(ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"science","enabled":true,"version":1,"tools":["compute_evidence"]}]}"#).is_err());
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
+    check_file_switch(None).await;
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_switch_with_queue_rechecks_the_operator_decision() {
+    check_file_switch(Some(&required_database())).await;
+}
+
+#[cfg(feature = "code-mode")]
+async fn check_file_switch(url: Option<&str>) {
+    let tenant = "tenant-m";
+    let reader = token_with_sets(
+        tenant,
+        "reader",
+        &["mcp", "evidence_read", "evidence_code"],
+        Some(&["evidence", "lab"]),
+    );
+    let path = "/mcp/evidence";
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sets.json");
+    let settings = || {
+        McpSettings::from_lookup(|k| match k {
+            "MUNARIUM_MCP" | "MUNARIUM_MCP_TOOL_SETS" => Some("enabled".into()),
+            "MUNARIUM_MCP_TOOL_SETS_FILE" => Some(file.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .unwrap()
+    };
+    let mut doc = json!({"version":1,"sets":[{"tenant":tenant,"name":"evidence","enabled":true},
+        {"tenant":tenant,"name":"lab","version":1,"enabled":true,"tools":["compute_evidence","get_evidence"]}]});
+    let write = |doc: &Value| std::fs::write(&file, doc.to_string()).unwrap();
+    write(&doc);
+    let initial = mem_state(settings()).await;
+    assert!(!crate::mcp_compute_switch::enabled(&initial, tenant).await);
+    let router = crate::rest::router(initial);
+    assert_eq!(
+        tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+        ["get_evidence"]
+    );
+    doc["compute_evidence"] =
+        json!([{"tenant":tenant,"enabled":true,"changed_by":"ops","decision_id":"dec-1"}]);
+    write(&doc);
+    let without_worker = crate::rest::router(mem_state(settings()).await);
+    let check_off = |router: axum::Router| {
+        let reader = reader.clone();
+        async move {
+            for path in ["/mcp/evidence", "/mcp/lab"] {
+                assert_eq!(
+                    tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+                    ["get_evidence"]
+                );
+                for arguments in [
+                    json!({"mode":"describe","evidence_id":"ev-1"}),
+                    json!({"mode":"run","evidence_id":"ev-1","program":"rows => rows.length","artifact_hash":format!("sha256:{}","a".repeat(64))}),
+                ] {
+                    let call = rpc_on(
+                        &router,
+                        path,
+                        &reader,
+                        "tools/call",
+                        json!({"name":"compute_evidence","arguments":arguments}),
+                    )
+                    .await;
+                    assert_eq!(problem_slug(&call.body["result"]), "mcp-tool-unavailable");
+                }
+            }
+        }
+    };
+    check_off(without_worker).await;
+    let mcp_off = crate::rest::router(
+        mem_state(McpSettings {
+            enabled: false,
+            compute: Some(crate::mcp_compute::test_config()),
+            ..settings()
+        })
+        .await,
+    );
+    doc["sets"][0]["enabled"] = json!(false);
+    write(&doc);
+    let set_off = crate::rest::router(file_set_state(url, settings()).await);
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/list" {
+            json!({})
+        } else {
+            json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}})
+        };
+        for blocked in [&mcp_off, &set_off] {
+            assert_eq!(
+                rpc_on(blocked, path, &reader, method, params.clone())
+                    .await
+                    .status,
+                404
+            );
+        }
+    }
+    doc["sets"][0]["enabled"] = json!(true);
+    write(&doc);
+    let state = file_set_state(url, settings()).await;
+    let router = crate::rest::router(state.clone());
+    let no_mcp = token_with_sets(
+        tenant,
+        "reader",
+        &["evidence_read", "evidence_code"],
+        Some(&["evidence"]),
+    );
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/list" {
+            json!({})
+        } else {
+            json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}})
+        };
+        assert_eq!(
+            rpc_on(&router, path, &no_mcp, method, params).await.status,
+            403
+        );
+    }
+    for path in ["/mcp/evidence", "/mcp/lab"] {
+        let list = rpc_on(&router, path, &reader, "tools/list", json!({})).await;
+        if url.is_some() {
+            assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
+        } else {
+            assert_eq!(tool_names(&list), ["get_evidence"]);
+        }
+        let mut headers = JSON_HEADERS.to_vec();
+        headers.push(("mcp-protocol-version", LEGACY));
+        let legacy = send_at(
+            &router,
+            path,
+            "POST",
+            Some(&reader),
+            &headers,
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(legacy.body["result"]["tools"], list.body["result"]["tools"]);
+        assert!(list.body["result"]["_meta"].is_object());
+        assert!(legacy.body["result"].get("_meta").is_none());
+    }
+    assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
+    assert!(!crate::mcp_compute_switch::enabled(&state, "another").await);
+    doc["compute_evidence"][0]["enabled"] = json!(false);
+    write(&doc);
+    assert!(!crate::mcp_compute_switch::enabled(&state, tenant).await);
+    check_off(router.clone()).await;
+    doc["compute_evidence"][0]["enabled"] = json!(true);
+    write(&doc);
+    assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
+    doc["sets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"tenant":"another","name":"audit","enabled":false}));
+    write(&doc);
+    assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
+    doc["sets"][0]["enabled"] = json!(false);
+    write(&doc);
+    assert!(crate::mcp_compute_switch::read(&state, tenant)
+        .await
+        .is_err());
+    check_off(router.clone()).await;
+    doc["sets"][0]["enabled"] = json!(true);
+    doc.as_object_mut().unwrap().remove("compute_evidence");
+    write(&doc);
+    assert!(
+        !crate::mcp_compute_switch::read(&state, tenant)
+            .await
+            .unwrap()
+            .enabled
+    );
+    check_off(router.clone()).await;
+    std::fs::write(&file, b"{").unwrap();
+    assert!(crate::mcp_compute_switch::read(&state, tenant)
+        .await
+        .is_err());
+    check_off(router.clone()).await;
+    std::fs::remove_file(file).unwrap();
+    assert!(crate::mcp_compute_switch::read(&state, tenant)
+        .await
+        .is_err());
+    check_off(router).await;
+    for changes in [
+        json!([{"tenant":tenant,"enabled":true}]),
+        json!([
+        {"tenant":tenant,"enabled":true,"changed_by":"ops","decision_id":"one"},
+        {"tenant":tenant,"enabled":false,"changed_by":"ops","decision_id":"two"}]),
+    ] {
+        let raw = json!({"version":1,"compute_evidence":changes});
+        assert!(crate::mcp_tool_sets::ToolSetsFile::parse(raw.to_string().as_bytes()).is_err());
+    }
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_switch_postgres_change_reaches_the_next_call() {
+    use crate::mcp_compute_switch::{enabled as switch_on, KEY};
+    use crate::mcp_tool_sets::*;
+    let url = required_database();
+    let tenant = format!("compute-{}", uuid::Uuid::new_v4().simple());
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        compute: Some(crate::mcp_compute::test_config()),
+        ..enabled()
+    };
+    let (a, _) = tool_sets_pg_app(&url, &tenant, "compute-a", settings.clone()).await;
+    let change = |name: &str, on: bool| ReviewedToolSetChange {
+        name: name.into(),
+        tools: Vec::new(),
+        action: if on {
+            ReviewedToolSetAction::Enable
+        } else {
+            ReviewedToolSetAction::Disable
+        },
+        expected: if name == KEY {
+            ExpectedToolSetState::Compute { enabled: !on }
+        } else {
+            ExpectedToolSetState::Builtin { enabled: !on }
+        },
+    };
+    assert!(!switch_on(&a, &tenant).await);
+    let mut empty = a.pg_pool().unwrap().begin().await.unwrap();
+    assert!(!crate::mcp_compute_switch::enabled_on(&a, &mut empty, &tenant).await);
+    empty.commit().await.unwrap();
+    assert!(
+        !load_tenant_snapshot(&a, &tenant)
+            .await
+            .unwrap()
+            .evidence_enabled
+    );
+    assert!(resolve_for_request(&a, &tenant, EVIDENCE, true)
+        .await
+        .is_err());
+    let open = change(EVIDENCE, true);
+    apply_reviewed_change(&a, &tenant, &open, "ops", "open")
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_reviewed_change(&a, &tenant, &open, "ops", "again").await,
+        Err(ApplyToolSetError::Stale(_))
+    ));
+    let on = change(KEY, true);
+    let (x, y) = tokio::join!(
+        apply_reviewed_change(&a, &tenant, &on, "ops", "first"),
+        apply_reviewed_change(&a, &tenant, &on, "ops", "second")
+    );
+    assert!(matches!(
+        (x, y),
+        (Ok(_), Err(ApplyToolSetError::Stale(_))) | (Err(ApplyToolSetError::Stale(_)), Ok(_))
+    ));
+    assert!(switch_on(&a, &tenant).await);
+    assert!(!switch_on(&a, &format!("{tenant}-other")).await);
+    let tools = ["get_evidence".to_string(), "compute_evidence".to_string()];
+    assert!(
+        save_operator_set(&a, &tenant, "research", &tools, true, "ops", Some("bad"))
+            .await
+            .is_err()
+    );
+    save_operator_set(&a, &tenant, "lab", &tools, true, "ops", Some("new"))
+        .await
+        .unwrap();
+    let (b, router) = tool_sets_pg_app(&url, &tenant, "compute-b", settings).await;
+    assert!(switch_on(&b, &tenant).await);
+    let mut failed = b.pg_pool().unwrap().begin().await.unwrap();
+    sqlx::query("SELECT 1/0")
+        .execute(&mut *failed)
+        .await
+        .unwrap_err();
+    assert!(!crate::mcp_compute_switch::enabled_on(&b, &mut failed, &tenant).await);
+    failed.rollback().await.unwrap();
+    let mut tx = b.pg_pool().unwrap().begin().await.unwrap();
+    assert!(crate::mcp_compute_switch::enabled_on(&b, &mut tx, &tenant).await);
+    // A turn-off needs the row until the new state and its action commit.
+    // PostgreSQL must refuse an immediate exclusive lock during release.
+    let busy=sqlx::query("SELECT enabled FROM mcp_builtin_tool_set_states WHERE tenant_id=$1 AND name=$2 FOR UPDATE NOWAIT")
+        .bind(&tenant).bind(KEY).fetch_one(a.pg_pool().unwrap()).await.unwrap_err();
+    assert_eq!(
+        busy.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
+    );
+    tx.commit().await.unwrap();
+    let history = load_set_history(&b, &tenant, KEY, 10).await.unwrap();
+    assert_eq!(history.actions.len(), 1);
+    assert_eq!(history.actions[0].actor_uid, "ops");
+    assert!(matches!(
+        history.actions[0].decision_id.as_deref(),
+        Some("first" | "second")
+    ));
+    let reader = token_with_sets(
+        &tenant,
+        "reader",
+        &["mcp", "evidence_read", "evidence_code"],
+        Some(&["evidence", "lab"]),
+    );
+    assert!(!munarium_access::is_valid_mcp_set_name(KEY));
+    assert!(munarium_access::issue_with_mcp_sets(
+        SECRET,
+        "reader",
+        &tenant,
+        0,
+        vec![],
+        vec!["mcp".into()],
+        None,
+        Some(vec![KEY.into()]),
+        3600,
+        "tok-invalid".into()
+    )
+    .is_err());
+    assert!(resolve_for_request(&a, &tenant, KEY, true).await.is_err());
+    assert!(!load_tenant_snapshot(&b, &tenant)
+        .await
+        .unwrap()
+        .operator_sets
+        .iter()
+        .any(|s| s.name == KEY));
+    for path in ["/mcp/evidence", "/mcp/lab"] {
+        assert_eq!(
+            tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+            tools
+        );
+    }
+    // Admission saw the switch on. The completion transaction on replica B
+    // must see a change committed by A before it takes the release lock.
+    assert!(switch_on(&b, &tenant).await);
+    let mut release = b.pg_pool().unwrap().begin().await.unwrap();
+    apply_reviewed_change(&a, &tenant, &change(KEY, false), "ops", "stop")
+        .await
+        .unwrap();
+    for path in ["/mcp/evidence", "/mcp/lab"] {
+        let call = rpc_on(
+            &router,
+            path,
+            &reader,
+            "tools/call",
+            json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}}),
+        )
+        .await;
+        assert_eq!(problem_slug(&call.body["result"]), "mcp-tool-unavailable");
+        assert_eq!(
+            tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+            ["get_evidence"]
+        );
+    }
+    assert!(!switch_on(&b, &tenant).await);
+    assert!(!crate::mcp_compute_switch::enabled_on(&b, &mut release, &tenant).await);
+    release.commit().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("switch.json");
+    let write = |on| {
+        let bytes = serde_json::to_vec(&json!({
+            "version":1,
+            "sets":[{"tenant":tenant,"name":"evidence","enabled":true}],
+            "compute_evidence":[{"tenant":tenant,"enabled":on,"changed_by":"ops","decision_id":"test"}]
+        })).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        bytes
+    };
+    let mut document = ToolSetsFile::parse(&write(true)).unwrap();
+    document.path = Some(path.clone());
+    let file_state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(Arc::new(document)),
+        ..enabled()
+    })
+    .await;
+    let mut release = b.pg_pool().unwrap().begin().await.unwrap();
+    assert!(crate::mcp_compute_switch::enabled_on(&file_state, &mut release, &tenant).await);
+    write(false);
+    assert!(!crate::mcp_compute_switch::enabled_on(&file_state, &mut release, &tenant).await);
+    release.commit().await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_invocations WHERE tenant_id=$1")
+        .bind(&tenant)
+        .fetch_one(b.pg_pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(not(feature = "code-mode"))]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_switch_postgres_previous_catalog_reads_newer_settings() {
+    // Rows from a newer replica in a database shared during rolling upgrade.
+    let url = required_database();
+    let tenant = format!("previous-{}", uuid::Uuid::new_v4().simple());
+    let (state, router) = tool_sets_pg_app(
+        &url,
+        &tenant,
+        "previous",
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await;
+    let mut tx = state.pg_pool().unwrap().begin().await.unwrap();
+    for statement in [
+        "INSERT INTO mcp_builtin_tool_set_states(tenant_id,name,enabled,updated_at,updated_by)
+         VALUES ($1,'evidence',true,now(),'ops'),($1,'munarium-compute_evidence',true,now(),'ops')",
+        "INSERT INTO mcp_tool_sets(tenant_id,name,current_version,enabled,retired,updated_by)
+         VALUES ($1,'lab',1,true,false,'ops')",
+        "INSERT INTO mcp_tool_set_versions(tenant_id,name,version,tools,created_by)
+         VALUES ($1,'lab',1,ARRAY['get_evidence','compute_evidence'],'ops')",
+    ] {
+        sqlx::query(statement)
+            .bind(&tenant)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let reader = token_with_sets(
+        &tenant,
+        "reader",
+        &["mcp", "evidence_read", "evidence_code"],
+        Some(&["lab", "evidence"]),
+    );
+    assert_eq!(
+        tool_names(&rpc_on(&router, "/mcp/lab", &reader, "tools/list", json!({})).await),
+        ["get_evidence"]
+    );
+    assert_eq!(
+        rpc_on(&router, "/mcp/evidence", &reader, "tools/list", json!({}))
+            .await
+            .status,
+        404
+    );
+    let call = rpc_on(
+        &router,
+        "/mcp/lab",
+        &reader,
+        "tools/call",
+        json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}}),
+    )
+    .await;
+    assert_eq!(call.body["error"]["code"], -32602);
+}
+
 /// §6: the table is closed. Every routed form targets an allowlisted native
 /// route that exists, no excluded plane is reachable by any tool, and the
 /// listing is deterministic and tenant-data free.
@@ -1825,6 +2773,7 @@ fn the_compiled_table_is_closed() {
             "/v1/reports",
             "/admin",
             "/v1/command-recovery",
+            "/v1/session-holds",
             "/v1/source-retention",
             "/v1/platform",
             "/v1/retrieval-rollout",
@@ -1861,6 +2810,7 @@ impl Drop for Abort {
 /// A recording ollama-compatible provider: counts physical arrivals and
 /// reports `input`/`output` usage per call.
 struct Recorder {
+    last_prompt: Arc<std::sync::Mutex<String>>,
     arrivals: Arc<AtomicUsize>,
     endpoint: String,
     _server: Abort,
@@ -1869,10 +2819,13 @@ struct Recorder {
 async fn recorder(input: u64, output: u64) -> Recorder {
     let arrivals = Arc::new(AtomicUsize::new(0));
     let seen = arrivals.clone();
+    let last_prompt = Arc::new(std::sync::Mutex::new(String::new()));
+    let recorded = last_prompt.clone();
     let app = axum::Router::new().route(
         "/api/chat",
         axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
             let seen = seen.clone();
+            *recorded.lock().unwrap() = body["messages"].to_string();
             async move {
                 seen.fetch_add(1, Ordering::SeqCst);
                 // A structured (schema-constrained) answer for /v1.2/query,
@@ -1896,6 +2849,7 @@ async fn recorder(input: u64, output: u64) -> Recorder {
         axum::serve(listener, app).await.unwrap()
     }));
     Recorder {
+        last_prompt,
         arrivals,
         endpoint,
         _server: server,
@@ -1989,7 +2943,7 @@ async fn apply_named(state: &AppState, tenant: &str, name: &str, endpoint: &str)
     {
         state
             .providers
-            .apply(state, tenant, &format!(
+            .apply(tenant, &format!(
                 "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ complete: [fixture], fast: fixture, capable: fixture }}\n"
             ))
             .await
@@ -2399,7 +3353,17 @@ async fn check_comparison_history(level: i32, compartments: Vec<&str>, name: &st
         .await;
         assert_eq!(problem_slug(&projection), "forbidden", "{projection}");
         assert!(!projection.to_string().contains("beta"));
-        assert_eq!(f.native("GET", &old, &reader, uid, None).await.0, 200);
+        assert_eq!(f.native("GET", &old, &reader, uid, None).await.0, 403);
+        // Close now succeeds before disclosure is refused. Only state
+        // changes in the subsequent static and restored reads.
+        let mut expected: munarium_api_types::SessionResponse =
+            serde_json::from_slice(&original).unwrap();
+        expected.state = "closed".into();
+        let original = serde_json::to_vec(&expected).unwrap();
+        let mut expected_rpc =
+            munarium_proto::mmp::v1::GetSessionResponse::decode(original_grpc.as_slice()).unwrap();
+        expected_rpc.state = "closed".into();
+        let original_grpc = expected_rpc.encode_to_vec();
         assert_eq!(f.native("GET", &path, RW, uid, None).await.1, original);
         if level > 0 {
             let manager = AppState::new_with_mcp(
@@ -3634,7 +4598,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(mcp_a.status, 200);
-    let mcp_html_a = String::from_utf8(mcp_a.bytes.to_vec()).unwrap();
+    let mcp_html_a = String::from_utf8(mcp_a.html_bytes().to_vec()).unwrap();
     let (_, mcp_rest_a) = mcp_html_a
         .split_once("<h2>Whole-table evidence reads</h2>")
         .unwrap_or_else(|| panic!("missing whole-table link card on /admin/mcp: {mcp_html_a}"));
@@ -3673,7 +4637,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(reply_a.status, 200);
-    let html_a = String::from_utf8(reply_a.bytes.to_vec()).unwrap();
+    let html_a = String::from_utf8(reply_a.html_bytes().to_vec()).unwrap();
     assert!(
         html_a.contains("<h1>MCP whole-table evidence reads</h1>")
             && html_a.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
@@ -3734,7 +4698,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(mcp_b.status, 200);
-    let mcp_html_b = String::from_utf8(mcp_b.bytes.to_vec()).unwrap();
+    let mcp_html_b = String::from_utf8(mcp_b.html_bytes().to_vec()).unwrap();
     for omitted in [
         reader_jti.as_str(),
         UID,
@@ -3759,7 +4723,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(reply_b.status, 200);
-    let html_b = String::from_utf8(reply_b.bytes.to_vec()).unwrap();
+    let html_b = String::from_utf8(reply_b.html_bytes().to_vec()).unwrap();
     assert!(
         html_b.contains("<h1>MCP whole-table evidence reads</h1>")
             && html_b.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
@@ -3847,7 +4811,7 @@ async fn check_ux13_separate_totals(url: String) {
             "{path}: {:?}",
             reply.headers
         );
-        String::from_utf8(reply.bytes.to_vec()).unwrap()
+        String::from_utf8(reply.html_bytes().to_vec()).unwrap()
     }
     async fn html(router: axum::Router, path: &'static str) -> String {
         load(router, path, false).await
@@ -4163,7 +5127,7 @@ impl TotalsServer {
     /// The page without totals: it says so, says how to retry, and shows no
     /// number and no other tenant.
     fn assert_unavailable(reply: &Reply, reason: &str, when: &str) {
-        let html = String::from_utf8_lossy(&reply.bytes);
+        let html = String::from_utf8_lossy(reply.html_bytes());
         assert_eq!(reply.status, 503, "{when}: {html}");
         assert!(reply.headers.contains_key("retry-after"), "{when}");
         for part in [
@@ -4185,7 +5149,7 @@ impl TotalsServer {
 
     /// The tenant's exact totals, which no other tenant shares.
     fn assert_exact(reply: &Reply, tenant: &str, when: &str) {
-        let html = String::from_utf8_lossy(&reply.bytes);
+        let html = String::from_utf8_lossy(reply.html_bytes());
         assert_eq!(reply.status, 200, "{when}: {html}");
         let (reads, unlinked) = if tenant == TOTALS_A { (1, 1) } else { (0, 2) };
         for part in [
@@ -4241,7 +5205,7 @@ async fn ux13_waiting_totals_leave_connections_for_the_next_page_over_postgres()
         let page = server
             .prompt(TOTALS_A, "/admin/mcp", "three totals requests wait")
             .await;
-        let html = String::from_utf8_lossy(&page.bytes);
+        let html = String::from_utf8_lossy(page.html_bytes());
         assert_eq!(page.status, 200, "{html}");
         assert!(html.contains("<code>get_evidence</code>"), "{html}");
         assert!(!html.contains("· problem"), "{html}");
@@ -4308,7 +5272,7 @@ async fn ux13_totals_of_two_tenants_take_turns_over_postgres() {
                     .await
                     .unwrap_or_else(|_| panic!("{second} waited for {first}"));
                 TotalsServer::assert_unavailable(&refused, "already running", second);
-                let html = String::from_utf8_lossy(&refused.bytes);
+                let html = String::from_utf8_lossy(refused.html_bytes());
                 assert!(!html.contains(first), "{second} sees {first}: {html}");
             }
             held.rollback().await.unwrap();
@@ -4568,7 +5532,7 @@ async fn ux13_failed_totals_give_the_place_back_over_postgres() {
             .unwrap();
         for when in ["first", "second", "third"] {
             let reply = server.prompt(TOTALS_A, TOTALS_PATH, when).await;
-            let html = String::from_utf8_lossy(&reply.bytes);
+            let html = String::from_utf8_lossy(reply.html_bytes());
             assert_eq!(reply.status, 200, "{when}: {html}");
             assert!(html.contains("· problem"), "{when}: {html}");
             assert!(!html.contains("<td>"), "{when}: {html}");
@@ -5427,7 +6391,7 @@ async fn a8_failed_model_calls_settle_uncertain_at_the_full_bound() {
         let result = crate::mcp_generation::scope(
             c,
             crate::providers_api::op_complete(
-                &state,
+                &state.provider_calls,
                 t,
                 store.as_ref(),
                 config,
@@ -5484,7 +6448,7 @@ async fn a8_failed_model_calls_settle_uncertain_at_the_full_bound() {
     crate::mcp_generation::scope(
         c,
         crate::providers_api::op_complete(
-            &state,
+            &state.provider_calls,
             t,
             store.as_ref(),
             "overage",
@@ -5915,9 +6879,12 @@ async fn a5_t5_recovery_across_replicas() {
         .await
         .unwrap();
     assert!(
-        crate::mcp_store::prune_keys(f.a.pg_pool().unwrap(), 86_400)
-            .await
-            .unwrap()
+        crate::cleanup::tests::remove_now(
+            f.a.pg_pool().unwrap(),
+            munarium_store_pg::cleanup::Records::McpOperationKeys,
+            std::time::Duration::from_secs(86_400),
+        )
+        .await
             >= 1
     );
     let sessions = f.sessions_of(uid).await;
@@ -6362,15 +7329,239 @@ async fn issue_ok(
     (token, claims)
 }
 
+/// Undo one intended change, which must occur exactly `count` times.
+fn undo_listing_change(bytes: &mut String, count: usize, current: &str, old: &str) {
+    assert_eq!(bytes.matches(current).count(), count, "{current}");
+    *bytes = bytes.replace(current, old);
+}
+
+// Only the ask input schema changed shape. Verify every new description,
+// then reconstruct the old constraints without replacing other fields.
+fn restore_ask(reply: &Reply, paid: bool, bytes: &mut String) {
+    let ask = reply.body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "ask")
+        .unwrap();
+    let mut schema = ask["inputSchema"].clone();
+    assert_eq!(schema.as_object().unwrap().len(), 4);
+    let current = schema.to_string();
+    let fields = &mut schema["properties"];
+    if paid {
+        // Server 1.7 added this argument. Check all of it, then take it out.
+        assert_eq!(
+            fields.as_object_mut().unwrap().remove("multi_collection"),
+            Some(json!({
+                "type": "boolean",
+                "description": "Optional with collections only. Set true to attribute statements and report possible conflicts between the collections. An empty list does not establish agreement."
+            }))
+        );
+        for (name, detail) in [
+            (
+                "collections",
+                "For a stateless answer, supply collections and question. Omit runbook and query.",
+            ),
+            ("question", "Required with collections only."),
+            ("effective_on", "Optional with collections only."),
+            (
+                "runbook",
+                "For a session turn, supply runbook and query. Omit collections and question.",
+            ),
+            ("query", "Required with runbook only."),
+            (
+                "session_id",
+                "With runbook and query, continue a session on that runbook. Omit to open a session.",
+            ),
+            ("filter", "Optional with either collections and question or runbook and query."),
+            ("top_k", "Optional with runbook only."),
+            ("complete", "Optional with runbook only."),
+            ("research_profile", "Optional with runbook only."),
+        ] {
+            let actual = fields[name].as_object_mut().unwrap().remove("description");
+            assert_eq!(actual, Some(json!(detail)), "{name}");
+        }
+        schema["oneOf"] = json!([
+            {"maxProperties": 1},
+            {
+                "required": ["collections", "question"],
+                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on", "filter"]}
+            },
+            {
+                "required": ["runbook", "query"],
+                "propertyNames": {"enum": ["operation_key", "runbook", "query", "filter", "session_id", "top_k", "complete", "research_profile"]}
+            }
+        ]);
+        schema["description"] = json!(
+            "Use collections and question for a stateless answer, or runbook and query for a session turn. Include session_id to continue a session on that runbook. Send operation_key alone to recover."
+        );
+    } else {
+        assert_eq!(fields["operation_key"]["description"], "Recovery only on this deployment. Send the original operation_key alone to read the receipt.");
+        fields["operation_key"]["description"] = json!("Chosen and retained by the client BEFORE the call. Reuse it, alone, to recover an interrupted call; never extend it or mint a new one automatically.");
+        schema["description"] = json!(
+            "Recovery only on this deployment: operation_key alone reads the call's receipt."
+        );
+    }
+    undo_listing_change(bytes, 1, &current, &schema.to_string());
+}
+
+// Check the new guidance before restoring only the former report constraints.
+// All other bytes still participate in the no-policy digest.
+fn restore_usage_report(reply: &Reply, bytes: &mut String) {
+    let report = reply.body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "usage_report")
+        .unwrap();
+    let mut schema = report["inputSchema"].clone();
+    let current = schema.to_string();
+    assert!(schema.get("oneOf").is_none());
+    for (field, expected) in [
+        ("report", "Choose usage, cost or budgets. For budgets supply only report and optional limit and cursor."),
+        ("group_by", "For usage only. Omit for cost and budgets."),
+        ("from", "Optional for usage and cost. Omit for budgets."),
+        ("to", "Optional for usage and cost. Omit for budgets."),
+    ] {
+        let actual = schema["properties"][field].as_object_mut().unwrap().remove("description");
+        assert_eq!(actual, Some(json!(expected)), "{field}");
+    }
+    schema["oneOf"] = json!([
+        {"properties":{"report":{"const":"usage"}}},
+        {"properties":{"report":{"const":"cost"}},"not":{"required":["group_by"]}},
+        {"properties":{"report":{"const":"budgets"}},"propertyNames":{"enum":["report","limit","cursor"]}}
+    ]);
+    undo_listing_change(bytes, 1, &current, &schema.to_string());
+}
+
+#[tokio::test]
+async fn unconfigured_compute_preserves_the_research_listing() {
+    check_unconfigured_listing(None).await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn unconfigured_compute_preserves_the_postgres_listing() {
+    let (_db, url) = crate::quota_tests::isolated_database()
+        .await
+        .expect("requires isolated PostgreSQL");
+    check_unconfigured_listing(Some(url)).await;
+}
+
+async fn check_unconfigured_listing(database: Option<String>) {
+    let app = |settings| {
+        AppState::new_with_mcp(
+            config(database.clone(), "tenant-m", "mcp-listing"),
+            settings,
+        )
+    };
+    let ordinary = ["mcp", "query", "audit_read", "ops_read", "evidence_read"];
+    let mut scopes = ordinary.to_vec();
+    scopes.push("evidence_code");
+    let bearer = token("tenant-m", "reader", 0, &scopes, None);
+    let disabled = McpSettings::from_lookup(|_| None).unwrap();
+    let off = crate::rest::router(app(disabled).await.unwrap());
+    assert_eq!(
+        rpc(&off, &bearer, "tools/list", json!({})).await.status,
+        404
+    );
+
+    let research = [
+        "list",
+        "search",
+        "ask",
+        "get_session",
+        "close_session",
+        "get_evidence",
+    ];
+    for named in [false, true] {
+        let settings = McpSettings::from_lookup(|key| {
+            (key == "MUNARIUM_MCP" || (named && key == "MUNARIUM_MCP_TOOL_SETS"))
+                .then(|| "enabled".to_string())
+        })
+        .unwrap();
+        let router = crate::rest::router(app(settings).await.unwrap());
+        let issue = |grants: &[&str]| {
+            if named {
+                token_with_sets(
+                    "tenant-m",
+                    "reader",
+                    grants,
+                    Some(&["research", "audit", "operator", "evidence"]),
+                )
+            } else {
+                token("tenant-m", "reader", 0, grants, None)
+            }
+        };
+        let bearer = issue(&scopes);
+        let before = issue(&ordinary);
+        for (list, original) in [
+            (
+                rpc(&router, &bearer, "tools/list", json!({})).await,
+                rpc(&router, &before, "tools/list", json!({})).await,
+            ),
+            (
+                legacy(&router, &bearer, "tools/list", json!({})).await,
+                legacy(&router, &before, "tools/list", json!({})).await,
+            ),
+        ] {
+            assert_eq!(list.status, 200);
+            assert_eq!(tool_names(&list), research);
+            assert_eq!(list.bytes, original.bytes);
+        }
+        let call = rpc(
+            &router,
+            &bearer,
+            "tools/call",
+            json!({"name":"compute_evidence","arguments":{}}),
+        )
+        .await;
+        assert_eq!(call.body["error"]["code"], INVALID_PARAMS);
+        assert_eq!(
+            call.body["error"]["message"],
+            "Unknown tool: compute_evidence"
+        );
+        let evidence = rpc_on(&router, "/mcp/evidence", &bearer, "tools/list", json!({})).await;
+        assert_eq!(evidence.status, 404);
+        if named {
+            assert!(evidence.body["type"]
+                .as_str()
+                .unwrap()
+                .ends_with("/mcp-set-unavailable"));
+            for (path, expected) in [
+                ("/mcp/audit", crate::mcp_tool_sets::AUDIT_TOOLS),
+                (OP_PATH, crate::mcp_tool_sets::OPERATOR_TOOLS),
+            ] {
+                let list = rpc_on(&router, path, &bearer, "tools/list", json!({})).await;
+                assert_eq!(list.status, 200);
+                assert_eq!(tool_names(&list), expected);
+                assert!(!expected.contains(&"compute_evidence"));
+                let original = rpc_on(&router, path, &before, "tools/list", json!({})).await;
+                assert_eq!(list.bytes, original.bytes, "{path}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_filter() {
     use sha2::{Digest, Sha256};
 
     // The evidence page change raised only this maximum from 200 to 10,000.
     // Check the new value before comparing the original bytes with the 1.6 fixtures.
-    fn baseline_listing(reply: &Reply, scopes: &[&str]) -> String {
+    fn baseline_listing(reply: &Reply, scopes: &[&str], paid: bool) -> String {
         let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
-        // This fixture offers search and receipt recovery only for ask.
+        if scopes.contains(&"query") {
+            restore_ask(reply, paid, &mut bytes);
+        }
+        // With paid tools, ask offers its full form. It has the same new filter
+        // and question length, and the collection limit rose from 16 to 64.
+        if paid && scopes.contains(&"query") {
+            undo_listing_change(&mut bytes, 1, r#""maxItems":64"#, r#""maxItems":16"#);
+            undo_listing_change(&mut bytes, 1, r#","filter"]"#, "]");
+            undo_listing_change(&mut bytes, 1, r#""query","filter","#, r#""query","#);
+        }
+        // Without paid tools, this fixture offers search and only receipt recovery for ask.
         // The question limit also raised search.query from 8,000 to 32,000 bytes.
         // Verify the new limit and filter before comparing every old byte.
         if scopes.contains(&"query") {
@@ -6386,12 +7577,10 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_fi
             );
             let query = &search["inputSchema"]["properties"]["query"];
             assert_eq!(query["maxLength"], 32_000);
+            let (lengths, filters) = if paid { (3, 2) } else { (1, 1) };
             let current = r#""maxLength":32000"#;
-            assert_eq!(bytes.matches(current).count(), 1);
-            bytes = bytes.replacen(current, r#""maxLength":8000"#, 1);
-            let property = r#""filter":{"type":"object"},"#;
-            assert_eq!(bytes.matches(property).count(), 1);
-            bytes = bytes.replacen(property, "", 1);
+            undo_listing_change(&mut bytes, lengths, current, r#""maxLength":8000"#);
+            undo_listing_change(&mut bytes, filters, r#""filter":{"type":"object"},"#, "");
         }
         if !scopes.contains(&"evidence_read") {
             return bytes;
@@ -6404,53 +7593,72 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_fi
             .expect("get_evidence in the research listing");
         let limit = &evidence["inputSchema"]["properties"]["rows"]["properties"]["limit"];
         assert_eq!(limit["maximum"], 10_000);
-        let current = r#""maximum":10000"#;
-        assert_eq!(bytes.matches(current).count(), 1);
-        bytes.replacen(current, r#""maximum":200"#, 1)
+        undo_listing_change(&mut bytes, 1, r#""maximum":10000"#, r#""maximum":200"#);
+        bytes
     }
 
-    let router = crate::rest::router(mem_state(enabled()).await);
+    let free = crate::rest::router(mem_state(enabled()).await);
+    let mut settings = enabled();
+    settings.paid_tools = true;
+    let paid_router = crate::rest::router(mem_state(settings).await);
     let advertised = format!(
         "\"name\":\"munarium-server\",\"version\":\"{}\"",
         env!("CARGO_PKG_VERSION")
     );
     // Keep the compatibility fixture valid when the Server version changes.
     let baseline = "\"name\":\"munarium-server\",\"version\":\"1.6.0\"";
-    for (scopes, modern_digest, legacy_digest) in [
+    for (paid, scopes, modern_digest, legacy_digest) in [
         (
+            false,
             &["mcp", "query"][..],
             "acfa429e3ef0ae1d1057f9d0b091f76624cbc6a725dda1b6e6f2a6630ad3c0ec",
             "71f9d3b92beab201836cf8f8ca1194fa843d4100bae258bf585277c6c3423f07",
         ),
         (
+            false,
             &["mcp", "evidence_read"][..],
             "ab5fb0ae06a644a4485f506a4498ed0e8113b9a3f97c1af554b6553f44594cb1",
             "ecc316a054fec79055ee71d1b4f0c2bbe876ccd095e1765cfc854898acfa501e",
         ),
         (
+            false,
             &["mcp", "query", "evidence_read"][..],
             "547accf5eab8809355beb9b3c082fceff83180e01c819af7c8a2485db83554dd",
             "0924115e692ff475c98e2651f3ea47039f7551b7c3edb547fab520e7af9f4305",
         ),
+        // Recorded from the published 1.6.0 image with MUNARIUM_MCP_PAID_TOOLS=enabled.
+        (
+            true,
+            &["mcp", "query"][..],
+            "ccb705e4486023be395fdeee3536ea3f4329dc40d89b042e0e5a82b966fedcb0",
+            "a9499861305b3a4ca1cdfa2c6c793fc273ab80bf3624b2d905d836cd4ff25adb",
+        ),
+        (
+            true,
+            &["mcp", "query", "evidence_read"][..],
+            "9c47a0284a32a37c22e6d1c97cb4d385e8149b0e5523a6613c1d700dd6147ada",
+            "2d7d1a4eef7c0e1e1ca363d604b668a5b21a36a6cf3e53b018c984f060c69731",
+        ),
     ] {
+        let router = if paid { &paid_router } else { &free };
         let bearer = token("tenant-m", "reader", 0, scopes, None);
-        let modern = rpc(&router, &bearer, "tools/list", json!({})).await;
+        let modern = rpc(router, &bearer, "tools/list", json!({})).await;
         assert_eq!(modern.status, 200);
-        let body = baseline_listing(&modern, scopes);
+        let body = baseline_listing(&modern, scopes, paid);
         assert!(body.contains(&advertised));
         let body = body.replacen(&advertised, baseline, 1);
         assert_eq!(
             hex::encode(Sha256::digest(body)),
             modern_digest,
-            "{scopes:?}"
+            "{scopes:?} {paid}"
         );
 
-        let legacy = legacy(&router, &bearer, "tools/list", json!({})).await;
+        let legacy = legacy(router, &bearer, "tools/list", json!({})).await;
         assert_eq!(legacy.status, 200);
         assert_eq!(
-            hex::encode(Sha256::digest(baseline_listing(&legacy, scopes))),
+            hex::encode(Sha256::digest(baseline_listing(&legacy, scopes, paid))),
             legacy_digest,
-            "{scopes:?}"
+            "{scopes:?} {paid}"
         );
     }
 }
@@ -6782,11 +7990,12 @@ fn the_token_lifetime_defaults_and_rejects_malformed_values() {
     let test = format!("{module}::the_token_lifetime_defaults_and_rejects_malformed_values");
     for (value, expected) in [
         (None, "3600"),
-        (Some("0"), "0"),
+        // The configuration holds the value in use.
+        (Some("0"), "1"),
         (Some("1"), "1"),
         (Some("900"), "900"),
         (Some("86400"), "86400"),
-        (Some("86401"), "86401"),
+        (Some("86401"), "86400"),
         (Some("-1"), "invalid"),
         (Some("1.5"), "invalid"),
         (Some("60s"), "invalid"),
@@ -7539,6 +8748,51 @@ async fn tool_sets_pg_versioned_store_constraints_actions_and_tenant_isolation()
 }
 
 #[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn mcp_audit_before_delivery_and_refusal_before_invocation() {
+    let url = required_database();
+    let tenant = format!("mcp-audit-{}", uuid::Uuid::new_v4().simple());
+    let (state, router) = tool_sets_pg_app(&url, &tenant, "mcp-audit", enabled()).await;
+    let token = token_with_sets(&tenant, "reader-1", &["mcp", "query"], None);
+    let call = || {
+        rpc_on(
+            &router,
+            "/mcp",
+            &token,
+            "tools/call",
+            json!({"name":"list","arguments":{"kind":"collections"}}),
+        )
+    };
+    let reply = call().await;
+    assert_eq!(reply.body["result"]["isError"], false);
+    let db = state.pg_pool().unwrap();
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM interactions i JOIN mcp_invocations m
+        ON i.tenant_id=m.tenant_id AND i.request->>'invocation_id'=m.invocation_id
+        WHERE i.tenant_id=$1 AND i.plane='mcp' AND i.uid='reader-1' AND i.status=200",
+    )
+    .bind(&tenant)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    let budget = &state.audit_memory;
+    let _busy = budget
+        .reserve_exact(
+            (budget.limit - budget.current.load(std::sync::atomic::Ordering::Relaxed)) as usize,
+        )
+        .unwrap();
+    let refused = call().await;
+    assert_eq!(refused.body["result"]["isError"], true);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_invocations WHERE tenant_id=$1")
+        .bind(&tenant)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
 async fn tool_sets_pg_admission_audit_in_flight_pin_and_cross_set_recovery() {
     let Some(url) = database() else { return };
     let settings = McpSettings {
@@ -7877,7 +9131,8 @@ async fn tool_sets_pg_token_issuance_audit_and_rest_grpc_listing_parity() {
     // REST listing and single-token read.
     let rest_list = crate::reports_api::op_list_tokens(&state, &tenant, Some("alice"), false)
         .await
-        .unwrap();
+        .unwrap()
+        .tokens;
     let find_rest = |jti: &str| rest_list.iter().find(|t| t.jti == jti).unwrap().clone();
     assert_eq!(find_rest(&jti_rest_omitted).mcp_sets, None);
     assert_eq!(find_rest(&jti_grpc_empty).mcp_sets, None);
@@ -8161,23 +9416,18 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
     let uid = "mcp-completed-write";
     let tok = f.reader(uid);
     let session = native_session(&f, &tok, uid, "handbook").await;
-    let record_count = || {
-        crate::interactions::TEST_TAP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(id, _, _)| id == uid)
-            .count()
-    };
-    let setup = record_count();
     let returned = session.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let writes = count.clone();
+    let (pool, busy) = (f.a.memory.clone(), Arc::new(std::sync::Mutex::new(None)));
+    let filled = busy.clone();
     let size = crate::body_budget::SMALL + 1;
     // Use the actual tool ledger and REST capture, with a counted writer
     // that returns a large result without needing an external provider.
     let write = move || async move {
         writes.fetch_add(1, Ordering::Relaxed);
+        // The pool is full when the write has taken effect.
+        *filled.lock().unwrap() = Some(pool.reply(pool.limit as usize));
         axum::Json(json!({"session_id":returned, "result":"x".repeat(size)}))
     };
     let inner = axum::Router::new()
@@ -8200,15 +9450,15 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
             handle(service.clone(), TargetRoute::DefaultResearch, req)
         }),
     );
-    let busy = f.a.memory.reserve(f.a.memory.limit as usize).unwrap();
-    let reply = rpc(
-        &router,
-        &tok,
-        "tools/call",
-        json!({"name":"close_session",
-        "arguments":{"session_id":session,"operation_key":fresh_key()}}),
-    )
-    .await;
+    let call = json!({"name":"close_session",
+        "arguments":{"session_id":session,"operation_key":fresh_key()}});
+    // A pool without room for the largest result refuses before the tool runs.
+    let full = f.a.memory.reserve(f.a.memory.limit as usize).unwrap();
+    let refused = rpc(&router, &tok, "tools/call", call.clone()).await;
+    assert_eq!(refused.status, 503);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    drop(full);
+    let reply = rpc(&router, &tok, "tools/call", call).await;
     assert_eq!(reply.status, 200);
     assert_eq!(count.load(Ordering::Relaxed), 1);
     assert_eq!(
@@ -8231,10 +9481,23 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
             .contains("overloaded")
     );
     assert_eq!(count.load(Ordering::Relaxed), 1);
-    assert_eq!(record_count() - setup, 1);
+    // The audit record is complete before the caller has the reply.
+    let records: Vec<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT method, status FROM interactions
+          WHERE tenant_id = $1 AND uid = $2 AND plane = 'mcp'",
+    )
+    .bind(&f.tenant)
+    .bind(uid)
+    .fetch_all(f.a.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        records,
+        [("tools/call close_session".to_owned(), Some(200))]
+    );
     drop(reply);
     assert_eq!(f.a.memory.current.load(Ordering::Relaxed), f.a.memory.limit);
-    drop(busy);
+    busy.lock().unwrap().take();
     assert_eq!(f.a.memory.current.load(Ordering::Relaxed), 0);
 }
 
@@ -8405,7 +9668,8 @@ async fn grpc_audit(state: &Arc<AppState>, token: &str) -> Result<Value, tonic::
 
 #[tokio::test]
 async fn audit_set_pg_trace_clearance_and_activity() {
-    let Some(url) = database() else {
+    // The quota check below uses the same audit token and recorded turn.
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
         return;
     };
     let tenant = format!("audit-{}", uuid::Uuid::new_v4());
@@ -8819,6 +10083,104 @@ async fn audit_set_pg_trace_clearance_and_activity() {
     .await
     .unwrap();
     assert_eq!(reads, 2 * tokens.len() as i64 + 1);
+
+    {
+        // Keep the outage check below on its original configuration.
+        let state = AppState::new_with_mcp(
+            state.config.clone(),
+            McpSettings {
+                tool_sets_enabled: true,
+                ..enabled()
+            },
+        )
+        .await
+        .unwrap();
+        let router = crate::rest::router(state.clone());
+        // Use the same proved audit token and recorded turn. The outer MCP
+        // envelope covers the tool's internal operations exactly once.
+        state
+            .quotas
+            .configure(
+                &state.config.auth,
+                &crate::state::request_hash(MGMT.as_bytes()),
+            )
+            .unwrap();
+        state.fleet.set_environment(&tenant);
+        crate::replica_fleet::beat(&state).await.unwrap();
+        crate::quota_tests::fresh_window(&state, 6).await;
+        let set = |body| crate::quota_tests::request(&router, "PUT", "/v1/quotas", MGMT, body);
+        assert_eq!(
+            set(json!({"quota":"requests_per_minute","value":5,"revision":0}))
+                .await
+                .0,
+            200
+        );
+        let calls = [
+            ("audit_search", json!({"status":200})),
+            ("mcp_activity", json!({})),
+            (
+                "usage_report",
+                json!({"report":"usage","group_by":"collection"}),
+            ),
+            ("list_tokens", json!({"limit":1})),
+            ("trace_answer", json!({"session_id":"s1","ordinal":1})),
+        ];
+        let invocations = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM mcp_invocations WHERE tenant_id=$1 AND tool_set='audit'",
+            )
+            .bind(&tenant)
+            .fetch_one(pool)
+        };
+        let prior = invocations().await.unwrap();
+        for exhausted in [false, true] {
+            for (name, args) in &calls {
+                let reply = rpc_on(
+                    &router,
+                    "/mcp/audit",
+                    t,
+                    "tools/call",
+                    json!({"name":name,"arguments":args}),
+                )
+                .await;
+                if exhausted {
+                    assert_eq!(reply.status, 429, "{name}");
+                    assert_eq!(reply.body["quota"], "requests_per_minute");
+                } else {
+                    assert_eq!(reply.status, 200, "{name}");
+                    assert_eq!(reply.body["result"]["isError"], false, "{name}");
+                }
+            }
+            assert_eq!(invocations().await.unwrap(), prior + 5);
+        }
+        assert_eq!(
+            state
+                .quotas
+                .usage(&tenant, None, crate::quotas::MINUTE)
+                .await
+                .unwrap()
+                .used,
+            5
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM audit_trace_reads WHERE tenant_id=$1 AND uid='alice'"
+            )
+            .bind(&tenant)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            // MCP logs the call in mcp_invocations. Only REST and its bridge
+            // insert audit_trace_reads.
+            reads
+        );
+        assert_eq!(
+            set(json!({"quota":"requests_per_minute","clear":true,"revision":1}))
+                .await
+                .0,
+            200
+        );
+    }
     crate::reports_api::op_revoke_token(
         &state,
         &tenant,
@@ -8885,6 +10247,10 @@ fn set_policy_rejects_unknown_members_and_early_lineage_rules_at_startup() {
     }
     for bad in [
         json!({"version":2,"collections":[]}),
+        json!({"version":2,"lineages":[]}),
+        json!({"version":2,"collections":[],"lineages":null}),
+        json!({"version":2,"collections":[],"lineages":[],"lineage":[]}),
+        json!({"version":3,"collections":[],"lineages":[]}),
         json!({"version":1,"collections":[],"lineages":[]}),
         json!({"collections":[]}),
     ] {
@@ -8895,6 +10261,66 @@ fn set_policy_rejects_unknown_members_and_early_lineage_rules_at_startup() {
         assert!(duplicate.contains(part), "{duplicate}");
     }
     load_set_policy(json!({"version":1,"collections":[rule]})).unwrap();
+    load_set_policy(json!({"version":2,"collections":[rule],"lineages":[]})).unwrap();
+    let old = load_set_policy(json!({"version":1,"collections":[],"lineages":[]})).unwrap_err();
+    assert!(old.contains("\"version\": 2"), "{old}");
+}
+
+#[test]
+fn set_policy_checks_lineage_rules_as_strictly_as_collection_rules() {
+    let rule = json!({"tenant":"library","lineage":"mv-7","sets":["desk"]});
+    let load =
+        |rules: Value| load_set_policy(json!({"version":2,"collections":[],"lineages":rules}));
+    for (field, value) in [
+        ("collection", json!("alpha")),
+        ("set", json!("desk")),
+        ("sets", json!(["Bad"])),
+        ("sets", json!(["desk", "desk"])),
+        ("sets", Value::Null),
+    ] {
+        let mut entry = rule.clone();
+        entry[field] = value;
+        let error = load(json!([entry])).unwrap_err();
+        for part in [
+            "MUNARIUM_MCP_SET_POLICY",
+            "lineages[0]",
+            "library",
+            "mv-7",
+            field,
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    for (field, value) in [
+        ("tenant", ""),
+        ("tenant", " a"),
+        ("lineage", ""),
+        ("lineage", "a "),
+    ] {
+        let mut entry = rule.clone();
+        entry[field] = json!(value);
+        let error = load(json!([entry])).unwrap_err();
+        assert!(
+            error.contains(&format!("{field} must be nonempty")),
+            "{error}"
+        );
+    }
+    for field in ["tenant", "lineage", "sets"] {
+        let mut entry = rule.clone();
+        entry.as_object_mut().unwrap().remove(field);
+        let error = load(json!([entry])).unwrap_err();
+        assert!(
+            error.contains(&format!("missing field `{field}`")),
+            "{error}"
+        );
+    }
+    let duplicate = load(json!([rule, rule])).unwrap_err();
+    for part in ["lineages[1]", "library", "mv-7", "duplicate lineage"] {
+        assert!(duplicate.contains(part), "{duplicate}");
+    }
+    let mut other = rule.clone();
+    other["tenant"] = json!("archive");
+    load(json!([rule, other])).unwrap();
 }
 
 async fn set_policy_fixture() -> Option<(Fixture, String)> {
@@ -9019,6 +10445,314 @@ async fn set_policy_filters_before_counts_paging_and_runbook_resolution() {
     }
 }
 
+/// One `tools/call` in the given protocol revision, on any tool set.
+async fn call_in(
+    router: &axum::Router,
+    revision: &str,
+    path: &str,
+    bearer: &str,
+    name: &str,
+    args: Value,
+) -> Value {
+    let params = json!({"name": name, "arguments": args});
+    let reply = if revision == MODERN {
+        rpc_on(router, path, bearer, "tools/call", params).await
+    } else {
+        let mut headers: Vec<(&str, &str)> = JSON_HEADERS.to_vec();
+        headers.push(("mcp-protocol-version", revision));
+        let body = json!({"jsonrpc":"2.0","id":"l-1","method":"tools/call","params":params});
+        let body = serde_json::to_vec(&body).unwrap();
+        send_at(router, path, "POST", Some(bearer), &headers, body).await
+    };
+    assert_eq!(reply.status, 200, "{name}: {}", reply.body);
+    reply.body["result"].clone()
+}
+
+/// What a caller can tell about a refusal, without the identity of the request.
+fn refusal_text(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "expected a refusal: {result}");
+    let mut shown = result["structuredContent"].clone();
+    for field in ["request_id", "instance"] {
+        shown.as_object_mut().unwrap().remove(field);
+    }
+    shown.to_string()
+}
+
+/// A new question, a stored answer and its trace must agree about a lineage.
+#[tokio::test]
+async fn set_policy_withholds_a_hidden_lineage_from_questions_sessions_and_traces() {
+    use munarium_core::storage::NewClaim;
+    let Some((f, _)) = set_policy_fixture().await else {
+        return;
+    };
+    let scopes = ["mcp", "query", "audit_read"];
+    let sets = ["research", "desk", "audit"];
+    let tok = token_with_sets(&f.tenant, "reader", &scopes, Some(&sets));
+    let store = f.a.store_for(&f.tenant).await.unwrap();
+    let mut versions = Vec::new();
+    // `branch` starts from `root`, and nothing in the file names `free`.
+    for (subject, value, parent) in [
+        ("root", "rootfact", None),
+        ("branch", "branchfact", Some(0)),
+        ("free", "freefact", None),
+    ] {
+        let parent = parent.map(|i: usize| versions[i]);
+        let version: &str = store.create_version(parent, None).await.unwrap().leak();
+        let claim = NewClaim::fact(subject, "approver", value);
+        store.append_claim(version, claim, None).await.unwrap();
+        versions.push(version);
+    }
+    let [root, branch, free] = versions[..] else {
+        unreachable!()
+    };
+    for (name, version, requirement) in [
+        ("root", root, "optional"),
+        ("branch", branch, "optional"),
+        ("free", free, "optional"),
+        ("absent", "no-such-version", "optional"),
+        ("needed", root, "required"),
+        ("needed-absent", "no-such-version", "required"),
+    ] {
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {{ name: {name}, version: 1 }}\nspec:\n  collections: [{{ name: alpha, shape: article@1 }}]\n  retrieval:\n    defaultResearchProfile: both\n    researchProfiles:\n      - name: both\n        layers:\n          - {{ name: ledger, sources: [\"facts:{version}\"], role: primary, requirement: {requirement} }}\n          - {{ name: pages, sources: [alpha], role: supporting, requirement: optional }}\n  models: {{ tasks: {{ completion: {{ provider: fixture, tier: fast }} }} }}\n  completion: {{ promptTemplate: \"{{query}}\\n{{context}}\", maxTokens: 64 }}\n  steps: [{{ buildIndex: {{}} }}]\n"
+        );
+        sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+            .bind(&f.tenant)
+            .bind(format!("{name}@1"))
+            .bind(yaml)
+            .execute(f.a.pg_pool().unwrap())
+            .await
+            .unwrap();
+    }
+    let collections = json!([
+        {"tenant": f.tenant, "collection": "alpha", "sets": ["research", "desk", "audit"]}
+    ]);
+    let generation = policy(&f.tenant, Some("o"), Some(100_000), Some(100_000_000));
+    // Each of the many calls here must be admitted. On a loaded database one
+    // admission can pass the default of 2 seconds and the call is then refused,
+    // so the limit is set far above it. The limit itself has its own test.
+    let audit_deadline_ms = 30_000;
+    let with = |lineages: Value| McpSettings {
+        paid_tools: true,
+        audit_deadline_ms,
+        generation: generation.clone(),
+        ..load_set_policy(json!({"version": 2, "collections": collections, "lineages": lineages}))
+            .unwrap()
+    };
+    let rule =
+        |lineage: &str, sets: Value| json!({"tenant": f.tenant, "lineage": lineage, "sets": sets});
+    let (_, closed) = replica(&f, with(json!([rule(root, json!(["desk"]))])), "closed").await;
+    let every = json!(["desk", "research", "audit"]);
+    let (_, open) = replica(&f, with(json!([rule(root, every.clone())])), "open").await;
+    let split = json!([rule(root, every.clone()), rule(branch, json!(["desk"]))]);
+    let (_, split) = replica(&f, with(split), "split").await;
+    let inner = json!([rule(branch, json!(["desk"]))]);
+    let (_, inner) = replica(&f, with(inner), "inner").await;
+    let elsewhere = json!([{"tenant": "another", "lineage": root, "sets": every}]);
+    let (_, elsewhere) = replica(&f, with(elsewhere), "elsewhere").await;
+    let old = McpSettings {
+        paid_tools: true,
+        audit_deadline_ms,
+        generation: generation.clone(),
+        ..load_set_policy(json!({"version": 1, "collections": collections})).unwrap()
+    };
+    let (_, old) = replica(&f, old, "old").await;
+
+    for revision in [MODERN, LEGACY] {
+        // The prompt shows what reached the answer.
+        let ask = |router: &axum::Router, path: &'static str, book: &'static str| {
+            let (router, tok, prompt) = (router.clone(), tok.clone(), f.rec.last_prompt.clone());
+            async move {
+                prompt.lock().unwrap().clear();
+                let key = fresh_key();
+                let args = json!({"runbook": book, "query": "orchid", "complete": true,
+                                  "operation_key": key});
+                let result = call_in(&router, revision, path, &tok, "ask", args).await;
+                let prompt = prompt.lock().unwrap().clone();
+                (result, prompt, key)
+            }
+        };
+        // Router, path, runbook, and the facts that must reach the prompt.
+        for (router, path, book, facts) in [
+            (&closed, "/mcp/desk", "root", &["rootfact"][..]),
+            (&closed, "/mcp/desk", "branch", &["rootfact", "branchfact"]),
+            (&closed, "/mcp", "free", &["freefact"]),
+            (&closed, "/mcp", "root", &[]),
+            (&closed, "/mcp", "branch", &[]),
+            (&closed, "/mcp/desk", "free", &[]),
+            (&open, "/mcp", "branch", &["rootfact", "branchfact"]),
+            (&split, "/mcp/desk", "branch", &["rootfact", "branchfact"]),
+            (&split, "/mcp", "root", &["rootfact"]),
+            (&split, "/mcp", "branch", &[]),
+            // A rule on a branch does not open the facts it repeats.
+            (&inner, "/mcp/desk", "branch", &[]),
+            (&inner, "/mcp/desk", "root", &[]),
+            (&inner, "/mcp", "root", &["rootfact"]),
+            (&inner, "/mcp", "branch", &[]),
+            (&elsewhere, "/mcp/desk", "root", &[]),
+            (&old, "/mcp/desk", "root", &["rootfact"]),
+            (&old, "/mcp", "free", &["freefact"]),
+        ] {
+            let at = format!("{revision} {path} {book} {facts:?}");
+            let (result, prompt, _) = ask(router, path, book).await;
+            assert_eq!(result["isError"], false, "{at}: {result}");
+            assert!(prompt.contains("orchid"), "{at}: {prompt}");
+            for fact in ["rootfact", "branchfact", "freefact"] {
+                assert_eq!(
+                    prompt.contains(fact),
+                    facts.contains(&fact),
+                    "{at}: {prompt}"
+                );
+            }
+            if facts.is_empty() {
+                for fact in ["rootfact", "branchfact", "freefact", root, branch, free] {
+                    assert!(!result.to_string().contains(fact), "{at}: {result}");
+                }
+            }
+        }
+
+        // A hidden lineage answers like one that does not exist.
+        let (_, hidden, _) = ask(&closed, "/mcp", "root").await;
+        let (_, absent, _) = ask(&closed, "/mcp", "absent").await;
+        assert_eq!(hidden, absent, "{revision}");
+        let (hidden, hidden_prompt, _) = ask(&closed, "/mcp", "needed").await;
+        let (absent, absent_prompt, _) = ask(&closed, "/mcp", "needed-absent").await;
+        assert_eq!(refusal_text(&hidden), refusal_text(&absent), "{revision}");
+        assert_eq!(
+            (hidden_prompt, absent_prompt),
+            (String::new(), String::new())
+        );
+        let (shown, prompt, _) = ask(&closed, "/mcp/desk", "needed").await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        assert!(prompt.contains("rootfact"), "{revision}: {prompt}");
+
+        // The answer that `desk` stored, its receipt and its trace.
+        let (answer, _, key) = ask(&closed, "/mcp/desk", "branch").await;
+        let stored = session_of(&answer);
+        let read = |router: &axum::Router, path: &'static str, name: &'static str, args: Value| {
+            let (router, tok) = (router.clone(), tok.clone());
+            async move { call_in(&router, revision, path, &tok, name, args).await }
+        };
+        let session = json!({"session_id": stored});
+        let missing = json!({"session_id": "no-such-session"});
+        let shown = read(&closed, "/mcp/desk", "get_session", session.clone()).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        for (name, more) in [
+            ("get_session", json!({})),
+            ("ask", json!({"runbook": "branch", "query": "orchid"})),
+        ] {
+            let merge = |base: &Value| {
+                let mut args = base.clone();
+                for (k, v) in more.as_object().unwrap() {
+                    args[k] = v.clone();
+                }
+                if name == "ask" {
+                    args["operation_key"] = json!(fresh_key());
+                }
+                args
+            };
+            let withheld = read(&closed, "/mcp", name, merge(&session)).await;
+            let unknown = read(&closed, "/mcp", name, merge(&missing)).await;
+            assert_eq!(
+                refusal_text(&withheld),
+                refusal_text(&unknown),
+                "{revision} {name}"
+            );
+        }
+        let receipt = json!({"operation_key": key});
+        let shown = read(&closed, "/mcp/desk", "ask", receipt.clone()).await;
+        assert_eq!(shown["structuredContent"]["status"], "completed", "{shown}");
+        let other = read(&closed, "/mcp", "ask", receipt).await;
+        assert_eq!(other["structuredContent"]["status"], "not_found", "{other}");
+
+        let turn = json!({"session_id": stored, "ordinal": 1});
+        let no_turn = json!({"session_id": stored, "ordinal": 9});
+        let withheld = read(&closed, "/mcp/audit", "trace_answer", turn.clone()).await;
+        let unknown = read(&closed, "/mcp/audit", "trace_answer", no_turn).await;
+        assert_eq!(
+            refusal_text(&withheld),
+            refusal_text(&unknown),
+            "{revision}"
+        );
+        for router in [&open, &old] {
+            let shown = read(router, "/mcp/audit", "trace_answer", turn.clone()).await;
+            assert_eq!(shown["isError"], false, "{revision}: {shown}");
+            let shown = read(router, "/mcp", "get_session", session.clone()).await;
+            assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        }
+        let withheld = read(&split, "/mcp/audit", "trace_answer", turn.clone()).await;
+        assert_eq!(
+            refusal_text(&withheld),
+            refusal_text(&unknown),
+            "{revision}"
+        );
+
+        // The stored turn decides, also after its runbook reads another ledger.
+        // A turn from an earlier release names no version. It is withheld from
+        // every set that a rule could hide it from.
+        let point_to = |version: &'static str, old: &'static str| {
+            let (pool, tenant) = (f.a.pg_pool().unwrap().clone(), f.tenant.clone());
+            async move {
+                sqlx::query("UPDATE runbooks SET yaml = replace(yaml, $3, $2), updated_at = now() WHERE tenant_id = $1 AND runbook_ref = 'root@1'")
+                    .bind(tenant).bind(version).bind(old).execute(&pool).await.unwrap();
+            }
+        };
+        let forget = |id: String| {
+            let (pool, tenant) = (f.a.pg_pool().unwrap().clone(), f.tenant.clone());
+            async move {
+                let done = sqlx::query("UPDATE session_turns SET hierarchy = jsonb_set(hierarchy, '{layers,0}', (hierarchy->'layers'->0) - 'memory_version') WHERE tenant_id = $1 AND session_id = $2 AND hierarchy->'layers'->0 ? 'memory_version'")
+                    .bind(tenant).bind(id).execute(&pool).await.unwrap();
+                assert_eq!(done.rows_affected(), 1);
+            }
+        };
+        let (answer, _, _) = ask(&closed, "/mcp/desk", "root").await;
+        let id = session_of(&answer).to_string();
+        let session = json!({"session_id": id});
+        let turn = json!({"session_id": id, "ordinal": 1});
+        let (answer, _, _) = ask(&closed, "/mcp/desk", "root").await;
+        let older_id = session_of(&answer).to_string();
+        let older = json!({"session_id": older_id});
+        forget(older_id.clone()).await;
+        let older_turn = json!({"session_id": older_id, "ordinal": 1});
+        for (router, set, shown) in [
+            (&closed, "/mcp", false),
+            (&closed, "/mcp/desk", false),
+            (&split, "/mcp", false),
+            (&open, "/mcp/desk", false),
+            (&open, "/mcp", true),
+            (&old, "/mcp", true),
+            (&old, "/mcp/desk", true),
+        ] {
+            let result = read(router, set, "get_session", older.clone()).await;
+            assert_eq!(result["isError"], !shown, "{revision} {set}: {result}");
+        }
+        for (router, shown) in [(&closed, false), (&open, false), (&old, true)] {
+            let result = read(router, "/mcp/audit", "trace_answer", older_turn.clone()).await;
+            assert_eq!(result["isError"], !shown, "{revision}: {result}");
+        }
+        point_to(free, root).await;
+        let shown = read(&closed, "/mcp/desk", "get_session", session.clone()).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        for (set, name, args) in [
+            ("/mcp", "get_session", &session),
+            ("/mcp/audit", "trace_answer", &turn),
+        ] {
+            let withheld = read(&closed, set, name, args.clone()).await;
+            assert_eq!(withheld["isError"], true, "{revision} {set}: {withheld}");
+        }
+        point_to(root, free).await;
+
+        // An answer without the hidden facts stays readable.
+        let (answer, _, _) = ask(&closed, "/mcp", "branch").await;
+        let session = json!({"session_id": session_of(&answer)});
+        let shown = read(&closed, "/mcp", "get_session", session.clone()).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        let turn = json!({"session_id": session["session_id"], "ordinal": 1});
+        let shown = read(&closed, "/mcp/audit", "trace_answer", turn).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+    }
+}
+
 #[tokio::test]
 async fn set_policy_rechecks_old_cursors_receipts_and_sessions() {
     let Some((f, tok)) = set_policy_fixture().await else {
@@ -9070,6 +10804,35 @@ async fn set_policy_rechecks_old_cursors_receipts_and_sessions() {
     );
     let result = tool(&r, &tok, "get_session", json!({"session_id":session})).await;
     assert_eq!(problem_slug(&result), "forbidden");
+    // The same after the retention has removed the turn that decided this.
+    let pool = f.a.pg_pool().unwrap();
+    for statement in [
+        "DELETE FROM session_turns WHERE session_id = $1",
+        "UPDATE sessions SET state = 'closed', last_turn_at = now() WHERE id = $1",
+        "INSERT INTO session_range_removals (range_name, from_id, to_id, kept_days, removed_at)
+         VALUES ($1, $1, $1 || '!', 9999, now())",
+    ] {
+        sqlx::query(statement)
+            .bind(&session)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    for (router, problem) in [(&r, "forbidden"), (&f.ra, "session-turns-removed")] {
+        for ordinal in [json!(null), json!(1)] {
+            let mut args = json!({"session_id": session});
+            if ordinal.is_u64() {
+                args["ordinal"] = ordinal;
+            }
+            let result = tool(router, &tok, "get_session", args).await;
+            assert_eq!(problem_slug(&result), problem, "{result}");
+        }
+    }
+    sqlx::query("DELETE FROM session_range_removals WHERE range_name = $1")
+        .bind(&session)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -9206,11 +10969,17 @@ async fn set_policy_no_file_listing_bytes() {
     for path in ["/mcp", "/mcp/desk", "/mcp/audit"] {
         let reply = rpc_on(&r, path, &bearer, "tools/list", json!({})).await;
         assert_eq!(reply.status, 200);
-        digests.push(hex::encode(Sha256::digest(&reply.bytes)));
+        let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
+        if path == "/mcp/audit" {
+            restore_usage_report(&reply, &mut bytes);
+        } else {
+            restore_ask(&reply, false, &mut bytes);
+        }
+        digests.push(hex::encode(Sha256::digest(bytes)));
     }
     // Captured without collection policy after question.bytes rose to 32,000
-    // and mcp.collections to 64. Only search.query changes here because this
-    // token can recover ask receipts but cannot start an ask.
+    // and mcp.collections to 64. Only the recovery and report schema changes
+    // are undone here. All tool names, annotations and limits stay in scope.
     assert_eq!(
         digests,
         [
@@ -9525,6 +11294,115 @@ async fn operator_set_memory_requires_an_explicit_grant_and_durable_admission() 
 }
 
 #[tokio::test]
+async fn operator_status_reports_matrix_readiness_apart_from_the_circuit() {
+    use crate::test_support::{
+        certs::RunPki,
+        stubs::{Reply, Stub, Transport},
+    };
+    let tenant = "operator-matrix";
+    let access = munarium_access::AccessCtx::unrestricted("reader", tenant);
+    let stub = Stub::start(&RunPki::generate(), Transport::Plaintext).await;
+    let mut cfg = config(None, tenant, "operator-matrix");
+    cfg.matrix_base_url = Some(stub.url());
+    let state = AppState::new_with_mcp(cfg, enabled()).await.unwrap();
+    let read = || async {
+        crate::mcp_operator::read(&state, &access, "status", &Default::default())
+            .await
+            .unwrap()["matrix"]
+            .clone()
+    };
+    for (reply, expected) in [
+        (Reply::Json(200, json!({"ok":true})), "ready"),
+        (
+            Reply::Json(503, json!({"ok":false,"status":"draining"})),
+            "not_ready",
+        ),
+        (Reply::Json(502, json!({"detail":OPS_MARKER})), "unknown"),
+    ] {
+        stub.set("GET", "/readyz", reply);
+        let matrix = read().await;
+        assert_eq!(
+            matrix,
+            json!({"state":expected,"query":expected,"control":expected,
+                "circuit":"closed","consecutive_failures":0})
+        );
+        assert_ops_projection(&matrix);
+    }
+    // An open circuit says nothing about Matrix, and reading readiness
+    // neither closes the circuit nor counts as a failure.
+    for _ in 0..5 {
+        state.matrix.breaker.record_failure();
+    }
+    stub.set("GET", "/readyz", Reply::Json(200, json!({"ok":true})));
+    assert_eq!(
+        read().await,
+        json!({"state":"ready","query":"ready","control":"ready",
+            "circuit":"open","consecutive_failures":5})
+    );
+    assert!(stub.seen().iter().all(|call| call.path == "/readyz"));
+
+    // Separate addresses: the worse answer decides, and each keeps its own state.
+    let pki = RunPki::generate();
+    let control = Stub::start(&pki, Transport::Plaintext).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_url = format!("http://{}", listener.local_addr().unwrap());
+    let silent = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            open.push(stream);
+        }
+    });
+    let refused = Reply::Json(503, json!({"ok":false,"status":"store not ready"}));
+    let ready = Reply::Json(200, json!({"ok":true}));
+    stub.set("GET", "/readyz", ready.clone());
+    for (answer, query_url, expected) in [
+        (
+            refused.clone(),
+            Some(silent_url.clone()),
+            ["not_ready", "unknown", "not_ready"],
+        ),
+        (
+            refused,
+            Some(stub.url()),
+            ["not_ready", "ready", "not_ready"],
+        ),
+        (
+            ready.clone(),
+            Some(silent_url),
+            ["unknown", "unknown", "ready"],
+        ),
+        (ready, None, ["ready", "not_configured", "ready"]),
+    ] {
+        control.set("GET", "/readyz", answer);
+        let mut cfg = config(None, tenant, "operator-split-matrix");
+        cfg.matrix_management = crate::matrix_mgmt::Settings::from_lookup(&cfg.outbound, |key| {
+            (key == "MUNARIUM_MATRIX_CONTROL_URL").then(|| control.url())
+        })
+        .unwrap();
+        cfg.matrix_base_url = query_url;
+        let state = AppState::new_with_mcp(cfg, enabled()).await.unwrap();
+        let status = crate::mcp_operator::read(&state, &access, "status", &Default::default())
+            .await
+            .unwrap();
+        let [overall, query, control] = expected;
+        assert_eq!(
+            status["matrix"],
+            json!({"state":overall,"query":query,"control":control,
+                "circuit":"closed","consecutive_failures":0})
+        );
+    }
+    silent.abort();
+
+    let state = AppState::new_with_mcp(config(None, tenant, "operator-no-matrix"), enabled())
+        .await
+        .unwrap();
+    let status = crate::mcp_operator::read(&state, &access, "status", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(status["matrix"], json!({"state":"not_configured"}));
+}
+
+#[tokio::test]
 async fn operator_set_issue_is_management_only_on_both_transports() {
     use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
     let state = AppState::new_with_mcp(broker_config(None, "ops-issue", "ops", 3600), enabled())
@@ -9757,9 +11635,15 @@ async fn operator_set_pg_pages_unknown_work_across_equal_times() {
 
 #[tokio::test]
 async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
-    use crate::replica_fleet::{beat, large_vocabularies, live_replicas, HEARTBEAT_INTERVAL};
+    use crate::replica_fleet::{beat, live_replicas, vocabulary_obstacle, HEARTBEAT_INTERVAL};
     use std::time::Duration;
-    let Some(url) = database() else { return };
+    // Starting listeners checks active quotas across the database. This
+    // replica must not inherit another test's operator requirements.
+    let Some((_db, isolated)) = crate::datastore_jobs::drain_tests::isolated_postgres().await
+    else {
+        return;
+    };
+    let url = isolated.database_url.expect("isolated PostgreSQL database");
     let tenant = format!("heartbeat-{}", uuid::Uuid::new_v4().simple());
     let settings = McpSettings {
         generation: policy(&tenant, Some("library"), Some(100_000), Some(1_000_000)),
@@ -9779,7 +11663,11 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !large_vocabularies(&state, pool).await.unwrap() {
+        while vocabulary_obstacle(&state.fleet, pool)
+            .await
+            .unwrap()
+            .is_some()
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -9822,19 +11710,26 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
     ] {
         assert_eq!(status["replicas"][field], true, "{field}");
     }
+    // No service answers at this reserved name.
     assert_eq!(
         status["matrix"],
-        json!({"state":"circuit_closed","consecutive_failures":0})
+        json!({"state":"unknown","query":"unknown","control":"unknown",
+            "circuit":"closed","consecutive_failures":0})
     );
 
-    // Keep the old state alive past a renewal. A detached heartbeat would
-    // make the old replica live again and prevent the new one serving alone.
-    assert!(!large_vocabularies(&next, pool).await.unwrap());
-    sqlx::query("UPDATE server_replica_heartbeats SET expires_at=now()-interval '1 second' WHERE environment_id=$1 AND replica_id=$2")
-        .bind(&tenant).bind(&state.fleet.replica_id).execute(pool).await.unwrap();
-    tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
-    assert!(large_vocabularies(&next, pool).await.unwrap());
-    assert!(!large_vocabularies(&state, pool).await.unwrap());
+    // The old state signed off after its workers stopped. Keep it alive past
+    // a renewal: a detached heartbeat would bring it back.
+    for wait in [Duration::ZERO, HEARTBEAT_INTERVAL + Duration::from_secs(1)] {
+        tokio::time::sleep(wait).await;
+        let live = live_replicas(&next).await.unwrap();
+        assert_eq!(live.len(), 1, "{live:?}");
+        assert_eq!(live[0].replica_id, next.fleet.replica_id);
+        assert_eq!(vocabulary_obstacle(&next.fleet, pool).await.unwrap(), None);
+    }
+    assert!(vocabulary_obstacle(&state.fleet, pool)
+        .await
+        .unwrap()
+        .is_some());
 }
 
 #[tokio::test]

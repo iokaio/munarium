@@ -14,10 +14,10 @@ use tower::ServiceExt;
 const TOKEN: &str = "c1-reader";
 const UID: &str = "c1-user";
 
-struct Fixture {
+pub(crate) struct Fixture {
     state: Arc<AppState>,
     router: axum::Router,
-    tenant: String,
+    pub tenant: String,
     prompts: Arc<Mutex<Vec<String>>>,
     reply: Arc<Mutex<Option<String>>>,
     _provider: AbortOnDrop,
@@ -30,7 +30,13 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn indexed(state: &AppState, tenant: &str, name: &str, level: i32, text: &[u8]) -> String {
+pub(crate) async fn indexed(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    level: i32,
+    text: &[u8],
+) -> String {
     let retrieval = state.retrieval_for(tenant).unwrap();
     let collection = retrieval
         .ensure_collection(name, "article@1", level, &[], None)
@@ -70,7 +76,7 @@ async fn damage(state: &AppState, tenant: &str, collection_id: &str) {
     .unwrap();
 }
 
-async fn fixture(url: String) -> Fixture {
+pub(crate) async fn fixture(url: String) -> Fixture {
     fixture_with_window(url, None).await
 }
 
@@ -79,15 +85,17 @@ async fn fixture_with_window(url: String, window: Option<u32>) -> Fixture {
         .map(|tokens| format!("  contextWindows: {{fixture: {tokens}}}\n"))
         .unwrap_or_default();
     let tenant = format!("c1-{}", uuid::Uuid::new_v4().simple());
-    let state = crate::providers_api::usage_tests::test_state_with_auth(
+    let mut config = crate::providers_api::usage_tests::test_config(
         Some(url),
         AuthMode::Static(vec![(
             TOKEN.into(),
             tenant.clone(),
             crate::config::StaticRole::Rw,
         )]),
-    )
-    .await;
+        false,
+    );
+    config.token_secret = Some(uuid::Uuid::new_v4().simple().to_string().into_bytes());
+    let state = AppState::new(config).await.unwrap();
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = prompts.clone();
     let reply = Arc::new(Mutex::new(None::<String>));
@@ -116,7 +124,7 @@ async fn fixture_with_window(url: String, window: Option<u32>) -> Fixture {
     }));
     state
         .providers
-        .apply(&state, &tenant, &format!(
+        .apply(&tenant, &format!(
             "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, capable: fixture }}\n{window}"
         ))
         .await
@@ -260,6 +268,7 @@ impl Fixture {
         policy: &str,
     ) -> std::result::Result<pb::TurnResponse, tonic::Status> {
         let mut request = tonic::Request::new(pb::TurnRequest {
+            decline_certified: false,
             session_id: session.into(),
             query: "orchid nebula".into(),
             complete: true,
@@ -280,7 +289,7 @@ impl Fixture {
         .map(|r| r.into_inner())
     }
 
-    fn take_prompts(&self) -> Vec<String> {
+    pub fn take_prompts(&self) -> Vec<String> {
         std::mem::take(&mut *self.prompts.lock().unwrap())
     }
 }
@@ -687,6 +696,55 @@ fn an_unselected_policy_serializes_the_v14_turn_byte_for_byte() {
     }
 }
 
+/// A search statement that ran out of time: the member's own binding timeout
+/// is a gap while the caller has time left; the caller's deadline is not.
+#[tokio::test]
+async fn a_member_timeout_is_a_gap_only_while_the_caller_has_time() {
+    use munarium_store_pg::search_deadline::{refused, within};
+    use std::time::{Duration, Instant};
+    let reason = || member_unavailable_reason(&refused());
+    // REST has no deadline of its own, MCP and gRPC have one.
+    assert_eq!(reason(), Some("binding_timeout"));
+    let later = Instant::now() + Duration::from_secs(60);
+    assert_eq!(
+        within(later, async { reason() }).await,
+        Some("binding_timeout")
+    );
+    assert_eq!(within(Instant::now(), async { reason() }).await, None);
+    // A turn with that gap is not handed back once the caller's time is over.
+    let partial = |reason| {
+        coverage(
+            dto::CollectionAvailabilityDto::Report,
+            vec![member_missing("beta", "search", reason)],
+        )
+    };
+    let gap = partial("binding_timeout");
+    assert!(!gap_outlived_the_caller(Some(&gap)));
+    assert!(!within(later, async { gap_outlived_the_caller(Some(&gap)) }).await);
+    assert!(
+        within(Instant::now(), async {
+            gap_outlived_the_caller(Some(&gap))
+        })
+        .await
+    );
+    let other = partial("engine_unavailable");
+    assert!(
+        !within(Instant::now(), async {
+            gap_outlived_the_caller(Some(&other))
+        })
+        .await
+    );
+    // Without a policy there is no outcome to report, as before.
+    assert_eq!(event_outcome(None, &Err(refused())), (None, None));
+    assert_eq!(
+        event_outcome(
+            Some(dto::CollectionAvailabilityDto::Report),
+            &Err(refused())
+        ),
+        (Some("unavailable".into()), Some("binding_timeout".into()))
+    );
+}
+
 #[test]
 fn withholding_follows_the_missing_member_and_only_it() {
     let complete = coverage(
@@ -756,6 +814,7 @@ async fn metadata_filter_applies_to_turns_and_streams_after_clearance() {
     };
     for selected in [true, false] {
         let mut request = tonic::Request::new(pb::TurnRequest {
+            decline_certified: false,
             session_id: id.clone(),
             query: "orchid".into(),
             complete: false,
@@ -861,3 +920,5 @@ async fn metadata_filter_preserves_retention_refusal_before_recording_a_turn() {
 
 #[path = "multi_collection_turn_tests.rs"]
 mod multi_collection_turn_tests;
+#[path = "query_comparison_tests.rs"]
+mod query_comparison_tests;

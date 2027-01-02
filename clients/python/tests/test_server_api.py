@@ -4,7 +4,13 @@ import json
 import httpx
 import pytest
 
-from munarium_client import ApiRequest, AsyncServerApiClient, ClientOptions, ServerApiClient
+from munarium_client import (
+    ApiRequest,
+    ApiResponse,
+    AsyncServerApiClient,
+    ClientOptions,
+    ServerApiClient,
+)
 from munarium_client._errors import InvalidInputError, NotFoundError, ProviderError, UnexpectedError
 
 
@@ -25,6 +31,21 @@ def test_review_route_and_missing_subject_are_distinct():
         request.idempotency_key = "take"
         with pytest.raises(NotFoundError):
             client.change_review(request)
+
+
+def test_report_pages_preserve_filters_on_both_transports():
+    response = ApiResponse(200, "application/json", b'{"next_cursor":"a_B-2"}')
+    start = ApiRequest(query=[("window", "1h")]).with_report_page(1, "old")
+    page = start.with_report_page(1000, response.next_report_cursor())
+    assert page.uri("/v1/reports/endpoints") == (
+        "/v1/reports/endpoints?window=1h&limit=1000&cursor=a_B-2"
+    )
+    assert [(p.name, p.value) for p in page.proto().query_parameters] == page.query
+    assert start.query[-1] == ("cursor", "old")
+    assert page.with_report_page(20).query == [("window", "1h"), ("limit", "20")]
+    assert ApiResponse(200, "application/json", b"{}").next_report_cursor() is None
+    with pytest.raises(InvalidInputError):
+        ApiResponse(200, "application/json", b'{"next_cursor":4}').next_report_cursor()
 
 
 def test_missing_route_is_distinct_from_missing_target():

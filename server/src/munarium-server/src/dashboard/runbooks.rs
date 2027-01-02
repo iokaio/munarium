@@ -22,6 +22,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use munarium_runbooks::{parse_runbook, StepSpec};
 use std::sync::Arc;
 
+mod evaluation;
+
 fn runbook_link(runbook_ref: &str) -> String {
     link(&format!("/admin/runbooks/{runbook_ref}"), runbook_ref)
 }
@@ -220,6 +222,7 @@ fn api_segment(s: &str) -> String {
 pub(super) async fn runbook(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
     let admin = match admin_auth(&state, &headers).await {
@@ -232,6 +235,10 @@ pub(super) async fn runbook(
         Err(e) => return error_panel(&admin, "runbooks", "Runbook", &e),
     };
     let info = runbooks_api::op_runbook_info(&state, tenant, &src.runbook_ref).await;
+    let planner = match &info {
+        Ok(info) => evaluation::panel(&uri, info),
+        Err(_) => "<p>Cannot plan an evaluation without runbook information.</p>".into(),
+    };
     let doc = parse_runbook(&src.yaml);
     // A failed read is a notice, never an empty table (ClearView U5).
     let runs = match runbooks_api::op_runs_for_runbook(&state, tenant, &src.runbook_ref, 20).await {
@@ -400,8 +407,17 @@ pub(super) async fn runbook(
                         .verification
                         .as_ref()
                         .map(|v| {
+                            let used = v.retries_in_use();
+                            let note = if used < v.max_retries {
+                                format!(
+                                    " (Server uses {used}, and Server {} refuses this runbook)",
+                                    munarium_limits::REFUSED_FROM
+                                )
+                            } else {
+                                String::new()
+                            };
                             format!(
-                                "quotes: {} · citations: {} · max retries: {}",
+                                "quotes: {} · citations: {} · max retries: {}{note}",
                                 v.quotes, v.citations, v.max_retries
                             )
                         })
@@ -470,6 +486,7 @@ pub(super) async fn runbook(
         r#"<div class="card">{}</div>
 <h2>versions</h2><div class="card">{versions_html}</div>
 <h2>collections</h2><div class="card">{collections_html}</div>
+{planner}
 <h2>source bindings</h2><div class="card">{bindings_html}</div>
 <h2>plan</h2><div class="card">{plan_html}</div>
 <h2>retrieval</h2><div class="card">{retrieval_html}</div>
@@ -1024,7 +1041,7 @@ fn overloaded(admin: &super::AdminCtx, title: &str, run_id: &str, ordinal: usize
 /// (R7; shed with 503 and `Retry-After: 1` when there is none), then the
 /// run and step (tenant-scoped), the step's state and the plan's binding to
 /// this operator, tenant, action, target and revision. The approval itself
-/// rechecks the step's state under the run lock, so a duplicate or racing
+/// rechecks the step's state when it takes the lease of the run, so a duplicate or racing
 /// confirmation approves at most once.
 pub(super) async fn approve_confirm(
     State(state): State<Arc<AppState>>,

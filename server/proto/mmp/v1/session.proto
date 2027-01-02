@@ -30,6 +30,7 @@ message SessionModelOverride {
 }
 
 message TurnRequest {
+  bool decline_certified = 9; // Always take the ordinary path.
   string session_id = 1;
   string query = 2;
   uint32 top_k = 3;                   // 0 = runbook default
@@ -150,7 +151,13 @@ message ModelContext {
   uint32 reserved_output_tokens = 6;
 }
 
+message Certification {
+  int64 id = 1;
+  string reviewed_at = 2; // UTC time of the review.
+}
+
 message TurnCompletion {
+  Certification certification = 11; // Present only on reuse.
   string provider = 1;
   string model = 2;
   bool was_override = 3;
@@ -214,6 +221,8 @@ message LayerOutcome {
   bool supports_completeness = 6;
   string refusal_code = 7;
   uint64 elapsed_ms = 8;
+  // True if a facts layer left out older facts because of newestFacts.
+  bool truncated = 9;
 }
 
 // Why the model saw what it saw. About the DECISION, not the content:
@@ -263,6 +272,8 @@ message CloseSessionRequest {
   string session_id = 1;
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service SessionService {
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
   rpc Turn(TurnRequest) returns (TurnResponse);

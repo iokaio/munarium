@@ -14,7 +14,7 @@ from munarium_client.rest import SyncRestTransport
 from munarium_client.server_api import ServerApiClient
 
 
-def refusal(slug, delay):
+def refusal(slug, delay, quota=None):
     status = status_pb2.Status()
     if delay is not None:
         hint = error_details_pb2.RetryInfo()
@@ -23,7 +23,11 @@ def refusal(slug, delay):
         any_hint.Pack(hint)
         if delay == "bad":
             any_hint.value = b"\xff"
-    status.details.add().Pack(error_details_pb2.ErrorInfo(reason=slug, domain="mmp.ioka.io"))
+    status.details.add().Pack(
+        error_details_pb2.ErrorInfo(
+            reason=slug, domain="mmp.ioka.io", metadata={"quota": quota} if quota else {}
+        )
+    )
     error = grpc.RpcError()
     error.code = lambda: grpc.StatusCode.RESOURCE_EXHAUSTED
     error.details = lambda: "busy"
@@ -85,6 +89,52 @@ def test_pacing(monkeypatch, transport, slug, delay, expected, spec):
     assert send.call_count == 1 + len(expected)
     assert raised.value.slug == slug
     assert raised.value.retry_after == (delay if delay in (0, 1, 10, 60, 86400) else None)
+
+
+@pytest.mark.parametrize("transport", ["grpc", "rest"])
+@pytest.mark.parametrize(
+    "quota,delay,expected",
+    [
+        ("requests_per_minute", 1, [1]),
+        ("requests_per_minute", 10, []),
+        ("requests_per_minute", None, []),
+        ("ingested_bytes_per_day", 1, []),
+        ("stored_bytes", 1, []),
+        ("unknown", 1, []),
+    ],
+)
+@pytest.mark.parametrize(
+    "spec",
+    [_specs.create_version(None, None), _specs.head("v"), _specs.turn("s", "q", None, None, None)],
+)
+def test_quota_pacing(monkeypatch, transport, quota, delay, expected, spec):
+    options = ClientOptions("http://localhost", read_retries=1, request_timeout=3)
+    waits = []
+    monkeypatch.setattr(_retry, "backoff_seconds", lambda attempt: 0.1)
+    monkeypatch.setattr(_retry.time, "sleep", waits.append)
+    with pytest.raises(MunariumError) as raised:
+        if transport == "grpc":
+            core = sync_core(options)
+            send = Mock(side_effect=refusal("quota-exceeded", delay, quota))
+            try:
+                core.call(send, None, retry_class=spec.retry)
+            finally:
+                core.channel.close()
+        else:
+            headers = {} if delay is None else {"Retry-After": str(delay)}
+            problem = {"type": "quota-exceeded", "quota": quota}
+            send = Mock(return_value=httpx.Response(429, headers=headers, json=problem))
+            rest = SyncRestTransport(options, transport=httpx.MockTransport(send))
+            try:
+                rest.run(spec)
+            finally:
+                rest.close()
+    if spec.retry == "write":
+        expected = []
+    assert waits == expected
+    assert send.call_count == 1 + len(expected)
+    assert raised.value.slug == "quota-exceeded"
+    assert raised.value.retry_after == delay
 
 
 @pytest.mark.parametrize("grpc_transport", [True, False])

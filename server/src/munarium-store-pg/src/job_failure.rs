@@ -37,6 +37,8 @@ pub enum JobFailureCode {
     NotFound,
     /// A storage-layer failure. The driver's text goes to the server log.
     StorageError,
+    /// Insufficient caller-available staging space before extraction.
+    StagingSpace,
     /// A datastore artifact could not be read or written.
     DatastoreUnavailable,
     /// An upstream model provider (for example an embedding call) failed.
@@ -51,11 +53,12 @@ pub enum JobFailureCode {
 
 impl JobFailureCode {
     /// Every code, in registry order.
-    pub const ALL: [JobFailureCode; 8] = [
+    pub const ALL: [JobFailureCode; 9] = [
         Self::AttemptsExhausted,
         Self::InvalidInput,
         Self::NotFound,
         Self::StorageError,
+        Self::StagingSpace,
         Self::DatastoreUnavailable,
         Self::ProviderError,
         Self::ArtifactBlocked,
@@ -68,6 +71,7 @@ impl JobFailureCode {
             Self::InvalidInput => "invalid_input",
             Self::NotFound => "not_found",
             Self::StorageError => "storage_error",
+            Self::StagingSpace => "staging_space",
             Self::DatastoreUnavailable => "datastore_unavailable",
             Self::ProviderError => "provider_error",
             Self::ArtifactBlocked => "artifact_blocked",
@@ -85,6 +89,7 @@ impl JobFailureCode {
             }
             Self::NotFound => "build job failed: something the job names no longer exists",
             Self::StorageError => "build job failed: a storage error occurred; see the server log",
+            Self::StagingSpace => "build job failed: insufficient staging space before direct build extraction",
             Self::DatastoreUnavailable => {
                 "build job failed: a datastore artifact could not be read or written"
             }
@@ -154,7 +159,8 @@ pub fn classify(e: &KernelError) -> JobFailure {
         | KernelError::IdempotencyMismatch
         | KernelError::Unauthenticated(_)
         | KernelError::Forbidden(_)
-        | KernelError::RateLimited(_) => return JobFailure::unclassified(),
+        | KernelError::RateLimited(_)
+        | KernelError::Overloaded(_) => return JobFailure::unclassified(),
     };
     JobFailure::classified(code)
 }

@@ -226,6 +226,7 @@ async fn classes_tied_at_the_highest_level_are_refused_before_the_source_is_reac
         }]),
         server_url: Some(server_url),
         server_token_ref: None,
+        server_inline_seal_bytes: Default::default(),
         target_server_version: "1.5.2".into(),
         max_concurrency: 4,
         egress_default_deny: true,

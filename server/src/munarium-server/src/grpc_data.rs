@@ -4,9 +4,11 @@
 //! REST-only for now), and the shape half of RunbookService (the executor
 //! RPCs answer UNIMPLEMENTED until the milestone — never fake).
 
-use crate::error::to_status;
+use crate::error::{to_status, ApiError};
+use crate::evidence_api::upload::{document::Document, Upload};
 use crate::state::AppState;
 use munarium_api_conv::Convert;
+use munarium_core::sources::SourceContent;
 use munarium_proto::mmp::v1 as pb;
 use std::sync::Arc;
 use tonic::{Request, Response, Status, Streaming};
@@ -42,8 +44,12 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
 
         let mut stream = req.into_inner();
         let mut header: Option<pb::SourceHeader> = None;
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut accumulated = self.state.memory.reserve(0).map_err(|e| e.to_status())?;
+        let status = |e: ApiError| match e {
+            ApiError::Mesh(e) => to_status(&e),
+            ApiError::Custom(e) => e.to_status(),
+        };
+        let most = self.state.document_limit() as usize;
+        let mut document = Document::new(&self.state, None).map_err(status)?;
         while let Some(msg) = stream.message().await? {
             match msg.msg {
                 Some(pb::put_source_request::Msg::Header(h)) => header = Some(h),
@@ -53,19 +59,15 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                     // total is bounded here to the same ceiling the REST twin
                     // (`PUT /v1/sources`) enforces, or an rw token could grow
                     // this buffer without limit.
-                    if bytes.len().saturating_add(c.len()) > crate::rest::MAX_SOURCE_BYTES {
+                    if document.len().saturating_add(c.len()) > most {
                         return Err(Status::resource_exhausted(
-                            munarium_limits::Limit::UploadBytes.refusal(
-                                crate::rest::MAX_SOURCE_BYTES as u64,
-                                Some(bytes.len().saturating_add(c.len()) as u64),
+                            munarium_limits::Limit::DocumentBytes.refusal(
+                                most as u64,
+                                Some(document.len().saturating_add(c.len()) as u64),
                             ),
                         ));
                     }
-                    accumulated
-                        .grow_to(bytes.len() + c.len())
-                        .map_err(|e| e.to_status())?;
-                    bytes.reserve_exact(c.len());
-                    bytes.extend_from_slice(&c)
+                    document.push(&self.state, c.into()).await.map_err(status)?;
                 }
                 None => {}
             }
@@ -80,13 +82,19 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                 "SourceHeader.filename is required: it is the source's identity and storage path",
             ));
         }
-        let _store = self
-            .state
-            .memory
-            .reserve(bytes.len())
-            .map_err(|e| e.to_status())?;
-        let (source_id, content_hash, already_existed) = retrieval
-            .put_source(
+        let body;
+        let (content, copy) = match document.finish(&self.state).await.map_err(status)? {
+            Upload::Memory(bytes) => {
+                body = bytes;
+                (SourceContent::Bytes(&body), body.len())
+            }
+            Upload::File(file) => (SourceContent::Staged(Box::new(file)), 0),
+        };
+        let bytes_len = content.size() as u64;
+        let _store = self.state.memory.reserve(copy).map_err(|e| e.to_status())?;
+        let document_date = crate::grpc::none_if_empty(&header.document_date);
+        let stored = retrieval
+            .put_source_content(
                 &header.declared_sha256,
                 if header.media_type.is_empty() {
                     "application/octet-stream"
@@ -99,15 +107,18 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                 } else {
                     Some(&header.shape_ref)
                 },
-                &bytes,
+                document_date.as_deref(),
+                content,
             )
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::PutSourceResponse {
-            source_id,
-            content_hash,
-            bytes_len: bytes.len() as u64,
-            already_existed,
+            source_id: stored.source_id,
+            content_hash: stored.content_hash,
+            bytes_len,
+            already_existed: stored.existed,
+            document_date: document_date.unwrap_or_default(),
+            document_date_removed: stored.date_removed,
         }))
     }
 
@@ -182,6 +193,7 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                 media_type: f.media_type,
                 content_base64: base64::engine::general_purpose::STANDARD.encode(&f.content),
                 sha256: crate::grpc::none_if_empty(&f.sha256),
+                document_date: crate::grpc::none_if_empty(&f.document_date),
                 collections: (!f.collections.is_empty()).then_some(f.collections),
             })
             .collect();
@@ -196,6 +208,8 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                     source_id: r.source_id.unwrap_or_default(),
                     sha256: r.sha256.unwrap_or_default(),
                     existed: r.existed,
+                    document_date: r.document_date.unwrap_or_default(),
+                    document_date_removed: r.document_date_removed,
                     bound_to: r.bound_to,
                     error: r.error.unwrap_or_default(),
                 })
@@ -247,11 +261,7 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
                 &access,
                 parsed.collection.as_deref().unwrap_or_default(),
                 &inner.query,
-                if inner.top_k == 0 {
-                    10
-                } else {
-                    inner.top_k as usize
-                },
+                crate::limit_notice::search_top_k((inner.top_k > 0).then_some(inner.top_k)),
                 crate::grpc::none_if_empty(&inner.index_version).as_deref(),
                 parsed.documents.as_ref(),
             )
@@ -268,11 +278,9 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
                 .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
                     query: inner.query,
                     shape_ref: inner.shape_ref,
-                    top_k: if inner.top_k == 0 {
-                        10
-                    } else {
-                        inner.top_k as usize
-                    },
+                    top_k: crate::limit_notice::search_top_k(
+                        (inner.top_k > 0).then_some(inner.top_k),
+                    ),
                     filter: None,
                     index_version: if inner.index_version.is_empty() {
                         None
@@ -390,9 +398,10 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
         let collections = crate::collections_api::op_list_collections(&self.state, &ctx.tenant_id)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListCollectionsResponse {
+        let reply = pb::ListCollectionsResponse {
             collections: collections.into_iter().map(collection_info_pb).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn get_collection(
@@ -559,7 +568,7 @@ impl pb::runbook_service_server::RunbookService for RunbookSvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListRunbooksResponse {
+        let reply = pb::ListRunbooksResponse {
             runbooks: runbooks
                 .into_iter()
                 .map(|r| pb::RunbookSummary {
@@ -576,7 +585,8 @@ impl pb::runbook_service_server::RunbookService for RunbookSvc {
                     created_at: r.created_at,
                 })
                 .collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn get_runbook_info(

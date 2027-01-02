@@ -94,9 +94,41 @@ the context budget first.
 
 A source is a collection name, `matrix:<dataView>`, `facts:<version_id>`, or
 `scope:<prefix>`. All of them resolve at **apply** time, so a turn cannot widen
-its own reach by naming something new — and a layer's collections are further
-intersected with the session's own access snapshot, which narrows and never
-widens.
+its own reach by naming something new. Server searches a document layer
+only within the collections permitted by both the session's opening
+clearance and the current token. This document filter leaves Matrix
+authorization and fact selection unchanged. For questions over MCP, an operator
+can limit which tool sets read a `facts:` lineage with
+[lineage rules](../ops/mcp.md#rules-for-ledger-lineages).
+
+### Time limit of a Matrix layer
+
+`deadlineMs` is the longest time that a layer waits for Matrix, 10 seconds without
+the field. The limit `session.layer_deadline_ms` permits at most 600000 (10 minutes),
+and validation refuses a larger value. If a published runbook has one, the layer
+waits 10 minutes at most.
+
+### Facts of a long version
+
+A facts layer reads every fact of its version and the parents, on each turn. The
+turn takes longer as they grow. If the layer needs only the latest facts, or only
+those of one topic, say so:
+
+```yaml
+        - name: ledger
+          sources: [facts:memv-..., scope:orders]  # only facts with this scope
+          newestFacts: 200                          # and of these the newest 200
+```
+
+`newestFacts` counts the facts that hold now: a replaced or disputed fact does not
+count. If there are more, the layer in the response's `hierarchy` has
+`truncated: true`, and the model is told that it sees only the newest facts. If these
+do not fit the context budget, the layer keeps the newest ones. Without the field,
+the layer works as before.
+
+Use the field or a scope for a version that grows without an end. Measure a turn
+with your own data to decide from which size. A question that needs every fact,
+such as a count, needs a layer without the field.
 
 The model never writes SQL. It selects a pre-declared contract by name, so the
 injection surface is not defended against; it does not exist.
@@ -112,6 +144,7 @@ user, with money already spent.
 | a `required` + `preserveCompleteResult` layer whose `maxBytes` exceeds the context budget | **every turn it ever serves must refuse** — a contradiction in the document, caught once instead of once per paid call |
 | `preserveCompleteResult` with no `maxBytes` | the check above becomes uncheckable, so the contradiction could only appear at turn time |
 | a bare `facts` with no version | sessions carry no memory-version binding, so it could only ever refuse — a runbook that validates and then fails every turn is the vacuously-green trap in reverse |
+| `newestFacts` of 0, or on a layer without a `facts:` source | the layer would never have facts |
 | a profile of only `fallback` layers | nothing ever runs first |
 | a `defaultResearchProfile` naming nothing | silently serving no hierarchy would be worse than saying so |
 

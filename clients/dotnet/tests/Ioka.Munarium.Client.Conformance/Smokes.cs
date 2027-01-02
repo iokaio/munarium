@@ -57,6 +57,20 @@ public class Smokes
           credentialRef: { env: MUNARIUM_SECRET_NETSMOKE_UNSET }
         """;
 
+    /// <summary>The same bytes with a date are a change. Without one the date goes.</summary>
+    private static async Task CheckDocumentDate(MunariumClient client, byte[] content, string path)
+    {
+        foreach (var date in new[] { "2026-03-31", null })
+        {
+            var put = await client.Ingest.PutSourceAsync(
+                TwoChunks(content),
+                new SourceMeta { Filename = path, ShapeRef = ShapeRef, DocumentDate = date });
+            Assert.Equal(date, put.DocumentDate);
+            Assert.False(put.AlreadyExisted);
+            Assert.Equal(date is null, put.DocumentDateRemoved);
+        }
+    }
+
     /// <summary>A REPLAYABLE two-chunk source — the factory shape the
     /// transports need to retry a transient upload failure.</summary>
     private static ChunkSource TwoChunks(byte[] data)
@@ -89,6 +103,7 @@ public class Smokes
         var second = await rest.Ingest.PutSourceAsync(
             TwoChunks(content), declared, filename: "netsmoke.txt", shapeRef: ShapeRef);
         Assert.True(second.AlreadyExisted);
+        await CheckDocumentDate(rest, content, "netsmoke.txt");
 
         var recorded = await rest.Ingest.RecordIngestAsync(version, declared, ShapeRef);
         Assert.True(recorded.Seq > 0);
@@ -130,6 +145,7 @@ public class Smokes
             TwoChunks(content2), declared2, "text/plain",
             filename: "netsmoke-grpc.txt", shapeRef: ShapeRef);
         Assert.Equal(declared2, uploaded.ContentHash);
+        await CheckDocumentDate(grpc, content2, "netsmoke-grpc.txt");
         Assert.True((await grpc.Ingest.RecordIngestAsync(version, declared2, ShapeRef)).Seq > 0);
 
         var grpcResult = await grpc.Retrieval.SearchAsync("printer", ShapeRef, topK: 5);

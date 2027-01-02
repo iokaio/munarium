@@ -461,9 +461,10 @@ Cases 11 to 13 use what 1.5.2 added.
   Leadership asks how a project looked three weeks ago.
 - **Sources.** `landing`, a CSV export plus `manifest.json` for each Friday, with
   the manifest's `snapshotId` naming the week.
-- **Matrix produces.** One document per project from the manifest-verified
-  rows ([landing fixture](../../fixtures/clearview/README.md) shows `public-v1`
-  then `public-v2`).
+- **The direct worker produces** one document per project from the verified
+  rows. The [landing fixture](../../fixtures/clearview/README.md) shows
+  `public-v1` then `public-v2`. Service sync refuses the fixture's class
+  credential.
 - **Server uses it.** In-place updates and a new index version per sync.
   The earlier version stays in the retention window.
 - **You gain.** A deterministic, hash-checked input for each week. For a
@@ -595,22 +596,14 @@ Docker with Compose. Detail lives in the linked guides.
 
 ### 1. Install and run Matrix
 
-Create a local Compose override that mounts the fictional `public-v1` export
-read-only and sets the root inside the Matrix container. Run this in PowerShell
-from `matrix/`.
+Run these commands in PowerShell from `matrix/`. For the record sync in
+steps 2–5 you also need a PostgreSQL source with a read-only login and
+row-level security. The Compose stack does not provision that source.
 
 ```powershell
-@'
-services:
-  munarium-matrix:
-    volumes:
-      - ./fixtures/clearview/landing/public-v1:/exports:ro
-    environment:
-      MUNARIUM_MATRIX_FILE_ROOT: /exports
-'@ | Set-Content -Encoding utf8 compose.landing.local.yaml
 $env:MUNARIUM_SERVER_IMAGE = 'iokaio/munarium:1.6.0'
 $env:MUNARIUM_MATRIX_COMPOSE_SERVER_URL = 'http://munarium-server:8080'
-docker compose -f docker-compose.yml -f compose.landing.local.yaml --profile server up -d --build
+docker compose -f docker-compose.yml --profile server up -d --build
 $env:MUNARIUM_MATRIX_TOKEN = 'mxdev' # Matrix rw, tenant-default; development only
 cargo run -p munarium-matrix-cli -- version
 Invoke-RestMethod http://127.0.0.1:8180/version
@@ -630,13 +623,21 @@ signature as [CONTAINER.md](../../CONTAINER.md#verify-the-signature) describes.
 
 ### 2. Configure a source
 
-Use the ClearView [public source](../../fixtures/clearview/landing/public.source.yaml),
-whose name is `allotments-public`. Validate locally, then apply with Matrix
-`rw`; listing accepts any authenticated Matrix role:
+Use the [PostgreSQL template](../../fixtures/assets/valid/datasource.crm.yaml)
+for a source named `crm` with an `opportunities` table. Prepare a local copy
+with the correct host, database, egress allowlist, projected columns and
+credential reference. Make the reference available to the worker. Remove
+the example schedule for a manual run. Set `$SourceFile` to your copy's
+path. Validate locally, then apply with Matrix `rw`.
+
+The [ClearView exports](../../fixtures/clearview/README.md) are for direct
+worker tests. Applying their YAML can succeed, but the landing adapter
+cannot bind their class credentials. Service sync refuses them with
+`policy_delegation_unavailable`. Keep those exports isolated.
 
 ```powershell
-cargo run -p munarium-matrix-cli -- validate -f fixtures/clearview/landing/public.source.yaml
-cargo run -p munarium-matrix-cli -- apply -f fixtures/clearview/landing/public.source.yaml
+cargo run -p munarium-matrix-cli -- validate -f $SourceFile
+cargo run -p munarium-matrix-cli -- apply -f $SourceFile
 cargo run -p munarium-matrix-cli -- list datasources
 ```
 
@@ -652,7 +653,7 @@ example.
 ### 3. Prepare Server to receive it
 
 Matrix uploads. Server must have a collection whose runbook `filenamePrefix`
-matches the Matrix path (`allotments-public/allotments/` for this record source,
+matches the Matrix path (`crm/opportunities/` for this record source,
 or the class `pathPrefix` for document sources). Limit the ingest credential
 to its intended collection. Use Server `rw` to configure the collection and
 runbook, with the required user identity header. See
@@ -664,18 +665,16 @@ document-source classes use their configured ingest credentials.
 ### 4. Materialize
 
 ```powershell
-cargo run -p munarium-matrix-cli -- sync allotments-public        # records, Mode A
+cargo run -p munarium-matrix-cli -- sync crm        # records, Mode A
 ```
 
-`sync` needs Matrix `rw` and queues one job per authorization class. Watch
+`sync` needs Matrix `rw` and queues one job for the single class. Watch
 `mxctl journal` with Matrix `mgmt` (the Compose token is
 `mxmgmt`; switch `MUNARIUM_MATRIX_TOKEN` back to `mxdev` for `rw` operations).
 For a separately configured document asset, `mxctl sync-documents <name>` also
 needs `rw`. A source with a `sync.schedule` cron runs on that schedule.
 A `schema_drift` refusal stops the run unless the asset opts in with
-`onDrift: compat:<decision-id>`. For the landing export, point
-`MUNARIUM_MATRIX_FILE_ROOT` at the export directory
-([clearview fixtures](../../fixtures/clearview/README.md)).
+`onDrift: compat:<decision-id>`.
 
 ### 5. Verify in Server
 
@@ -703,7 +702,7 @@ Check each of the following, using the
 
 ### 6. Capture a dated query document
 
-This step is separate from the landing example above. It uses the fictional
+This step is separate from the record sync above. It uses the fictional
 PostgreSQL [query-document fixture](../../fixtures/query-documents/README.md),
 whose README lists the source it needs and a script that runs the whole path
 with Server. With the source reachable and Matrix `rw`:

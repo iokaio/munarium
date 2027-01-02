@@ -251,3 +251,52 @@ fn wire_evidence_rows_preserve_null_and_empty_string_in_both_directions() {
     assert_eq!(parsed_one_col.rows[1]["text"], json!(""));
     assert_eq!(serde_json::to_value(&parsed_one_col).unwrap(), one_col);
 }
+
+#[test]
+fn openapi_models_preserve_future_labels_fields_and_exact_pins() {
+    use crate::models_generated::{ClaimDto, GateFindingDto};
+    let wire = json!({
+        "id":"c", "version_id":"v", "seq":u64::MAX,
+        "claim_type":"new_type", "subject":"s", "key":"k", "value":"v",
+        "normalized_text":"s.k=v", "status":"new_status", "provenance":"new_origin",
+        "extra":{"status":"unrelated"}
+    });
+    let claim: ClaimDto = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(claim.seq, u64::MAX);
+    assert_eq!(claim.status, "new_status");
+    assert_eq!(claim.claim_type, "new_type");
+    assert_eq!(claim.provenance, "new_origin");
+    assert_eq!(serde_json::to_value(claim).unwrap(), wire);
+    let finding = json!({"rule_id":"r","severity":"future","message":"m","extra":true});
+    let parsed: GateFindingDto = serde_json::from_value(finding.clone()).unwrap();
+    assert_eq!(parsed.severity, "future");
+    assert_eq!(serde_json::to_value(parsed).unwrap(), finding);
+    for value in ["-1", "1.0", "true", "18446744073709551616"] {
+        let body = format!(r#"{{"head_seq":{value}}}"#);
+        assert!(serde_json::from_str::<crate::models_generated::HeadResponse>(&body).is_err());
+    }
+}
+
+#[test]
+fn a_reference_names_the_lines_of_its_passage() {
+    use crate::models_generated::SourceReference;
+    let mut wire = json!({
+        "id":"s1", "collection_id":"c", "collection_name":"harbor", "index_version":"i",
+        "source_id":"src", "source_path":"a.pdf", "source_content_hash":"00", "chunk_id":"k"
+    });
+    // A server from before these fields sends none of them.
+    let older: SourceReference = serde_json::from_value(wire.clone()).unwrap();
+    assert!(older.regions.is_none() && older.region_missing.is_none());
+    wire["page"] = 2.into();
+    wire["page_basis"] = "document".into();
+    wire["region_missing"] = "other_text_inside".into();
+    wire["regions"] = json!([{"x":72.0, "y":90.5, "width":400.0, "height":12.0}]);
+    let reference: SourceReference = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(reference.page, Some(2));
+    assert_eq!(reference.regions.as_ref().unwrap()[0].y, 90.5);
+    assert_eq!(
+        reference.region_missing.as_deref(),
+        Some("other_text_inside")
+    );
+    assert_eq!(serde_json::to_value(reference).unwrap(), wire);
+}

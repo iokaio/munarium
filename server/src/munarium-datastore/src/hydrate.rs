@@ -22,22 +22,34 @@
 //! half-written artifact at a sealed path, and a crash leaves a `.partial`
 //! directory that startup reconciliation removes rather than a
 //! plausible-looking broken artifact.
+//!
+//! ## Artifacts that an earlier process left
+//!
+//! [`L1Cache::reconcile_startup`] takes the directory for this process alone
+//! and counts the sealed artifacts that it finds. Nobody gets one of them
+//! before [`L1Cache::hydrate`] has compared all its bytes with the manifest,
+//! and the manifest with the artifact id. One that differs is removed and
+//! fetched again.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::model::ArtifactManifest;
 use crate::store::ArtifactStore;
 use crate::verify::{
-    validate_manifest, verify_component, verify_manifest_bytes, Limits, ReaderCapabilities,
+    validate_manifest, verify_component, verify_component_file, verify_manifest_bytes, Limits,
+    ReaderCapabilities,
 };
 use crate::{ArtifactCacheKey, Error};
 
 /// Written last, after everything else is durable.
 pub const COMPLETE_MARKER: &str = "COMPLETE";
 const PARTIAL_SUFFIX: &str = ".partial";
+/// Held for the life of the process that uses the directory. The name cannot
+/// be an isolation domain.
+const OWNER_LOCK: &str = ".owner.lock";
 
 /// Why an artifact is resident, which decides whether it may be evicted.
 ///
@@ -68,6 +80,13 @@ pub struct ResidentArtifact {
     pub last_access: SystemTime,
 }
 
+impl ResidentArtifact {
+    fn unused_for(&self, quiet: Duration) -> bool {
+        self.residency == Residency::Opportunistic
+            && self.last_access.elapsed().unwrap_or_default() >= quiet
+    }
+}
+
 /// High and low watermarks, not "delete one file when full".
 ///
 /// Evicting exactly enough to fit the next arrival guarantees the next arrival
@@ -96,17 +115,44 @@ impl CacheBudget {
 
 /// The local artifact cache.
 pub struct L1Cache {
-    root: PathBuf,
+    /// `None`: this process keeps no artifacts.
+    root: Option<PathBuf>,
     budget: CacheBudget,
     state: Mutex<CacheState>,
     /// Signalled whenever a hydration finishes, so waiters wake instead of
     /// polling. Paired with `CacheState::in_flight`.
     finished: Condvar,
+    /// The lock on the directory, from `reconcile_startup` on.
+    owner: OnceLock<std::fs::File>,
+}
+
+/// What became of the artifacts that an earlier process left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskReuse {
+    /// Not checked yet, because nobody asked for them.
+    pub waiting: usize,
+    /// Checked and in use again without a download.
+    pub reused: usize,
+    /// Different from their manifest or not readable, so removed.
+    pub rejected: usize,
+}
+
+/// An artifact of an earlier process that nobody has checked yet.
+struct Unchecked {
+    bytes: u64,
+    sealed_at: SystemTime,
 }
 
 #[derive(Default)]
 struct CacheState {
     resident: HashMap<ArtifactCacheKey, ResidentArtifact>,
+    /// Counted in `resident_bytes` and evicted before everything else.
+    unchecked: HashMap<ArtifactCacheKey, Unchecked>,
+    reuse: DiskReuse,
+    /// When an unchecked artifact was last found or asked for.
+    last_reuse: Option<Instant>,
+    // Preserve exact subtraction even if the exported u64 sum saturates.
+    resident_bytes: u128,
     /// Keys whose bytes were found corrupt. Quarantine is per KEY, so one
     /// tenant's corrupt copy never suppresses another tenant's identical
     /// content, and never reveals that the other tenant holds it.
@@ -116,20 +162,67 @@ struct CacheState {
     in_flight: HashSet<ArtifactCacheKey>,
 }
 
+impl CacheState {
+    fn insert(&mut self, key: ArtifactCacheKey, artifact: ResidentArtifact) {
+        let bytes = u128::from(artifact.bytes);
+        if let Some(old) = self.resident.insert(key, artifact) {
+            self.resident_bytes -= u128::from(old.bytes);
+        }
+        self.resident_bytes += bytes;
+    }
+
+    fn use_resident(
+        &mut self,
+        key: &ArtifactCacheKey,
+        residency: Residency,
+    ) -> Option<ResidentArtifact> {
+        let existing = self.resident.get_mut(key)?;
+        existing.residency = existing.residency.max(residency);
+        existing.last_access = SystemTime::now();
+        Some(existing.clone())
+    }
+
+    fn remove_unchecked(&mut self, key: &ArtifactCacheKey) {
+        if let Some(old) = self.unchecked.remove(key) {
+            self.resident_bytes -= u128::from(old.bytes);
+        }
+    }
+}
+
 impl L1Cache {
     pub fn new(root: impl Into<PathBuf>, budget: CacheBudget) -> Result<Self, Error> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Self {
+        Ok(Self::at(Some(root), budget))
+    }
+
+    /// The cache of a process that leaves all artifacts to others. It is
+    /// always empty, and it refuses to fetch one.
+    pub fn elsewhere() -> Self {
+        let none = CacheBudget {
+            high_watermark_bytes: 0,
+            low_watermark_bytes: 0,
+        };
+        Self::at(None, none)
+    }
+
+    fn at(root: Option<PathBuf>, budget: CacheBudget) -> Self {
+        Self {
             root,
             budget,
             state: Mutex::new(CacheState::default()),
             finished: Condvar::new(),
-        })
+            owner: OnceLock::new(),
+        }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    fn directory(&self) -> Result<&Path, Error> {
+        self.root()
+            .ok_or_else(|| Error::Unsupported("this process keeps no artifacts".into()))
     }
 
     /// The cache state. The lock is poisoned only if a thread panicked while
@@ -143,19 +236,75 @@ impl L1Cache {
     }
 
     fn sealed_path(&self, key: &ArtifactCacheKey) -> Result<PathBuf, Error> {
-        Ok(self.root.join(key.l1_relative_path()?))
+        Ok(self.directory()?.join(key.l1_relative_path()?))
     }
 
     pub fn resident(&self, key: &ArtifactCacheKey) -> Option<ResidentArtifact> {
         self.state().resident.get(key).cloned()
     }
 
+    /// A verified artifact for a reader: it counts as used now, and its
+    /// residency is raised to `residency`. Nothing is fetched.
+    pub fn use_resident(
+        &self,
+        key: &ArtifactCacheKey,
+        residency: Residency,
+    ) -> Option<ResidentArtifact> {
+        self.state().use_resident(key, residency)
+    }
+
     pub fn is_quarantined(&self, key: &ArtifactCacheKey) -> bool {
         self.state().quarantined.contains(key)
     }
 
+    /// Artifact count and payload bytes on disk from the same snapshot,
+    /// unchecked artifacts of an earlier process included.
+    pub fn occupancy(&self) -> (usize, u64) {
+        let state = self.state();
+        (
+            state.resident.len() + state.unchecked.len(),
+            total_bytes(&state),
+        )
+    }
+
+    pub fn disk_reuse(&self) -> DiskReuse {
+        let state = self.state();
+        DiskReuse {
+            waiting: state.unchecked.len(),
+            ..state.reuse
+        }
+    }
+
     pub fn used_bytes(&self) -> u64 {
         total_bytes(&self.state())
+    }
+
+    /// The largest verified artifact.
+    pub fn largest_bytes(&self) -> Option<u64> {
+        self.state().resident.values().map(|r| r.bytes).max()
+    }
+
+    /// The other verified artifacts are the first to leave from now on. Those
+    /// that nobody used or needed for `quiet` are the result, for
+    /// [`Self::evict_unused`].
+    pub fn need_only(
+        &self,
+        needed: &HashSet<ArtifactCacheKey>,
+        quiet: Duration,
+    ) -> Vec<ArtifactCacheKey> {
+        let mut state = self.state();
+        let others = state.resident.values_mut();
+        let others = others.filter(|r| r.residency < Residency::Pinned && !needed.contains(&r.key));
+        let mut unused = Vec::new();
+        for other in others {
+            if other.residency > Residency::Opportunistic {
+                other.residency = Residency::Opportunistic;
+                other.last_access = SystemTime::now();
+            } else if other.unused_for(quiet) {
+                unused.push(other.key.clone());
+            }
+        }
+        unused
     }
 
     /// Hydrate an artifact from a store into L1.
@@ -189,10 +338,8 @@ impl L1Cache {
                      verified republish clears it"
                 )));
             }
-            if let Some(existing) = st.resident.get_mut(key) {
-                existing.residency = existing.residency.max(residency);
-                existing.last_access = SystemTime::now();
-                return Ok(existing.clone());
+            if let Some(existing) = st.use_resident(key, residency) {
+                return Ok(existing);
             }
             // True single-flight: a second caller WAITS for the download in
             // progress rather than starting its own or being turned away.
@@ -217,10 +364,8 @@ impl L1Cache {
                     "{key} was quarantined by the hydration this call waited on"
                 )));
             }
-            if let Some(existing) = st.resident.get_mut(key) {
-                existing.residency = existing.residency.max(residency);
-                existing.last_access = SystemTime::now();
-                return Ok(existing.clone());
+            if let Some(existing) = st.use_resident(key, residency) {
+                return Ok(existing);
             }
             // Neither resident nor quarantined: it failed transiently -- a
             // timeout, say. This caller tries for itself, because one caller's
@@ -235,7 +380,10 @@ impl L1Cache {
         // caller for it would wait on the condvar for a wake that never comes.
         let outcome = {
             let _guard = InFlightGuard { cache: self, key };
-            self.hydrate_inner(key, store, reader, limits, residency)
+            match self.reuse_from_disk(key, reader, limits, residency) {
+                Some(reused) => Ok(reused),
+                None => self.hydrate_inner(key, store, reader, limits, residency),
+            }
         };
         {
             let mut st = self.state();
@@ -268,6 +416,79 @@ impl L1Cache {
             // one flaky fetch permanently unserve an artifact that is fine.
             Err(e) => Err(e),
         }
+    }
+
+    /// Take an artifact of an earlier process back into use, or remove it.
+    /// The caller holds the in-flight mark of the key.
+    ///
+    /// The local copy is only a cache, so a difference is no evidence about
+    /// the store: nothing is quarantined, and the download decides.
+    fn reuse_from_disk(
+        &self,
+        key: &ArtifactCacheKey,
+        reader: &ReaderCapabilities,
+        limits: &Limits,
+        residency: Residency,
+    ) -> Option<ResidentArtifact> {
+        let expected = {
+            let mut st = self.state();
+            let bytes = st.unchecked.get(key)?.bytes;
+            st.last_reuse = Some(Instant::now());
+            bytes
+        };
+        let path = self.sealed_path(key).ok()?;
+        let checked = self.check_leaf(key, &path, expected, reader, limits);
+        if checked.is_err() {
+            // `hydrate_inner` removes what is left, or reports why it cannot.
+            let _ = std::fs::remove_dir_all(&path);
+        }
+        let mut st = self.state();
+        st.last_reuse = Some(Instant::now());
+        st.remove_unchecked(key);
+        if checked.is_err() {
+            st.reuse.rejected += 1;
+            return None;
+        }
+        st.reuse.reused += 1;
+        let resident = ResidentArtifact {
+            key: key.clone(),
+            path,
+            bytes: expected,
+            residency,
+            last_access: SystemTime::now(),
+        };
+        st.insert(key.clone(), resident.clone());
+        Some(resident)
+    }
+
+    /// Every byte of a leaf against the manifest, and the manifest against the
+    /// artifact id, as a download does it. The files are read in pieces and not
+    /// mapped: a read error on a mapped file would end the process.
+    fn check_leaf(
+        &self,
+        key: &ArtifactCacheKey,
+        path: &Path,
+        expected: u64,
+        reader: &ReaderCapabilities,
+        limits: &Limits,
+    ) -> Result<(), Error> {
+        let manifest_bytes = std::fs::read(path.join(crate::shard::MANIFEST))?;
+        verify_manifest_bytes(&manifest_bytes, &key.artifact_id)?;
+        let manifest: ArtifactManifest = serde_json::from_slice(&manifest_bytes)
+            .map_err(|e| Error::Invalid(format!("manifest does not parse: {e}")))?;
+        validate_manifest(&manifest, reader, limits)?;
+        // An optional component that is absent differs too: only the store
+        // can say whether it exists.
+        let declared: u64 = manifest.components.iter().map(|c| c.bytes_len).sum();
+        if declared.saturating_add(manifest_bytes.len() as u64) != expected
+            || declared > self.budget.high_watermark_bytes
+        {
+            return Err(Error::Integrity("the files have another size".into()));
+        }
+        for c in &manifest.components {
+            verify_component_file(c, std::fs::File::open(path.join(&c.path))?)?;
+        }
+        Ok(())
     }
 
     fn hydrate_inner(
@@ -368,7 +589,7 @@ impl L1Cache {
             residency,
             last_access: SystemTime::now(),
         };
-        self.state().resident.insert(key.clone(), resident.clone());
+        self.state().insert(key.clone(), resident.clone());
         Ok(resident)
     }
 
@@ -408,19 +629,28 @@ impl L1Cache {
                 if used <= self.budget.low_watermark_bytes {
                     break;
                 }
-                // Weakest residency first, then least recently used. Sorting by
+                // What nobody asked for since the start goes first. Then the
+                // weakest residency, then least recently used. Sorting by
                 // residency before recency is what stops a busy prewarm from
                 // evicting the serving-required set.
-                st.resident
-                    .values()
-                    .filter(|r| r.residency < Residency::Pinned)
-                    .filter(|r| except != Some(&r.key))
-                    .min_by(|a, b| {
-                        a.residency
-                            .cmp(&b.residency)
-                            .then_with(|| a.last_access.cmp(&b.last_access))
-                    })
-                    .map(|r| r.key.clone())
+                let unchecked = st
+                    .unchecked
+                    .iter()
+                    .filter(|(key, _)| !st.in_flight.contains(key))
+                    .min_by_key(|(_, leaf)| leaf.sealed_at)
+                    .map(|(key, _)| key.clone());
+                unchecked.or_else(|| {
+                    st.resident
+                        .values()
+                        .filter(|r| r.residency < Residency::Pinned)
+                        .filter(|r| except != Some(&r.key) && !st.in_flight.contains(&r.key))
+                        .min_by(|a, b| {
+                            a.residency
+                                .cmp(&b.residency)
+                                .then_with(|| a.last_access.cmp(&b.last_access))
+                        })
+                        .map(|r| r.key.clone())
+                })
             };
             let Some(key) = victim else { break };
             self.evict(&key)?;
@@ -431,18 +661,48 @@ impl L1Cache {
 
     /// Remove one artifact from L1. Its bytes remain in L2, so this is a cache
     /// operation and never data loss.
+    ///
+    /// A key that is being hydrated stays: its bytes are checked just now. A
+    /// hydration that begins during the removal waits for its end.
     pub fn evict(&self, key: &ArtifactCacheKey) -> Result<(), Error> {
-        let path = {
+        self.evict_if(key, |_| true)
+    }
+
+    /// [`Self::evict`], unless a reader took the artifact meanwhile.
+    pub fn evict_unused(&self, key: &ArtifactCacheKey, quiet: Duration) -> Result<(), Error> {
+        self.evict_if(key, |r| r.unused_for(quiet))
+    }
+
+    fn evict_if(
+        &self,
+        key: &ArtifactCacheKey,
+        leaves: impl Fn(&ResidentArtifact) -> bool,
+    ) -> Result<(), Error> {
+        let path = self.sealed_path(key)?;
+        {
             let mut st = self.state();
-            match st.resident.remove(key) {
-                Some(r) => r.path,
-                None => return Ok(()),
+            if st.in_flight.contains(key) || st.resident.get(key).is_some_and(|r| !leaves(r)) {
+                return Ok(());
+            }
+            if let Some(r) = st.resident.remove(key) {
+                st.resident_bytes -= u128::from(r.bytes);
+            } else if st.unchecked.contains_key(key) {
+                st.remove_unchecked(key);
+            } else {
+                return Ok(());
+            }
+            st.in_flight.insert(key.clone());
+        }
+        let removed = {
+            let _guard = InFlightGuard { cache: self, key };
+            if path.exists() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                Ok(())
             }
         };
-        if path.exists() {
-            std::fs::remove_dir_all(&path)?;
-        }
-        Ok(())
+        self.finished.notify_all();
+        Ok(removed?)
     }
 
     /// Clear a quarantine, after an operator has looked or a verified
@@ -451,55 +711,150 @@ impl L1Cache {
         self.state().quarantined.remove(key);
     }
 
-    /// Reconcile in-memory state against the filesystem at startup.
+    /// Take the directory for this process alone and look at what an earlier
+    /// process left there. Call it once, before the first hydration.
     ///
-    /// Removes every `.partial` directory, because a crash leaves one with no
-    /// record of what was verified — and every sealed leaf too. This process
-    /// has not verified those, and trusting a stale cache index is precisely
-    /// what §10.3 says not to do; they are not adopted, and a leaf that is
-    /// never adopted is disk the watermarks cannot see. Left in place, a
-    /// restart's re-hydration of the same set would hold the old copy beside
-    /// the new one for every key it had not yet re-requested — up to twice
-    /// the high watermark on the replica's ephemeral disk. Re-fetching from
-    /// L2 is the cost either way; this just does not pay it in disk as well.
+    /// Another process that holds the directory is a refusal, and nothing was
+    /// removed then: two caches over one directory would each delete what the
+    /// other believes resident. A process that never calls this does not take
+    /// part in the lock.
+    ///
+    /// A `.partial` directory has no record of what was verified, so it is
+    /// removed, and so is a sealed directory without its marker or with
+    /// anything but plain files. The other sealed artifacts stay. They count
+    /// in the used bytes, and [`Self::hydrate`] checks one before its first
+    /// use. Nothing outside the three levels of the artifact layout is touched
+    /// and no link is followed. Returns how many directories were removed.
     pub fn reconcile_startup(&self) -> Result<usize, Error> {
+        let root = self.directory()?;
+        if self.owner.get().is_some() {
+            return Ok(0);
+        }
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(OWNER_LOCK))?;
+        lock.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => Error::Invalid(format!(
+                "{} is in use by another process; each process needs its own directory",
+                root.display()
+            )),
+            std::fs::TryLockError::Error(e) => Error::Io(std::io::Error::new(
+                e.kind(),
+                format!("{} cannot be locked: {e}", root.display()),
+            )),
+        })?;
+        if self.owner.set(lock).is_err() {
+            return Ok(0);
+        }
+
         let mut removed = 0;
-        let mut stack = vec![self.root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for e in entries.flatten() {
-                let path = e.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let is_partial = path
-                    .extension()
-                    .is_some_and(|x| x == PARTIAL_SUFFIX.trim_start_matches('.'));
-                // A sealed leaf is recognizable by what hydration writes
-                // there and nowhere else: the manifest and the marker.
-                let is_sealed_leaf = path.join(COMPLETE_MARKER).exists()
-                    || path.join(crate::shard::MANIFEST).exists();
-                if is_partial || is_sealed_leaf {
-                    std::fs::remove_dir_all(&path)?;
-                    removed += 1;
-                } else {
-                    stack.push(path);
+        for (domain, path) in layout_dirs(root)? {
+            for (version, path) in layout_dirs(&path)? {
+                for (name, path) in child_dirs(&path)? {
+                    let id = name.strip_suffix(PARTIAL_SUFFIX).unwrap_or(&name);
+                    if !crate::is_path_element(id) {
+                        continue;
+                    }
+                    let key = ArtifactCacheKey::new(&domain, &version, id);
+                    let mut st = self.state();
+                    if st.in_flight.contains(&key) || st.resident.contains_key(&key) {
+                        continue;
+                    }
+                    let marker = path.join(COMPLETE_MARKER);
+                    let partial = id.len() != name.len();
+                    if !partial && !marker.exists() && !path.join(crate::shard::MANIFEST).exists() {
+                        continue;
+                    }
+                    let sealed_at = std::fs::symlink_metadata(&marker).and_then(|m| m.modified());
+                    match (partial, sealed_at, plain_bytes(&path)?) {
+                        (false, Ok(sealed_at), Some(bytes)) => {
+                            st.resident_bytes += u128::from(bytes);
+                            st.last_reuse = Some(Instant::now());
+                            st.unchecked.insert(key, Unchecked { bytes, sealed_at });
+                        }
+                        _ => {
+                            std::fs::remove_dir_all(&path)?;
+                            removed += 1;
+                        }
+                    }
                 }
             }
         }
         Ok(removed)
     }
+
+    /// Remove the artifacts of an earlier process that nobody asked for, once
+    /// `quiet` has passed without a request for any of them. Until then a
+    /// Server with much on disk may still be checking them one after another.
+    /// Returns what became of them all.
+    pub fn discard_unchecked(&self, quiet: Duration) -> Result<DiskReuse, Error> {
+        let waiting: Vec<_> = {
+            let st = self.state();
+            let busy = st.unchecked.keys().any(|key| st.in_flight.contains(key));
+            if busy || st.last_reuse.is_some_and(|at| at.elapsed() < quiet) {
+                Vec::new()
+            } else {
+                st.unchecked.keys().cloned().collect()
+            }
+        };
+        for key in &waiting {
+            // One that was asked for meanwhile is in use and stays.
+            if self.state().unchecked.contains_key(key) {
+                self.evict(key)?;
+            }
+        }
+        Ok(self.disk_reuse())
+    }
+}
+
+/// The real directories in `dir`, by name. A link is none.
+fn child_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            if let Ok(name) = entry.file_name().into_string() {
+                found.push((name, entry.path()));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn layout_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    let mut dirs = child_dirs(dir)?;
+    dirs.retain(|(name, _)| crate::is_path_element(name));
+    Ok(dirs)
+}
+
+/// The bytes of all files below `dir`, or `None` if it holds anything that is
+/// neither a file nor a directory.
+fn plain_bytes(dir: &Path) -> Result<Option<u64>, Error> {
+    let mut bytes = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file() {
+                bytes = bytes.saturating_add(entry.metadata()?.len());
+            } else {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(bytes))
 }
 
 /// Resident bytes, saturating: a sum that cannot overflow keeps every
 /// critical section panic-free, which is what makes recovering a poisoned
 /// state lock sound.
 fn total_bytes(st: &CacheState) -> u64 {
-    st.resident
-        .values()
-        .fold(0u64, |sum, r| sum.saturating_add(r.bytes))
+    u64::try_from(st.resident_bytes).unwrap_or(u64::MAX)
 }
 
 /// Releases a key's in-flight mark when dropped — on the normal path and on a
@@ -859,7 +1214,7 @@ mod tests {
             let k = key("dom", name);
             let path = c.sealed_path(&k).unwrap();
             std::fs::create_dir_all(&path).unwrap();
-            c.state.lock().unwrap().resident.insert(
+            c.state.lock().unwrap().insert(
                 k.clone(),
                 ResidentArtifact {
                     key: k.clone(),
@@ -871,18 +1226,56 @@ mod tests {
             );
             k
         };
+        assert_eq!(c.occupancy(), (0, 0));
+        insert("opp", 25, Residency::Opportunistic);
         let opportunistic = insert("opp", 100, Residency::Opportunistic);
         let prewarm = insert("pre", 100, Residency::StagedPrewarm);
         let required = insert("req", 100, Residency::ServingRequired);
         let pinned = insert("pin", 100, Residency::Pinned);
 
+        assert_eq!(c.occupancy(), (4, 400));
         let evicted = c.evict_to_low_watermark().unwrap();
+        assert_eq!(c.occupancy(), (1, 100));
         assert_eq!(evicted[0], opportunistic, "weakest goes first");
         assert!(evicted.contains(&prewarm));
         assert!(!evicted.contains(&pinned), "a pin is never evicted");
         assert!(c.resident(&pinned).is_some());
         // Required survives if the low watermark is reached before it is needed.
         let _ = required;
+    }
+
+    /// After a change of what is needed, the rest stays for a while and is then
+    /// named for removal. A pin and a use in between keep it.
+    #[test]
+    fn what_is_no_longer_needed_is_named_after_a_quiet_time() {
+        let l1 = tempfile::tempdir().unwrap();
+        let c = L1Cache::new(l1.path(), CacheBudget::new(300, 150).unwrap()).unwrap();
+        let insert = |name: &str, residency: Residency| {
+            let k = key("dom", name);
+            let resident = ResidentArtifact {
+                key: k.clone(),
+                path: c.sealed_path(&k).unwrap(),
+                bytes: 1,
+                residency,
+                last_access: SystemTime::UNIX_EPOCH,
+            };
+            c.state.lock().unwrap().insert(k.clone(), resident);
+            k
+        };
+        let needed = HashSet::from([insert("needed", Residency::ServingRequired)]);
+        let left = insert("left", Residency::ServingRequired);
+        insert("pin", Residency::Pinned);
+        let quiet = Duration::from_secs(60);
+        assert!(c.need_only(&needed, quiet).is_empty(), "the time starts");
+        assert!(c.need_only(&needed, quiet).is_empty());
+        assert_eq!(c.need_only(&needed, Duration::ZERO), vec![left.clone()]);
+        // A reader that takes it before the removal keeps it.
+        c.use_resident(&left, Residency::ServingRequired).unwrap();
+        c.evict_unused(&left, Duration::ZERO).unwrap();
+        assert!(c.resident(&left).is_some());
+        assert!(c.need_only(&needed, Duration::ZERO).is_empty());
+        c.evict_unused(&left, Duration::ZERO).unwrap();
+        assert!(c.resident(&left).is_none());
     }
 
     /// Nothing evictable and still over budget is NOT an error here: refusing a
@@ -895,7 +1288,7 @@ mod tests {
         let k = key("dom", "pinned");
         let path = c.sealed_path(&k).unwrap();
         std::fs::create_dir_all(&path).unwrap();
-        c.state.lock().unwrap().resident.insert(
+        c.state.lock().unwrap().insert(
             k.clone(),
             ResidentArtifact {
                 key: k.clone(),
@@ -942,45 +1335,137 @@ mod tests {
         assert!(!stale.exists());
     }
 
+    /// A store that nobody can reach.
     #[cfg(feature = "lexical-tantivy")]
-    /// A sealed leaf from a previous process is not adopted, so it is disk
-    /// the watermarks cannot see; startup removes it rather than carrying an
-    /// invisible copy beside the one the next hydration will fetch.
-    #[test]
-    fn startup_reconciliation_removes_unadopted_sealed_leaves() {
-        let src = tempfile::tempdir().unwrap();
-        let l1 = tempfile::tempdir().unwrap();
-        let (store, id) = seed(src.path(), 2);
-        let k = key("dom", &id);
-        let leaf = {
-            let c = cache(l1.path());
-            c.hydrate(
-                &k,
-                &store,
-                &ReaderCapabilities::v1(),
-                &Limits::default(),
-                Residency::ServingRequired,
-            )
-            .unwrap()
-            .path
-        };
-        assert!(leaf.join(COMPLETE_MARKER).exists());
+    struct NoStore;
+    #[cfg(feature = "lexical-tantivy")]
+    impl ArtifactStore for NoStore {
+        fn put_component(&self, _: &str, _: &[u8]) -> Result<(), Error> {
+            Err(Error::Unsupported("no store".into()))
+        }
+        fn get_component(
+            &self,
+            _: &str,
+            _: Option<crate::store::ByteRange>,
+        ) -> Result<Vec<u8>, Error> {
+            Err(Error::Unsupported("no store".into()))
+        }
+        fn head_component(&self, _: &str) -> Result<u64, Error> {
+            Err(Error::Unsupported("no store".into()))
+        }
+        fn exists(&self, _: &str) -> Result<bool, Error> {
+            Err(Error::Unsupported("no store".into()))
+        }
+    }
 
-        // A fresh process over the same root.
-        let c = cache(l1.path());
-        assert!(c.resident(&k).is_none(), "never adopted");
-        assert_eq!(c.reconcile_startup().unwrap(), 1);
-        assert!(!leaf.exists(), "the sealed leaf is gone");
-        // And a hydration afterwards simply fetches it again.
+    #[cfg(feature = "lexical-tantivy")]
+    fn load(
+        c: &L1Cache,
+        k: &ArtifactCacheKey,
+        store: &dyn ArtifactStore,
+    ) -> Result<ResidentArtifact, Error> {
         c.hydrate(
-            &k,
-            &store,
+            k,
+            store,
             &ReaderCapabilities::v1(),
             &Limits::default(),
             Residency::ServingRequired,
         )
-        .unwrap();
-        assert!(leaf.join(COMPLETE_MARKER).exists());
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    #[test]
+    fn a_restart_reuses_checked_artifacts_without_the_store() {
+        let src = tempfile::tempdir().unwrap();
+        let l1 = tempfile::tempdir().unwrap();
+        let (store, id) = seed(src.path(), 2);
+        let (k, unused) = (key("dom", &id), key("other", &id));
+        let bytes = {
+            let c = cache(l1.path());
+            c.reconcile_startup().unwrap();
+            load(&c, &unused, &store).unwrap();
+            load(&c, &k, &store).unwrap().bytes
+        };
+        // Not part of the layout, so it stays.
+        let own = l1.path().join("notes").join("2026").join("plans");
+        std::fs::create_dir_all(&own).unwrap();
+
+        let c = cache(l1.path());
+        assert_eq!(c.reconcile_startup().unwrap(), 0);
+        assert!(c.resident(&k).is_none(), "not in use before its check");
+        assert_eq!(c.occupancy(), (2, 2 * bytes));
+        let again = load(&c, &k, &NoStore).unwrap();
+        assert_eq!((again.bytes, c.used_bytes()), (bytes, 2 * bytes));
+
+        // The other one waits for a request, and goes when none comes.
+        let hour = Duration::from_secs(3600);
+        assert_eq!(c.discard_unchecked(hour).unwrap().waiting, 1);
+        let end = c.discard_unchecked(Duration::ZERO).unwrap();
+        assert_eq!((end.waiting, end.reused, end.rejected), (0, 1, 0));
+        assert_eq!(c.occupancy(), (1, bytes));
+        assert!(!l1.path().join(unused.l1_relative_path().unwrap()).exists());
+        assert!(again.path.exists() && own.exists());
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    #[test]
+    fn a_restart_finds_changed_files_and_fetches_them_again() {
+        let src = tempfile::tempdir().unwrap();
+        let l1 = tempfile::tempdir().unwrap();
+        let (store, id) = seed(src.path(), 2);
+        let k = key("dom", &id);
+        let change = || {
+            let c = cache(l1.path());
+            c.reconcile_startup().unwrap();
+            let file = load(&c, &k, &store)
+                .unwrap()
+                .path
+                .join("records/chunks.bin");
+            let good = std::fs::read(&file).unwrap();
+            let mut bad = good.clone();
+            bad[good.len() / 2] ^= 1;
+            std::fs::write(&file, &bad).unwrap();
+            (file, good)
+        };
+
+        let (file, good) = change();
+        let c = cache(l1.path());
+        c.reconcile_startup().unwrap();
+        load(&c, &k, &store).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), good);
+        assert_eq!(c.disk_reuse().rejected, 1);
+        drop(c);
+
+        // Without the store there is a refusal and not the changed file.
+        change();
+        let c = cache(l1.path());
+        c.reconcile_startup().unwrap();
+        assert!(load(&c, &k, &NoStore).is_err());
+        assert!(c.resident(&k).is_none() && !file.exists());
+        assert_eq!(c.occupancy(), (0, 0));
+        assert!(!c.is_quarantined(&k), "the store is not to blame");
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    #[test]
+    fn a_directory_in_use_is_refused_and_keeps_its_files() {
+        let src = tempfile::tempdir().unwrap();
+        let l1 = tempfile::tempdir().unwrap();
+        let (store, id) = seed(src.path(), 2);
+        let first = cache(l1.path());
+        first.reconcile_startup().unwrap();
+        let held = load(&first, &key("dom", &id), &store).unwrap();
+        let partial = l1.path().join("dom").join("idx2-v1").join("abc.partial");
+        std::fs::create_dir_all(&partial).unwrap();
+
+        let second = cache(l1.path());
+        let refused = second.reconcile_startup().unwrap_err().to_string();
+        assert!(refused.contains("in use by another process"), "{refused}");
+        assert!(held.path.join(COMPLETE_MARKER).exists() && partial.exists());
+
+        drop(first);
+        assert_eq!(second.reconcile_startup().unwrap(), 1);
+        assert_eq!(second.disk_reuse().waiting, 1);
     }
 
     #[cfg(feature = "lexical-tantivy")]

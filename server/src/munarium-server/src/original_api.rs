@@ -16,6 +16,7 @@ use axum::{
     Extension,
 };
 use munarium_core::{retrieval::SourceInfo, sources::SourceKey, KernelError};
+use munarium_store_pg::original_reads::{self, Cited};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -78,43 +79,33 @@ struct Authority {
 // policy even for withdrawn publications. Never retry as an ordinary read
 // when a publication is ineligible or when more than one pin matches.
 impl Pin {
+    fn cited(&self) -> Cited<'_> {
+        Cited {
+            index_version: &self.query.index_version,
+            source_id: &self.source,
+            source_hash: &self.hash,
+        }
+    }
+
     async fn authorize(
         &self,
         state: &Arc<AppState>,
-        headers: &HeaderMap,
-        uid: &str,
-        tenant: &str,
+        access: &munarium_access::AccessCtx,
         resolved: &mut Option<Authority>,
     ) -> Result<(Authority, SourceInfo), ApiError> {
-        let access =
-            crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY)
-                .await?;
-        if access.tenant_id != tenant {
-            return Err(hidden());
-        }
+        let tenant = access.tenant_id.as_str();
         let pool = crate::runbooks_api::pool(state)?;
         let retrieval = state.retrieval_for(tenant)?;
         // A policy on the member may govern other documents. Count only
         // matching publications. Keep nonmatching pins behind exact matches
         // so a different index cannot turn a governed file into a direct read.
-        let parents: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT collection_id,
-                    bool_or(p->>'index_version'=$5 AND ($6::text IS NULL OR p->>'id'=$6)) AS exact
-             FROM (
-                SELECT DISTINCT ON(collection_id) collection_id, policy
-                FROM collection_governance WHERE tenant_id=$1 ORDER BY collection_id, revision DESC
-             ) latest CROSS JOIN LATERAL jsonb_array_elements(policy->'publications') p
-             WHERE (collection_id=$2 OR p->>'collection'=$2)
-               AND p->>'source_id'=$3 AND p->>'source_content_hash'=$4
-             GROUP BY collection_id ORDER BY exact DESC LIMIT 2",
+        let parents = original_reads::publishers(
+            pool,
+            tenant,
+            &self.collection,
+            self.cited(),
+            self.query.publication_id.as_deref(),
         )
-        .bind(tenant)
-        .bind(&self.collection)
-        .bind(&self.source)
-        .bind(&self.hash)
-        .bind(&self.query.index_version)
-        .bind(&self.query.publication_id)
-        .fetch_all(pool)
         .await
         .map_err(|_| unavailable())?;
         let parent = match parents.as_slice() {
@@ -162,14 +153,14 @@ impl Pin {
             if publication.state == "withdrawn" {
                 return Err(expired());
             }
-            let authorized = query_api::authorize_publication(
-                State(state.clone()),
-                headers.clone(),
-                Some(Extension(Uid(uid.to_owned()))),
-                Path((parent.clone(), publication.id.clone())),
-                Query(query_api::PublicationDate {
+            let authorized = query_api::publication_for(
+                state,
+                access,
+                parent,
+                &publication.id,
+                &query_api::PublicationDate {
                     effective_on: self.query.effective_on.clone(),
-                }),
+                },
             )
             .await
             .map_err(|e| match e {
@@ -180,8 +171,7 @@ impl Pin {
                     hidden()
                 }
                 other => other,
-            })?
-            .0;
+            })?;
             if &authorized != publication {
                 return Err(hidden());
             }
@@ -192,21 +182,9 @@ impl Pin {
             return Err(hidden());
         }
         // Never use a current path binding or a digest alone as index proof.
-        let indexed: bool = sqlx::query_scalar(
-          "SELECT EXISTS(SELECT 1 FROM index_versions i WHERE i.tenant_id=$1 AND i.collection_id=$2
-           AND i.id=$3 AND i.activated_at IS NOT NULL AND (
-              EXISTS(SELECT 1 FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2
-                 AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)
-              OR EXISTS(SELECT 1 FROM index_source_outcomes WHERE tenant_id=$1
-                 AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)))")
-        .bind(tenant)
-        .bind(&authority.member)
-        .bind(&self.query.index_version)
-        .bind(&self.source)
-        .bind(&self.hash)
-        .fetch_one(pool)
-        .await
-        .map_err(|_| unavailable())?;
+        let indexed = original_reads::is_indexed(pool, tenant, &authority.member, self.cited())
+            .await
+            .map_err(|_| unavailable())?;
         if !indexed {
             return Err(hidden());
         }
@@ -223,7 +201,16 @@ impl Pin {
             .await
             .map_err(read_error)?;
         if source.content_hash != self.hash
-            || source.storage_backend != state.source_store().backend_id()
+            || (source.storage_backend != state.source_store().backend_id()
+                && !munarium_store_pg::original_switch::paired(
+                    pool,
+                    tenant,
+                    &self.source,
+                    &self.hash,
+                    state.source_store().store_identity(),
+                )
+                .await
+                .map_err(|_| unavailable())?)
         {
             return Err(expired());
         }
@@ -267,12 +254,26 @@ impl Pin {
         state: &Arc<AppState>,
         headers: &HeaderMap,
         uid: &str,
-        tenant: &str,
+        access: &munarium_access::AccessCtx,
         resolved: &mut Option<Authority>,
     ) -> Result<Response, ApiError> {
-        let (before, source) = self
-            .authorize(state, headers, uid, tenant, resolved)
-            .await?;
+        let tenant = access.tenant_id.as_str();
+        let (before, source) = self.authorize(state, access, resolved).await?;
+        if let Some(pool) = state.pg_pool() {
+            if munarium_store_pg::original_restore::unavailable(
+                pool,
+                tenant,
+                "source",
+                &self.source,
+            )
+            .await?
+            .is_some()
+            {
+                let mut error = CustomError::evidence_expired("");
+                error.detail = "The operator reported this original lost during recovery.".into();
+                return Err(ApiError::Custom(error));
+            }
+        }
         let len = source.bytes_len;
         let mut ranges = headers.get_all("range").iter();
         let range = match (ranges.next(), self.query.range.as_deref()) {
@@ -299,11 +300,19 @@ impl Pin {
             &key,
             len,
             part.clone(),
+            &state.download_disk,
         )
         .await?;
-        let (after, current) = self
-            .authorize(state, headers, uid, tenant, &mut None)
-            .await?;
+        // The whole document was read and hashed since the first decision, which
+        // can take minutes. A withdrawn token, a lost permission, a withdrawn
+        // publication or a retention decision made in between applies here.
+        let access =
+            crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY)
+                .await?;
+        if access.tenant_id != tenant {
+            return Err(hidden());
+        }
+        let (after, current) = self.authorize(state, &access, &mut None).await?;
         if before != after || current.filename != source.filename || current.bytes_len != len {
             return Err(hidden());
         }
@@ -343,7 +352,8 @@ pub const ROUTE: &str = "/v1.2/collections/{id}/originals/{source_id}/{sha256}";
         (status=200, description="Original attachment with stored media type",body=Vec<u8>,content_type="application/octet-stream",headers(("X-Content-Sha256"=String))),
         (status=206, description="Single verified byte range",body=Vec<u8>,content_type="application/octet-stream",headers(("Content-Range"=String),("X-Content-Sha256"=String))),
         (status=404,description="Original unavailable"),(status=409,description="Stored digest mismatch"),
-        (status=410,description="Original expired"),(status=416,description="Unsatisfiable range")),tag="answers")]
+        (status=410,description="Original expired"),(status=416,description="Unsatisfiable range"),
+        (status=503,description="Temporary download disk budget exhausted")),tag="answers")]
 pub async fn download_original(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -363,7 +373,7 @@ pub async fn download_original(
     };
     let mut resolved = None;
     let result = pin
-        .prepare(&state, &headers, &uid, &access.tenant_id, &mut resolved)
+        .prepare(&state, &headers, &uid, &access, &mut resolved)
         .await;
     let authority = resolved.as_ref();
     let outcome = match &result {
@@ -376,19 +386,15 @@ pub async fn download_original(
         .range
         .as_deref()
         .or_else(|| headers.get("range")?.to_str().ok());
-    sqlx::query("INSERT INTO original_reads
-         (tenant_id,uid,collection_id,index_version,source_id,source_hash,publication_id,requested_range,outcome)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-        .bind(&access.tenant_id)
-        .bind(&access.uid)
-        .bind(authority.map_or(&pin.collection, |a| &a.parent))
-        .bind(&pin.query.index_version)
-        .bind(&pin.source)
-        .bind(&pin.hash)
-        .bind(authority.and_then(|a| a.publication.as_ref()))
-        .bind(range)
-        .bind(outcome)
-        .execute(crate::runbooks_api::pool(&state)?)
+    let read = original_reads::Read {
+        uid: &access.uid,
+        collection: authority.map_or(&pin.collection, |a| &a.parent),
+        cited: pin.cited(),
+        publication: authority.and_then(|a| a.publication.as_deref()),
+        range,
+        outcome,
+    };
+    original_reads::record(crate::runbooks_api::pool(&state)?, &access.tenant_id, read)
         .await
         .map_err(|_| unavailable())?;
     result

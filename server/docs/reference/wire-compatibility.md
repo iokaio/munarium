@@ -31,7 +31,7 @@ UTF-8 JSON bytes, not `google.protobuf.Struct` floating-point numbers.
 | ClearView IR/I1/I2: search `execution.stages[].policy_revision` and `scored`; inference `revision`, `expected_revision`, `timeout_ms`, `max_candidates`, `max_document_bytes`, `embed_dimensions`, `semantic_chunks`, `semantic_vectors`, usage `attempts`, `accounted_units`, `missing_usage` | REST `u64` | Binding revisions and limits are persisted as PostgreSQL `BIGINT`/`INTEGER` within their documented ranges; counts are computed per request. Daily `accounted_units` preserves the signed OpenAPI `int64` limit and adds `accounted_units_exact` only above it. REST-first: no typed gRPC field. |
 | Evidence `from`, required `total`; recorded/skipped duplicate/rule counts | REST `usize` | Architecture-sized local carrier, exact integer JSON. Evidence `from` is also bounded by signed-64 audit storage; window defaults and caps remain operation-specific. |
 | Model context `window_tokens`, `passages_sent`, `passages_omitted`, `reserved_output_tokens` | REST `u32`, typed `uint32` | The model window is optional. `TurnCompletion.model_context` uses tag 10 alongside `multi_collection` on tag 9. An unknown window omits its size and estimate. Passage counts and reserved output describe the request. See [model context windows](../tokenbudgets.md#model-context-windows). |
-| Context estimated/budget tokens, health latency/failure counts, turn elapsed milliseconds, authoring finding totals, datastore chunk count, build `max_chars`, token `ttl_secs` | REST `u64` / `usize`; relevant typed fields `uint64` | In-memory/computed quantities are not all persisted `BIGINT`s. Token TTL retains its 24-hour clamp. Existing admission and resource caps remain in effect. |
+| Context estimated/budget tokens, health latency/failure counts, turn elapsed milliseconds, authoring finding totals, datastore chunk count, build `max_chars`, token `ttl_secs` | REST `u64` / `usize`; relevant typed fields `uint64` | In-memory/computed quantities are not all persisted `BIGINT`s. A token TTL above 24 hours is read as 24 hours with a [notice](../api/rest.md#requests-that-server-18-refuses), and Server 1.8 refuses it. Existing admission and resource caps remain in effect. |
 
 The PostgreSQL implementation is in
 [store-pg](../../src/munarium-store-pg/src/) and
@@ -145,6 +145,10 @@ protobuf tag or default changes.
 - The REST response is `DisclosedSearchResponse`, which flattens the unchanged
   `SearchResponse` and adds `execution` only when requested, so the bytes of a
   response without it are exactly v1.4's. Server tests compare those bytes.
+- Since 1.7.0 `POST /v1.2/search` has the same request field and response
+  member. That request refuses unknown fields, so an older Server answers the
+  field with `invalid-input`. A collection with inference stages returns
+  `execution` there without the field too.
 - Typed gRPC adds `HybridSearchResponse.execution = 3` (a message, so it has
   presence) and `SearchLegExecution` proto3 `optional` fields: an unmeasured
   count or exhaustion state is unset, never zero. REST serializes it as `null`.
@@ -196,6 +200,12 @@ produces exactly the v1.4 wire bytes and index ids (COMPAT-T4).
   single-collection receipt is unchanged. Typed gRPC `TurnResponse` gains no
   field (REST-first); `/v1.2/query` over `ServerApiService` carries the JSON
   member as is.
+- **Conflict report of a single question (1.7.0).** The requests of `/v1.2/query`
+  and `/v1.2/answers` accept an optional boolean `multi_collection`, default false.
+  The response has the member `multi_collection` only if it was true. Both
+  operations over `ServerApiService` carry the JSON unchanged. These requests
+  refuse unknown fields, so Servers before 1.7.0 answer `invalid-input`
+  and never a reply without the report.
 - **Provider configuration.** `spec.provider: openai-compatible`,
   `spec.models.rerank`, `spec.inference` (`embedDimensions`, `maxBatch`,
   `maxRequestBytes`, `maxAttempts`, `allowTestBackend`) and

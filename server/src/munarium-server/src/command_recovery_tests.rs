@@ -9,6 +9,7 @@ use munarium_proto::mmp::v1::{
     self as pb, command_service_server::CommandService, server_api_service_server::ServerApiService,
 };
 use serde_json::{json, Value};
+use sqlx::Row as _;
 use tonic_types::StatusExt;
 use tower::ServiceExt;
 
@@ -331,7 +332,8 @@ async fn guarded_policy_authority_legacy_replay_scope_and_two_pool_race() {
     .unwrap();
     assert_eq!(
         second
-            .idem_check(&tenant, "race", &legacy_hash)
+            .idempotency
+            .check(&tenant, "race", &legacy_hash)
             .await
             .unwrap(),
         Some(legacy_body)
@@ -573,10 +575,6 @@ async fn guarded_policy_authority_legacy_replay_scope_and_two_pool_race() {
     sqlx::query("UPDATE command_receipts SET created_at=now()-interval '10 days',completed_at=CASE WHEN state='completed' THEN now()-interval '10 days' END WHERE tenant_id=$1")
         .bind(&tenant).execute(first.pg_pool().unwrap()).await.unwrap();
     assert_eq!(
-        prune_completed(first.pg_pool().unwrap(), 0).await.unwrap(),
-        0
-    );
-    assert_eq!(
         call(
             &router,
             "GET",
@@ -590,9 +588,12 @@ async fn guarded_policy_authority_legacy_replay_scope_and_two_pool_race() {
         200
     );
     assert!(
-        prune_completed(first.pg_pool().unwrap(), 3600)
-            .await
-            .unwrap()
+        crate::cleanup::tests::remove_now(
+            first.pg_pool().unwrap(),
+            munarium_store_pg::cleanup::Records::CommandReceipts,
+            std::time::Duration::from_secs(3600)
+        )
+        .await
             >= 2
     );
     assert_eq!(

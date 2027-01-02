@@ -36,29 +36,52 @@
 
 use munarium_core::docintel::DocumentIntelligence;
 use munarium_core::retrieval::*;
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{SourceContent, SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::run_leases::RunLease;
 use pgvector::Vector;
 use sha2::Digest as _;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 
 use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
 
+/// What a finished shape build may change besides its own version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterBuild {
+    Activate,
+    /// Runbooks activate at a later step but refresh the watermark here.
+    Refresh,
+    KeepServing,
+}
+
+/// Borrowed by the facade when activation is part of a larger decision.
+pub type ActivationTransaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+
+mod carried;
+pub mod changed_rows;
 mod collection_retention;
 mod collections;
+pub mod decisions;
 pub mod direct;
 pub mod export;
 mod extraction_cache;
+mod fill;
+pub use extraction_cache::cache_reservation;
 mod filter_sources;
-pub use filter_sources::SourceFilter;
+pub mod in_parts;
+mod passages;
+mod search_waits;
+mod shape_activation;
+pub use filter_sources::{DocumentDates, FilterSource, SourceFilter};
+pub use search_waits::Scope;
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
 pub mod semantic;
 pub use collections::{
     expand_query, lexical_text, merge_hits, merge_hits_weighted, number_query_digits,
-    pairs_tsquery, select_collection_indices, tsquery_lexemes, word_tokens,
+    pairs_tsquery, select_collection_indices, tsquery_lexemes, word_tokens, ListedCollection,
 };
 // Re-exported so this crate's public surface is unchanged by the move into
 // munarium-core. Call sites are migrated to the core path deliberately, not by
@@ -77,8 +100,22 @@ pub use munarium_store_pg::PgSourceStore;
 pub const CHUNKER_VERSION: &str = "para@2";
 pub const EXACT_CHUNKER_VERSION: &str = munarium_shapes::EXACT_SPAN_CHUNKER;
 pub const REUSE_RECIPE_VERSION: &str = "reuse@1";
+/// What an exact build records about the place of a text in its file. Since
+/// version 5 this includes rectangles of PDF lines and saved Word pages.
+const LOCATED_VERSION: &str = "located@5";
+const PREVIOUS_LOCATED_VERSION: &str = "located@4";
 pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
+
+/// The connection for a statement of a search; see
+/// [`munarium_store_pg::search_deadline`].
+impl PgRetrieval {
+    pub(crate) async fn reader(&self) -> Result<munarium_store_pg::search_deadline::Reader> {
+        munarium_store_pg::search_deadline::reader(&self.pool)
+            .await
+            .map_err(storage_err)
+    }
+}
 
 pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
     munarium_store_pg::source_retention::storage_or_denied(e)
@@ -252,8 +289,7 @@ pub const DEFERRED_BUILD_MESSAGE: &str =
      nothing; retry when extraction load allows";
 
 /// The manifest member listing the sources a recipe-hash (`idx-`) version
-/// skipped as deferred. Present only when a build skipped one, which only
-/// the isolated PDF profile can cause.
+/// skipped as deferred. Present only when a build skipped one.
 pub const DEFERRED_SOURCES_MEMBER: &str = "deferred_sources";
 
 /// Applies the isolated profile's deferred-document policy across one build.
@@ -311,8 +347,8 @@ impl DeferredDocuments {
                 tenant = %tenant_id,
                 scope = %scope,
                 deferred = self.skipped.len(),
-                "build skipped {} deferred document(s): isolated PDF extraction had no slot \
-                 within the queue wait; each is recorded `deferred` on its source and a \
+                "build skipped {} deferred document(s): extraction capacity unavailable; \
+                 each is recorded `deferred` on its source and a \
                  rebuild picks it up (MUNARIUM_PDF_EXTRACTION_DEFERRED=skip)",
                 self.skipped.len()
             );
@@ -341,11 +377,31 @@ pub(crate) fn recipe_version_id(identity: &str) -> String {
 // the backend
 // ---------------------------------------------------------------------------
 
+/// What a build says about one source, written at the end of the build.
+pub(crate) struct SourceState<'a> {
+    source_id: &'a str,
+    content_hash: &'a str,
+    status: &'static str,
+    method: &'static str,
+}
+
+/// What one upload did to its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSource {
+    pub source_id: String,
+    pub content_hash: String,
+    /// The path already held these bytes with this document date.
+    pub existed: bool,
+    /// The path had a document date and this upload stated none.
+    pub date_removed: bool,
+}
+
 /// Cheap to clone (a pool handle, a tenant id, two `Arc`s): the session
 /// plane fans one out per collection to search concurrently (2026-08-25).
 #[derive(Clone)]
 pub struct PgRetrieval {
     pub(crate) pool: PgPool,
+    pub(crate) replicas: Option<Arc<munarium_store_pg::position::ReplicaReads>>,
     pub(crate) tenant_id: String,
     /// Where document bytes live. Defaults to the Postgres backend so tests
     /// and `docker compose up` need no object store; the server swaps in
@@ -356,9 +412,16 @@ pub struct PgRetrieval {
     /// Optional escalation for documents local extraction cannot read.
     /// None is the default and a complete configuration.
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
+    direct_guard: Option<Arc<dyn direct::DirectBuildGuard>>,
+    extraction_budget: Option<munarium_extract::ExtractionMemory>,
     pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
     exact_max_chars: Option<usize>,
     extraction_reuse: bool,
+    cache_defaults: Option<bool>,
+    worker_defaults: Option<bool>,
+    /// Passages from which a new version stores only its changes.
+    changed_rows_from: Option<u64>,
+    passages_in_parts_from: Option<u64>,
 }
 
 impl PgRetrieval {
@@ -376,14 +439,29 @@ impl PgRetrieval {
         ));
         Self {
             pool,
+            replicas: None,
             tenant_id: tenant_id.to_string(),
             sources,
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
             doc_intel: None,
+            direct_guard: None,
+            extraction_budget: None,
             index_build_observer: None,
             exact_max_chars: None,
             extraction_reuse: false,
+            cache_defaults: None,
+            worker_defaults: None,
+            changed_rows_from: None,
+            passages_in_parts_from: None,
         }
+    }
+
+    pub fn with_replica_reads(
+        mut self,
+        reads: Arc<munarium_store_pg::position::ReplicaReads>,
+    ) -> Self {
+        self.replicas = Some(reads);
+        self
     }
 
     /// Attach a document-intelligence provider. Without one the pipeline is
@@ -402,6 +480,30 @@ impl PgRetrieval {
         self
     }
 
+    /// Reserve working memory in the process pool shared by all tenants.
+    /// The blocking task owns the reservation even if its caller is dropped.
+    pub fn with_extraction_budget<G: Send + 'static>(
+        mut self,
+        reserve: impl Fn(usize) -> std::result::Result<G, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.extraction_budget = Some(munarium_extract::ExtractionMemory::new(
+            usize::MAX,
+            move |size, _| reserve(size),
+        ));
+        self
+    }
+
+    pub fn with_extraction_pool(mut self, pool: munarium_extract::ExtractionMemory) -> Self {
+        self.extraction_budget = Some(pool);
+        self
+    }
+
+    /// Keep one process reservation for this attempt and all its workers.
+    pub fn with_direct_guard(mut self, guard: Arc<dyn direct::DirectBuildGuard>) -> Self {
+        self.direct_guard = Some(guard);
+        self
+    }
+
     /// Observe ordinary and shape build attempts, including early failures and cancellation.
     pub fn with_index_build_observer(mut self, observer: Arc<dyn IndexBuildObserver>) -> Self {
         self.index_build_observer = Some(observer);
@@ -417,6 +519,19 @@ impl PgRetrieval {
     /// stored with the profile so a direct BuildSpec can bind it before commit.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
         self.exact_max_chars = Some(max_chars);
+        self
+    }
+
+    /// Guard synchronous builds with Server's running worker profile.
+    pub fn with_worker_defaults(mut self, running: bool) -> Self {
+        self.worker_defaults = Some(running);
+        self
+    }
+
+    /// Share Server's startup snapshot of the operator's cache decision.
+    /// Standalone callers read the database setting when reuse is enabled.
+    pub fn with_cache_defaults(mut self, larger_cache: bool) -> Self {
+        self.cache_defaults = Some(larger_cache);
         self
     }
 
@@ -483,8 +598,13 @@ impl PgRetrieval {
     }
 
     pub async fn assert_scope_readable(&self, kind: &str, id: &str) -> Result<()> {
-        munarium_store_pg::source_retention::assert_scope(&self.pool, &self.tenant_id, kind, id)
-            .await
+        munarium_store_pg::source_retention::assert_scope(
+            &mut *self.reader().await?,
+            &self.tenant_id,
+            kind,
+            id,
+        )
+        .await
     }
 
     /// The extractor-set version, which joins the index identity so an
@@ -493,7 +613,9 @@ impl PgRetrieval {
         let registry = self.extractors.version();
         match self.exact_max_chars {
             Some(max_chars) => {
-                format!("{registry}|located@4|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
+                format!(
+                    "{registry}|{LOCATED_VERSION}|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}"
+                )
             }
             None => registry,
         }
@@ -501,10 +623,14 @@ impl PgRetrieval {
 
     /// Digest of configuration shared by all extraction descriptors in this build.
     pub fn extraction_profile_sha256(&self) -> String {
+        self.extraction_profile(self.exact_max_chars.map(|_| LOCATED_VERSION))
+    }
+
+    fn extraction_profile(&self, located: Option<&str>) -> String {
         let policy = self.extractors.isolated_policy();
         let profile = serde_json::json!([
             munarium_extract::EXTRACTOR_SET_VERSION,
-            self.exact_max_chars.is_some().then_some("located@4"),
+            located,
             self.extractors.reuse_extractors(),
             self.extractors.reuse_workbook_worker(),
             policy.deferred.as_str(),
@@ -546,7 +672,7 @@ impl PgRetrieval {
         media_type: &str,
         bytes: &[u8],
     ) -> munarium_extract::Extracted {
-        self.extract_index_source(media_type, "", bytes, None, false)
+        self.extract_index_source(media_type, "", Arc::new(bytes.to_vec()), None, false)
             .await
             .extracted
     }
@@ -561,7 +687,7 @@ impl PgRetrieval {
         &self,
         media_type: &str,
         path: &str,
-        bytes: &[u8],
+        bytes: Arc<Vec<u8>>,
         stop: Option<&munarium_extract::Cancellation>,
         exact: bool,
     ) -> munarium_extract::Located {
@@ -569,14 +695,13 @@ impl PgRetrieval {
         // Local extraction is synchronous CPU work — a PDF parse with no time
         // bound, a DOCX inflate and XML walk — and it ran on the async worker
         // that also serves /readyz, heartbeats and every other request on
-        // this replica. On the blocking pool instead; the copy of the bytes
-        // is what makes the closure `'static`, and it is bounded by the
-        // 256 MiB source ceiling.
+        // this replica. The blocking task and provider share the same
+        // source allocation, including during the admission wait.
         //
         // A blocking task cannot be cancelled, but the isolated PDF profile
         // (R3/B4) can stop its child: dropping this future drops the guard,
         // which cancels, and the child is killed and reaped. The in-process
-        // v1.4 extractors ignore the flag.
+        // extractors check the flag between pages or XML events.
         //
         // The per-source cancellation is a child of `stop`, so the drop guard
         // ends only this source while a job stop ends every source.
@@ -587,12 +712,26 @@ impl PgRetrieval {
         let extractors = Arc::clone(&self.extractors);
         let media = media_type.to_string();
         let path = path.to_string();
-        let owned = bytes.to_vec();
+        let memory = self.extraction_budget.clone();
+        let owned = Arc::clone(&bytes);
+        let guard = self.direct_guard.clone();
         let local = match tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             if exact {
-                extractors.extract_located(&media, &path, &owned, &cancel)
+                extractors.extract_located_with_memory(
+                    &media,
+                    &path,
+                    &owned,
+                    &cancel,
+                    memory.as_ref(),
+                )
             } else {
-                Located::unknown(extractors.extract_cancellable(&media, &owned, &cancel))
+                Located::unknown(extractors.extract_with_memory(
+                    &media,
+                    &owned,
+                    &cancel,
+                    memory.as_ref(),
+                ))
             }
         })
         .await
@@ -635,7 +774,7 @@ impl PgRetrieval {
             }
             return local;
         }
-        match provider.analyze(media_type, bytes).await {
+        match provider.analyze(media_type, &bytes).await {
             Ok(analyzed) if !analyzed.is_empty() => {
                 tracing::info!(
                     provider = provider.id(),
@@ -647,6 +786,7 @@ impl PgRetrieval {
                     status: munarium_extract::ExtractionStatus::Ok,
                     method: munarium_extract::ExtractionMethod::Ocr,
                     pages: Vec::new(),
+                    layout: munarium_extract::Layout::None,
                     note: Some(analyzed.provider_fingerprint),
                     failure: None,
                 })
@@ -671,21 +811,61 @@ impl PgRetrieval {
         }
     }
 
+    /// Wait until the memory for extraction has room for the whole of a large
+    /// document, and keep that room as long as the result lives. The extractor
+    /// reserves for its own work. Smaller documents are loaded as before.
+    pub(crate) async fn room_for(
+        &self,
+        bytes: i64,
+        stop: Option<&Cancellation>,
+    ) -> std::result::Result<Option<Box<dyn Send>>, munarium_extract::Extracted> {
+        let Some(memory) = self
+            .extraction_budget
+            .clone()
+            .filter(|_| bytes as u64 > munarium_core::sources::POSTGRES_SOURCE_LIMIT)
+        else {
+            return Ok(None);
+        };
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        let method = munarium_extract::ExtractionMethod::Text;
+        let stop = stop.cloned().unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            memory.acquire(bytes, method, std::time::Duration::from_secs(120), &stop)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            let reason = format!("waiting for extraction memory failed: {e}");
+            Err(munarium_extract::Extracted::failed(
+                method,
+                munarium_extract::FailureClass::Deferred,
+                reason,
+            ))
+        })
+        .map(Some)
+    }
+
     async fn extract_build_source(
         &self,
         media_type: &str,
         path: &str,
-        bytes: &[u8],
+        bytes: Arc<Vec<u8>>,
         stop: Option<&Cancellation>,
-    ) -> munarium_extract::Located {
-        self.extract_index_source(
-            media_type,
-            path,
-            bytes,
-            stop,
-            self.exact_max_chars.is_some(),
-        )
-        .await
+        carried: Option<carried::CarriedSource<'_>>,
+    ) -> Result<munarium_extract::Located> {
+        if let Some(source) = carried {
+            if let Some(text) = self.carried_service_text(&source).await? {
+                return Ok(text);
+            }
+        }
+        Ok(self
+            .extract_index_source(
+                media_type,
+                path,
+                bytes,
+                stop,
+                self.exact_max_chars.is_some(),
+            )
+            .await)
     }
 
     /// The id a recipe-hash (`idx-`) build of `identity` uses, and whether
@@ -750,23 +930,16 @@ impl PgRetrieval {
         Ok(())
     }
 
-    /// Record how a source's text was obtained. Visible on the source row so
-    /// a document that silently contributed zero chunks — a scan with no text
-    /// layer, a corrupt DOCX — is findable rather than quietly absent.
-    /// Records extraction status on the sources row. Takes an executor so
-    /// build paths run it on their OPEN transaction — acquiring a second pool
-    /// connection while a transaction holds one deadlocks the pool at
-    /// max_connections concurrent builds, and a status write outside the
-    /// build transaction would survive a rolled-back build.
-    pub(crate) async fn record_extraction<'e, E>(
+    /// Note how a source's text was obtained. The status on the source row
+    /// makes a document that silently contributed zero chunks — a scan with no
+    /// text layer, a corrupt DOCX — findable rather than quietly absent.
+    /// [`Self::write_extraction_states`] writes it at the end of the build.
+    pub(crate) fn note_extraction<'a>(
         &self,
-        ex: E,
-        source_id: &str,
+        source_id: &'a str,
+        content_hash: &'a str,
         extracted: &munarium_extract::Extracted,
-    ) -> Result<()>
-    where
-        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-    {
+    ) -> SourceState<'a> {
         if extracted.status != munarium_extract::ExtractionStatus::Ok {
             tracing::warn!(
                 tenant = %self.tenant_id, source = %source_id,
@@ -776,20 +949,57 @@ impl PgRetrieval {
                 "source produced no indexable text"
             );
         }
-        sqlx::query(
-            "UPDATE sources SET extraction_status = $3, extraction_method = $4
-              WHERE tenant_id = $1 AND source_id = $2",
-        )
-        .bind(&self.tenant_id)
-        .bind(source_id)
-        // v1.4 values for every v1.4 result; the isolated profile adds
-        // `over_budget`, `deferred` and `cancelled`.
-        .bind(extracted.status_label())
-        .bind(extracted.method.as_str())
-        .execute(ex)
-        .await
-        .map_err(storage_err)?;
-        Ok(())
+        SourceState {
+            source_id,
+            content_hash,
+            // v1.4 values for every v1.4 result; the isolated profile adds
+            // `over_budget`, `deferred` and `cancelled`.
+            status: extracted.status_label(),
+            method: extracted.method.as_str(),
+        }
+    }
+
+    /// Write the states of a build on its own transaction, so that a build that
+    /// rolls back leaves none. The rows are locked from here to the commit: this
+    /// is the last step of a build, so that no upload waits while it reads
+    /// documents. `states` are in the order of their IDs, and so are the locks.
+    /// A source whose content has changed since it was read keeps no state. The
+    /// result is the number of rows written.
+    pub(crate) async fn write_extraction_states(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        states: &[SourceState<'_>],
+    ) -> Result<usize> {
+        let mut written = 0;
+        for batch in states.chunks(1000) {
+            let ids: Vec<&str> = batch.iter().map(|s| s.source_id).collect();
+            sqlx::query(
+                "SELECT FROM sources WHERE tenant_id = $1 AND source_id = ANY($2)
+                  ORDER BY source_id FOR NO KEY UPDATE",
+            )
+            .bind(&self.tenant_id)
+            .bind(&ids)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_err)?;
+            written += sqlx::query(
+                "UPDATE sources s SET extraction_status = u.status, extraction_method = u.method
+                   FROM unnest($2::text[], $3::text[], $4::text[], $5::text[])
+                        u(source_id, content_hash, status, method)
+                  WHERE s.tenant_id = $1 AND s.source_id = u.source_id
+                    AND s.content_hash = u.content_hash",
+            )
+            .bind(&self.tenant_id)
+            .bind(&ids)
+            .bind(batch.iter().map(|s| s.content_hash).collect::<Vec<_>>())
+            .bind(batch.iter().map(|s| s.status).collect::<Vec<_>>())
+            .bind(batch.iter().map(|s| s.method).collect::<Vec<_>>())
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_err)?
+            .rows_affected() as usize;
+        }
+        Ok(written)
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -815,7 +1025,79 @@ impl PgRetrieval {
         shape_ref: Option<&str>,
         bytes: &[u8],
     ) -> Result<(String, String, bool)> {
-        let actual = hex::encode(sha2::Sha256::digest(bytes));
+        let stored = self
+            .put_dated_source(
+                declared_sha256,
+                media_type,
+                filename,
+                shape_ref,
+                None,
+                bytes,
+            )
+            .await?;
+        Ok((stored.source_id, stored.content_hash, stored.existed))
+    }
+
+    /// As `put_source`, with the calendar date that the caller states for the
+    /// document. Every upload states all metadata of its path: without a date
+    /// it removes an earlier one and says so. The same bytes with another date
+    /// are a change, because an index version keeps the date it was built with.
+    pub async fn put_dated_source(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<StoredSource> {
+        self.put_source_content(
+            declared_sha256,
+            media_type,
+            filename,
+            shape_ref,
+            document_date,
+            SourceContent::Bytes(bytes),
+        )
+        .await
+    }
+
+    /// As `put_dated_source`, also for content that stays in a file.
+    pub async fn put_source_content(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        content: SourceContent<'_>,
+    ) -> Result<StoredSource> {
+        munarium_store_pg::original_writers::run(
+            Some(&self.pool),
+            Self::put_admitted_source(
+                self,
+                declared_sha256,
+                media_type,
+                filename,
+                shape_ref,
+                document_date,
+                content,
+            ),
+        )
+        .await
+    }
+
+    async fn put_admitted_source(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        content: SourceContent<'_>,
+    ) -> Result<StoredSource> {
+        munarium_core::sources::validate_document_date(document_date)?;
+        let (size, actual) = (content.size(), content.sha256());
         if !declared_sha256.is_empty() && declared_sha256.to_lowercase() != actual {
             return Err(KernelError::InvalidInput(format!(
                 "declared sha256 {declared_sha256} does not match content {actual}"
@@ -839,8 +1121,9 @@ impl PgRetrieval {
 
         // Was this path already holding these bytes? Decided before the write
         // so the answer is about the caller's request, not the row we leave.
-        let prior: Option<(String,)> = sqlx::query_as(
-            "SELECT content_hash FROM sources WHERE tenant_id = $1 AND source_id = $2",
+        let prior: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT content_hash, to_char(document_date, 'YYYY-MM-DD')
+               FROM sources WHERE tenant_id = $1 AND source_id = $2",
         )
         .bind(&self.tenant_id)
         .bind(&source_id)
@@ -849,18 +1132,26 @@ impl PgRetrieval {
         .map_err(storage_err)?;
         let existed = prior
             .as_ref()
-            .map(|(h,)| h.as_str() == actual)
-            .unwrap_or(false);
+            .is_some_and(|(hash, date)| *hash == actual && date.as_deref() == document_date);
+        let date_removed =
+            document_date.is_none() && prior.as_ref().is_some_and(|(_, date)| date.is_some());
 
         // Bytes first, metadata second. If the metadata write fails, an
         // orphaned blob is inert (nothing reads a source that has no row);
         // the reverse would leave a row pointing at bytes that never landed.
-        let blob_uri = self.sources.put(&key, media_type, bytes).await?;
+        let blob_uri = munarium_store_pg::quota::during(
+            &self.pool,
+            &self.tenant_id,
+            size,
+            content.store(self.sources.as_ref(), &key, media_type),
+        )
+        .await?;
 
-        sqlx::query(
+        let metadata = sqlx::query(
             "INSERT INTO sources (tenant_id, source_id, filename, content_hash, media_type,
-                                  shape_ref, blob_uri, storage_backend, bytes_len)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                  shape_ref, blob_uri, storage_backend, bytes_len,
+                                  document_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date)
              ON CONFLICT (tenant_id, source_id) DO UPDATE SET
                  content_hash      = EXCLUDED.content_hash,
                  media_type        = EXCLUDED.media_type,
@@ -868,6 +1159,7 @@ impl PgRetrieval {
                  blob_uri          = EXCLUDED.blob_uri,
                  storage_backend   = EXCLUDED.storage_backend,
                  bytes_len         = EXCLUDED.bytes_len,
+                 document_date     = EXCLUDED.document_date,
                  -- new bytes at this path invalidate any prior extraction
                  extraction_status = NULL,
                  extraction_method = NULL",
@@ -880,11 +1172,30 @@ impl PgRetrieval {
         .bind(shape_ref)
         .bind(&blob_uri)
         .bind(self.sources.backend_id())
-        .bind(bytes.len() as i64)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        Ok((source_id, actual, existed))
+        .bind(size as i64)
+        .bind(document_date);
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        munarium_store_pg::original_writers::pin(&mut tx).await?;
+        if let Some(ticket) = munarium_store_pg::quota::current() {
+            munarium_store_pg::quota::record(
+                &mut tx,
+                &self.tenant_id,
+                "source",
+                &source_id,
+                &actual,
+                size as i64,
+                ticket,
+            )
+            .await?;
+        }
+        metadata.execute(&mut *tx).await.map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(StoredSource {
+            source_id,
+            content_hash: actual,
+            existed,
+            date_removed,
+        })
     }
 
     /// Metadata for one source — the answer to "where did this document
@@ -895,6 +1206,7 @@ impl PgRetrieval {
         let row = sqlx::query(
             "SELECT source_id, filename, media_type, content_hash, bytes_len,
                     storage_backend, blob_uri, extraction_status, extraction_method,
+                    to_char(document_date, 'YYYY-MM-DD') AS document_date,
                     created_at::text AS created_at_text
                FROM sources WHERE tenant_id = $1 AND source_id = $2",
         )
@@ -918,6 +1230,7 @@ impl PgRetrieval {
             blob_uri: row.get("blob_uri"),
             extraction_status: row.get("extraction_status"),
             extraction_method: row.get("extraction_method"),
+            document_date: row.get("document_date"),
             created_at: row.get("created_at_text"),
         })
     }
@@ -930,6 +1243,11 @@ impl PgRetrieval {
     ) -> Result<(String, String)> {
         let info = self.source_info(source_id).await?;
         let key = SourceKey::new(&self.tenant_id, &info.filename, &info.content_hash)?;
+        let size = i64::try_from(info.bytes_len).unwrap_or(i64::MAX);
+        let _room = self
+            .room_for(size, None)
+            .await
+            .map_err(|refused| KernelError::Storage(refused.note.unwrap_or_default()))?;
         let bytes = self.source_store().get(&key).await?;
         if hex::encode(sha2::Sha256::digest(&bytes)) != info.content_hash {
             return Err(KernelError::Storage(
@@ -984,7 +1302,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(source_ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         Ok(rows.into_iter().collect())
@@ -1026,43 +1344,6 @@ impl PgRetrieval {
             event_watermark: watermark,
             provider_fingerprint: Some(format!("local/{LOCAL_EMBEDDER}/{EMBED_DIMS}")),
         })
-    }
-
-    /// Atomic cutover: flip the active pointer to `index_id`. Scoped to
-    /// LEGACY shape-scoped indexes (`collection_id IS NULL`) so a v1 cutover
-    /// on a shape that a v2 collection also uses never deactivates the
-    /// collection's index — the two active pointers are independent.
-    pub async fn activate_index(&self, shape_ref: &str, index_id: &str) -> Result<()> {
-        self.assert_scope_readable("shape", shape_ref).await?;
-        let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        sqlx::query(
-            "UPDATE index_versions SET active = false, deactivated_at = now()
-              WHERE tenant_id = $1 AND shape_ref = $2 AND active AND collection_id IS NULL",
-        )
-        .bind(&self.tenant_id)
-        .bind(shape_ref)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
-        let updated = sqlx::query(
-            "UPDATE index_versions
-                SET active = true, activated_at = COALESCE(activated_at, now()),
-                    deactivated_at = NULL
-              WHERE tenant_id = $1 AND id = $2 AND collection_id IS NULL",
-        )
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
-        if updated.rows_affected() == 0 {
-            return Err(KernelError::NotFound {
-                kind: "index",
-                id: index_id.to_string(),
-            });
-        }
-        tx.commit().await.map_err(storage_err)?;
-        Ok(())
     }
 
     /// Deterministic verification of a built index: it has chunks, and a
@@ -1117,6 +1398,28 @@ impl PgRetrieval {
     /// (manifests stay resolvable — provenance never breaks, storage does
     /// get reclaimed).
     pub async fn retire_old(&self, shape_ref: &str, keep: u32) -> Result<u64> {
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.retire_old_in(tx, shape_ref, keep).await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn retire_old_under(
+        &self,
+        lease: &RunLease,
+        shape_ref: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.retire_old_in(tx, shape_ref, keep).await
+    }
+
+    async fn retire_old_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        shape_ref: &str,
+        keep: u32,
+    ) -> Result<u64> {
         let retired = sqlx::query(
             r#"
             DELETE FROM index_chunks
@@ -1124,6 +1427,8 @@ impl PgRetrieval {
                 SELECT id FROM index_versions
                  WHERE tenant_id = $1 AND shape_ref = $2 AND NOT active
                    AND collection_id IS NULL
+                   AND id NOT IN (SELECT index_version_id FROM index_version_waits
+                                   WHERE tenant_id = $1 AND ended_because IS NULL)
                  ORDER BY built_at DESC OFFSET $3
              )
             "#,
@@ -1131,9 +1436,10 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(shape_ref)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(retired.rows_affected())
     }
 
@@ -1159,8 +1465,36 @@ impl PgRetrieval {
     ) -> Result<IndexVersion> {
         let mut timer =
             IndexBuildTimer::start(self.index_build_observer.as_deref(), IndexBuildKind::Shape);
+        let after = if activate {
+            AfterBuild::Activate
+        } else {
+            AfterBuild::Refresh
+        };
         let result = self
-            .build_shape_index(shape_ref, max_chars, watermark_seq, activate, &mut timer)
+            .build_shape_index(shape_ref, max_chars, watermark_seq, after, &mut timer)
+            .await;
+        timer.finish(&result);
+        result
+    }
+
+    /// Build or find the version without changing what the shape serves.
+    /// An identical version that is already active keeps its watermark.
+    pub async fn build_index_version(
+        &self,
+        shape_ref: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+    ) -> Result<IndexVersion> {
+        let mut timer =
+            IndexBuildTimer::start(self.index_build_observer.as_deref(), IndexBuildKind::Shape);
+        let result = self
+            .build_shape_index(
+                shape_ref,
+                max_chars,
+                watermark_seq,
+                AfterBuild::KeepServing,
+                &mut timer,
+            )
             .await;
         timer.finish(&result);
         result
@@ -1171,14 +1505,14 @@ impl PgRetrieval {
         shape_ref: &str,
         max_chars: usize,
         watermark_seq: u64,
-        activate: bool,
+        after: AfterBuild,
         timer: &mut IndexBuildTimer<'_>,
     ) -> Result<IndexVersion> {
         let max_chars = self.chunk_limit(max_chars);
         self.assert_scope_readable("shape", shape_ref).await?;
         let watermark_seq = pg_watermark(watermark_seq)?;
         let sources = sqlx::query(
-            "SELECT source_id, filename, content_hash, media_type FROM sources
+            "SELECT source_id, filename, content_hash, media_type, bytes_len FROM sources
               WHERE tenant_id = $1 AND shape_ref = $2 ORDER BY source_id",
         )
         .bind(&self.tenant_id)
@@ -1235,6 +1569,16 @@ impl PgRetrieval {
         } else {
             timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            munarium_store_pg::source_retention::build_checks_retention(&mut tx).await?;
+            if let Some(running) = self.worker_defaults {
+                munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
+            }
+            // Reading and extracting a document can take long. Only a build
+            // of this same version waits for the transaction. A change of the
+            // worker defaults is refused meanwhile.
+            munarium_store_pg::session::allow_idle(&mut tx, None)
+                .await
+                .map_err(storage_err)?;
             sqlx::query(
                 "INSERT INTO index_versions (tenant_id, id, shape_ref, manifest, watermark_seq, active)
                  VALUES ($1, $2, $3, $4, $5, false)",
@@ -1248,6 +1592,7 @@ impl PgRetrieval {
             .await
             .map_err(storage_err)?;
 
+            let mut states = Vec::with_capacity(sources.len());
             for row in &sources {
                 timer.begin_source();
                 let sid: String = row.get("source_id");
@@ -1255,18 +1600,36 @@ impl PgRetrieval {
                 let hash: String = row.get("content_hash");
                 let media_type: String = row.get("media_type");
                 let key = SourceKey::new(&self.tenant_id, &path, &hash)?;
-                let bytes = self.sources.get(&key).await?;
-                timer.source_fetched(bytes.len());
-                self.assert_build_bytes(&bytes, &hash)?;
-                let extracted = self
-                    .extract_build_source(&media_type, &path, &bytes, None)
-                    .await;
+                let extracted = match self.room_for(row.get("bytes_len"), None).await {
+                    Ok(_room) => {
+                        let bytes = self.sources.get(&key).await?;
+                        timer.source_fetched(bytes.len());
+                        self.assert_build_bytes(&bytes, &hash)?;
+                        self.extract_build_source(
+                            &media_type,
+                            &path,
+                            Arc::new(bytes),
+                            None,
+                            Some(carried::CarriedSource {
+                                scope: carried::Scope::Shape(shape_ref),
+                                source_id: &sid,
+                                content_hash: &hash,
+                                media_type: &media_type,
+                            }),
+                        )
+                        .await?
+                    }
+                    Err(refused) => munarium_extract::Located::unknown(refused),
+                };
                 deferred.observe(&sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
                 timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, &sid, &extracted.extracted)
-                    .await?;
+                states.push(self.note_extraction(
+                    row.get("source_id"),
+                    row.get("content_hash"),
+                    &extracted.extracted,
+                ));
                 self.record_chunk_provenance(&mut tx, &index_id, &sid, &path, chunks.metadata)
                     .await?;
                 if let Some(outcome) = chunks.outcome {
@@ -1302,6 +1665,14 @@ impl PgRetrieval {
             }
             timer.phase(IndexBuildPhase::Write);
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            self.write_extraction_states(&mut tx, &states).await?;
+            let ids: Vec<String> = sources.iter().map(|row| row.get("source_id")).collect();
+            munarium_store_pg::source_retention::assert_built_sources(
+                &mut tx,
+                &self.tenant_id,
+                &ids,
+            )
+            .await?;
             timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
             timer.committed();
@@ -1311,18 +1682,22 @@ impl PgRetrieval {
         if !deferred.skipped().is_empty() {
             deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
         }
-        // refresh the watermark on re-activation of an identical version
+        // Refresh the watermark of an identical version. An unchanged value
+        // leaves the row alone, so a pending approval stays valid.
         sqlx::query(
-            "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",
+            "UPDATE index_versions SET watermark_seq = $3
+              WHERE tenant_id = $1 AND id = $2 AND watermark_seq IS DISTINCT FROM $3
+                AND ($4 OR NOT active)",
         )
         .bind(&self.tenant_id)
         .bind(&index_id)
         .bind(watermark_seq)
+        .bind(after != AfterBuild::KeepServing)
         .execute(&self.pool)
         .await
         .map_err(storage_err)?;
 
-        if activate {
+        if after == AfterBuild::Activate {
             self.activate_index(shape_ref, &index_id).await?;
         }
         self.index_version_by_id(&index_id).await
@@ -1366,7 +1741,7 @@ impl PgRetrieval {
             )
             .bind(&self.tenant_id)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?,
             // Legacy shape-scoped resolution: the collection-scoped active
@@ -1379,7 +1754,7 @@ impl PgRetrieval {
             )
             .bind(&self.tenant_id)
             .bind(shape_ref)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?,
         };
@@ -1418,7 +1793,7 @@ impl PgRetrieval {
         .bind(&index_id)
         .bind(&q.query)
         .bind(candidate_n)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
 
@@ -1434,7 +1809,7 @@ impl PgRetrieval {
         .bind(&index_id)
         .bind(&qvec)
         .bind(candidate_n)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
 
@@ -1492,6 +1867,8 @@ fn sample_text(text: &str, budget: usize) -> String {
 
 #[cfg(test)]
 mod extraction_tests;
+#[cfg(test)]
+mod replica_reads;
 
 #[cfg(test)]
 mod tests {

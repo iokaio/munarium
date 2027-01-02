@@ -8,6 +8,9 @@
 //! approximate index whose recall nobody can compute is an approximate index
 //! nobody can promote.
 
+use crate::documents::RowSet;
+use crate::file_vectors::{id_at, FileVectors};
+use crate::store::ComponentBytes;
 use crate::Error;
 
 /// A candidate from one leg, before fusion.
@@ -25,16 +28,23 @@ pub struct Candidate {
 /// hide fusion inside a monolithic `search`.
 pub trait VectorIndex: Send + Sync {
     fn vector_candidates(&self, embedding: &[f32], limit: usize) -> Result<Vec<Candidate>, Error>;
-    /// Engines without an exact restricted scan must refuse before selecting candidates.
+    /// Engines that cannot apply the restriction before the limit must refuse
+    /// before selecting candidates.
+    /// `allowed` names vectors by their position in the index.
     fn vector_candidates_in(
         &self,
         _embedding: &[f32],
         _limit: usize,
-        _allowed: &std::collections::HashSet<&str>,
+        _allowed: &RowSet,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         Err(Error::Unsupported(
             "this vector engine cannot apply exact metadata filters".into(),
         ))
+    }
+    /// The chunk id at one position. An artifact is opened only if its vectors
+    /// have the order of its records.
+    fn chunk_id(&self, _position: usize) -> Option<&str> {
+        None
     }
     /// Compatible default for engines that do not expose search work.
     fn vector_candidates_diagnosed(
@@ -57,6 +67,10 @@ pub trait VectorIndex: Send + Sync {
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// About how much memory the index uses while it is open.
+    fn resident_bytes(&self) -> u64 {
+        (self.len() * self.dimensions() * 4) as u64
     }
 }
 
@@ -137,55 +151,61 @@ impl FlatVectorIndex {
     /// the header: these bytes come from an untrusted store, and a declared
     /// count is an allocation instruction until it is bounded.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        use crate::bytes::{le_u32_at, le_u64_at, slice_at};
-        let bad = |what: &str| Error::Integrity(format!("vector index: {what}"));
-        let (Some(dims), Some(count)) = (le_u64_at(bytes, 0), le_u64_at(bytes, 8)) else {
-            return Err(bad("shorter than its header"));
-        };
-        let (Ok(dims), Ok(count)) = (usize::try_from(dims), usize::try_from(count)) else {
-            return Err(bad("declared size overflows"));
-        };
-        if dims == 0 {
-            return Err(bad("declares zero dimensions"));
-        }
-        let mut pos = 16;
-        let mut chunk_ids = Vec::with_capacity(count.min(4096));
-        for i in 0..count {
-            let len = le_u32_at(bytes, pos)
-                .ok_or_else(|| bad(&format!("truncated before id {i}")))?
-                as usize;
-            pos += 4;
-            let id = slice_at(bytes, pos, len)
-                .ok_or_else(|| bad(&format!("id {i} claims {len} bytes past the end")))?;
-            chunk_ids.push(
-                String::from_utf8(id.to_vec()).map_err(|_| bad(&format!("id {i} is not UTF-8")))?,
-            );
-            pos += len;
-        }
-        let want = count
-            .checked_mul(dims)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| bad("declared size overflows"))?;
-        if bytes.len() - pos != want {
-            return Err(bad(&format!(
-                "body is {} bytes, expected {want} for {count}x{dims}",
-                bytes.len() - pos
-            )));
-        }
-        let mut data = Vec::with_capacity(want / 4);
-        let (quads, _) = bytes[pos..].as_chunks::<4>();
-        for c in quads {
-            data.push(f32::from_le_bytes(*c));
-        }
+        let (dims, ids, start) = layout(bytes)?;
+        let id = |&at| id_at(bytes, at).map(str::to_string);
+        let chunk_ids = ids.iter().map(id).collect::<Option<_>>();
+        let (quads, _) = bytes[start..].as_chunks::<4>();
         Ok(Self {
             dims,
-            chunk_ids,
-            data,
+            chunk_ids: chunk_ids.ok_or_else(|| bad("an id changed while it was read"))?,
+            data: quads.iter().map(|c| f32::from_le_bytes(*c)).collect(),
         })
     }
 }
 
-fn cosine_distance(a: &[f32], b: &[f32]) -> f32 {
+fn bad(what: &str) -> Error {
+    Error::Integrity(format!("vector index: {what}"))
+}
+
+/// The dimensions, where each id begins, and where the vectors begin.
+fn layout(bytes: &[u8]) -> Result<(usize, Vec<u64>, usize), Error> {
+    use crate::bytes::{le_u32_at, le_u64_at, slice_at};
+    let (Some(dims), Some(count)) = (le_u64_at(bytes, 0), le_u64_at(bytes, 8)) else {
+        return Err(bad("shorter than its header"));
+    };
+    let (Ok(dims), Ok(count)) = (usize::try_from(dims), usize::try_from(count)) else {
+        return Err(bad("declared size overflows"));
+    };
+    if dims == 0 {
+        return Err(bad("declares zero dimensions"));
+    }
+    let mut pos = 16;
+    let mut ids = Vec::with_capacity(count.min(4096));
+    for i in 0..count {
+        let len =
+            le_u32_at(bytes, pos).ok_or_else(|| bad(&format!("truncated before id {i}")))? as usize;
+        let id = slice_at(bytes, pos + 4, len)
+            .ok_or_else(|| bad(&format!("id {i} claims {len} bytes past the end")))?;
+        if std::str::from_utf8(id).is_err() {
+            return Err(bad(&format!("id {i} is not UTF-8")));
+        }
+        ids.push(pos as u64);
+        pos += 4 + len;
+    }
+    let want = count
+        .checked_mul(dims)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| bad("declared size overflows"))?;
+    if bytes.len() - pos != want {
+        return Err(bad(&format!(
+            "body is {} bytes, expected {want} for {count}x{dims}",
+            bytes.len() - pos
+        )));
+    }
+    Ok((dims, ids, pos))
+}
+
+pub(crate) fn cosine_distance(a: &[f32], b: &[f32]) -> f32 {
     let mut dot = 0.0f32;
     let mut na = 0.0f32;
     let mut nb = 0.0f32;
@@ -208,36 +228,137 @@ impl FlatVectorIndex {
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<&RowSet>,
     ) -> Result<Vec<Candidate>, Error> {
-        if embedding.len() != self.dims {
-            return Err(Error::Invalid(format!(
-                "query has {} dimensions, index holds {}",
-                embedding.len(),
-                self.dims
-            )));
-        }
-        let mut scored: Vec<Candidate> = self
+        check_dimensions(embedding, self.dims)?;
+        let scored = self
             .chunk_ids
             .iter()
             .enumerate()
-            .filter(|(_, id)| allowed.is_none_or(|ids| ids.contains(id.as_str())))
+            .filter(|(i, _)| allowed.is_none_or(|rows| rows.contains(*i)))
             .map(|(i, id)| Candidate {
                 chunk_id: id.clone(),
                 score: cosine_distance(embedding, &self.data[i * self.dims..(i + 1) * self.dims]),
             })
             .collect();
-        // Distance ascending, then chunk id -- a deterministic tie break, so
-        // two equally close chunks always come back in the same order and a
-        // golden test is possible at all.
-        scored.sort_by(|a, b| {
-            a.score
-                .partial_cmp(&b.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-        });
-        scored.truncate(limit);
-        Ok(scored)
+        Ok(nearest_first(scored, limit))
+    }
+}
+
+fn check_dimensions(embedding: &[f32], dims: usize) -> Result<(), Error> {
+    if embedding.len() == dims {
+        return Ok(());
+    }
+    Err(Error::Invalid(format!(
+        "query has {} dimensions, index holds {dims}",
+        embedding.len()
+    )))
+}
+
+/// Distance ascending, then chunk id -- a deterministic tie break, so two
+/// equally close chunks always come back in the same order and a golden test
+/// is possible at all.
+fn nearest_first(mut scored: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
+    scored.sort_by(|a, b| {
+        a.score
+            .partial_cmp(&b.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+    });
+    scored.truncate(limit);
+    scored
+}
+
+/// The index of [`FlatVectorIndex::to_bytes`] in a mapped file, with the same
+/// answers.
+pub(crate) struct FileVectorIndex(FileVectors);
+
+impl FileVectorIndex {
+    pub(crate) fn open(file: ComponentBytes) -> Result<Self, Error> {
+        let (dims, ids, start) = layout(&file)?;
+        if u32::try_from(ids.len()).is_err() {
+            return Err(Error::Limit(
+                "a vector index holds at most 2^32 vectors".into(),
+            ));
+        }
+        Ok(Self(FileVectors::new(file, dims, ids, start)))
+    }
+
+    fn rank_in(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        allowed: Option<&RowSet>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        check_dimensions(embedding, self.0.dims())?;
+        let query = self.0.query(embedding);
+        let mut found: Vec<(u32, f32)> = (0..self.0.len())
+            .filter(|i| allowed.is_none_or(|rows| rows.contains(*i)))
+            .map(|i| (i as u32, self.0.estimate(&query, i)))
+            .collect();
+        let estimated = found.len();
+        let exact = |vector: &[f32]| cosine_distance(embedding, vector);
+        self.0.settle(&query, &mut found, limit, exact);
+        let compared = estimated + found.len();
+        let name = |(i, score)| {
+            let chunk_id = self.0.id(i as usize)?.to_string();
+            Some(Candidate { chunk_id, score })
+        };
+        let scored = found.into_iter().map(name).collect::<Option<_>>();
+        let scored = scored.ok_or_else(|| bad("an id changed while it was read"))?;
+        let candidates = nearest_first(scored, limit);
+        let mut diagnostics = crate::diagnostics::CandidateDiagnostics::returned(
+            limit,
+            candidates.len(),
+            candidates.len(),
+        );
+        diagnostics.visited = Some(self.len());
+        diagnostics.distance_computations = Some(compared);
+        diagnostics.work_limit = Some(self.len());
+        diagnostics.exhausted = Some(true);
+        Ok(crate::diagnostics::CandidateBatch {
+            candidates,
+            diagnostics,
+        })
+    }
+}
+
+impl VectorIndex for FileVectorIndex {
+    fn vector_candidates(&self, embedding: &[f32], limit: usize) -> Result<Vec<Candidate>, Error> {
+        Ok(self.rank_in(embedding, limit, None)?.candidates)
+    }
+
+    fn vector_candidates_diagnosed(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        self.rank_in(embedding, limit, None)
+    }
+
+    fn vector_candidates_in(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        allowed: &RowSet,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        self.rank_in(embedding, limit, Some(allowed))
+    }
+
+    fn chunk_id(&self, position: usize) -> Option<&str> {
+        self.0.id(position)
+    }
+
+    fn dimensions(&self) -> usize {
+        self.0.dims()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        self.0.resident_bytes()
     }
 }
 
@@ -270,7 +391,7 @@ impl VectorIndex for FlatVectorIndex {
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: &std::collections::HashSet<&str>,
+        allowed: &RowSet,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         let candidates = self.rank_in(embedding, limit, Some(allowed))?;
         let mut diagnostics = crate::diagnostics::CandidateDiagnostics::returned(
@@ -285,6 +406,10 @@ impl VectorIndex for FlatVectorIndex {
             candidates,
             diagnostics,
         })
+    }
+
+    fn chunk_id(&self, position: usize) -> Option<&str> {
+        self.chunk_ids.get(position).map(String::as_str)
     }
 
     fn dimensions(&self) -> usize {

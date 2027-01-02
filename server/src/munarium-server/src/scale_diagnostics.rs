@@ -19,7 +19,8 @@
 //! (`replica_fleet.rs`, migration 0087): the report sets `observed_replicas`
 //! to the live heartbeats of this replica's deployment environment beside the
 //! configured `MUNARIUM_REPLICA_COUNT`, and warns when more are live than
-//! configured. A failed heartbeat read is `unavailable` with a null count,
+//! configured. It also lists the replicas that stopped reporting without
+//! signing off. A failed heartbeat read is `unavailable` with a null count,
 //! never 0. A v1.4 process writes no heartbeat, so it is not counted; fewer
 //! live than configured is therefore shown but not a warning. The memory
 //! store is single-replica by validation and reports itself.
@@ -58,20 +59,10 @@ pub async fn read_build_queue<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     tenant: Option<&str>,
 ) -> Result<BuildQueueBacklog> {
-    let query = sqlx::query_as::<_, (i64, i64, Option<f64>)>(
-        "SELECT count(*) FILTER (WHERE state = 'pending'),
-                count(*) FILTER (WHERE state = 'running'),
-                EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE state = 'pending'))::float8
-           FROM index_build_jobs
-          WHERE state IN ('pending', 'running')
-            AND ($1::text IS NULL OR tenant_id = $1)",
-    )
-    .bind(tenant)
-    .fetch_one(exec);
+    let query = munarium_store_pg::jobs::backlog(exec, tenant);
     let (pending, running, age) = tokio::time::timeout(QUEUE_READ_TIMEOUT, query)
         .await
-        .map_err(|_| KernelError::Storage("build queue read timed out".into()))?
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        .map_err(|_| KernelError::Storage("build queue read timed out".into()))??;
     Ok(BuildQueueBacklog {
         pending,
         running,
@@ -127,8 +118,8 @@ pub struct ReplicaMembership {
     pub status: String,
     /// `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`: the scope of the heartbeats.
     pub environment_id: String,
-    /// True when more replicas are live than `replica_count` allows: the
-    /// provider limits are then divided too few ways. Null when unavailable.
+    /// True when more replicas are live than `replica_count` states: the
+    /// database connections are planned for that number. Null when unavailable.
     pub exceeds_configured: Option<bool>,
     /// True when the answering replica and a live heartbeat disagree on the
     /// MCP generation policy. Null when membership is unavailable.
@@ -141,8 +132,21 @@ pub struct ReplicaMembership {
     /// Omitted when no file is in use or membership is unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_set_policy_mismatch: Option<bool>,
+    /// True when live replicas name different tenants in
+    /// `MUNARIUM_QUOTA_OPERATORS`. Omitted when none does or when unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_configuration_mismatch: Option<bool>,
+    /// Live replicas that run without the operator of an active quota. They
+    /// count requests and uploads, and need a restart with the setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_setting_missing: Vec<String>,
     /// The live replicas, ordered by instance id. Empty when unavailable.
     pub replicas: Vec<crate::replica_fleet::LiveReplica>,
+    /// Replicas that stopped reporting in the last 10 minutes without signing
+    /// off. Changes that every replica must support wait for them. Omitted
+    /// when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<crate::replica_fleet::LiveReplica>,
     /// A short reason when `status` is `unavailable`.
     pub reason: Option<String>,
 }
@@ -150,12 +154,16 @@ pub struct ReplicaMembership {
 /// GET /v1/reports/scale.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ScaleReport {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     /// The replica that answered: `MUNARIUM_INSTANCE_ID`, else the host name.
     pub instance_id: String,
     /// Server version of this process.
     pub version: String,
-    /// `MUNARIUM_REPLICA_COUNT` this process runs with: the divisor of each
-    /// provider RPM/TPM limit. 1 is also the default when it is unset.
+    /// `MUNARIUM_REPLICA_COUNT` this process runs with. 1 is also the default
+    /// when it is unset. Provider limits do not depend on it.
     pub replica_count: u32,
     /// Live Server processes (unexpired heartbeats) sharing the database and
     /// deployment environment. Null when the heartbeat read failed: unknown,
@@ -171,8 +179,17 @@ pub struct ScaleReport {
     pub admission: Vec<AdmissionPoolUsage>,
     /// The caller's tenant only. `/metrics` carries the all-tenant backlog.
     pub build_queue: BuildQueueReport,
+    /// Request memory and caches of this process against its container.
+    pub memory: crate::memory_plan::MemoryPlan,
+    /// How this process was sized at startup, and whether the connections of
+    /// all planned Servers fit into the database. Null if it was not sized.
+    pub sizing: Option<crate::sizing::Sizing>,
     /// The live replicas and the warning when they exceed `replica_count`.
     pub replica_membership: ReplicaMembership,
+    /// The Servers that hold the search indexes for others. Omitted if none
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_servers: Option<crate::search_servers::report::SearchServersReport>,
 }
 
 /// The live count for `observed_replicas`: null unless the read succeeded,
@@ -188,10 +205,13 @@ pub fn membership_report(
     local_policy_digest: Option<&str>,
     local_tool_sets_digest: Option<&str>,
     set_policy: Option<&str>,
-    read: Result<Vec<crate::replica_fleet::LiveReplica>>,
+    read: Result<crate::replica_fleet::KnownReplicas>,
 ) -> ReplicaMembership {
     match read {
-        Ok(replicas) => ReplicaMembership {
+        Ok(crate::replica_fleet::KnownReplicas {
+            live: replicas,
+            unconfirmed,
+        }) => ReplicaMembership {
             status: "observed".into(),
             environment_id,
             exceeds_configured: Some(replicas.len() as u64 > u64::from(configured)),
@@ -216,6 +236,17 @@ pub fn membership_report(
                     .iter()
                     .any(|r| r.mcp_tool_sets_file_sha256.as_deref() != local_tool_sets_digest)
             }),
+            quota_configuration_mismatch: quota_mismatch(&replicas),
+            quota_setting_missing: replicas
+                .iter()
+                .filter(|r| {
+                    r.capabilities
+                        .iter()
+                        .any(|c| c == crate::replica_fleet::QUOTA_SETTING_MISSING)
+                })
+                .map(|r| r.replica_id.clone())
+                .collect(),
+            unconfirmed,
             replicas,
             reason: None,
         },
@@ -228,6 +259,9 @@ pub fn membership_report(
                 mcp_generation_policy_mismatch: None,
                 mcp_tool_sets_file_mismatch: None,
                 mcp_set_policy_mismatch: None,
+                quota_configuration_mismatch: None,
+                quota_setting_missing: Vec::new(),
+                unconfirmed: Vec::new(),
                 replicas: Vec::new(),
                 reason: Some(match e {
                     KernelError::Storage(m) if m == "replica heartbeat read timed out" => m,
@@ -236,6 +270,20 @@ pub fn membership_report(
             }
         }
     }
+}
+
+/// Whether live replicas have different quota configurations; `None` when none
+/// has one.
+fn quota_mismatch(replicas: &[crate::replica_fleet::LiveReplica]) -> Option<bool> {
+    let all: std::collections::BTreeSet<Option<&String>> = replicas
+        .iter()
+        .map(|r| {
+            r.capabilities
+                .iter()
+                .find(|c| c.starts_with(crate::quotas::CAPABILITY))
+        })
+        .collect();
+    (all.len() > 1 || all.iter().any(Option::is_some)).then_some(all.len() > 1)
 }
 
 fn builder_enabled() -> bool {
@@ -325,9 +373,10 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
             .set_policy
             .as_ref()
             .map(|p| p.digest.as_str()),
-        crate::replica_fleet::live_replicas(state).await,
+        crate::replica_fleet::known(state).await,
     );
     ScaleReport {
+        next_cursor: None,
         instance_id: state.config.instance_id.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         replica_count: state.config.replica_count,
@@ -336,21 +385,38 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
         db_pool: db_pool_usage(state),
         admission: admission_usage(state),
         build_queue: queue_report(queue),
+        memory: crate::memory_plan::MemoryPlan::of(state),
+        sizing: state.sizing.get().cloned(),
         replica_membership: membership,
+        search_servers: crate::search_servers::report::read(state, tenant).await,
     }
 }
 
 /// GET /v1/reports/scale — this replica's identity, pools and admission,
 /// and the caller's tenant's build-job backlog (SCALE-3).
-#[utoipa::path(get, path = "/v1/reports/scale",
+#[utoipa::path(get, path = "/v1/reports/scale", params(crate::report_page::PageQuery),
     responses((status = 200, body = ScaleReport)), tag = "reports")]
 pub async fn scale_report(
+    axum::extract::Query(query): axum::extract::Query<crate::report_page::PageQuery>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> std::result::Result<Json<ScaleReport>, crate::error::ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(op_scale_report(&state, &ctx.tenant_id).await))
+    let mut report = op_scale_report(&state, &ctx.tenant_id).await;
+    let membership = &mut report.replica_membership;
+    let page = query.bind(
+        &ctx.tenant_id,
+        "scale",
+        "instance_replica",
+        &membership.environment_id,
+        munarium_limits::Limit::ReportList,
+        None,
+    )?;
+    report.next_cursor = page.project(&mut membership.replicas, |r| {
+        (r.instance_id.clone(), r.replica_id.clone())
+    })?;
+    Ok(Json(report))
 }
 
 /// One exposition sample: metric name, rendered labels (may be empty) and
@@ -398,6 +464,17 @@ pub fn health_section(report: &ScaleReport) -> String {
             format!("in use / max; {} open, {} idle", p.open, p.idle),
         ),
         None => ("n/a".into(), "memory store: no SQL pool".into()),
+    };
+    let mib = |bytes: u64| format!("{} MiB", bytes.div_ceil(1024 * 1024));
+    let caches = &report.memory.caches;
+    let cache_value = format!(
+        "{} / {}",
+        mib(caches.iter().map(|c| c.used_bytes).sum()),
+        mib(caches.iter().map(|c| c.limit_bytes).sum())
+    );
+    let cache_sub = match report.memory.container_bytes {
+        Some(bytes) => format!("kept / most; container has {}", mib(bytes)),
+        None => "kept / most; no container limit found".into(),
     };
     let mut note = String::new();
     // An empty queue has no oldest job: the tile shows a dash at number size
@@ -448,11 +525,40 @@ pub fn health_section(report: &ScaleReport) -> String {
         ));
     } else if m.exceeds_configured == Some(true) {
         note.push_str(&format!(
-            r#"<div class="notice" role="alert">warning: {} replicas are live but MUNARIUM_REPLICA_COUNT is {}. Each replica divides the provider limits by {}, so the fleet together can exceed them. Set the count to the number of Server processes.</div>"#,
+            r#"<div class="notice" role="alert">warning: {} replicas are live but MUNARIUM_REPLICA_COUNT is {}. The connections of the database are planned for that number.</div>"#,
             m.replicas.len(),
-            report.replica_count,
             report.replica_count
         ));
+    }
+    let connections = report.sizing.as_ref().and_then(|s| s.database.as_ref());
+    if let Some(plan) = connections {
+        note.push_str(&format!(
+            r#"<div class="notice">{}</div>"#,
+            esc(&plan.connection_summary())
+        ));
+    }
+    let connections = connections.and_then(crate::sizing::ConnectionPlan::warning);
+    for warning in [report.memory.warning(), connections].into_iter().flatten() {
+        note.push_str(&format!(
+            r#"<div class="notice" role="alert">warning: {}.</div>"#,
+            esc(&warning)
+        ));
+    }
+    for r in &m.unconfirmed {
+        note.push_str(&format!(
+            r#"<div class="notice">Replica {} on {} stopped reporting {:.0} s ago without signing off. Quotas, large vocabularies, larger document defaults and console sessions cannot be enabled until it reports again, 10 minutes have passed or an operator runs <code>munarium-server replicas confirm-stopped</code>.</div>"#,
+            esc(&r.replica_id),
+            esc(&r.instance_id),
+            r.seconds_since_heartbeat
+        ));
+    }
+    if !m.quota_setting_missing.is_empty() {
+        note.push_str(&format!(
+            r#"<div class="notice" role="alert">warning: a tenant has a quota, but MUNARIUM_QUOTA_OPERATORS does not name its operator on {}. The quota is counted there. Restart with the setting.</div>"#,
+            esc(&m.quota_setting_missing.join(", "))
+        ));
+    } else if m.quota_configuration_mismatch == Some(true) {
+        note.push_str(r#"<div class="notice" role="alert">warning: live replicas disagree on MUNARIUM_QUOTA_OPERATORS. Quotas cannot be set until they agree.</div>"#);
     }
     if m.mcp_generation_policy_mismatch == Some(true) {
         note.push_str(
@@ -498,6 +604,11 @@ pub fn health_section(report: &ScaleReport) -> String {
     } else {
         String::new()
     };
+    let searches = report
+        .search_servers
+        .as_ref()
+        .map(crate::search_servers::report::health_section)
+        .unwrap_or_default();
     let rows: Vec<Vec<String>> = report
         .admission
         .iter()
@@ -511,9 +622,9 @@ pub fn health_section(report: &ScaleReport) -> String {
         })
         .collect();
     format!(
-        r#"<h2>replicas, pools and queue</h2><div class="tiles">{}{}{}{}{}{}</div>{note}
+        r#"<h2>replicas, pools and queue</h2><div class="tiles">{}{}{}{}{}{}{}</div>{note}
 {members}<div class="card">{}</div>
-<div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>, the provider-limit divisor. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>"#,
+<div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>{searches}"#,
         tile("replicas", &live_value, &live_sub),
         tile(
             "builder",
@@ -525,6 +636,7 @@ pub fn health_section(report: &ScaleReport) -> String {
             &report.instance_id
         ),
         tile("db pool", &pool_value, &pool_sub),
+        tile("caches", &cache_value, &cache_sub),
         tile("jobs pending", &pending, "this tenant"),
         tile("jobs running", &running, "this tenant"),
         tile("oldest pending", &age, age_sub),
@@ -538,8 +650,9 @@ mod tests {
     use super::*;
 
     fn report(queue: Option<Result<BuildQueueBacklog>>) -> ScaleReport {
-        let membership = membership_report("env".into(), 2, None, None, None, Ok(Vec::new()));
+        let membership = membership_report("env".into(), 2, None, None, None, known(Vec::new()));
         ScaleReport {
+            next_cursor: None,
             instance_id: "pod-<a>".into(),
             version: "x".into(),
             replica_count: 2,
@@ -558,8 +671,60 @@ mod tests {
                 in_use: 5,
             }],
             build_queue: queue_report(queue),
+            memory: crate::memory_plan::MemoryPlan {
+                container_bytes: Some(2 << 30),
+                request_bytes: 1 << 30,
+                audit_bytes: 0,
+                caches: Vec::new(),
+                planned_bytes: 1 << 30,
+                small_bodies_bytes: 0,
+                fits: Some(true),
+            },
+            sizing: None,
             replica_membership: membership,
+            search_servers: None,
         }
+    }
+
+    fn known(
+        live: Vec<crate::replica_fleet::LiveReplica>,
+    ) -> Result<crate::replica_fleet::KnownReplicas> {
+        Ok(crate::replica_fleet::KnownReplicas {
+            live,
+            unconfirmed: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn replicas_without_the_same_quota_setting_are_named() {
+        let with = |name: &str, capabilities: &[&str]| {
+            let mut r = live(name);
+            r.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+            r
+        };
+        let health = |replicas| {
+            let mut scale = report(None);
+            scale.replica_membership =
+                membership_report("env".into(), 2, None, None, None, known(replicas));
+            (health_section(&scale), scale.replica_membership)
+        };
+        let (_, none) = health(vec![live("a"), live("b")]);
+        assert_eq!(none.quota_configuration_mismatch, None);
+        let (_, same) = health(vec![
+            with("a", &["quotas-v1/x"]),
+            with("b", &["quotas-v1/x"]),
+        ]);
+        assert_eq!(same.quota_configuration_mismatch, Some(false));
+        let (html, other) = health(vec![with("a", &["quotas-v1/x"]), live("b")]);
+        assert_eq!(other.quota_configuration_mismatch, Some(true));
+        assert!(
+            html.contains("disagree on MUNARIUM_QUOTA_OPERATORS"),
+            "{html}"
+        );
+        // One replica alone is enough to miss the operator of a quota.
+        let (html, alone) = health(vec![with("a", &["quota-setting-missing"])]);
+        assert_eq!(alone.quota_setting_missing, ["r-a"]);
+        assert!(html.contains("does not name its operator on r-a"), "{html}");
     }
 
     fn live(instance: &str) -> crate::replica_fleet::LiveReplica {
@@ -591,7 +756,7 @@ mod tests {
             None,
             digest.as_deref(),
             None,
-            Ok(vec![configured.clone(), other]),
+            known(vec![configured.clone(), other]),
         );
         assert_eq!(
             scale.replica_membership.mcp_tool_sets_file_mismatch,
@@ -605,11 +770,11 @@ mod tests {
             None,
             digest.as_deref(),
             None,
-            Ok(vec![configured.clone(), live("older")]),
+            known(vec![configured.clone(), live("older")]),
         );
         assert_eq!(with_old_replica.mcp_tool_sets_file_mismatch, Some(true));
         let local_without_file =
-            membership_report("env".into(), 1, None, None, None, Ok(vec![configured]));
+            membership_report("env".into(), 1, None, None, None, known(vec![configured]));
         assert_eq!(local_without_file.mcp_tool_sets_file_mismatch, Some(true));
 
         let unavailable = membership_report(
@@ -633,10 +798,10 @@ mod tests {
             None,
             None,
             None,
-            Ok(vec![live("a"), live("b")]),
+            known(vec![live("a"), live("b")]),
         );
         assert_eq!(two.exceeds_configured, Some(false));
-        let one = membership_report("env".into(), 2, None, None, None, Ok(vec![live("a")]));
+        let one = membership_report("env".into(), 2, None, None, None, known(vec![live("a")]));
         assert_eq!(
             one.exceeds_configured,
             Some(false),
@@ -648,7 +813,7 @@ mod tests {
             None,
             None,
             None,
-            Ok(vec![live("a"), live("b"), live("<c>")]),
+            known(vec![live("a"), live("b"), live("<c>")]),
         );
         assert_eq!(three.exceeds_configured, Some(true));
         let mut r = report(None);
@@ -663,6 +828,12 @@ mod tests {
         let html = health_section(&r);
         assert!(
             html.contains("2 / 2") && !html.contains("warning:"),
+            "{html}"
+        );
+        r.memory.fits = Some(false);
+        let html = health_section(&r);
+        assert!(
+            html.contains("warning: request memory, audit records and caches"),
             "{html}"
         );
 
@@ -689,7 +860,7 @@ mod tests {
                 None,
                 None,
                 None,
-                Ok(Vec::new())
+                known(Vec::new())
             )),
             Some(0),
             "an observed empty fleet is 0"

@@ -4,15 +4,23 @@
 //! the tables the earlier milestones populate (interactions, sessions,
 //! session_turns, access_tokens).
 
+use crate::body_budget::Room;
 use crate::error::ApiError;
+use crate::report_page::PageQuery;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::budget::{reported_tokens, tokens_left, MAX_TOKEN_ALLOWANCE};
-use munarium_core::{KernelError, Result};
+use munarium_core::{types::Severity, KernelError, Result};
+use munarium_limits::Limit;
+use munarium_store_pg::access_tokens::{self, Token, Tokens};
+use munarium_store_pg::reports::{self, UsageBy};
+use munarium_store_pg::runbooks;
 use std::sync::Arc;
+
+pub use munarium_store_pg::reports::{AttentionCounts, CollectionOps, ControlPlaneCounts};
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
 
@@ -85,133 +93,109 @@ pub async fn op_usage(
     from: Option<chrono::DateTime<chrono::Utc>>,
     to: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<dto::UsageRow>> {
-    // Two aggregates joined by the grouping key: interaction counts/latency
-    // and turn/token spend. Each group_by has its own key expressions.
-    let (ikey, tkey_join, tkey) = match group_by {
-        "uid" => ("i.uid", "", "t.uid"),
-        "session" => ("i.session_id", "", "t.session_id"),
-        "runbook" => (
-            "i.runbook_ref",
-            "JOIN sessions s ON s.tenant_id = t.tenant_id AND s.id = t.session_id",
-            "s.runbook_ref",
-        ),
-        "collection" => ("unnest_key", "", "unnest_key"),
+    Ok(
+        usage_page(state, tenant, group_by, from, to, &PageQuery::default())
+            .await?
+            .0,
+    )
+}
+
+async fn usage_page(
+    state: &AppState,
+    tenant: &str,
+    group_by: &str,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+    q: &PageQuery,
+) -> Result<(Vec<dto::UsageRow>, Option<String>)> {
+    let bound = Limit::UsageRows;
+    let mut page = q.bind::<(i64, String)>(
+        tenant,
+        "usage",
+        "interactions_desc_key",
+        (group_by, from, to),
+        bound,
+        Some(bound.default_value()),
+    )?;
+    let pool = pool(state)?;
+    page.population(pool, None).await?;
+    let keys;
+    let by = match group_by {
+        "uid" => UsageBy::User,
+        "session" => UsageBy::Session,
+        "runbook" => UsageBy::Runbook,
+        "collection" => {
+            // Some historical records use names and others use ids. Apply
+            // the policy before the report limit and before MCP pagination.
+            keys = if crate::mcp_set_policy::active() {
+                Some(
+                    state
+                        .retrieval_for(tenant)?
+                        .list_collections()
+                        .await?
+                        .into_iter()
+                        .filter(|c| c.status == "active")
+                        .flat_map(|c| [c.id, c.name])
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            UsageBy::Collection(keys.as_deref())
+        }
         other => {
             return Err(KernelError::InvalidInput(format!(
                 "group_by must be uid|session|runbook|collection, got '{other}'"
             )))
         }
     };
-
-    let sql = if group_by == "collection" {
-        // Collections: unnest the interaction's collection list; turns join
-        // through the same unnest on session_turns.collections_searched.
-        "WITH i AS (
-            SELECT unnest(collection_ids) AS key, latency_ms
-              FROM interactions
-             WHERE tenant_id = $1 AND collection_ids IS NOT NULL
-               AND ($2::timestamptz IS NULL OR created_at >= $2)
-               AND ($3::timestamptz IS NULL OR created_at <  $3)
-         ), t AS (
-            SELECT unnest(collections_searched) AS key,
-                   COALESCE((completion->>'input_tokens')::numeric, 0)  AS itok,
-                   COALESCE((completion->>'output_tokens')::numeric, 0) AS otok
-              FROM session_turns
-             WHERE tenant_id = $1
-               AND ($2::timestamptz IS NULL OR created_at >= $2)
-               AND ($3::timestamptz IS NULL OR created_at <  $3)
-         )
-         SELECT COALESCE(i.key, t.key) AS key,
-                COALESCE(i.interactions, 0) AS interactions,
-                COALESCE(t.turns, 0) AS turns,
-                COALESCE(t.itok, 0)::text AS itok, COALESCE(t.otok, 0)::text AS otok,
-                i.avg_latency
-           FROM (SELECT key, count(*) AS interactions, avg(latency_ms)::float8 AS avg_latency
-                   FROM i GROUP BY key) i
-           FULL OUTER JOIN
-                (SELECT key, count(*) AS turns, sum(itok) AS itok, sum(otok) AS otok
-                   FROM t GROUP BY key) t USING (key)
-          WHERE $4::text[] IS NULL OR COALESCE(i.key,t.key)=ANY($4)
-          ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
-            .to_string()
-    } else {
-        format!(
-            "SELECT COALESCE(i.key, t.key) AS key,
-                    COALESCE(i.interactions, 0) AS interactions,
-                    COALESCE(t.turns, 0) AS turns,
-                    COALESCE(t.itok, 0)::text AS itok, COALESCE(t.otok, 0)::text AS otok,
-                    i.avg_latency
-               FROM (SELECT {ikey} AS key, count(*) AS interactions,
-                            avg(i.latency_ms)::float8 AS avg_latency
-                       FROM interactions i
-                      WHERE i.tenant_id = $1 AND {ikey} IS NOT NULL
-                        AND ($2::timestamptz IS NULL OR i.created_at >= $2)
-                        AND ($3::timestamptz IS NULL OR i.created_at <  $3)
-                      GROUP BY {ikey}) i
-               FULL OUTER JOIN
-                    (SELECT {tkey} AS key, count(*) AS turns,
-                            sum(COALESCE((t.completion->>'input_tokens')::numeric, 0)) AS itok,
-                            sum(COALESCE((t.completion->>'output_tokens')::numeric, 0)) AS otok
-                       FROM session_turns t {tkey_join}
-                      WHERE t.tenant_id = $1
-                        AND ($2::timestamptz IS NULL OR t.created_at >= $2)
-                        AND ($3::timestamptz IS NULL OR t.created_at <  $3)
-                      GROUP BY {tkey}) t USING (key)
-              ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
-        )
-    };
-
-    let mut query = sqlx::query_as(&sql).bind(tenant).bind(from).bind(to);
-    if group_by == "collection" {
-        // Some historical records use names and others use ids. Apply
-        // the policy before the report limit and before MCP pagination.
-        let keys = if crate::mcp_set_policy::active() {
-            Some(
-                state
-                    .retrieval_for(tenant)?
-                    .list_collections()
-                    .await?
-                    .into_iter()
-                    .filter(|c| c.status == "active")
-                    .flat_map(|c| [c.id, c.name])
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            None
-        };
-        query = query.bind(keys);
-    }
-    let rows: Vec<(String, i64, i64, String, String, Option<f64>)> = query
-        .fetch_all(pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    rows.into_iter()
-        .map(|(key, interactions, turns, itok, otok, avg_latency)| {
-            let (completion_input_tokens, completion_input_tokens_exact) = report_total(itok)?;
-            let (completion_output_tokens, completion_output_tokens_exact) = report_total(otok)?;
+    let after = page.after.as_ref().map(|(n, key)| (*n, key.as_str()));
+    let mut rows = reports::usage(pool, tenant, by, (from, to), page.counted()?, after).await?;
+    let next = page.finish(&mut rows, |row| (row.interactions, row.key.clone()))?;
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let (completion_input_tokens, completion_input_tokens_exact) = report_total(row.itok)?;
+            let (completion_output_tokens, completion_output_tokens_exact) =
+                report_total(row.otok)?;
             Ok(dto::UsageRow {
-                key,
-                interactions,
-                turns,
+                certified_answers: (row.certified > 0).then_some(row.certified),
+                key: row.key,
+                interactions: row.interactions,
+                turns: row.turns,
                 completion_input_tokens,
                 completion_input_tokens_exact,
                 completion_output_tokens,
                 completion_output_tokens_exact,
-                avg_latency_ms: avg_latency,
+                avg_latency_ms: row.avg_latency,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((rows, next))
+}
+
+/// The time from which the turns of a report are complete, if the retention has
+/// removed turns and the report begins before it.
+async fn turns_complete_from(
+    state: &AppState,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<String>> {
+    let since = munarium_store_pg::session_removal::complete_since(pool(state)?).await?;
+    Ok(since
+        .filter(|since| from.is_none_or(|from| from < *since))
+        .map(|since| since.to_rfc3339()))
 }
 
 /// GET /v1/reports/usage
 #[utoipa::path(get, path = "/v1/reports/usage",
-    params(("group_by" = Option<String>, Query, description = "uid | session | runbook | collection (default uid)"),
+    params(PageQuery,("group_by" = Option<String>, Query, description = "uid | session | runbook | collection (default uid)"),
            ("from" = Option<String>, Query, description = "RFC 3339 inclusive lower bound"),
            ("to" = Option<String>, Query, description = "RFC 3339 exclusive upper bound")),
     responses((status = 200, body = dto::UsageResponse)), tag = "reports")]
 pub async fn usage(
     State(state): State<Arc<AppState>>,
     Query(q): Query<UsageQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::UsageResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
@@ -219,8 +203,11 @@ pub async fn usage(
     let group_by = q.group_by.as_deref().unwrap_or("uid").to_string();
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let rows = op_usage(&state, &ctx.tenant_id, &group_by, from, to).await?;
+    let (rows, next_cursor) =
+        usage_page(&state, &ctx.tenant_id, &group_by, from, to, &page).await?;
     Ok(Json(dto::UsageResponse {
+        next_cursor,
+        turns_complete_from: turns_complete_from(&state, from).await?,
         group_by,
         from: q.from,
         to: q.to,
@@ -290,120 +277,379 @@ impl From<AuditQuery> for AuditFilter {
 
 /// GET /v1/reports/audit — the interaction trail, newest first.
 #[utoipa::path(get, path = "/v1/reports/audit",
-    params(("uid" = Option<String>, Query), ("session_id" = Option<String>, Query),
+    params(PageQuery,("uid" = Option<String>, Query), ("session_id" = Option<String>, Query),
            ("runbook" = Option<String>, Query), ("from" = Option<String>, Query),
-           ("to" = Option<String>, Query), ("limit" = Option<i64>, Query, description = "default 100, max 1000"),
+           ("to" = Option<String>, Query),
            ("bodies" = Option<bool>, Query, description = "include captured request/response bodies"),
            ("before" = Option<String>, Query, description = "keyset cursor: entries strictly older than this timestamp (pass the previous page's next_before)")),
     responses((status = 200, body = dto::AuditResponse)), tag = "reports")]
 pub async fn audit(
     State(state): State<Arc<AppState>>,
     Query(q): Query<AuditQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::AuditResponse>> {
+) -> ApiResult<(axum::Extension<Room>, Json<dto::AuditResponse>)> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        op_audit(&state, &ctx.tenant_id, &AuditFilter::from(q)).await?,
-    ))
+    let (reply, room) = audit_page(&state, &ctx.tenant_id, &AuditFilter::from(q), &page).await?;
+    Ok((axum::Extension(room), Json(reply)))
 }
 
-/// The interaction-trail read shared by the REST view and the dashboard.
-#[allow(clippy::type_complexity)]
+/// The interaction trail as the dashboard reads it. It never asks for bodies,
+/// so there is no room to hold for the reply.
 pub async fn op_audit(
     state: &AppState,
     tenant: &str,
     q: &AuditFilter,
-) -> Result<dto::AuditResponse> {
+) -> ApiResult<dto::AuditResponse> {
+    let page = PageQuery {
+        limit: q.limit,
+        ..Default::default()
+    };
+    Ok(audit_page(state, tenant, q, &page).await?.0)
+}
+
+pub(crate) fn configured_audit_bytes() -> Result<usize> {
+    use crate::settings;
+    let bytes: usize = settings::values::REPORT_AUDIT_BYTES
+        .read()
+        .map_err(KernelError::InvalidInput)?;
+    Limit::AuditBytes.check(bytes as u64).map_err(|e| {
+        KernelError::InvalidInput(format!("{}: {e}", settings::REPORT_AUDIT_BYTES.name))
+    })?;
+    Ok(bytes)
+}
+
+// Count the same compact encoding as axum::Json without keeping a second
+// copy of a large body. The empty response already accounts for the brackets.
+fn json_bytes(value: &impl serde::Serialize) -> Result<usize> {
+    struct Count(usize);
+
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_err(|e| KernelError::Storage(e.to_string()))?;
+    Ok(count.0)
+}
+
+/// Rows with bodies that one query of an audit page reads.
+const AUDIT_BATCH: usize = 16;
+
+/// The most memory for an audit page with bodies: its rows, the JSON made from
+/// them, and one batch that was read ahead. A single row may be larger than
+/// the page. Where the history is split, a batch is read from each of the two
+/// `sources` before the rows beyond it are dropped.
+fn audit_memory(page_bytes: usize, body_max: usize, rows: usize, sources: usize) -> usize {
+    // Both bodies, and the names, times and IDs beside them.
+    let row = body_max.saturating_mul(2).saturating_add(4096);
+    let kept = row.saturating_mul(rows).min(page_bytes.max(row));
+    let batch = row.saturating_mul((rows.min(AUDIT_BATCH) + 1).saturating_mul(sources));
+    kept.saturating_mul(2).saturating_add(batch)
+}
+
+async fn audit_page(
+    state: &AppState,
+    tenant: &str,
+    q: &AuditFilter,
+    query: &PageQuery,
+) -> ApiResult<(dto::AuditResponse, Room)> {
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let limit = q
-        .limit
-        .unwrap_or(munarium_limits::Limit::ReportRows.default_value() as _)
-        .clamp(1, munarium_limits::Limit::ReportRows.max() as _);
-    let rows: Vec<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i32>,
-        Option<i32>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
-                token_jti, status, latency_ms, request, response, created_at::text
-           FROM interactions
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND ($3::text IS NULL OR session_id = $3)
-            AND ($4::text IS NULL OR runbook_ref = $4)
-            AND ($5::timestamptz IS NULL OR created_at >= $5)
-            AND ($6::timestamptz IS NULL OR created_at <  $6)
-            AND ($8::timestamptz IS NULL OR created_at <  $8)
-            AND (NOT $9 OR status >= 400)
-          ORDER BY created_at DESC LIMIT $7",
-    )
-    .bind(tenant)
-    .bind(&q.uid)
-    .bind(&q.session_id)
-    .bind(&q.runbook)
-    .bind(from)
-    .bind(to)
-    .bind(limit)
-    .bind(parse_cursor(&q.before)?)
-    .bind(q.errors_only)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let entries: Vec<dto::AuditEntryDto> = rows
-        .into_iter()
-        .map(
-            |(
-                id,
-                uid,
-                session_id,
-                request_id,
-                plane,
-                method,
-                runbook_ref,
-                token_jti,
-                status,
-                latency_ms,
-                request,
-                response,
-                created_at,
-            )| dto::AuditEntryDto {
-                id,
-                uid,
-                session_id,
-                request_id,
-                plane,
-                method,
-                runbook_ref,
-                token_jti,
-                status,
-                latency_ms,
-                request: q.bodies.then_some(request).flatten(),
-                response: q.bodies.then_some(response).flatten(),
-                created_at,
-            },
-        )
-        .collect();
-    // A full page implies more may exist; the last row's created_at is the
-    // cursor for the next (older) page.
-    let next_before = (entries.len() as i64 == limit)
-        .then(|| entries.last().map(|e| e.created_at.clone()))
-        .flatten();
-    Ok(dto::AuditResponse {
-        entries,
-        next_before,
-    })
+    let before = parse_cursor(&q.before)?;
+    let bound = Limit::ReportRows;
+    let missing = || KernelError::Overloaded("paired audit history unavailable".into());
+    let route = state.interactions_tx.route.as_ref();
+    let mut reader = match route {
+        Some(r) => {
+            let reader = r.pair.reader().await.map_err(|_| missing())?;
+            let c = &reader.coverage;
+            if (
+                c.installation,
+                c.epoch,
+                c.work,
+                c.audit,
+                c.writer,
+                c.generation,
+            ) != (
+                r.active.installation,
+                r.active.epoch,
+                r.active.work,
+                r.active.audit,
+                r.active.writer,
+                r.active.generation,
+            ) {
+                return Err(missing().into());
+            }
+            Some(reader)
+        }
+        None => None,
+    };
+    let filters = (
+        &q.uid,
+        &q.session_id,
+        &q.runbook,
+        from,
+        to,
+        before,
+        q.bodies,
+        q.errors_only,
+    );
+    let page = if let Some(r) = reader.as_ref() {
+        query.bind::<(String, String)>(
+            tenant,
+            "audit",
+            "created_desc_id_desc",
+            (filters, r.coverage.installation, r.coverage.manifest),
+            bound,
+            Some(bound.default_value()),
+        )?
+    } else {
+        query.bind::<(String, String)>(
+            tenant,
+            "audit",
+            "created_desc_id_desc",
+            filters,
+            bound,
+            Some(bound.default_value()),
+        )?
+    };
+    let size = page.size.unwrap_or(bound.default_value() as usize);
+    let most = if q.bodies {
+        let sources = if reader.is_some() { 2 } else { 1 };
+        let body_max = state.config.interaction_body_max;
+        audit_memory(state.audit_bytes, body_max, size, sources)
+    } else {
+        0
+    };
+    let room = state.memory.room(most, crate::body_budget::FEWER_ROWS)?;
+    // One snapshot keeps a concurrent capture or retention pass from
+    // moving the boundary while a body page is being assembled.
+    let db = pool(state)?;
+    let mut external = Vec::new();
+    let unavailable = || KernelError::Overloaded("audit body unavailable".into());
+    let mut snapshot = if q.bodies && reader.is_none() {
+        Some(reports::read_only(db).await?)
+    } else {
+        None
+    };
+    let mut after = page.after.clone();
+    let mut entries = Vec::new();
+    let mut entry_bytes = 0usize;
+    // Of the entries that the page keeps: all of them, and the largest.
+    let (mut page_bytes, mut largest) = (0, 0);
+    let mut result = dto::AuditResponse {
+        entries: Vec::new(),
+        next_cursor: None,
+        next_before: None,
+    };
+    'batches: loop {
+        // A batch with both default captures is about one MiB.
+        // Fetch one extra to distinguish a continuation from exhaustion.
+        let remaining = size - entries.len();
+        let batch = if q.bodies {
+            remaining.min(AUDIT_BATCH)
+        } else {
+            remaining
+        };
+        // The database omits unrequested bodies, including the lookahead.
+        let items: Vec<_> = if let Some(reader) = reader.as_mut() {
+            let until = match (to, before) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let filter = munarium_store_pg::audit_split::Filter {
+                tenant,
+                uid: q.uid.as_deref(),
+                session: q.session_id.as_deref(),
+                runbook: q.runbook.as_deref(),
+                from,
+                until,
+                errors_only: q.errors_only,
+                bodies: q.bodies,
+            };
+            let key = match after.as_ref() {
+                Some((stamp, id)) => Some((
+                    parse_cursor(&Some(stamp.clone()))?.ok_or_else(crate::report_page::invalid)?,
+                    id.clone(),
+                )),
+                None => None,
+            };
+            let rows = reader
+                .next(&filter, key.as_ref(), batch + 1)
+                .await
+                .map_err(|_| missing())?;
+            let mut items = Vec::with_capacity(rows.len());
+            for mut row in rows {
+                let obj = row.data.as_object_mut().ok_or_else(missing)?;
+                obj.remove("audit_generation");
+                let links = obj.remove("body_links").filter(|v| !v.is_null());
+                let entry: dto::AuditEntryDto =
+                    serde_json::from_value(row.data).map_err(|_| missing())?;
+                items.push((entry, links, Some(row.site)));
+            }
+            items
+        } else {
+            let read = reports::Interactions {
+                uid: q.uid.as_deref(),
+                session_id: q.session_id.as_deref(),
+                runbook: q.runbook.as_deref(),
+                span: (from, to),
+                before,
+                errors_only: q.errors_only,
+                after: match &after {
+                    Some((at, id)) => parse_cursor(&Some(at.clone()))
+                        .map_err(|_| crate::report_page::invalid())?
+                        .map(|at| (at, id.as_str())),
+                    None => None,
+                },
+                bodies: q.bodies,
+                limit: (batch + 1) as i64,
+            };
+            let rows = match snapshot.as_mut() {
+                Some(tx) => reports::interactions(&mut **tx, tenant, &read).await,
+                None => reports::interactions(db, tenant, &read).await,
+            }?;
+            rows.into_iter()
+                .map(|row| {
+                    (
+                        dto::AuditEntryDto {
+                            id: row.id,
+                            uid: row.uid,
+                            session_id: row.session_id,
+                            request_id: row.request_id,
+                            plane: row.plane,
+                            method: row.method,
+                            runbook_ref: row.runbook_ref,
+                            token_jti: row.token_jti,
+                            status: row.status,
+                            latency_ms: row.latency_ms,
+                            request: row.request,
+                            response: row.response,
+                            created_at: row.created_at,
+                        },
+                        row.body_links,
+                        None,
+                    )
+                })
+                .collect()
+        };
+        let count = items.len();
+        let items = items.into_iter();
+        if !q.bodies {
+            entries.extend(items.map(|(entry, _, _)| entry));
+            result.next_cursor =
+                page.finish(&mut entries, |row| (row.created_at.clone(), row.id.clone()))?;
+            if entries.len() == size {
+                result.next_before = entries.last().map(|row| row.created_at.clone());
+            }
+            break;
+        }
+        for (i, (entry, links, site)) in items.take(batch).enumerate() {
+            let more = i + 1 < count;
+            let key = (entry.created_at.clone(), entry.id.clone());
+            let envelope = dto::AuditResponse {
+                entries: Vec::new(),
+                next_cursor: if more {
+                    Some(page.encode(key.clone())?)
+                } else {
+                    None
+                },
+                next_before: (more || entries.len() + 1 == size).then(|| entry.created_at.clone()),
+            };
+            let links = links
+                .map(|v| crate::interactions::bodies::Links::decode(v, &entry.id))
+                .transpose()
+                .map_err(|_| unavailable())?;
+            let mut bytes = json_bytes(&entry)?;
+            if let Some(ref links) = links {
+                bytes = links.adjust(bytes).map_err(|_| unavailable())?;
+            }
+            entry_bytes = entry_bytes
+                .saturating_add(usize::from(!entries.is_empty()))
+                .saturating_add(bytes);
+            // Always make progress. Never split an oversized first row.
+            if !entries.is_empty()
+                && entry_bytes.saturating_add(json_bytes(&envelope)?) > state.audit_bytes
+            {
+                break 'batches;
+            }
+            (page_bytes, largest) = (entry_bytes, largest.max(bytes));
+            if let Some(links) = links {
+                external.push((entries.len(), links, site));
+            }
+            entries.push(entry);
+            after = Some(key);
+            result = envelope;
+        }
+        if count <= batch || entries.len() == size {
+            break;
+        }
+    }
+    if let Some(r) = reader {
+        r.finish().await.map_err(|_| missing())?;
+    }
+    if let Some(tx) = snapshot {
+        tx.commit()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+    }
+    // A stored body can be larger than the present limit for new ones, which
+    // sized the room. Take the rest before the bodies are loaded.
+    if q.bodies {
+        let needed = page_bytes.saturating_mul(2).saturating_add(largest);
+        room.at_least(needed, crate::body_budget::FEWER_ROWS)?;
+    }
+    // No database snapshot or partition lock across network I/O. An
+    // unavailable page returns neither partial entries nor a cursor.
+    if !external.is_empty() {
+        let store = state.audit_bodies.as_ref().ok_or_else(unavailable)?;
+        tokio::time::timeout(store.settings().read_timeout, async {
+            let mut ranges = Vec::new();
+            let mut paired = Vec::new();
+            for (index, links, site) in external {
+                let entry = &mut entries[index];
+                links
+                    .hydrate(store, tenant, &mut entry.request, &mut entry.response)
+                    .await
+                    .map_err(|_| unavailable())?;
+                if route.is_some_and(|r| Some(r.active.audit) == site) {
+                    paired.push(links.range)
+                } else {
+                    ranges.push(links.range)
+                }
+            }
+            if !paired.is_empty()
+                && !munarium_store_pg::interaction_bodies::attached(
+                    &route.ok_or_else(missing)?.pair.audit,
+                    &paired,
+                )
+                .await
+                .map_err(|_| missing())?
+            {
+                return Err(unavailable());
+            }
+            let valid: bool = ranges.is_empty()
+                || munarium_store_pg::interaction_bodies::attached(db, &ranges)
+                    .await
+                    .map_err(|_| unavailable())?;
+            if !valid {
+                return Err(unavailable());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| unavailable())??;
+    }
+    result.entries = entries;
+    Ok((result, room))
 }
 
 // ---------------------------------------------------------------------------
@@ -424,65 +670,76 @@ pub async fn op_cost(
     from: Option<chrono::DateTime<chrono::Utc>>,
     to: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<dto::CostRow>> {
-    let rows: Vec<(String, String, i64, i64, String, String)> = sqlx::query_as(
-        "SELECT completion->>'provider' AS provider,
-                completion->>'model' AS model,
-                count(*) AS turns,
-                count(*) FILTER (WHERE (completion->'resolved'->>'was_override')::boolean) AS overridden,
-                sum(COALESCE((completion->>'input_tokens')::numeric, 0))::text  AS itok,
-                sum(COALESCE((completion->>'output_tokens')::numeric, 0))::text AS otok
-           FROM session_turns
-          WHERE tenant_id = $1 AND completion IS NOT NULL
-            AND ($2::timestamptz IS NULL OR created_at >= $2)
-            AND ($3::timestamptz IS NULL OR created_at <  $3)
-          GROUP BY 1, 2
-          -- ORDER BY cannot use `itok + otok`: Postgres resolves output
-          -- aliases in ORDER BY only as bare column references, never inside
-          -- expressions (found live 2026-08-12 — the alias form 500s).
-          ORDER BY sum(COALESCE((completion->>'input_tokens')::numeric, 0))
-                 + sum(COALESCE((completion->>'output_tokens')::numeric, 0)) DESC",
-    )
-    .bind(tenant)
-    .bind(from)
-    .bind(to)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    rows.into_iter()
-        .map(|(provider, model, turns, overridden, itok, otok)| {
-            let (input_tokens, input_tokens_exact) = report_total(itok)?;
-            let (output_tokens, output_tokens_exact) = report_total(otok)?;
+    Ok(cost_page(state, tenant, from, to, &PageQuery::default())
+        .await?
+        .0)
+}
+
+async fn cost_page(
+    state: &AppState,
+    tenant: &str,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+    q: &PageQuery,
+) -> Result<(Vec<dto::CostRow>, Option<String>)> {
+    let mut page = q.bind::<(String, String, String)>(
+        tenant,
+        "cost",
+        "tokens_desc_provider_model",
+        (from, to),
+        Limit::ReportList,
+        None,
+    )?;
+    let total = page.after.as_ref().map(|k| k.0.clone());
+    let pool = pool(state)?;
+    page.population(pool, total.as_deref()).await?;
+    let after = page
+        .after
+        .as_ref()
+        .map(|(total, provider, model)| (total.as_str(), provider.as_str(), model.as_str()));
+    let mut rows = reports::cost(pool, tenant, (from, to), page.counted()?, after).await?;
+    let next = page.finish(&mut rows, |row| {
+        (row.total.clone(), row.provider.clone(), row.model.clone())
+    })?;
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let (input_tokens, input_tokens_exact) = report_total(row.itok)?;
+            let (output_tokens, output_tokens_exact) = report_total(row.otok)?;
             Ok(dto::CostRow {
-                provider,
-                model,
-                turns,
-                overridden_turns: overridden,
+                provider: row.provider,
+                model: row.model,
+                turns: row.turns,
+                overridden_turns: row.overridden,
                 input_tokens,
                 input_tokens_exact,
                 output_tokens,
                 output_tokens_exact,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((rows, next))
 }
 
 /// GET /v1/reports/cost — completion token spend per resolved provider/model,
 /// native vs overridden. Optional money reporting is a separate scope at
 /// /v1/reports/money; this route retains its token-only meaning.
 #[utoipa::path(get, path = "/v1/reports/cost",
-    params(("from" = Option<String>, Query), ("to" = Option<String>, Query)),
+    params(PageQuery,("from" = Option<String>, Query), ("to" = Option<String>, Query)),
     responses((status = 200, body = dto::CostResponse)), tag = "reports")]
 pub async fn cost(
     State(state): State<Arc<AppState>>,
     Query(q): Query<CostQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::CostResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let rows = op_cost(&state, &ctx.tenant_id, from, to).await?;
+    let (rows, next_cursor) = cost_page(&state, &ctx.tenant_id, from, to, &page).await?;
     Ok(Json(dto::CostResponse {
+        next_cursor,
         from: q.from,
         to: q.to,
         rows,
@@ -503,7 +760,7 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
     let ledger = state.budgets().ledger(tenant).await?;
     let mut limits: std::collections::HashMap<(String, String), u64> =
         std::collections::HashMap::new();
-    for entry in state.providers.list(state, tenant).await? {
+    for entry in state.providers.list(tenant).await? {
         if let Some(limit) = entry.doc.spec.budgets.daily_total_tokens {
             limits.insert(
                 (entry.doc.metadata.name.clone(), "all".into()),
@@ -578,35 +835,35 @@ fn budget_report_integer(value: u64) -> Result<i64> {
 /// × tier beside each scope's configured daily ceiling. Token facts only,
 /// like /v1/reports/cost: monetary reporting is separate at /v1/reports/money.
 #[utoipa::path(get, path = "/v1/reports/budgets",
+    params(PageQuery),
     responses((status = 200, body = dto::BudgetReportResponse)), tag = "reports")]
 pub async fn budgets(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::BudgetReportResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let rows = op_budgets(&state, &ctx.tenant_id).await?;
-    Ok(Json(dto::BudgetReportResponse { rows }))
+    let page = query.bind(
+        &ctx.tenant_id,
+        "budgets",
+        "config_tier",
+        chrono::Utc::now().date_naive(),
+        Limit::ReportList,
+        None,
+    )?;
+    let mut rows = op_budgets(&state, &ctx.tenant_id).await?;
+    let next_cursor = page.project(&mut rows, |r| (r.config.clone(), r.tier.clone()))?;
+    Ok(Json(dto::BudgetReportResponse { rows, next_cursor }))
 }
 
-/// Recent runbook runs for the dashboard timeline (SQL stays in this module;
-/// dashboard/runbooks.rs renders only).
+/// Recent runbook runs for the dashboard timeline.
 pub async fn op_recent_runs(
     state: &AppState,
     tenant: &str,
     limit: i64,
 ) -> Result<Vec<(String, String, String, String)>> {
-    sqlx::query_as(
-        "SELECT id, runbook_ref, state, created_at::text
-           FROM runbook_runs
-          WHERE tenant_id = $1
-          ORDER BY created_at DESC LIMIT $2",
-    )
-    .bind(tenant)
-    .bind(limit)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))
+    reports::recent_runs(pool(state)?, tenant, limit).await
 }
 
 /// One persisted gate finding for the /admin findings page (2026-08-27).
@@ -628,12 +885,11 @@ pub struct FindingRow {
 /// over a total order of every displayed column — rows identical in all of
 /// them are indistinguishable on the page, so skipping any of them is
 /// exact. A page returns the filter's total too.
-#[allow(clippy::type_complexity)]
 pub async fn op_findings_page(
     state: &AppState,
     tenant: &str,
-    severity: Option<&str>,
-    rule_prefix: Option<&str>,
+    severity: Option<Severity>,
+    rule: Option<reports::RuleFamily>,
     before: Option<&str>,
     limit: i64,
 ) -> Result<ListPage<FindingRow>> {
@@ -646,62 +902,19 @@ pub async fn op_findings_page(
         })?,
         None => 0,
     };
-    // The prefix is a plain string prefix, escaped for LIKE so an underscore
-    // in a rule id matches itself. Kept as a literal `||` concatenation so
-    // the planner can use the index on rule_id when one exists.
-    let prefix = rule_prefix.map(|p| {
-        p.replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    });
     let pool = pool(state)?;
-    let rows: Vec<(
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-    )> = sqlx::query_as(&format!(
-        "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text,
-                to_char(recorded_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
-           FROM gate_findings
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
-            AND ($4::text IS NULL OR rule_id LIKE $4 || '%')
-            AND ($5::timestamptz IS NULL OR recorded_at <= $5)
-          ORDER BY recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
-                   severity DESC, scope_path DESC NULLS LAST, message DESC
-          LIMIT $3 OFFSET $6"
-    ))
-    .bind(tenant)
-    .bind(severity)
-    .bind(limit + 1)
-    .bind(&prefix)
-    .bind(cursor.as_ref().map(|c| c.0))
-    .bind(skip)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM gate_findings
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
-            AND ($3::text IS NULL OR rule_id LIKE $3 || '%')",
-    )
-    .bind(tenant)
-    .bind(severity)
-    .bind(&prefix)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let filter = reports::Findings { severity, rule };
+    let until = cursor.as_ref().map(|c| c.0);
+    let rows = filter.page(pool, tenant, until, skip, limit + 1).await?;
+    let total = filter.count(pool, tenant).await?;
     // The tiebreaker for each row is how many rows at its timestamp have
     // been shown up to and including it (on this page and, when the page
     // started inside the same timestamp, the pages before it).
     let mut out = Vec::with_capacity(rows.len());
     let mut run_ts: Option<String> = None;
     let mut run_len: i64 = 0;
-    for (version_id, seq, rule_id, severity, message, scope_path, recorded_at, ts) in rows {
+    for row in rows {
+        let ts = row.at;
         if run_ts.as_deref() == Some(ts.as_str()) {
             run_len += 1;
         } else {
@@ -719,13 +932,13 @@ pub async fn op_findings_page(
         }
         out.push((
             FindingRow {
-                version_id,
-                seq,
-                rule_id,
-                severity,
-                message,
-                scope_path,
-                recorded_at,
+                version_id: row.version_id,
+                seq: row.seq,
+                rule_id: row.rule_id,
+                severity: row.severity,
+                message: row.message,
+                scope_path: row.scope_path,
+                recorded_at: row.recorded_at,
             },
             ts,
             run_len.to_string(),
@@ -738,112 +951,14 @@ pub async fn op_findings_page(
 /// round trip of scalar subqueries over the tenant's tables. Shapes are
 /// counted from the in-process registry by the caller (they live there on
 /// both stores).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ControlPlaneCounts {
-    pub runbooks_active: i64,
-    pub runbooks_total: i64,
-    pub collections_active: i64,
-    /// Every collection, whatever its status (the overview's empty test).
-    pub collections_total: i64,
-    pub sessions_open: i64,
-    pub tokens_active: i64,
-    pub runs_awaiting_approval: i64,
-    pub runs_running: i64,
-    pub findings_block_24h: i64,
-}
-
 pub async fn op_control_plane_counts(state: &AppState, tenant: &str) -> Result<ControlPlaneCounts> {
-    let row: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM runbooks WHERE tenant_id = $1 AND status = 'active'),
-                (SELECT count(*) FROM runbooks WHERE tenant_id = $1),
-                (SELECT count(*) FROM collections WHERE tenant_id = $1 AND status = 'active'),
-                (SELECT count(*) FROM sessions WHERE tenant_id = $1 AND state = 'open'),
-                (SELECT count(*) FROM access_tokens
-                  WHERE tenant_id = $1 AND revoked_at IS NULL AND expires_at > now()),
-                (SELECT count(*) FROM runbook_runs WHERE tenant_id = $1 AND state = 'awaiting_approval'),
-                (SELECT count(*) FROM runbook_runs WHERE tenant_id = $1 AND state = 'running'),
-                (SELECT count(*) FROM gate_findings
-                  WHERE tenant_id = $1 AND severity = 'block'
-                    AND recorded_at >= now() - interval '24 hours'),
-                (SELECT count(*) FROM collections WHERE tenant_id = $1)",
-    )
-    .bind(tenant)
-    .fetch_one(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(ControlPlaneCounts {
-        runbooks_active: row.0,
-        runbooks_total: row.1,
-        collections_active: row.2,
-        sessions_open: row.3,
-        tokens_active: row.4,
-        runs_awaiting_approval: row.5,
-        runs_running: row.6,
-        findings_block_24h: row.7,
-        collections_total: row.8,
-    })
+    reports::control_plane_counts(pool(state)?, tenant).await
 }
 
 /// The table-backed conditions on the overview's attention strip (ClearView
-/// U3), each an observed count for this tenant:
-/// - build jobs that ended `failed` in the last 24 hours, which includes an
-///   expired final claim failed by the builder (R4);
-/// - build attempts still marked `running` whose lease has expired, so no
-///   builder is renewing them;
-/// - guarded commands whose receipt is still `unresolved`: in progress, or
-///   an outcome that was lost and must be inspected before a new key.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AttentionCounts {
-    pub build_jobs_failed_24h: i64,
-    pub build_attempts_lapsed: i64,
-    pub commands_unresolved: i64,
-}
-
+/// U3), each an observed count for this tenant.
 pub async fn op_attention_counts(state: &AppState, tenant: &str) -> Result<AttentionCounts> {
-    let row: (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM index_build_jobs
-                  WHERE tenant_id = $1 AND state = 'failed'
-                    AND updated_at >= now() - interval '24 hours'),
-                (SELECT count(*) FROM index_build_attempts
-                  WHERE tenant_id = $1 AND state = 'running' AND lease_expires_at <= now()),
-                (SELECT count(*) FROM command_receipts
-                  WHERE tenant_id = $1 AND state = 'unresolved')",
-    )
-    .bind(tenant)
-    .fetch_one(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(AttentionCounts {
-        build_jobs_failed_24h: row.0,
-        build_attempts_lapsed: row.1,
-        commands_unresolved: row.2,
-    })
-}
-
-/// The operational facts of one collection that the console shows
-/// separately (ClearView U6), read in one round trip. Each is its own
-/// column, because none implies another: an active collection may have no
-/// active index version, an active version may be served by PostgreSQL or
-/// the datastore, and a build may run for either.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CollectionOps {
-    pub collection_id: String,
-    /// The active index version row, if one exists.
-    pub active_version: Option<String>,
-    /// The rollout selector's engine; `None` when the scope has no row, which
-    /// means PostgreSQL serves it.
-    pub serving_engine: Option<String>,
-    /// The artifact in the active version's `serving` binding, if bound.
-    pub serving_artifact: Option<String>,
-    /// Build jobs for this collection or one of its versions, by state.
-    pub builds_running: i64,
-    pub builds_pending: i64,
-    /// When a source was last bound to the collection, as
-    /// `YYYY-MM-DD HH:MM:SS UTC`; `None` when nothing is bound.
-    pub last_bound_at: Option<String>,
-    /// The inference binding's state (`bound`, `enrolled`, `rolled_back`);
-    /// `None` when the collection has no binding.
-    pub inference_state: Option<String>,
+    reports::attention_counts(pool(state)?, tenant).await
 }
 
 /// [`CollectionOps`] for every collection of the tenant, or for one.
@@ -852,77 +967,7 @@ pub async fn op_collection_ops(
     tenant: &str,
     only: Option<&str>,
 ) -> Result<Vec<CollectionOps>> {
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT c.id, av.id, r.serving, b.artifact_id,
-                    (SELECT count(*) FROM index_build_jobs j
-                      WHERE j.tenant_id = $1 AND j.state = 'running'
-                        AND ((j.scope_kind = 'collection' AND j.scope_id = c.id)
-                             OR j.index_version_id IN (SELECT v.id FROM index_versions v
-                                                        WHERE v.tenant_id = $1
-                                                          AND v.collection_id = c.id))),
-                    (SELECT count(*) FROM index_build_jobs j
-                      WHERE j.tenant_id = $1 AND j.state = 'pending'
-                        AND ((j.scope_kind = 'collection' AND j.scope_id = c.id)
-                             OR j.index_version_id IN (SELECT v.id FROM index_versions v
-                                                        WHERE v.tenant_id = $1
-                                                          AND v.collection_id = c.id))),
-                    (SELECT to_char(max(s.bound_at) AT TIME ZONE 'UTC',
-                                    'YYYY-MM-DD HH24:MI:SS \"UTC\"')
-                       FROM collection_sources s
-                      WHERE s.tenant_id = $1 AND s.collection_id = c.id),
-                    ib.state
-               FROM collections c
-               LEFT JOIN LATERAL (SELECT v.id FROM index_versions v
-                                   WHERE v.tenant_id = $1 AND v.collection_id = c.id
-                                     AND v.active
-                                   ORDER BY v.built_at DESC LIMIT 1) av ON true
-               LEFT JOIN retrieval_rollout r
-                      ON r.tenant_id = $1 AND r.scope_kind = 'collection' AND r.scope_id = c.id
-               LEFT JOIN index_artifact_bindings b
-                      ON b.tenant_id = $1 AND b.index_version_id = av.id AND b.slot = 'serving'
-               LEFT JOIN collection_inference_bindings ib
-                      ON ib.tenant_id = $1 AND ib.collection_id = c.id
-              WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.id = $2)",
-    )
-    .bind(tenant)
-    .bind(only)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                collection_id,
-                active_version,
-                serving_engine,
-                serving_artifact,
-                run,
-                pend,
-                last_bound_at,
-                inference_state,
-            )| CollectionOps {
-                collection_id,
-                active_version,
-                serving_engine,
-                serving_artifact,
-                builds_running: run,
-                builds_pending: pend,
-                last_bound_at,
-                inference_state,
-            },
-        )
-        .collect())
+    reports::collection_ops(pool(state)?, tenant, only).await
 }
 
 // ---------------------------------------------------------------------------
@@ -955,7 +1000,6 @@ pub struct TimeseriesQuery {
     plane: Option<String>,
 }
 
-#[allow(clippy::type_complexity)]
 pub async fn op_timeseries(
     state: &AppState,
     tenant: &str,
@@ -970,43 +1014,25 @@ pub async fn op_timeseries(
             )));
         }
     }
-    let rows: Vec<(String, i64, i64, i64, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT to_char(date_bin(make_interval(secs => $2), created_at, 'epoch'),
-                        'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket,
-                count(*) AS requests,
-                count(*) FILTER (WHERE status >= 400 AND status < 500) AS e4,
-                count(*) FILTER (WHERE status >= 500) AS e5,
-                percentile_cont(0.5)  WITHIN GROUP (ORDER BY latency_ms)::float8 AS p50,
-                percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::float8 AS p95
-           FROM interactions
-          WHERE tenant_id = $1
-            AND created_at >= now() - make_interval(secs => $3)
-            AND ($4::text IS NULL OR plane = $4)
-          GROUP BY 1 ORDER BY 1",
-    )
-    .bind(tenant)
-    .bind(bucket_secs as f64)
-    .bind(window_secs as f64)
-    .bind(plane)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let window_of = reports::Window {
+        seconds: window_secs,
+        bucket: bucket_secs,
+    };
+    let rows = reports::traffic(pool(state)?, tenant, window_of, plane).await?;
     Ok(dto::TimeseriesResponse {
         window: window.to_string(),
         bucket_seconds: bucket_secs,
         plane: plane.map(String::from),
         buckets: rows
             .into_iter()
-            .map(
-                |(bucket, requests, e4, e5, p50, p95)| dto::TimeseriesBucket {
-                    bucket,
-                    requests,
-                    errors_4xx: e4,
-                    errors_5xx: e5,
-                    p50_latency_ms: p50,
-                    p95_latency_ms: p95,
-                },
-            )
+            .map(|row| dto::TimeseriesBucket {
+                bucket: row.bucket,
+                requests: row.requests,
+                errors_4xx: row.e4,
+                errors_5xx: row.e5,
+                p50_latency_ms: row.p50,
+                p95_latency_ms: row.p95,
+            })
             .collect(),
     })
 }
@@ -1033,52 +1059,59 @@ pub async fn timeseries(
 pub struct EndpointsQuery {
     #[serde(default)]
     window: Option<String>,
-    #[serde(default)]
-    limit: Option<i64>,
 }
 
-#[allow(clippy::type_complexity)]
 pub async fn op_endpoints(
     state: &AppState,
     tenant: &str,
     window: &str,
     limit: i64,
 ) -> Result<dto::EndpointsResponse> {
-    let (window_secs, _) = parse_window(window)?;
-    // Group by the REST route template (`GET /v1/sessions/{id}`), so calls
-    // to different ids are one row. Rows without one keep their literal
-    // `method`: those written before migration 0095, gRPC and MCP calls
-    // (already bounded by RPC path and tool) and REST requests that matched
-    // no route. The stored `method` is never rewritten.
-    let rows: Vec<(String, i64, f64, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT coalesce(route_template, method) AS route, count(*) AS requests,
-                (count(*) FILTER (WHERE status >= 400))::float8 / count(*)::float8 AS error_rate,
-                avg(latency_ms)::float8 AS avg_ms,
-                percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::float8 AS p95
-           FROM interactions
-          WHERE tenant_id = $1
-            AND created_at >= now() - make_interval(secs => $2)
-          GROUP BY route ORDER BY requests DESC, route LIMIT $3",
+    endpoints_page(
+        state,
+        tenant,
+        window,
+        &PageQuery {
+            limit: Some(limit),
+            ..Default::default()
+        },
     )
-    .bind(tenant)
-    .bind(window_secs as f64)
-    .bind(limit)
-    .fetch_all(pool(state)?)
     .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+}
+
+async fn endpoints_page(
+    state: &AppState,
+    tenant: &str,
+    window: &str,
+    q: &PageQuery,
+) -> Result<dto::EndpointsResponse> {
+    let (window_secs, _) = parse_window(window)?;
+    let bound = Limit::EndpointRows;
+    let mut page = q.bind::<(i64, String)>(
+        tenant,
+        "endpoints",
+        "requests_desc_route",
+        window,
+        bound,
+        Some(bound.default_value()),
+    )?;
+    let pool = pool(state)?;
+    page.population(pool, None).await?;
+    let after = page.after.as_ref().map(|(n, route)| (*n, route.as_str()));
+    let mut rows = reports::routes(pool, tenant, window_secs, page.counted()?, after).await?;
+    let next_cursor = page.finish(&mut rows, |row| (row.requests, row.route.clone()))?;
     Ok(dto::EndpointsResponse {
+        next_cursor,
         window: window.to_string(),
         rows: rows
             .into_iter()
-            .map(
-                |(method, requests, error_rate, avg, p95)| dto::EndpointRow {
-                    method,
-                    requests,
-                    error_rate,
-                    avg_latency_ms: avg,
-                    p95_latency_ms: p95,
-                },
-            )
+            .map(|row| dto::EndpointRow {
+                method: row.route,
+                requests: row.requests,
+                error_rate: row.error_rate,
+                avg_latency_ms: row.avg_ms,
+                p95_latency_ms: row.p95,
+            })
             .collect(),
     })
 }
@@ -1086,23 +1119,19 @@ pub async fn op_endpoints(
 /// GET /v1/reports/endpoints — top endpoints by volume, with error rate and
 /// latency (the slow-endpoint view is the same rows sorted client-side).
 #[utoipa::path(get, path = "/v1/reports/endpoints",
-    params(("window" = Option<String>, Query, description = "1h | 24h | 7d | 30d (default 24h)"),
-           ("limit" = Option<i64>, Query, description = "default 20, max 200")),
+    params(PageQuery,("window" = Option<String>, Query, description = "1h | 24h | 7d | 30d (default 24h)")),
     responses((status = 200, body = dto::EndpointsResponse)), tag = "reports")]
 pub async fn endpoints(
     State(state): State<Arc<AppState>>,
     Query(q): Query<EndpointsQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::EndpointsResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
-    let limit = q
-        .limit
-        .unwrap_or(munarium_limits::Limit::ReportList.default_value() as _)
-        .clamp(1, munarium_limits::Limit::ReportList.max() as _);
     Ok(Json(
-        op_endpoints(&state, &ctx.tenant_id, window, limit).await?,
+        endpoints_page(&state, &ctx.tenant_id, window, &page).await?,
     ))
 }
 
@@ -1118,35 +1147,9 @@ pub async fn op_runbook_report(
     window: &str,
 ) -> Result<dto::RunbookReportResponse> {
     let (window_secs, _) = parse_window(window)?;
-    let runs: Vec<(String, i64, Option<f64>)> = sqlx::query_as(
-        "SELECT r.state, count(*) AS runs,
-                avg(extract(epoch FROM (s.last_update - r.created_at)) * 1000)::float8 AS wall_ms
-           FROM runbook_runs r
-           LEFT JOIN (SELECT tenant_id, run_id, max(updated_at) AS last_update
-                        FROM runbook_steps GROUP BY 1, 2) s
-             ON s.tenant_id = r.tenant_id AND s.run_id = r.id
-          WHERE r.tenant_id = $1
-            AND r.created_at >= now() - make_interval(secs => $2)
-          GROUP BY r.state ORDER BY r.state",
-    )
-    .bind(tenant)
-    .bind(window_secs as f64)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let steps: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT st.state, count(*) AS steps
-           FROM runbook_steps st
-           JOIN runbook_runs r ON r.tenant_id = st.tenant_id AND r.id = st.run_id
-          WHERE st.tenant_id = $1
-            AND r.created_at >= now() - make_interval(secs => $2)
-          GROUP BY st.state ORDER BY st.state",
-    )
-    .bind(tenant)
-    .bind(window_secs as f64)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let pool = pool(state)?;
+    let runs = reports::run_states(pool, tenant, window_secs).await?;
+    let steps = reports::step_states(pool, tenant, window_secs).await?;
     Ok(dto::RunbookReportResponse {
         window: window.to_string(),
         runs: runs
@@ -1187,44 +1190,21 @@ pub async fn op_sessions_report(
     window: &str,
 ) -> Result<dto::SessionsReportResponse> {
     let (window_secs, bucket_secs) = parse_window(window)?;
-    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT COALESCE(s.bucket, t.bucket) AS bucket,
-                COALESCE(s.opened, 0) AS opened,
-                COALESCE(t.turns, 0) AS turns,
-                COALESCE(t.uids, 0) AS uids
-           FROM (SELECT to_char(date_bin(make_interval(secs => $2), created_at, 'epoch'),
-                                'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket,
-                        count(*) AS opened
-                   FROM sessions
-                  WHERE tenant_id = $1
-                    AND created_at >= now() - make_interval(secs => $3)
-                  GROUP BY 1) s
-           FULL OUTER JOIN
-                (SELECT to_char(date_bin(make_interval(secs => $2), created_at, 'epoch'),
-                                'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket,
-                        count(*) AS turns, count(DISTINCT uid) AS uids
-                   FROM session_turns
-                  WHERE tenant_id = $1
-                    AND created_at >= now() - make_interval(secs => $3)
-                  GROUP BY 1) t USING (bucket)
-          ORDER BY bucket",
-    )
-    .bind(tenant)
-    .bind(bucket_secs as f64)
-    .bind(window_secs as f64)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let window_of = reports::Window {
+        seconds: window_secs,
+        bucket: bucket_secs,
+    };
+    let rows = reports::session_activity(pool(state)?, tenant, window_of).await?;
     Ok(dto::SessionsReportResponse {
         window: window.to_string(),
         bucket_seconds: bucket_secs,
         buckets: rows
             .into_iter()
-            .map(|(bucket, opened, turns, uids)| dto::SessionsBucket {
-                bucket,
-                sessions_opened: opened,
-                turns,
-                active_uids: uids,
+            .map(|row| dto::SessionsBucket {
+                bucket: row.bucket,
+                sessions_opened: row.opened,
+                turns: row.turns,
+                active_uids: row.uids,
             })
             .collect(),
     })
@@ -1264,7 +1244,6 @@ pub struct TokensQuery {
     params(("uid" = Option<String>, Query),
            ("active" = Option<bool>, Query, description = "true = unexpired + unrevoked only")),
     responses((status = 200, body = dto::TokensResponse)), tag = "access-tokens")]
-#[allow(clippy::type_complexity)]
 pub async fn list_tokens(
     State(state): State<Arc<AppState>>,
     Query(q): Query<TokensQuery>,
@@ -1272,84 +1251,45 @@ pub async fn list_tokens(
 ) -> ApiResult<Json<dto::TokensResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(dto::TokensResponse {
-        tokens: op_list_tokens(
-            &state,
-            &ctx.tenant_id,
-            q.uid.as_deref(),
-            q.active.unwrap_or(false),
-        )
-        .await?,
-    }))
+    let uid = q.uid.as_deref();
+    let tokens = op_list_tokens(&state, &ctx.tenant_id, uid, q.active.unwrap_or(false)).await?;
+    Ok(Json(tokens))
+}
+
+fn token_info(row: Token) -> dto::TokenInfoDto {
+    dto::TokenInfoDto {
+        jti: row.jti,
+        uid: row.uid,
+        access_level: row.access_level,
+        compartments: row.compartments,
+        scopes: row.scopes,
+        runbook_refs: row.runbook_refs,
+        mcp_sets: row.mcp_sets,
+        issued_by: row.issued_by,
+        issued_at: row.issued_at,
+        expires_at: row.expires_at,
+        revoked_at: row.revoked_at,
+    }
 }
 
 /// The issuance-audit read, shared by both planes (never token material).
-#[allow(clippy::type_complexity)]
 pub async fn op_list_tokens(
     state: &AppState,
     tenant: &str,
     uid: Option<&str>,
     active: bool,
-) -> std::result::Result<Vec<dto::TokenInfoDto>, KernelError> {
-    let rows: Vec<(
-        String,
-        String,
-        i32,
-        Vec<String>,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        String,
-        String,
-        String,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
-                issued_by, issued_at::text, expires_at::text, revoked_at::text
-           FROM access_tokens
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
-          ORDER BY issued_at DESC LIMIT 500",
-    )
-    .bind(tenant)
-    .bind(uid)
-    .bind(active)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                jti,
-                uid,
-                lvl,
-                cmp,
-                scopes,
-                rb,
-                mcp_sets,
-                issued_by,
-                issued_at,
-                expires_at,
-                revoked_at,
-            )| {
-                dto::TokenInfoDto {
-                    jti,
-                    uid,
-                    access_level: lvl,
-                    compartments: cmp,
-                    scopes,
-                    runbook_refs: rb,
-                    mcp_sets,
-                    issued_by,
-                    issued_at,
-                    expires_at,
-                    revoked_at,
-                }
-            },
-        )
-        .collect())
+) -> std::result::Result<dto::TokensResponse, KernelError> {
+    const MOST: usize = 500;
+    let records = Tokens {
+        pool: pool(state)?,
+        tenant,
+        uid,
+        active,
+    };
+    let mut rows = records.list(MOST as i64 + 1).await?;
+    let truncated = crate::report_page::cut(&mut rows, MOST);
+    let tokens = rows.into_iter().map(token_info).collect();
+    Ok(dto::TokensResponse { tokens, truncated })
 }
 
 /// POST /v1/access-tokens/{jti}/revoke records revocation. The response
@@ -1364,6 +1304,7 @@ pub async fn revoke_token(
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::RevokeTokenResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "token.revoke")?;
     ctx.require_mgmt()?;
     Ok(Json(op_revoke_token(&state, &ctx.tenant_id, jti).await?))
 }
@@ -1374,16 +1315,7 @@ pub async fn op_revoke_token(
     tenant: &str,
     jti: String,
 ) -> std::result::Result<dto::RevokeTokenResponse, KernelError> {
-    let updated = sqlx::query(
-        "UPDATE access_tokens SET revoked_at = COALESCE(revoked_at, now())
-          WHERE tenant_id = $1 AND jti = $2",
-    )
-    .bind(tenant)
-    .bind(&jti)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    if updated.rows_affected() == 0 {
+    if !access_tokens::revoke(pool(state)?, tenant, &jti).await? {
         return Err(KernelError::NotFound {
             kind: "token",
             id: jti,
@@ -1393,60 +1325,25 @@ pub async fn op_revoke_token(
         jti: jti.clone(),
         revoked: true,
         revocation_check_enabled: state.config.token_revocation_check
-            || jti.starts_with("app-")
+            || crate::applications::is_application_token(&jti)
             || jti.starts_with("ed-"),
     })
 }
 
 /// One issued token's audit row, for the console's revocation review
 /// (ClearView U4). Tenant-scoped; an unknown jti is NotFound.
-#[allow(clippy::type_complexity)]
 pub async fn op_get_token(
     state: &AppState,
     tenant: &str,
     jti: &str,
 ) -> std::result::Result<dto::TokenInfoDto, KernelError> {
-    let row: Option<(
-        String,
-        String,
-        i32,
-        Vec<String>,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        String,
-        String,
-        String,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
-                issued_by, issued_at::text, expires_at::text, revoked_at::text
-           FROM access_tokens
-          WHERE tenant_id = $1 AND jti = $2",
-    )
-    .bind(tenant)
-    .bind(jti)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (jti, uid, lvl, cmp, scopes, rb, mcp_sets, issued_by, issued_at, expires_at, revoked_at) =
-        row.ok_or_else(|| KernelError::NotFound {
+    access_tokens::find(pool(state)?, tenant, jti)
+        .await?
+        .map(token_info)
+        .ok_or_else(|| KernelError::NotFound {
             kind: "token",
             id: jti.to_string(),
-        })?;
-    Ok(dto::TokenInfoDto {
-        jti,
-        uid,
-        access_level: lvl,
-        compartments: cmp,
-        scopes,
-        runbook_refs: rb,
-        mcp_sets,
-        issued_by,
-        issued_at,
-        expires_at,
-        revoked_at,
-    })
+        })
 }
 
 /// The console's confirmed revocation (ClearView U4): revokes only a token
@@ -1459,16 +1356,7 @@ pub async fn op_revoke_token_if_unrevoked(
     tenant: &str,
     jti: &str,
 ) -> std::result::Result<bool, KernelError> {
-    let updated = sqlx::query(
-        "UPDATE access_tokens SET revoked_at = now()
-          WHERE tenant_id = $1 AND jti = $2 AND revoked_at IS NULL",
-    )
-    .bind(tenant)
-    .bind(jti)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(updated.rows_affected() == 1)
+    access_tokens::revoke_once(pool(state)?, tenant, jti).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1476,26 +1364,32 @@ pub async fn op_revoke_token_if_unrevoked(
 // ---------------------------------------------------------------------------
 
 /// One page of a console list: the rows, how many rows match the filter in
-/// total (the cursor aside), and the cursor for the next, older page when
-/// one exists.
+/// total (the cursor aside, and counted up to [`reports::COUNTED`] only), and
+/// the cursor for the next, older page when one exists.
 pub struct ListPage<T> {
     pub rows: Vec<T>,
     pub total: i64,
     pub next_before: Option<String>,
 }
 
-/// The console's list page size: default 50, bounded to 1..=200. A blank or
-/// unparsable value is "not given", like the other console form fields.
-pub fn console_page_limit(raw: Option<&str>) -> i64 {
-    raw.and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(munarium_limits::Limit::ConsoleList.default_value() as i64)
-        .clamp(1, munarium_limits::Limit::ConsoleList.max() as i64)
+/// The page size of a console list, and a message when it is not the one that
+/// was asked for. A blank or unparsable value is "not given", like the other
+/// console form fields.
+pub fn console_page_limit(limit: Limit, raw: Option<&str>) -> (i64, Option<String>) {
+    let Some(asked) = raw.and_then(|s| s.trim().parse::<i64>().ok()) else {
+        return (limit.default_value() as i64, None);
+    };
+    let used = crate::limit_notice::adjust(limit, asked.into()) as i64;
+    let message = (used != asked).then(|| {
+        format!(
+            "This page shows {used} rows. The limit {} permits {} to {}, and {asked} were requested.",
+            limit.definition().name,
+            limit.definition().minimum,
+            limit.max()
+        )
+    });
+    (used, message)
 }
-
-/// The sort timestamp of a console list row, rendered for its cursor: RFC
-/// 3339 in UTC at the column's full (microsecond) precision, so the cursor
-/// round-trips exactly.
-pub const CURSOR_TS_SQL: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'"#;
 
 /// A console keyset cursor: `<RFC 3339 timestamp>~<tiebreaker>`. The
 /// tiebreaker is the row key (tokens, sessions) or, for findings, which
@@ -1546,7 +1440,6 @@ pub fn keyset_page<T>(mut rows: Vec<(T, String, String)>, limit: i64, total: i64
 /// The issuance audit for the console's tokens list: newest first, keyset
 /// paginated on `(issued_at, jti)`, with the filter's total. The `/v1` list
 /// keeps `op_list_tokens` and its v1.4 shape.
-#[allow(clippy::type_complexity)]
 pub async fn op_tokens_page(
     state: &AppState,
     tenant: &str,
@@ -1556,89 +1449,21 @@ pub async fn op_tokens_page(
     limit: i64,
 ) -> Result<ListPage<dto::TokenInfoDto>> {
     let cursor = parse_keyset(before)?;
-    let pool = pool(state)?;
-    let rows: Vec<(
-        String,
-        String,
-        i32,
-        Vec<String>,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(&format!(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
-                issued_by, issued_at::text, expires_at::text, revoked_at::text,
-                to_char(issued_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
-           FROM access_tokens
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
-            AND ($4::timestamptz IS NULL OR (issued_at, jti) < ($4, $5::text))
-          ORDER BY issued_at DESC, jti DESC LIMIT $6"
-    ))
-    .bind(tenant)
-    .bind(uid)
-    .bind(active)
-    .bind(cursor.as_ref().map(|c| c.0))
-    .bind(cursor.as_ref().map(|c| c.1.clone()))
-    .bind(limit + 1)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM access_tokens
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))",
-    )
-    .bind(tenant)
-    .bind(uid)
-    .bind(active)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let records = Tokens {
+        pool: pool(state)?,
+        tenant,
+        uid,
+        active,
+    };
+    let before = cursor.as_ref().map(|(at, jti)| (*at, jti.as_str()));
+    let rows = records.page(before, limit + 1).await?;
+    let total = records.count().await?;
     let rows = rows
         .into_iter()
-        .map(
-            |(
-                jti,
-                uid,
-                lvl,
-                cmp,
-                scopes,
-                rb,
-                mcp_sets,
-                issued_by,
-                issued_at,
-                expires_at,
-                revoked_at,
-                ts,
-            )| {
-                let key = jti.clone();
-                (
-                    dto::TokenInfoDto {
-                        jti,
-                        uid,
-                        access_level: lvl,
-                        compartments: cmp,
-                        scopes,
-                        runbook_refs: rb,
-                        mcp_sets,
-                        issued_by,
-                        issued_at,
-                        expires_at,
-                        revoked_at,
-                    },
-                    ts,
-                    key,
-                )
-            },
-        )
+        .map(|(row, at)| {
+            let key = row.jti.clone();
+            (token_info(row), at, key)
+        })
         .collect();
     Ok(keyset_page(rows, limit, total))
 }
@@ -1659,16 +1484,42 @@ pub async fn op_evidence_report(
     tenant: &str,
     window: &str,
 ) -> Result<dto::EvidenceReportResponse> {
+    Ok(evidence_window(state, tenant, window, None).await?.0)
+}
+
+pub(crate) async fn evidence_window(
+    state: &AppState,
+    tenant: &str,
+    window: &str,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(dto::EvidenceReportResponse, chrono::DateTime<chrono::Utc>)> {
+    evidence_page(state, tenant, window, &PageQuery::default(), to).await
+}
+
+async fn evidence_page(
+    state: &AppState,
+    tenant: &str,
+    window: &str,
+    query: &PageQuery,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(dto::EvidenceReportResponse, chrono::DateTime<chrono::Utc>)> {
+    let mut page = query.bind(
+        tenant,
+        "evidence",
+        "profile_layer",
+        window,
+        Limit::ReportList,
+        None,
+    )?;
     let (window_secs, _) = parse_window(window)?;
-    let rows: Vec<(Option<serde_json::Value>,)> = sqlx::query_as(
-        "SELECT hierarchy FROM session_turns
-          WHERE tenant_id = $1 AND created_at >= now() - make_interval(secs => $2)",
-    )
-    .bind(tenant)
-    .bind(window_secs as f64)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let end = page.after.is_some().then_some(page.at).or(to);
+    let rows =
+        munarium_store_pg::report_windows::evidence_rows(pool(state)?, tenant, window_secs, end)
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+    if let Some((at, _)) = rows.first() {
+        page.at = end.unwrap_or(*at);
+    }
 
     let mut hierarchy_turns = 0i64;
     let mut legacy_turns = 0i64;
@@ -1677,7 +1528,7 @@ pub async fn op_evidence_report(
     type Acc = (i64, i64, i64, Vec<String>, Vec<i64>);
     let mut by_layer: std::collections::BTreeMap<(String, String), Acc> = Default::default();
 
-    for (raw,) in rows {
+    for (_, raw) in rows {
         let Some(value) = raw else {
             legacy_turns += 1;
             continue;
@@ -1711,7 +1562,7 @@ pub async fn op_evidence_report(
         }
     }
 
-    let layers = by_layer
+    let mut layers = by_layer
         .into_iter()
         .map(
             |((profile, layer), (turns, refusals, complete, codes, mut ms))| {
@@ -1738,13 +1589,22 @@ pub async fn op_evidence_report(
         )
         .collect();
 
-    Ok(dto::EvidenceReportResponse {
-        window: window.to_string(),
-        hierarchy_turns,
-        legacy_turns,
-        completeness_available,
-        layers,
-    })
+    let next_cursor = page.project(&mut layers, |r: &dto::EvidenceLayerStatsDto| {
+        (r.profile.clone(), r.layer.clone())
+    })?;
+    let from = page.at - chrono::TimeDelta::seconds(window_secs);
+    Ok((
+        dto::EvidenceReportResponse {
+            next_cursor,
+            turns_complete_from: turns_complete_from(state, Some(from)).await?,
+            window: window.to_string(),
+            hierarchy_turns,
+            legacy_turns,
+            completeness_available,
+            layers,
+        },
+        page.at,
+    ))
 }
 
 /// Nearest-rank percentile. Empty is 0 — no observations is not a latency.
@@ -1757,41 +1617,30 @@ fn percentile(sorted: &[i64], p: f64) -> i64 {
 }
 
 #[utoipa::path(get, path = "/v1/reports/evidence",
-    params(("window" = Option<String>, Query, description = "24h (default), 7d, 30d")),
+    params(PageQuery,("window" = Option<String>, Query, description = "24h (default), 7d, 30d")),
     responses((status = 200, body = dto::EvidenceReportResponse)), tag = "reports")]
 pub async fn evidence_report(
     State(state): State<Arc<AppState>>,
     Query(q): Query<WindowQuery>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::EvidenceReportResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
     Ok(Json(
-        op_evidence_report(&state, &ctx.tenant_id, window).await?,
+        evidence_page(&state, &ctx.tenant_id, window, &query, None)
+            .await?
+            .0,
     ))
 }
 
 /// The Matrix plane as this server sees it.
 pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::MatrixReportResponse> {
     let mut data_views = Vec::new();
-    // `runbook_ref` is already `name@version` and the column is `yaml`, not
-    // `body`. Guessed wrong the first time; the live conformance run is what
-    // said so (2026-08-29) — a report nobody executes is a 500 waiting for an
-    // operator to find during an incident.
-    //
     // Removed runbooks are excluded: a data view on a runbook nobody can use
     // is not part of this deployment's surface.
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT runbook_ref, yaml
-           FROM runbooks
-          WHERE tenant_id = $1 AND status = 'active'
-          ORDER BY runbook_ref",
-    )
-    .bind(tenant)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let rows = runbooks::active(pool(state)?, tenant).await?;
     for (runbook_ref, body) in rows {
         let doc = match munarium_runbooks::parse_runbook(&body) {
             Ok(doc) => doc,
@@ -1812,6 +1661,7 @@ pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::Mat
         }
     }
     Ok(dto::MatrixReportResponse {
+        next_cursor: None,
         // Not configured and configured-but-failing must not read the same.
         configured: state.config.matrix_base_url.is_some(),
         circuit_open: state.matrix.breaker.is_open(),
@@ -1821,14 +1671,28 @@ pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::Mat
 }
 
 #[utoipa::path(get, path = "/v1/reports/matrix",
+    params(PageQuery),
     responses((status = 200, body = dto::MatrixReportResponse)), tag = "reports")]
 pub async fn matrix_report(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::MatrixReportResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(op_matrix_report(&state, &ctx.tenant_id).await?))
+    let page = query.bind(
+        &ctx.tenant_id,
+        "matrix",
+        "runbook_view",
+        (),
+        Limit::ReportList,
+        None,
+    )?;
+    let mut report = op_matrix_report(&state, &ctx.tenant_id).await?;
+    report.next_cursor = page.project(&mut report.data_views, |v| {
+        (v.runbook_ref.clone(), v.name.clone())
+    })?;
+    Ok(Json(report))
 }
 
 #[cfg(test)]
@@ -1980,3 +1844,7 @@ mod endpoint_route_tests {
         assert!(other.rows.is_empty(), "{:?}", other.rows);
     }
 }
+
+#[cfg(test)]
+#[path = "report_pages_tests.rs"]
+mod report_pages_tests;

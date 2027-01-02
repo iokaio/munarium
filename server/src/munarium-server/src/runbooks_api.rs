@@ -5,28 +5,44 @@
 //! event. Deliberately NOT a workflow engine (architecture.md §15.3).
 
 use crate::error::ApiError;
+pub(crate) use crate::postgres_only::pool;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
+use munarium_retrieval::Activation;
 use munarium_runbooks::{parse_runbook, RunbookDoc, StepSpec, StepState};
+use munarium_store_pg::run_leases::{self, Approval, RunLease};
+use munarium_store_pg::runbooks::{self, Removal};
+use munarium_store_pg::{runbook_runs, shapes};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+pub(crate) mod runs;
 
 #[cfg(test)]
 #[path = "runbook_crash_tests.rs"]
 mod crash_tests;
+#[cfg(test)]
+#[path = "runbook_lock_tests.rs"]
+mod lock_tests;
 
-/// The pg pool or a uniform "this endpoint requires postgres" error — shared
-/// by every pg-only feature route (runbooks, sessions, ingest, reports) so
-/// they present one error contract.
-pub(crate) fn pool(state: &AppState) -> Result<&sqlx::PgPool> {
-    state.pg_pool().ok_or_else(|| {
-        KernelError::InvalidInput(
-            "this endpoint requires the postgres store (MUNARIUM_STORE=postgres)".into(),
-        )
-    })
+/// Find by name (latest version) or exact name@version. Removed runbooks
+/// resolve only when `include_removed`.
+async fn find_runbook(
+    state: &AppState,
+    tenant: &str,
+    name_or_ref: &str,
+    include_removed: bool,
+) -> Result<runbooks::Runbook> {
+    runbooks::find(pool(state)?, tenant, name_or_ref, include_removed)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "runbook",
+            id: name_or_ref.to_string(),
+        })
 }
 
 /// Load by name (latest version) or exact name@version, with lifecycle
@@ -37,27 +53,9 @@ pub(crate) async fn load_runbook_with_status(
     name_or_ref: &str,
     include_removed: bool,
 ) -> Result<(RunbookDoc, String)> {
-    let pool = pool(state)?;
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT yaml, status FROM runbooks
-          WHERE tenant_id = $1 AND (runbook_ref = $2 OR split_part(runbook_ref, '@', 1) = $2)
-            AND ($3 OR status != 'removed')
-          -- numeric version ordering: '@10' must beat '@9'
-          ORDER BY COALESCE(NULLIF(split_part(runbook_ref, '@', 2), '')::int, 0) DESC
-          LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(name_or_ref)
-    .bind(include_removed)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (yaml, status) = row.ok_or_else(|| KernelError::NotFound {
-        kind: "runbook",
-        id: name_or_ref.to_string(),
-    })?;
-    let doc = parse_runbook(&yaml).map_err(KernelError::InvalidInput)?;
-    Ok((doc, status))
+    let stored = find_runbook(state, tenant, name_or_ref, include_removed).await?;
+    let doc = parse_runbook(&stored.yaml).map_err(KernelError::InvalidInput)?;
+    Ok((doc, stored.status))
 }
 
 async fn load_runbook(state: &AppState, tenant: &str, name_or_ref: &str) -> Result<RunbookDoc> {
@@ -66,10 +64,12 @@ async fn load_runbook(state: &AppState, tenant: &str, name_or_ref: &str) -> Resu
         .0)
 }
 
+/// Record one step, and the run's state with it, under the run's lease. The
+/// result of a step that was running during a network fault waits here, and
+/// is discarded if another Server has taken the run since.
 async fn set_step(
     state: &AppState,
-    tenant: &str,
-    run_id: &str,
+    lease: &RunLease,
     ordinal: usize,
     name: &str,
     step_state: StepState,
@@ -78,7 +78,9 @@ async fn set_step(
 ) -> Result<()> {
     let ordinal_i32 = i32::try_from(ordinal)
         .map_err(|_| KernelError::InvalidInput("step ordinal exceeds i32".into()))?;
-    // Lock order: run advisory lock (caller), lineage head, checkpoint row.
+    let (tenant, run_id) = (lease.tenant.as_str(), lease.run.as_str());
+    state.run_leases.ready(lease).await?;
+    // Lock order: lineage head, checkpoint row, run row.
     // Never use the generic store here: it would commit the event separately.
     let mut tx = if let Some(version_id) = version_id {
         let store = state.pg_store_for(tenant).await?;
@@ -100,24 +102,15 @@ async fn set_step(
     };
     #[cfg(test)]
     crate::crash_recovery::barrier(&format!("step_event:{}:{}", ordinal, step_state.as_str()));
-    let updated = sqlx::query(
-        "UPDATE runbook_steps s SET state = $4, detail = COALESCE($5, s.detail), updated_at = now()
-          FROM runbook_runs r
-          WHERE s.tenant_id = $1 AND s.run_id = $2 AND s.ordinal = $3 AND s.name = $6
-            AND r.tenant_id = s.tenant_id AND r.id = s.run_id
-            AND r.version_id IS NOT DISTINCT FROM $7::text",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .bind(ordinal_i32)
-    .bind(step_state.as_str())
-    .bind(&detail)
-    .bind(name)
-    .bind(version_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    if updated.rows_affected() != 1 {
+    if step_state == StepState::Running {
+        lease.no_earlier_version(&mut tx, ordinal_i32).await?;
+    }
+    let step = runbook_runs::Step {
+        ordinal: ordinal_i32,
+        name,
+        version_id,
+    };
+    if !runbook_runs::set_step(&mut tx, lease, step, step_state.as_str(), detail.as_ref()).await? {
         // Explicit rollback also makes the failure observable immediately to
         // another connection; no orphan claim or lineage-head advance survives.
         tx.rollback()
@@ -126,6 +119,20 @@ async fn set_step(
         return Err(KernelError::InvalidInput(
             "runbook checkpoint identity mismatch".into(),
         ));
+    }
+    let run_state = match step_state {
+        StepState::Running => Some("running"),
+        StepState::AwaitingApproval => Some("awaiting_approval"),
+        StepState::Failed => Some("failed"),
+        StepState::Pending | StepState::Done => None,
+    };
+    let moved_on = matches!(step_state, StepState::Done | StepState::AwaitingApproval);
+    let recorded = async { lease.set_state(&mut *tx, run_state, moved_on).await };
+    if let Err(error) = recorded.await {
+        tx.rollback()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        return Err(error);
     }
     #[cfg(test)]
     crate::crash_recovery::barrier(&format!("step_state:{}:{}", ordinal, step_state.as_str()));
@@ -141,39 +148,13 @@ async fn set_step(
     Ok(())
 }
 
-async fn set_run_state(
-    state: &AppState,
-    tenant: &str,
-    run_id: &str,
-    run_state: &str,
-) -> Result<()> {
-    sqlx::query("UPDATE runbook_runs SET state = $3 WHERE tenant_id = $1 AND id = $2")
-        .bind(tenant)
-        .bind(run_id)
-        .bind(run_state)
-        .execute(pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(())
-}
-
 async fn step_detail(
     state: &AppState,
     tenant: &str,
     run_id: &str,
     name: &str,
 ) -> Result<Option<serde_json::Value>> {
-    let row: Option<(Option<sqlx::types::Json<dto::json::LiteralValue>>,)> = sqlx::query_as(
-        "SELECT detail FROM runbook_steps
-          WHERE tenant_id = $1 AND run_id = $2 AND name = $3 ORDER BY ordinal LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .bind(name)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(row.and_then(|(d,)| d).map(|v| v.0 .0))
+    runbook_runs::step_detail(pool(state)?, tenant, run_id, name).await
 }
 
 /// The flattened execution plan: v1 = one unit per step (the pipeline,
@@ -341,7 +322,9 @@ pub(crate) async fn verify_data_views_against(
         if let Some(t) = token {
             rb = rb.bearer_auth(t);
         }
-        let outcome = rb.send().await;
+        let outcome = munarium_providers::request_context::outgoing(rb, None)
+            .send()
+            .await;
         match outcome {
             // A 200 is not a pass. Matrix's verify answers 200 with per-question
             // outcomes so a caller can see WHICH question moved, and the first
@@ -478,19 +461,11 @@ async fn sync_collection_sources(
         // Absent hashes are reported, not fatal — the step detail carries
         // them for the operator.
         for hash in &binding.content_hashes {
-            let ids: Vec<(String,)> = sqlx::query_as(
-                "SELECT source_id FROM sources WHERE tenant_id = $1 AND content_hash = $2",
-            )
-            .bind(tenant)
-            .bind(hash)
-            .fetch_all(pool(state)?)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            let ids = runbook_runs::sources_with_content(pool(state)?, tenant, hash).await?;
             if ids.is_empty() {
                 missing.push(hash.clone());
                 continue;
             }
-            let ids: Vec<String> = ids.into_iter().map(|(id,)| id).collect();
             retrieval.bind_sources(collection, &ids, None).await?;
         }
         retrieval
@@ -526,12 +501,12 @@ pub(crate) fn shape_build_recipe(
 /// one gate as human-approved this pass.
 async fn execute(
     state: &AppState,
-    tenant: &str,
-    run_id: &str,
+    lease: &RunLease,
     doc: &RunbookDoc,
     version_id: Option<&str>,
     approved_ordinal: Option<usize>,
 ) -> Result<String> {
+    let (tenant, run_id) = (lease.tenant.as_str(), lease.run.as_str());
     let retrieval = state.retrieval_for(tenant)?;
     state.ensure_shapes_loaded(tenant).await?;
     let build_recipe =
@@ -543,15 +518,7 @@ async fn execute(
         .any(|step| matches!(step, StepSpec::ResolveSources {}));
 
     // current step states
-    let rows: Vec<(i32, String)> = sqlx::query_as(
-        "SELECT ordinal, state FROM runbook_steps
-          WHERE tenant_id = $1 AND run_id = $2 ORDER BY ordinal",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let rows = runbook_runs::step_states(pool(state)?, tenant, run_id).await?;
 
     for (ordinal, unit) in exec_units(doc).iter().enumerate() {
         let current = rows
@@ -571,8 +538,7 @@ async fn execute(
         {
             set_step(
                 state,
-                tenant,
-                run_id,
+                lease,
                 ordinal,
                 name,
                 StepState::AwaitingApproval,
@@ -580,7 +546,6 @@ async fn execute(
                 version_id,
             )
             .await?;
-            set_run_state(state, tenant, run_id, "awaiting_approval").await?;
             return Ok("awaiting_approval".into());
         }
         if current == "awaiting_approval" && approved_ordinal != Some(ordinal) {
@@ -589,8 +554,7 @@ async fn execute(
 
         set_step(
             state,
-            tenant,
-            run_id,
+            lease,
             ordinal,
             name,
             StepState::Running,
@@ -621,7 +585,7 @@ async fn execute(
                             sync_collection_sources(state, tenant, &retrieval, &info.id, col).await?;
                         }
                         let (retrieval, max_chars) = build_recipe(&col.shape);
-                        retrieval.build_collection_index(&info.id, max_chars, watermark, false)
+                        state.storing_changes(retrieval).await?.build_collection_index(&info.id, max_chars, watermark, false)
                             .await
                             .map(|iv| serde_json::json!({ "index_version": iv.id, "watermark": iv.event_watermark }))
                     }.await,
@@ -659,9 +623,9 @@ async fn execute(
                             tracing::warn!(error = %e, collection = %col.name, "lexeme-frequency scan at cutover failed; it will populate lazily");
                         }
                         retrieval
-                            .activate_collection_index(&info.id, &built)
+                            .activate_collection_index_under(lease, &info.id, &built)
                             .await
-                            .map(|_| serde_json::json!({ "activated": built }))
+                            .map(|activation| cutover_detail(activation, &built))
                     }
                     Err(e) => Err(e),
                 }
@@ -669,7 +633,7 @@ async fn execute(
             (StepSpec::RetireOld { keep_versions }, Some(col)) => {
                 match retrieval.collection_by_name(&col.name).await {
                     Ok(info) => retrieval
-                        .retire_old_collection(&info.id, *keep_versions)
+                        .retire_old_collection_under(lease, &info.id, *keep_versions)
                         .await
                         .map(|n| serde_json::json!({ "retired_chunk_rows": n })),
                     Err(e) => Err(e),
@@ -713,12 +677,12 @@ async fn execute(
                                 KernelError::InvalidInput("cutover needs a prior buildIndex".into())
                             })?;
                         retrieval
-                            .activate_index(shape, &built)
+                            .activate_index_under(lease, shape, &built)
                             .await
-                            .map(|_| serde_json::json!({ "activated": built }))
+                            .map(|activation| cutover_detail(activation, &built))
                     }
                     StepSpec::RetireOld { keep_versions } => retrieval
-                        .retire_old(shape, *keep_versions)
+                        .retire_old_under(lease, shape, *keep_versions)
                         .await
                         .map(|n| serde_json::json!({ "retired_chunk_rows": n })),
                     // The runbook-scoped arm above matches this step on both v1
@@ -735,8 +699,7 @@ async fn execute(
                 crate::crash_recovery::barrier(&format!("step_effect:{ordinal}"));
                 set_step(
                     state,
-                    tenant,
-                    run_id,
+                    lease,
                     ordinal,
                     name,
                     StepState::Done,
@@ -748,8 +711,7 @@ async fn execute(
             Err(e) => {
                 set_step(
                     state,
-                    tenant,
-                    run_id,
+                    lease,
                     ordinal,
                     name,
                     StepState::Failed,
@@ -757,13 +719,20 @@ async fn execute(
                     version_id,
                 )
                 .await?;
-                set_run_state(state, tenant, run_id, "failed").await?;
                 return Err(e);
             }
         }
     }
-    set_run_state(state, tenant, run_id, "done").await?;
+    state.run_leases.finish(lease).await?;
     Ok("done".into())
+}
+
+/// A version that waits for the search Servers becomes active by itself.
+fn cutover_detail(activation: Activation, built: &str) -> serde_json::Value {
+    match activation {
+        Activation::Waits => serde_json::json!({ "waits": built }),
+        Activation::Active | Activation::Changed => serde_json::json!({ "activated": built }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -825,35 +794,14 @@ pub async fn op_apply_shape(
 /// source bindings. A removed ref cannot be resurrected by re-apply.
 pub async fn op_apply_runbook(state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
     let doc = parse_runbook(yaml).map_err(KernelError::InvalidInput)?;
-    let existing: Option<(String,)> =
-        sqlx::query_as("SELECT status FROM runbooks WHERE tenant_id = $1 AND runbook_ref = $2")
-            .bind(tenant)
-            .bind(doc.runbook_ref())
-            .fetch_optional(pool(state)?)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-    if matches!(existing, Some((ref s,)) if s == "removed") {
+    let runbook_ref = doc.runbook_ref();
+    let status = runbooks::status(pool(state)?, tenant, &runbook_ref).await?;
+    if status.as_deref() == Some("removed") {
         return Err(KernelError::InvalidInput(format!(
-            "runbook '{}' was removed; publish a new version instead",
-            doc.runbook_ref()
+            "runbook '{runbook_ref}' was removed; publish a new version instead"
         )));
     }
-    // Re-apply resets any in-flight removal request: the yaml changed, so a
-    // removal_id armed against the OLD content must not be able to remove the
-    // fresh version (status back to active, removal_id cleared).
-    sqlx::query(
-        "INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)
-         ON CONFLICT (tenant_id, runbook_ref)
-           DO UPDATE SET yaml = EXCLUDED.yaml, updated_at = now(),
-                         status = 'active', removal_id = NULL,
-                         removal_requested_at = NULL, removal_requested_by = NULL",
-    )
-    .bind(tenant)
-    .bind(doc.runbook_ref())
-    .bind(yaml)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    runbooks::put(pool(state)?, tenant, &runbook_ref, yaml).await?;
     // v2: materialize collections + declarative source bindings now, so the
     // runbook is inspectable (list/info) before its first run.
     if doc.spec.is_v2() {
@@ -862,45 +810,7 @@ pub async fn op_apply_runbook(state: &AppState, tenant: &str, yaml: &str) -> Res
             sync_collection(state, tenant, &retrieval, col).await?;
         }
     }
-    Ok(doc.runbook_ref())
-}
-
-/// Cross-instance execution lock for one run: a session advisory lock held
-/// on a DETACHED connection, so the lock's lifetime is the TCP connection's
-/// lifetime — a pooled connection can never be returned still holding it
-/// (the classic sqlx advisory-lock footgun). Dropping the guard closes the
-/// connection, which releases the lock. Crash story: the process dying
-/// drops the connection, Postgres releases the lock, and `execute` resumes
-/// from the first non-done step — recovery, not a hazard
-/// (docs/ops/clustering.md has the diagnosis walk). Cost: one real
-/// connection OUTSIDE the pool per in-flight run execution — bounded by
-/// concurrent runs, which are operator-initiated.
-struct RunLock {
-    _conn: sqlx::postgres::PgConnection,
-}
-
-async fn acquire_run_lock(state: &AppState, tenant: &str, run_id: &str) -> Result<RunLock> {
-    let mut conn = pool(state)?
-        .acquire()
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?
-        .detach();
-    // Two-int form keyed on (tenant, run) — the same hashtext idiom as the
-    // collection-DDL lock in munarium-retrieval-pg.
-    let (locked,): (bool,) =
-        sqlx::query_as("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))")
-            .bind(tenant)
-            .bind(run_id)
-            .fetch_one(&mut conn)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-    if !locked {
-        return Err(KernelError::InvalidInput(format!(
-            "{}run '{run_id}' is already executing on another instance; poll GET /v1/runs/{run_id} and retry when it settles",
-            crate::error::RUN_LOCKED_PREFIX
-        )));
-    }
-    Ok(RunLock { _conn: conn })
+    Ok(runbook_ref)
 }
 
 pub async fn op_run_runbook(
@@ -911,41 +821,21 @@ pub async fn op_run_runbook(
 ) -> Result<(String, String)> {
     let doc = load_runbook(state, tenant, name_or_ref).await?;
     let run_id = format!("run-{}", uuid_suffix());
-    // Run row + full step plan in ONE transaction: a mid-plan failure must
-    // not leave a 'running' run with a truncated step list.
-    let mut tx = pool(state)?
-        .begin()
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    sqlx::query(
-        "INSERT INTO runbook_runs (tenant_id, id, runbook_ref, state, version_id)
-         VALUES ($1, $2, $3, 'running', $4)",
+    let steps: Vec<String> = exec_units(&doc).into_iter().map(|unit| unit.name).collect();
+    let lease = runbook_runs::create(
+        pool(state)?,
+        tenant,
+        &run_id,
+        &doc.runbook_ref(),
+        version_id,
+        &steps,
+        &state.config.instance_id,
     )
-    .bind(tenant)
-    .bind(&run_id)
-    .bind(doc.runbook_ref())
-    .bind(version_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    for (ordinal, unit) in exec_units(&doc).iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO runbook_steps (tenant_id, run_id, ordinal, name, state)
-             VALUES ($1, $2, $3, $4, 'pending')",
-        )
-        .bind(tenant)
-        .bind(&run_id)
-        .bind(ordinal as i32)
-        .bind(&unit.name)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let _lock = acquire_run_lock(state, tenant, &run_id).await?;
-    let state_now = execute(state, tenant, &run_id, &doc, version_id, None).await?;
+    .await?;
+    let state_now = runs::under(&state.run_leases, lease, |lease| async move {
+        execute(state, &lease, &doc, version_id, None).await
+    })
+    .await?;
     Ok((run_id, state_now))
 }
 
@@ -954,45 +844,26 @@ pub async fn op_get_run(
     tenant: &str,
     run_id: &str,
 ) -> Result<dto::RunStatusResponse> {
-    let run: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT runbook_ref, state, version_id FROM runbook_runs
-          WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (runbook_ref, run_state, version_id) = run.ok_or_else(|| KernelError::NotFound {
-        kind: "run",
-        id: run_id.to_string(),
-    })?;
-    let steps: Vec<(
-        i32,
-        String,
-        String,
-        Option<sqlx::types::Json<dto::json::LiteralValue>>,
-    )> = sqlx::query_as(
-        "SELECT ordinal, name, state, detail FROM runbook_steps
-          WHERE tenant_id = $1 AND run_id = $2 ORDER BY ordinal",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let pool = pool(state)?;
+    let run = runbook_runs::find(pool, tenant, run_id)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "run",
+            id: run_id.to_string(),
+        })?;
+    let steps = runbook_runs::steps(pool, tenant, run_id).await?;
     Ok(dto::RunStatusResponse {
         run_id: run_id.to_string(),
-        runbook_ref,
-        state: run_state,
-        version_id,
+        runbook_ref: run.runbook_ref,
+        state: run.state,
+        version_id: run.version_id,
         steps: steps
             .into_iter()
-            .map(|(o, n, s, d)| dto::RunbookStepDto {
-                ordinal: o as u32,
-                name: n,
-                state: s,
-                detail: d.map(|v| v.0 .0),
+            .map(|step| dto::RunbookStepDto {
+                ordinal: step.ordinal as u32,
+                name: step.name,
+                state: step.state,
+                detail: step.detail,
             })
             .collect(),
     })
@@ -1006,54 +877,49 @@ pub async fn op_approve_step(
 ) -> Result<String> {
     let stored_ordinal = i32::try_from(ordinal)
         .map_err(|_| KernelError::InvalidInput("step ordinal exceeds signed-32 range".into()))?;
-    let run: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT runbook_ref, version_id FROM runbook_runs WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (runbook_ref, version_id) = run.ok_or_else(|| KernelError::NotFound {
-        kind: "run",
-        id: run_id.to_string(),
-    })?;
-    // Validate approval state while holding the same lock as execution. A
-    // concurrent approval may have completed while this caller was arriving.
-    let _lock = acquire_run_lock(state, tenant, run_id).await?;
-    let current: Option<(String,)> = sqlx::query_as(
-        "SELECT state FROM runbook_steps WHERE tenant_id = $1 AND run_id = $2 AND ordinal = $3",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .bind(stored_ordinal)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    match current {
-        Some((s,)) if s == "awaiting_approval" => {}
-        Some((s,)) => {
-            return Err(KernelError::InvalidInput(format!(
-                "step {ordinal} is '{s}', not awaiting_approval"
-            )))
-        }
-        None => {
-            return Err(KernelError::NotFound {
-                kind: "step",
-                id: ordinal.to_string(),
-            })
-        }
-    }
-    let doc = load_runbook(state, tenant, &runbook_ref).await?;
-    set_run_state(state, tenant, run_id, "running").await?;
-    execute(
-        state,
-        tenant,
-        run_id,
-        &doc,
-        version_id.as_deref(),
-        Some(ordinal),
-    )
+    let run = runbook_runs::find(pool(state)?, tenant, run_id)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "run",
+            id: run_id.to_string(),
+        })?;
+    // A missing step is reported before a missing runbook.
+    let doc = load_runbook(state, tenant, &run.runbook_ref).await;
+    // The lease is taken only while the step awaits approval. A concurrent
+    // approval may have completed while this caller was arriving.
+    let owner = &state.config.instance_id;
+    let lease =
+        match run_leases::take_approved(pool(state)?, tenant, run_id, stored_ordinal, owner).await?
+        {
+            Approval::Granted(lease) => lease,
+            Approval::Locked => {
+                return Err(KernelError::InvalidInput(format!(
+                    "{}run '{run_id}' is already executing on another instance; poll GET /v1/runs/{run_id} and retry when it settles",
+                    crate::error::RUN_LOCKED_PREFIX
+                )))
+            }
+            Approval::NotAwaiting(step) => {
+                return Err(KernelError::InvalidInput(format!(
+                    "step {ordinal} is '{step}', not awaiting_approval"
+                )))
+            }
+            Approval::NoStep => {
+                return Err(KernelError::NotFound {
+                    kind: "step",
+                    id: ordinal.to_string(),
+                })
+            }
+        };
+    runs::under(&state.run_leases, lease, |lease| async move {
+        execute(
+            state,
+            &lease,
+            &doc?,
+            run.version_id.as_deref(),
+            Some(ordinal),
+        )
+        .await
+    })
     .await
 }
 
@@ -1061,43 +927,56 @@ pub async fn op_approve_step(
 // list / info / validate
 // ---------------------------------------------------------------------------
 
-/// Collection rows for a runbook: DB values are authoritative once applied;
-/// unapplied (or v1-implicit) collections fall back to the spec.
-async fn runbook_collection_dtos(
+/// The collections that these runbooks name, by name, read in one statement.
+async fn named_collections(
     state: &AppState,
     tenant: &str,
+    docs: impl Iterator<Item = &RunbookDoc>,
+) -> Result<BTreeMap<String, munarium_retrieval::ListedCollection>> {
+    let names: std::collections::BTreeSet<String> = docs
+        .flat_map(|doc| doc.spec.effective_collections())
+        .map(|spec| spec.name)
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    Ok(state
+        .retrieval_for(tenant)?
+        .referenced_collections(&names)
+        .await?
+        .into_iter()
+        .map(|c| (c.info.name.clone(), c))
+        .collect())
+}
+
+/// Collection rows for a runbook: DB values are authoritative once applied;
+/// unapplied (or v1-implicit) collections fall back to the spec.
+fn runbook_collection_dtos(
     doc: &RunbookDoc,
-) -> Result<Vec<dto::RunbookCollectionDto>> {
-    let retrieval = state.retrieval_for(tenant)?;
-    let mut out = Vec::new();
-    for spec in doc.spec.effective_collections() {
-        match retrieval.collection_by_name(&spec.name).await {
-            Ok(info) => {
-                let source_count = retrieval.collection_source_count(&info.id).await?;
-                let active_index = retrieval.active_collection_index(&info.id).await?;
-                out.push(dto::RunbookCollectionDto {
-                    name: info.name,
-                    collection_id: Some(info.id),
-                    shape_ref: info.shape_ref,
-                    access_level: info.access_level,
-                    compartments: info.compartments,
-                    active_index,
-                    source_count,
-                });
-            }
-            Err(KernelError::NotFound { .. }) => out.push(dto::RunbookCollectionDto {
-                name: spec.name.clone(),
+    named: &BTreeMap<String, munarium_retrieval::ListedCollection>,
+) -> Vec<dto::RunbookCollectionDto> {
+    doc.spec
+        .effective_collections()
+        .into_iter()
+        .map(|spec| match named.get(&spec.name) {
+            Some(c) => dto::RunbookCollectionDto {
+                name: c.info.name.clone(),
+                collection_id: Some(c.info.id.clone()),
+                shape_ref: c.info.shape_ref.clone(),
+                access_level: c.info.access_level,
+                compartments: c.info.compartments.clone(),
+                active_index: c.active_index.clone(),
+                source_count: c.source_count,
+            },
+            None => dto::RunbookCollectionDto {
+                name: spec.name,
                 collection_id: None,
-                shape_ref: spec.shape.clone(),
+                shape_ref: spec.shape,
                 access_level: spec.access_level,
-                compartments: spec.compartments.clone(),
+                compartments: spec.compartments,
                 active_index: None,
                 source_count: 0,
-            }),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
+            },
+        })
+        .collect()
 }
 
 pub async fn op_list_runbooks(
@@ -1105,19 +984,23 @@ pub async fn op_list_runbooks(
     tenant: &str,
     include_removed: bool,
 ) -> Result<Vec<dto::RunbookSummaryDto>> {
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT runbook_ref, yaml, status, created_at::text FROM runbooks
-          WHERE tenant_id = $1 AND ($2 OR status != 'removed')
-          ORDER BY runbook_ref",
+    let rows: Vec<_> = runbooks::list(pool(state)?, tenant, include_removed)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let doc = parse_runbook(&r.yaml).ok();
+            (r.runbook_ref, doc, r.status, r.created_at)
+        })
+        .collect();
+    let named = named_collections(
+        state,
+        tenant,
+        rows.iter().filter_map(|(_, doc, _, _)| doc.as_ref()),
     )
-    .bind(tenant)
-    .bind(include_removed)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    .await?;
     let mut out = Vec::new();
-    for (runbook_ref, yaml, status, created_at) in rows {
-        let Ok(doc) = parse_runbook(&yaml) else {
+    for (runbook_ref, doc, status, created_at) in rows {
+        let Some(doc) = doc else {
             // A stored runbook that no longer parses is surfaced, not hidden.
             out.push(dto::RunbookSummaryDto {
                 runbook_ref: runbook_ref.clone(),
@@ -1130,7 +1013,7 @@ pub async fn op_list_runbooks(
             });
             continue;
         };
-        let collections = runbook_collection_dtos(state, tenant, &doc).await?;
+        let collections = runbook_collection_dtos(&doc, &named);
         let min_access_level = collections
             .iter()
             .map(|c| c.access_level)
@@ -1154,34 +1037,19 @@ pub async fn op_runbook_info(
     tenant: &str,
     name_or_ref: &str,
 ) -> Result<dto::RunbookInfoResponse> {
-    let (doc, status) = load_runbook_with_status(state, tenant, name_or_ref, true).await?;
-    let collections = runbook_collection_dtos(state, tenant, &doc).await?;
-    let versions: Vec<(String,)> = sqlx::query_as(
-        "SELECT runbook_ref FROM runbooks
-          WHERE tenant_id = $1 AND runbook_ref LIKE $2 || '@%'
-          ORDER BY runbook_ref",
-    )
-    .bind(tenant)
-    .bind(&doc.metadata.name)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let created_at: (String,) = sqlx::query_as(
-        "SELECT created_at::text FROM runbooks WHERE tenant_id = $1 AND runbook_ref = $2",
-    )
-    .bind(tenant)
-    .bind(doc.runbook_ref())
-    .fetch_one(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let stored = op_runbook_source(state, tenant, name_or_ref).await?;
+    let doc = parse_runbook(&stored.yaml).map_err(KernelError::InvalidInput)?;
+    let named = named_collections(state, tenant, std::iter::once(&doc)).await?;
+    let collections = runbook_collection_dtos(&doc, &named);
+    let versions = runbooks::versions(pool(state)?, tenant, &doc.metadata.name).await?;
     let retrieval_spec = doc.spec.retrieval.clone().unwrap_or_default();
     Ok(dto::RunbookInfoResponse {
         runbook_ref: doc.runbook_ref(),
         name: doc.metadata.name.clone(),
         version: doc.metadata.version,
-        status,
+        status: stored.status,
         collections,
-        versions: versions.into_iter().map(|(r,)| r).collect(),
+        versions,
         models: doc
             .spec
             .models
@@ -1201,7 +1069,7 @@ pub async fn op_runbook_info(
             "content_demotions": retrieval_spec.content_demotions,
         }),
         has_completion: doc.spec.completion.is_some(),
-        created_at: created_at.0,
+        created_at: stored.created_at,
     })
 }
 
@@ -1291,9 +1159,9 @@ async fn ai_suggestions(
          [{{\"title\": \"...\", \"rationale\": \"...\", \"patch_hint\": \"...\"}}]. \
          An empty array is a valid answer."
     );
-    let budgets = state.max_tokens.effective(state, tenant).await?;
+    let budgets = state.max_tokens.effective(tenant).await?;
     let resp = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &resolved.provider_name,
@@ -1349,21 +1217,15 @@ pub async fn op_request_removal(
                 .into(),
         )));
     }
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT status FROM runbooks WHERE tenant_id = $1 AND runbook_ref = $2")
-            .bind(tenant)
-            .bind(runbook_ref)
-            .fetch_optional(pool(state)?)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-    match row {
+    let pool = pool(state)?;
+    match runbooks::status(pool, tenant, runbook_ref).await? {
         None => {
             return Err(ApiError::Mesh(KernelError::NotFound {
                 kind: "runbook",
                 id: runbook_ref.to_string(),
             }))
         }
-        Some((s,)) if s == "removed" => {
+        Some(s) if s == "removed" => {
             return Err(ApiError::Custom(
                 crate::error::CustomError::runbook_removed(runbook_ref),
             ))
@@ -1371,20 +1233,12 @@ pub async fn op_request_removal(
         Some(_) => {}
     }
     let removal_id = format!("rm-{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(
-        "UPDATE runbooks
-            SET status = 'remove_requested', removal_id = $3,
-                removal_requested_at = now(), removal_requested_by = $4,
-                updated_at = now()
-          WHERE tenant_id = $1 AND runbook_ref = $2",
-    )
-    .bind(tenant)
-    .bind(runbook_ref)
-    .bind(&removal_id)
-    .bind(requested_by)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let removal = Removal {
+        pool,
+        tenant,
+        runbook_ref,
+    };
+    removal.request(&removal_id, requested_by).await?;
     let expires_at = chrono::Utc::now() + chrono::Duration::seconds(REMOVAL_TTL_SECS);
     Ok(dto::RemovalRequestResponse {
         runbook_ref: runbook_ref.to_string(),
@@ -1400,20 +1254,13 @@ pub async fn op_confirm_removal(
     runbook_ref: &str,
     removal_id: &str,
 ) -> std::result::Result<dto::RemovalConfirmResponse, ApiError> {
-    let row: Option<(
-        String,
-        Option<String>,
-        Option<chrono::DateTime<chrono::Utc>>,
-    )> = sqlx::query_as(
-        "SELECT status, removal_id, removal_requested_at
-               FROM runbooks WHERE tenant_id = $1 AND runbook_ref = $2",
-    )
-    .bind(tenant)
-    .bind(runbook_ref)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (status, stored_id, requested_at) = row.ok_or_else(|| KernelError::NotFound {
+    let removal = Removal {
+        pool: pool(state)?,
+        tenant,
+        runbook_ref,
+    };
+    let pending = removal.state().await?;
+    let (status, stored_id, requested_at) = pending.ok_or_else(|| KernelError::NotFound {
         kind: "runbook",
         id: runbook_ref.to_string(),
     })?;
@@ -1441,30 +1288,14 @@ pub async fn op_confirm_removal(
         .unwrap_or(false);
     if !fresh {
         // Expired: reset to active so the state cannot wedge.
-        sqlx::query(
-            "UPDATE runbooks SET status = 'active', removal_id = NULL, updated_at = now()
-              WHERE tenant_id = $1 AND runbook_ref = $2",
-        )
-        .bind(tenant)
-        .bind(runbook_ref)
-        .execute(pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        removal.lapse().await?;
         return Err(ApiError::Custom(
             crate::error::CustomError::removal_not_confirmed(
                 "removal request expired (15 min TTL); request again".into(),
             ),
         ));
     }
-    sqlx::query(
-        "UPDATE runbooks SET status = 'removed', removed_at = now(), updated_at = now()
-          WHERE tenant_id = $1 AND runbook_ref = $2",
-    )
-    .bind(tenant)
-    .bind(runbook_ref)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    removal.finish().await?;
     Ok(dto::RemovalConfirmResponse {
         runbook_ref: runbook_ref.to_string(),
         status: "removed".into(),
@@ -1611,11 +1442,12 @@ pub async fn list_runbooks(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListRunbooksQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::RunbooksResponse>> {
+) -> ApiResult<axum::response::Response> {
     let ctx = rest_auth(&state, &headers)?;
-    Ok(Json(dto::RunbooksResponse {
+    let reply = dto::RunbooksResponse {
         runbooks: op_list_runbooks(&state, &ctx.tenant_id, q.include_removed).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 /// GET /v1/runbooks/{name} — the indexes (collections) a runbook reaches and
@@ -1695,13 +1527,7 @@ pub async fn op_list_shapes(state: &AppState, tenant: &str) -> Result<Vec<ShapeS
     state.ensure_shapes_loaded(tenant).await?;
     let mut created: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     if let Some(pool) = state.pg_pool() {
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT shape_ref, created_at::text FROM shapes WHERE tenant_id = $1")
-                .bind(tenant)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| KernelError::Storage(e.to_string()))?;
-        created = rows.into_iter().collect();
+        created = shapes::dates(pool, tenant).await?.into_iter().collect();
     }
     let mut out: Vec<ShapeSummary> = state
         .shapes
@@ -1751,15 +1577,7 @@ pub async fn op_shape_source(
             id: shape_ref.to_string(),
         })?;
     if let Some(pool) = state.pg_pool() {
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT yaml, created_at::text FROM shapes WHERE tenant_id = $1 AND shape_ref = $2",
-        )
-        .bind(tenant)
-        .bind(shape_ref)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        if let Some((yaml, created_at)) = row {
+        if let Some((yaml, created_at)) = shapes::find(pool, tenant, shape_ref).await? {
             return Ok(ShapeSource {
                 yaml,
                 stored: true,
@@ -1781,68 +1599,12 @@ pub async fn op_shape_source(
 /// the viewer shows it WITH its status, because "what was this and when did
 /// it go" is exactly the operator's question. A bare name resolves to the
 /// latest version like every other read.
-pub struct RunbookSource {
-    pub runbook_ref: String,
-    pub yaml: String,
-    pub status: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub removal_requested_by: Option<String>,
-    pub removal_requested_at: Option<String>,
-    pub removed_at: Option<String>,
-}
-
-#[allow(clippy::type_complexity)]
 pub async fn op_runbook_source(
     state: &AppState,
     tenant: &str,
     name_or_ref: &str,
-) -> Result<RunbookSource> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT runbook_ref, yaml, status, created_at::text, updated_at::text,
-                removal_requested_by, removal_requested_at::text, removed_at::text
-           FROM runbooks
-          WHERE tenant_id = $1 AND (runbook_ref = $2 OR split_part(runbook_ref, '@', 1) = $2)
-          ORDER BY COALESCE(NULLIF(split_part(runbook_ref, '@', 2), '')::int, 0) DESC
-          LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(name_or_ref)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (
-        runbook_ref,
-        yaml,
-        status,
-        created_at,
-        updated_at,
-        removal_requested_by,
-        removal_requested_at,
-        removed_at,
-    ) = row.ok_or_else(|| KernelError::NotFound {
-        kind: "runbook",
-        id: name_or_ref.to_string(),
-    })?;
-    Ok(RunbookSource {
-        runbook_ref,
-        yaml,
-        status,
-        created_at,
-        updated_at,
-        removal_requested_by,
-        removal_requested_at,
-        removed_at,
-    })
+) -> Result<runbooks::Runbook> {
+    find_runbook(state, tenant, name_or_ref, true).await
 }
 
 /// Recent runs of one runbook — every version when given a bare name.
@@ -1853,17 +1615,7 @@ pub async fn op_runs_for_runbook(
     name_or_ref: &str,
     limit: i64,
 ) -> Result<Vec<(String, String, String, String)>> {
-    sqlx::query_as(
-        "SELECT id, runbook_ref, state, created_at::text FROM runbook_runs
-          WHERE tenant_id = $1 AND (runbook_ref = $2 OR split_part(runbook_ref, '@', 1) = $2)
-          ORDER BY created_at DESC LIMIT $3",
-    )
-    .bind(tenant)
-    .bind(name_or_ref)
-    .bind(limit)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))
+    runbook_runs::recent(pool(state)?, tenant, name_or_ref, limit).await
 }
 
 #[cfg(test)]
@@ -2239,14 +1991,18 @@ mod json_persistence_tests {
         let run = "fixture-run";
         sqlx::query("INSERT INTO runbook_runs (tenant_id,id,runbook_ref,state) VALUES ($1,$2,'fixture@1','running')")
             .bind(&tenant).bind(run).execute(pool(&state).unwrap()).await.unwrap();
+        let mut tx = pool(&state).unwrap().begin().await.unwrap();
+        let lease = run_leases::start(&mut tx, &tenant, run, "test")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         let mut values = crate::json_persistence_tests::values();
         for (ordinal, value) in values.iter().enumerate() {
             sqlx::query("INSERT INTO runbook_steps (tenant_id,run_id,ordinal,name,state) VALUES ($1,$2,$3,'fixture','pending')")
                 .bind(&tenant).bind(run).bind(ordinal as i32).execute(pool(&state).unwrap()).await.unwrap();
             set_step(
                 &state,
-                &tenant,
-                run,
+                &lease,
                 ordinal,
                 "fixture",
                 StepState::Done,

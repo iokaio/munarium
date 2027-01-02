@@ -12,7 +12,7 @@ anything not shown here, use the [REST route map](../../server/docs/api/rest.md)
 |---|---|---|
 | REST | `https://<host>:8080/v1/...` and `/v1.2/...` | JSON. Errors are `application/problem+json` |
 | gRPC | `<host>:50051` (TLS), package `mmp.v1` | The same operations. `ServerApiService` covers every documented REST operation |
-| MCP | `POST https://<host>:8080/mcp` | Off by default. See [integrations.md](integrations.md) |
+| MCP | `POST https://<host>:8080/mcp` | Off by default. Server 1.7 source also supports named sets at `/mcp/{set}`, including [Code Mode, compiled by default and disabled per tenant](../../server/docs/ops/code-mode.md). See [integrations.md](integrations.md) |
 | Unauthenticated | `GET /healthz`, `/readyz`, `/version`, `/openapi.json`, `/docs` | Health, version, API description |
 
 gRPC services, defined in `server/proto/mmp/v1/`: `CommandService`, `QueryService`,
@@ -201,7 +201,7 @@ and the service scopes `findings` and `evidence`. Optional fields include `compa
 |---|---|
 | `GET /v1/providers` | Which model providers and models are configured. Makes no provider call |
 | `POST /v1.2/search` | Search one collection directly, with its vocabulary |
-| `POST /v1.2/query` | Ask a question of collections; the Server selects governing documents and composes the answer |
+| `POST /v1.2/query` | Ask a question of collections; the Server selects governing documents and composes the answer. `"multi_collection": true` adds attribution and possible conflicts between collections |
 | `GET /v1/reports/usage`, `/audit`, `/cost` | Management reports. `mgmt` role, PostgreSQL store only |
 | `GET`, `POST /v1/max-tokens` | Read or replace the per-call output ceilings |
 

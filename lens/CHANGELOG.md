@@ -2,10 +2,41 @@
 
 ## Unreleased
 
+- GTE embedding stages with multiple execution slots reserve capacity for small
+  requests. Lens reuses the token IDs from validation and allows operators
+  to set `LENS_MODEL_THREADS` for each model session.
+
+- Lens can group compatible FP16 inputs within a request. Set
+  `LENS_MAX_CALL_TOKENS` to bound padded positions per model call. The new
+  [stage counters](docs/operations/serving.md#stage-metrics) report model
+  calls and padded positions. INT8 continues to run one row at a time.
+
+- Lens writes a request line to standard error with the request ID, trace
+  ID, span ID and status. A slow reader can lose lines from the 1 MiB
+  queue. The oldest waiting lines go first. The service reports the loss
+  on recovery and in `munarium_lens_log_dropped_lines_total` at `GET /metrics`.
+
+- Lens now serves [stage metrics](docs/operations/serving.md#stage-metrics)
+  at `GET /metrics`. Scrapers need the service bearer when configured.
+  Older Lens versions return 404.
+
 - The candidate wire fixtures now include a plain-text readiness reply
   from a compatible endpoint. The [profile](docs/reference/endpoint-profile.md)
   distinguishes startup and execution failures, specifies the 401 body and
   headers, and documents the optional deadline header. Lens behavior is unchanged.
+
+- Both images take newer security updates. The CPU image uses the Debian
+  snapshot `20261209T000000Z`; of its four runtime packages only libc6 changes,
+  to 2.36-9+deb12u15, which corrects CVE-2026-136270. The CUDA image uses the
+  Ubuntu snapshot `20261217T000000Z`, which corrects CVE-2026-136270 in libc6
+  and CVE-2026-150246 in `login` and `passwd`.
+
+- The CPU image has one known vulnerability finding, CVE-2026-146838 in the C
+  library (`libc6`). Debian 12 has no corrected package. The defect needs a
+  locale with the character set CP1255, and the image contains no locale.
+  Vulnerability scanners still report the finding. Releases
+  [accept it](docs/guides/release.md#accepted-scan-finding-in-the-cpu-image)
+  through 31 March 2027 only. The CUDA image does not have this finding.
 
 ## 1.6.0 — 2026-12-08
 

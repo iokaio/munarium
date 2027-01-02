@@ -17,9 +17,11 @@ sqlx = { workspace = true }
 # already enabled workspace-wide, so this adds no build cost.
 chrono = { workspace = true }
 uuid = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
 munarium-store-mem = { path = "../munarium-store-mem" }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+mod syslog;
 use crate::lifecycle::tests::listeners;
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -17,8 +18,12 @@ async fn database() -> Option<PgPool> {
         "CREATE SCHEMA {schema};
         CREATE TABLE {schema}.interactions (LIKE interactions INCLUDING ALL);
         CREATE TABLE {schema}.console_actions (LIKE console_actions INCLUDING ALL);
+        CREATE TABLE {schema}.console_sessions (LIKE console_sessions INCLUDING ALL);
+        ALTER TABLE {schema}.console_sessions DROP COLUMN approval_inputs;
+        CREATE TABLE {schema}.console_oidc_actions (LIKE console_oidc_actions INCLUDING ALL);
         CREATE TABLE {schema}.mcp_invocations (LIKE mcp_invocations INCLUDING ALL);
-        CREATE TABLE {schema}.audit_trace_reads (LIKE audit_trace_reads INCLUDING ALL);"
+        CREATE TABLE {schema}.audit_trace_reads (LIKE audit_trace_reads INCLUDING ALL);
+        CREATE TABLE {schema}.interaction_retirements (LIKE interaction_retirements INCLUDING ALL);"
     ))
     .execute(&pool)
     .await
@@ -30,8 +35,10 @@ async fn database() -> Option<PgPool> {
         .connect_with(options)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../munarium-store-pg/migrations/0119_audit_export.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../../munarium-store-pg/migrations/0119_audit_export.sql"),
+        "\n",
+        include_str!("../../../munarium-store-pg/migrations/0124_console_approvals.sql")
     ))
     .execute(&isolated)
     .await
@@ -93,9 +100,11 @@ async fn insert(c: &mut PgConnection, tenant: &str, status: i32) {
     sqlx::query(
         "INSERT INTO interactions
         (tenant_id,id,uid,method,plane,status,route_template,request,response,
-         session_id,request_id,runbook_ref,collection_ids,token_jti,instance_id)
+         session_id,request_id,runbook_ref,collection_ids,token_jti,instance_id,
+         application_id,grant_subject)
         VALUES ($1,$2,'marker','GET /marker','rest',$3,'GET /v1/collections',
-         '\"marker\"','\"marker\"','marker','marker','marker','{marker}','marker','marker')",
+         '\"marker\"','\"marker\"','marker','marker','marker','{marker}','marker','marker',
+         'application-marker','subject-marker')",
     )
     .bind(tenant)
     .bind(unique())
@@ -448,7 +457,7 @@ async fn every_source_column_has_an_explicit_decision() {
         (
             "interactions",
             "tenant_id id created_at plane status latency_ms route_template method",
-            "uid session_id request_id runbook_ref collection_ids token_jti request response instance_id",
+            "uid session_id request_id runbook_ref collection_ids token_jti request response instance_id application_id grant_subject body_links audit_generation",
         ),
         (
             "console_actions",
@@ -543,7 +552,7 @@ async fn lifecycle_unacknowledged_export_survives_stop_and_cleanup() {
     assert!(prepare(pool, &slot, &slot.definition).await.unwrap());
     let frozen = pending(pool).await;
     let mut guard = pool.begin().await.unwrap();
-    sqlx::query(store::PREPARE_LOCK)
+    sqlx::query(munarium_store_pg::audit_export::PREPARE_LOCK)
         .execute(&mut *guard)
         .await
         .unwrap();
@@ -605,6 +614,28 @@ async fn lifecycle_unacknowledged_export_survives_stop_and_cleanup() {
     receiver.abort();
 }
 
+async fn delete_interactions(c: &mut PgConnection, t: &str) {
+    sqlx::query("DELETE FROM interactions WHERE tenant_id=$1")
+        .bind(t)
+        .execute(c)
+        .await
+        .unwrap();
+}
+
+async fn age_events(pool: &PgPool) {
+    sqlx::query("UPDATE audit_export_events SET indexed_at=now()-interval '31 days'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn age_registrations(pool: &PgPool) {
+    sqlx::query("UPDATE audit_export_registrations SET configured_at=now()-interval '31 days'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn pending(pool: &PgPool) -> Vec<u8> {
     sqlx::query_scalar("SELECT pending FROM audit_export_destinations")
         .fetch_one(pool)
@@ -641,11 +672,7 @@ async fn durable_retry_one_sender_filters_losses_and_gaps() {
     assert!(!tick(&pool, slot, def, &cfg.client).await.unwrap());
     assert_eq!(pending(&pool).await, original);
     insert(&mut c, &t, 202).await;
-    sqlx::query("DELETE FROM interactions WHERE tenant_id=$1")
-        .bind(&t)
-        .execute(&mut *c)
-        .await
-        .unwrap();
+    delete_interactions(&mut c, &t).await;
     let monitor = Monitor::default();
     assert!(monitor.0.set(cfg.destinations.clone()).is_ok());
     monitor.loss("wrong-tenant", false);
@@ -779,6 +806,7 @@ async fn partial_otlp_advances_and_marks_the_next_batch_until_success() {
 
 fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
     crate::interactions::InteractionRecord {
+        captured: [false; 2],
         tenant_id: tenant.into(),
         uid: "marker".into(),
         session_id: None,
@@ -789,6 +817,7 @@ fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
         runbook_ref: None,
         collection_ids: None,
         token_jti: None,
+        owner: None,
         request: Some(json!("marker")),
         response: None,
         status: Some(200),
@@ -798,7 +827,6 @@ fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
 
 #[tokio::test]
 async fn interaction_flush_counts_only_final_failures_for_selected_tenants() {
-    use crate::interactions::record;
     let Some((_db, cfg)) = crate::datastore_jobs::drain_tests::isolated_postgres().await else {
         return;
     };
@@ -808,18 +836,18 @@ async fn interaction_flush_counts_only_final_failures_for_selected_tenants() {
     assert!(state.metrics.export.0.set(cfg.destinations.clone()).is_ok());
     // One good row and two invalid rows in a single sealed batch. A
     // rejected statement must not charge the good row during isolation.
-    record(&state, interaction("selected"));
+    state.interactions_tx.record(interaction("selected"));
     for tenant in ["selected", "excluded"] {
         let mut bad = interaction(tenant);
         bad.uid.push('\0');
-        record(&state, bad);
+        state.interactions_tx.record(bad);
     }
-    state.interactions_tx.flush(&state.metrics).await;
+    state.interactions_tx.flush().await;
     let losses = &cfg.destinations[0].losses;
     assert_eq!(losses[1].load(Ordering::Relaxed), 1);
     assert_eq!(losses[0].load(Ordering::Relaxed), 0);
     for tenant in ["selected", "excluded"] {
-        record(&state, interaction(tenant));
+        state.interactions_tx.record(interaction(tenant));
     }
     assert_eq!(losses[0].load(Ordering::Relaxed), 1);
 }
@@ -837,11 +865,11 @@ async fn saturated_interaction_channel_reports_only_selected_tenants() {
     let sender = &state.interactions_tx;
     // The current-thread runtime cannot poll the writer before we yield.
     for _ in 0..sender.max_capacity() {
-        crate::interactions::record(&state, interaction("selected"));
+        state.interactions_tx.record(interaction("selected"));
     }
     assert_eq!(sender.capacity(), 0);
     for tenant in ["selected", "excluded"] {
-        crate::interactions::record(&state, interaction(tenant));
+        state.interactions_tx.record(interaction(tenant));
     }
     assert_eq!(
         state
@@ -951,7 +979,7 @@ async fn off_boundary_and_expiry_respect_filters_pending_and_active_pages() {
     assert!(prepare(&pool, other, &other.definition).await.unwrap());
     assert!(!other.update(|s| s.pending));
     let mut guard = pool.begin().await.unwrap();
-    sqlx::query(store::PREPARE_LOCK)
+    sqlx::query(munarium_store_pg::audit_export::PREPARE_LOCK)
         .execute(&mut *guard)
         .await
         .unwrap();
@@ -974,10 +1002,7 @@ async fn off_boundary_and_expiry_respect_filters_pending_and_active_pages() {
     insert(&mut c, "excluded", 203).await;
     eligible(&pool).await;
     assert!(prepare(&pool, other, &other.definition).await.unwrap());
-    sqlx::query("UPDATE audit_export_events SET indexed_at=now()-interval '31 days'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    age_events(&pool).await;
     // A delivery in progress must not block cleanup of later events.
     let mut sender = pool.begin().await.unwrap();
     sqlx::query("SELECT name FROM audit_export_destinations FOR UPDATE")
@@ -1015,10 +1040,7 @@ async fn off_boundary_and_expiry_respect_filters_pending_and_active_pages() {
     );
     assert!(tick(&pool, slot, def, &first.client).await.unwrap());
     insert(&mut c, &t, 204).await;
-    sqlx::query("UPDATE audit_export_registrations SET configured_at=now()-interval '31 days'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    age_registrations(&pool).await;
     insert(&mut c, &t, 205).await;
     assert_eq!(count().await, 1);
     assert_eq!(sweep(&pool).await.unwrap(), 1);
@@ -1072,6 +1094,10 @@ fn recorded_console_keys_are_listed() {
         for word in part.split('"').skip(1).step_by(2) {
             if word.contains('.') || word.starts_with("sign-") {
                 assert!(known_action(word), "unlisted action {word}");
+                assert!(
+                    crate::dashboard::permissions::classified_action(word),
+                    "unclassified console action {word}"
+                );
                 n += 1;
             }
         }
@@ -1323,5 +1349,57 @@ async fn resumption_records_one_global_interval_per_name_after_a_real_outage() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2].record()["status"], 202);
     drop(c);
+    cleanup(pool).await;
+}
+
+#[tokio::test]
+async fn two_person_export_only_carries_the_public_decision_reference() {
+    use munarium_store_pg::console_approvals::{audit, Decision};
+    let Some(pool) = database().await else { return };
+    enable(&pool).await;
+    let tenant = unique();
+    let id = uuid::Uuid::now_v7();
+    let mut tx = pool.begin().await.unwrap();
+    for action in ["approval.file", "approval.approve", "approval.decline"] {
+        audit(
+            &mut tx,
+            Decision {
+                tenant: &tenant,
+                instance: "marker-instance",
+                session: "marker-session",
+                issuer: "marker-issuer",
+                subject: "marker-subject",
+                direct: action == "approval.approve",
+                id,
+                action,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    eligible(&pool).await;
+    let mut db = pool.acquire().await.unwrap();
+    let rows = page(&mut db, (0, 0)).await.unwrap();
+    assert_eq!(rows.len(), 6);
+    for (pair, action) in rows.as_chunks::<2>().0.iter().zip([
+        "approval.file",
+        "approval.approve",
+        "approval.decline",
+    ]) {
+        for (row, phase) in pair.iter().zip(["attempt", "finish"]) {
+            let record = row.record();
+            assert_eq!(record["approval_id"], id.to_string());
+            assert_eq!(record["action"], action);
+            assert_eq!(record["phase"], phase);
+            assert!(!record.to_string().contains("marker"));
+            assert!(
+                record.get("reason").is_none()
+                    && record.get("request").is_none()
+                    && record.get("receipt").is_none()
+            );
+        }
+    }
+    drop(db);
     cleanup(pool).await;
 }

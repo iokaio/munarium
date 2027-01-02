@@ -30,8 +30,8 @@
 use crate::located::{parse_workbook, workbook_failure, Located, WorkbookFormat};
 use crate::pdf::{PdfTextExtractor, PDF_MEDIA};
 use crate::{
-    Budget, Cancellation, Extracted, ExtractionMethod, ExtractionStatus, FailureClass,
-    TextExtractor,
+    Budget, Cancellation, Extracted, ExtractionMethod, ExtractionStatus, FailureClass, Layout,
+    LineRegion, PageRegions, RegionGap, RegionMissing, TextExtractor,
 };
 use munarium_core::Result;
 use std::collections::VecDeque;
@@ -92,15 +92,62 @@ pub struct IsolatedPdfLimits {
 }
 
 impl IsolatedPdfLimits {
-    /// Default isolated extraction profile frozen after B4-T1 measurements.
-    pub const DEFAULT_PROFILE: Self = Self {
-        memory_bytes: munarium_limits::Limit::PdfMemory.default_value(),
-        cpu_seconds: munarium_limits::Limit::PdfCpu.default_value(),
-        wall_clock: Duration::from_millis(munarium_limits::Limit::PdfWall.default_value()),
-        max_output_bytes: munarium_limits::Limit::PdfOutput.default_value() as usize,
-        max_concurrent: munarium_limits::Limit::PdfWorkers.default_value() as usize,
-        queue_wait: Duration::from_secs(120),
-    };
+    pub const DEFAULT_PROFILE: Self = Self::profile(true);
+    pub const LEGACY_PROFILE: Self = Self::profile(false);
+
+    /// Select defaults for the isolated PDF and workbook worker. The
+    /// caller reapplies explicit settings even when the defaults shrink.
+    pub fn defaults_for_pool(self, pool: u64) -> Self {
+        let input = munarium_limits::Limit::UploadBytes.default_value() as usize;
+        if self.reservation(input) as u64 <= pool {
+            self
+        } else {
+            Self::LEGACY_PROFILE
+        }
+    }
+
+    const fn profile(larger: bool) -> Self {
+        use munarium_limits::Limit;
+        Self {
+            memory_bytes: Limit::PdfMemory.worker_default(larger),
+            cpu_seconds: Limit::PdfCpu.worker_default(larger),
+            wall_clock: Duration::from_millis(Limit::PdfWall.worker_default(larger)),
+            max_output_bytes: Limit::PdfOutput.worker_default(larger) as usize,
+            max_concurrent: Limit::PdfWorkers.worker_default(larger) as usize,
+            queue_wait: Duration::from_secs(120),
+        }
+    }
+
+    // The child exits before decoding. Include the input, and the larger of
+    // the child plus receiving buffer or the frame plus decoded allocations.
+    pub fn reservation(&self, input: usize) -> usize {
+        let frame = self.max_output_bytes.saturating_add(FRAME_OVERHEAD);
+        self.worker_reservation(input, frame, 4)
+    }
+
+    /// Workbook decoding also holds sheet names and a growing cell vector.
+    pub fn workbook_reservation(&self, input: usize) -> usize {
+        self.worker_reservation(input, self.max_output_bytes, 8)
+    }
+
+    fn worker_reservation(&self, input: usize, frame: usize, decode_frames: usize) -> usize {
+        let child = usize::try_from(self.memory_bytes).unwrap_or(usize::MAX);
+        input.saturating_add(
+            child
+                .saturating_add(frame.saturating_mul(2))
+                .max(frame.saturating_mul(decode_frames)),
+        )
+    }
+
+    /// Pick slots for full-size uploads. Keep a slot on a small host so
+    /// admission can report the exact shortfall for the actual input.
+    pub fn worker_count(&self, cpus: usize, pool: u64) -> usize {
+        let full = self.reservation(munarium_limits::Limit::UploadBytes.default_value() as usize);
+        let fit = usize::try_from(pool).unwrap_or(usize::MAX) / full;
+        cpus.min(Self::DEFAULT_PROFILE.max_concurrent)
+            .min(fit)
+            .max(1)
+    }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
         use munarium_limits::Limit;
@@ -185,7 +232,7 @@ pub fn os_limits() -> &'static str {
     }
 }
 
-pub(crate) const fn workbook_isolation_supported() -> bool {
+pub const fn workbook_isolation_supported() -> bool {
     cfg!(all(target_os = "linux", target_pointer_width = "64"))
 }
 
@@ -228,6 +275,8 @@ enum Document {
     Pdf { located: bool },
     Workbook(WorkbookFormat),
 }
+
+type AdmittedOutput = (ChildOutput, Option<Box<dyn Send>>);
 
 struct ChildOutput {
     observed: Observed,
@@ -273,10 +322,16 @@ impl IsolatedPdfExtractor {
     /// Extract one PDF in a child process. Never panics and never fails: every
     /// outcome is an [`Extracted`] with a [`FailureClass`] when it has no text.
     pub fn run(&self, bytes: &[u8], cancel: &Cancellation) -> IsolatedRun {
-        self.run_profile(bytes, cancel, false)
+        self.run_profile(bytes, cancel, false, None)
     }
 
-    fn run_profile(&self, bytes: &[u8], cancel: &Cancellation, located: bool) -> IsolatedRun {
+    fn run_profile(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+        memory: Option<&crate::ExtractionMemory>,
+    ) -> IsolatedRun {
         let started = Instant::now();
         let mut report = RunReport::default();
         let extracted = match self.run_admitted(
@@ -285,8 +340,9 @@ impl IsolatedPdfExtractor {
             started,
             &mut report,
             Document::Pdf { located },
+            memory.map(|pool| (pool, self.limits.reservation(bytes.len()))),
         ) {
-            Ok(output) => output.classify(&self.limits),
+            Ok((output, _memory)) => output.classify(&self.limits),
             Err(extracted) => extracted,
         };
         if extracted.status != ExtractionStatus::Ok {
@@ -311,6 +367,7 @@ impl IsolatedPdfExtractor {
         format: WorkbookFormat,
         bytes: &[u8],
         cancel: &Cancellation,
+        memory: Option<(&crate::ExtractionMemory, usize)>,
     ) -> Located {
         if !workbook_isolation_supported() {
             return workbook_failure(
@@ -325,8 +382,17 @@ impl IsolatedPdfExtractor {
             Instant::now(),
             &mut report,
             Document::Workbook(format),
+            memory,
         ) {
-            Ok(output) => output.classify_workbook(&self.limits),
+            Ok((output, _memory)) => output.classify_workbook(&self.limits),
+            Err(extracted)
+                if matches!(
+                    extracted.failure,
+                    Some(FailureClass::Deferred | FailureClass::Cancelled)
+                ) =>
+            {
+                crate::located::spreadsheet_admission_failure(extracted)
+            }
             Err(extracted) => workbook_worker_failure(extracted.failure),
         }
     }
@@ -338,7 +404,15 @@ impl IsolatedPdfExtractor {
         started: Instant,
         report: &mut RunReport,
         document: Document,
-    ) -> std::result::Result<ChildOutput, Extracted> {
+        memory: Option<(&crate::ExtractionMemory, usize)>,
+    ) -> std::result::Result<AdmittedOutput, Extracted> {
+        let method = match document {
+            Document::Pdf { .. } => ExtractionMethod::PdfTextLayer,
+            Document::Workbook(_) => ExtractionMethod::Table,
+        };
+        if let Some((pool, size)) = memory {
+            pool.check(size, method)?;
+        }
         // The child must hold the whole document before it parses; one that
         // cannot fit is over budget without spending a process on it.
         if bytes.len() as u64 >= self.limits.memory_bytes {
@@ -372,10 +446,22 @@ impl IsolatedPdfExtractor {
                 return Err(cancelled());
             }
         };
+        // Always take the worker first. The memory wait holds no bytes,
+        // and both waits spend one queue deadline. Decode owns the guard.
+        let guard = memory
+            .map(|(pool, size)| {
+                pool.acquire(
+                    size,
+                    method,
+                    self.limits.queue_wait.saturating_sub(started.elapsed()),
+                    cancel,
+                )
+            })
+            .transpose()?;
         report.queued = started.elapsed();
         let extracted = self.supervise(bytes, cancel, report, document);
         report.elapsed = started.elapsed().saturating_sub(report.queued);
-        extracted
+        extracted.map(|output| (output, guard))
     }
 
     fn supervise(
@@ -398,7 +484,10 @@ impl IsolatedPdfExtractor {
             .stderr(Stdio::piped());
         match document {
             Document::Pdf { located: true } => {
-                cmd.arg("--located=1");
+                // The largest result that `drain` keeps. Rectangles that
+                // do not fit beside the text are left out by the child.
+                let frame = self.limits.max_output_bytes.saturating_add(FRAME_OVERHEAD);
+                cmd.arg(format!("--located={frame}"));
             }
             Document::Workbook(format) => {
                 cmd.arg(format!("--workbook={}", format.extension()));
@@ -528,7 +617,18 @@ impl TextExtractor for IsolatedPdfExtractor {
     }
 
     fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
-        Ok(self.run_profile(bytes, cancel, true).extracted)
+        Ok(self.run_profile(bytes, cancel, true, None).extracted)
+    }
+
+    fn extract_admitted(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+        memory: Option<&crate::ExtractionMemory>,
+        _wait: Duration,
+    ) -> Result<Extracted> {
+        Ok(self.run_profile(bytes, cancel, located, memory).extracted)
     }
 }
 
@@ -717,16 +817,39 @@ fn classify(
         ),
         Observed::WaitFailed(e) => isolation_failed(format!("waiting for the child failed: {e}")),
         Observed::Exited { success: true, .. } => match decode(stdout) {
+            Ok(Frame::Text { ref text, .. } | Frame::Located { ref text, .. })
+                if text.len() > limits.max_output_bytes =>
+            {
+                over_budget(
+                    limits,
+                    Some(text.len() as u64),
+                    Budget::Output,
+                    "PDF text exceeded the output limit",
+                )
+            }
             Ok(Frame::Text { status, note, text }) => Extracted {
                 text,
                 status,
                 method: ExtractionMethod::PdfTextLayer,
                 pages: Vec::new(),
+                layout: Layout::None,
                 note,
                 failure: None,
             },
-            Ok(Frame::Located { text, pages }) => {
-                Extracted::ok(text, ExtractionMethod::PdfTextLayer, pages)
+            Ok(Frame::Located {
+                text,
+                pages,
+                partial,
+                regions,
+            }) => {
+                let note = partial.then(|| crate::pdf::page_failure_note(pages.len()));
+                let regions = regions.unwrap_or_else(|| {
+                    PageRegions::missing(text.len(), RegionMissing::TooManyLines)
+                });
+                let mut result = Extracted::ok(text, ExtractionMethod::PdfTextLayer, pages);
+                result.layout = Layout::Measured(Box::new(regions));
+                result.note = note;
+                result
             }
             Ok(Frame::Parser(message)) => Extracted::failed(
                 ExtractionMethod::PdfTextLayer,
@@ -975,8 +1098,11 @@ enum Frame {
         text: String,
     },
     Located {
+        partial: bool,
         text: String,
         pages: Vec<crate::PageSpan>,
+        /// `None` when they did not fit into the result.
+        regions: Option<PageRegions>,
     },
     Parser(String),
     OverMemory,
@@ -1011,10 +1137,38 @@ fn encode(frame: &Frame) -> Vec<u8> {
             out.extend_from_slice(&(m.len() as u32).to_le_bytes());
             out.extend_from_slice(m.as_bytes());
         }
-        Frame::Located { text, pages } => {
-            out.push(b'L');
+        Frame::Located {
+            text,
+            pages,
+            partial,
+            regions,
+        } => {
+            out.push(match (partial, regions) {
+                (false, None) => b'L',
+                (true, None) => b'I',
+                (false, Some(_)) => b'R',
+                (true, Some(_)) => b'S',
+            });
             out.extend_from_slice(&(text.len() as u64).to_le_bytes());
             out.extend_from_slice(text.as_bytes());
+            if let Some(regions) = regions {
+                out.extend_from_slice(&(regions.lines.len() as u64).to_le_bytes());
+                for line in &regions.lines {
+                    for value in <[u32; 7]>::from(*line) {
+                        out.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(&(regions.cuts.len() as u64).to_le_bytes());
+                for cut in &regions.cuts {
+                    out.extend_from_slice(&cut.to_le_bytes());
+                }
+                out.extend_from_slice(&(regions.gaps.len() as u64).to_le_bytes());
+                for gap in &regions.gaps {
+                    out.extend_from_slice(&gap.start.to_le_bytes());
+                    out.extend_from_slice(&gap.end.to_le_bytes());
+                    out.push(gap.reason as u8);
+                }
+            }
             for page in pages {
                 out.extend_from_slice(&(page.number as u64).to_le_bytes());
                 out.extend_from_slice(&(page.start as u64).to_le_bytes());
@@ -1065,9 +1219,13 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
             let n = r.u32()? as usize;
             Frame::Parser(r.utf8(n)?)
         }
-        b'L' => {
+        kind @ (b'L' | b'I' | b'R' | b'S') => {
             let len = usize::try_from(r.u64()?).map_err(|_| "text length overflows")?;
             let text = r.utf8(len)?;
+            let regions = match kind {
+                b'R' | b'S' => Some(decode_regions(&mut r, &text)?),
+                _ => None,
+            };
             let mut pages = Vec::new();
             let mut previous_end = 0;
             while r.at < bytes.len() {
@@ -1086,7 +1244,12 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
             if pages.is_empty() || previous_end != text.len() {
                 return Err("located PDF frame omits pages".into());
             }
-            Frame::Located { text, pages }
+            Frame::Located {
+                text,
+                pages,
+                partial: matches!(kind, b'I' | b'S'),
+                regions,
+            }
         }
         b'M' => Frame::OverMemory,
         other => return Err(format!("unknown frame kind {other}")),
@@ -1095,6 +1258,46 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
         return Err("trailing bytes after the frame".into());
     }
     Ok(frame)
+}
+
+fn decode_regions(r: &mut Cursor<'_>, text: &str) -> std::result::Result<PageRegions, String> {
+    let invalid = || String::from("invalid rectangle in a PDF frame");
+    let mut regions = PageRegions::default();
+    for _ in 0..r.u64()? {
+        let mut values = [0; 7];
+        for value in &mut values {
+            *value = r.u32()?;
+        }
+        regions.lines.push(LineRegion::from(values));
+    }
+    for _ in 0..r.u64()? {
+        regions.cuts.push(r.u16()?);
+    }
+    for _ in 0..r.u64()? {
+        let (start, end, reason) = (r.u32()?, r.u32()?, r.byte()?);
+        let reason = *RegionMissing::ALL
+            .get(usize::from(reason))
+            .ok_or_else(invalid)?;
+        regions.gaps.push(RegionGap { start, end, reason });
+    }
+    if !regions.fits(text) {
+        return Err(invalid());
+    }
+    regions.lines.shrink_to_fit();
+    regions.cuts.shrink_to_fit();
+    regions.gaps.shrink_to_fit();
+    Ok(regions)
+}
+
+/// Bytes of a located result. Without its rectangles it may be smaller.
+fn located_bytes(text: &str, pages: &[crate::PageSpan], regions: &PageRegions) -> usize {
+    const FIXED: usize = MAGIC.len() + 1 + 4 * size_of::<u64>();
+    FIXED
+        + text.len()
+        + 24 * pages.len()
+        + 28 * regions.lines.len()
+        + 2 * regions.cuts.len()
+        + 9 * regions.gaps.len()
 }
 
 struct Cursor<'a> {
@@ -1116,6 +1319,12 @@ impl<'a> Cursor<'a> {
 
     fn byte(&mut self) -> std::result::Result<u8, String> {
         Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> std::result::Result<u16, String> {
+        let mut b = [0u8; 2];
+        b.copy_from_slice(self.take(2)?);
+        Ok(u16::from_le_bytes(b))
     }
 
     fn u32(&mut self) -> std::result::Result<u32, String> {
@@ -1140,7 +1349,8 @@ struct ChildArgs {
     input_bytes: usize,
     memory_bytes: u64,
     cpu_seconds: u64,
-    located: bool,
+    /// The largest result in bytes, for a located extraction.
+    located: Option<usize>,
     workbook: Option<WorkbookFormat>,
 }
 
@@ -1149,7 +1359,7 @@ impl ChildArgs {
         let mut input_bytes = None;
         let mut memory_bytes = None;
         let mut cpu_seconds = None;
-        let mut located = false;
+        let mut located = None;
         let mut workbook = None;
         for arg in args {
             let arg = arg.to_str().ok_or("arguments must be UTF-8")?;
@@ -1173,11 +1383,13 @@ impl ChildArgs {
                 }
                 "--memory-bytes" => memory_bytes = Some(n),
                 "--cpu-seconds" => cpu_seconds = Some(n),
-                "--located" if n == 1 => located = true,
+                "--located" => {
+                    located = Some(usize::try_from(n).map_err(|_| "output limit too large")?)
+                }
                 _ => return Err(format!("unexpected argument '{key}'")),
             }
         }
-        if located && workbook.is_some() {
+        if located.is_some() && workbook.is_some() {
             return Err("conflicting extraction modes".into());
         }
         Ok(Self {
@@ -1242,12 +1454,22 @@ pub fn run_child(args: &[OsString]) -> i32 {
     }
 
     let frame = match input {
-        Some(input) => match if args.located {
-            PdfTextExtractor.extract_located(&input, &Cancellation::new())
-        } else {
-            PdfTextExtractor.extract(&input)
+        Some(input) => match match args.located {
+            Some(output) => PdfTextExtractor.extract_measured(&input, &Cancellation::new(), output),
+            None => PdfTextExtractor.extract(&input),
         } {
             Ok(e) if !e.pages.is_empty() => Frame::Located {
+                partial: e.note.is_some(),
+                regions: match e.layout {
+                    Layout::Measured(regions)
+                        if args.located.is_some_and(|limit| {
+                            located_bytes(&e.text, &e.pages, &regions) <= limit
+                        }) =>
+                    {
+                        Some(*regions)
+                    }
+                    _ => None,
+                },
                 text: e.text,
                 pages: e.pages,
             },

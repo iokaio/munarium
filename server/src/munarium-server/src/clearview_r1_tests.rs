@@ -14,12 +14,16 @@ use tower::ServiceExt;
 const TOKEN: &str = "r1-reader";
 
 async fn post(router: &Router, body: Value) -> (u16, Vec<u8>) {
+    post_to(router, "/v1/search", body).await
+}
+
+async fn post_to(router: &Router, uri: &str, body: Value) -> (u16, Vec<u8>) {
     let response = router
         .clone()
         .oneshot(
             axum::http::Request::builder()
                 .method("POST")
-                .uri("/v1/search")
+                .uri(uri)
                 .header("authorization", format!("Bearer {TOKEN}"))
                 .header("x-munarium-uid", "r1-user")
                 .header("content-type", "application/json")
@@ -187,6 +191,25 @@ async fn search_execution_is_disclosed_only_on_request() {
         );
     }
 
+    // `/v1.2/search` adds the same member on the same request.
+    {
+        let base = json!({"query": "orchid nebula", "collection": "alpha"});
+        let (status, plain) = post_to(&router, "/v1.2/search", base.clone()).await;
+        assert_eq!(status, 200);
+        let mut expected: Value = serde_json::from_slice(&plain).unwrap();
+        assert!(expected.get("execution").is_none());
+        assert!(!expected["hits"].as_array().unwrap().is_empty());
+        let mut on = base;
+        on["disclose_execution"] = json!(true);
+        let (status, disclosed) = post_to(&router, "/v1.2/search", on).await;
+        assert_eq!(status, 200);
+        expected["execution"] = expected_pg(default_pool);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&disclosed).unwrap(),
+            expected
+        );
+    }
+
     // The native bridge carries the same JSON, byte for byte, both ways.
     {
         use pb::server_api_service_server::ServerApiService;
@@ -345,7 +368,7 @@ async fn metadata_filter_precedes_limits_and_preserves_version() {
         .await
         .unwrap()
         .id;
-    let history = crate::collections_api::op_collection_indexes(&state, &tenant, &col.id)
+    let history = crate::collections_api::op_collection_indexes(&state, &tenant, &col.id, None)
         .await
         .unwrap();
     assert_eq!(history[0].id, pin);

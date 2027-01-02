@@ -59,6 +59,16 @@ spec:
 SHAPE_REF = "pysmoke-tickets@1"
 
 
+def check_document_date(client: MunariumClient, content: bytes, path: str) -> None:
+    """The same bytes with a date are a change. Without one the date goes."""
+    for date in ["2026-03-31", None]:
+        put = client.ingest.put_source(
+            content, filename=path, shape_ref=SHAPE_REF, document_date=date
+        )
+        assert put.document_date == date and not put.already_existed, put
+        assert put.document_date_removed == (date is None), put
+
+
 def _two_chunks(data: bytes) -> list[bytes]:
     mid = len(data) // 2
     return [data[:mid], data[mid:]]
@@ -94,6 +104,7 @@ def test_plane_smokes(rest_client: MunariumClient, grpc_client: MunariumClient) 
         shape_ref=SHAPE_REF,
     )
     assert second.already_existed, "re-upload of the same path + bytes must be already_existed"
+    check_document_date(rest, content, "pysmoke.txt")
 
     recorded = rest.ingest.record_ingest(version, content_hash=declared, shape_ref=SHAPE_REF)
     assert recorded.event_id and recorded.seq > 0
@@ -136,6 +147,7 @@ def test_plane_smokes(rest_client: MunariumClient, grpc_client: MunariumClient) 
         shape_ref=SHAPE_REF,
     )
     assert uploaded.content_hash == declared2
+    check_document_date(grpc, content2, "pysmoke-grpc.txt")
     assert grpc.ingest.record_ingest(version, content_hash=declared2).seq > 0
 
     result = grpc.retrieval.search(query="printer", shape_ref=SHAPE_REF, top_k=5)

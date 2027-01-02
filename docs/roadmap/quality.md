@@ -70,18 +70,24 @@ question set. Expose the same results to operators and authorized clients.
 - **Output.** Return the benchmark measures, failed questions and
   authorized evidence references as a structured result. Preserve
   refusals and missing evidence for comparison.
-- **Running it.** The runner works from the console as a
-  [frozen evaluation](../../server/docs/guides/frozen-evaluation.md), or
-  from the command line.
+- **Running it.** Run it in the console, or locally with the command line if
+  the answer keys must stay outside Server.
 - **Reuse.** Its question set becomes the starting evaluation set for
   [governed learning](learning.md).
 
 **Size.** M.
 
-**1.7.2 CLI progress.** [mmctl eval](../../server/docs/guides/evaluation-cli.md)
+**1.7.2 progress.** The [runbook planner](../../server/docs/guides/console.md#plan-a-frozen-evaluation)
+shows a model call bound and commands for the selected version.
+[mmctl eval](../../server/docs/guides/evaluation-cli.md)
 runs a local set through fresh sessions, checks visible index versions, reports
 measures and accepts separate expert grades. A small set measures only that
-set. QA3 remains open for the console page after console sign-in and custom roles.
+set. Follow progress in the terminal and read the HTML report offline.
+The [console](../../server/docs/guides/console-evaluations.md) also starts a
+run on Server and shows its results. Server then stores the expected answers in
+one PostgreSQL table, outside sources, indexes, prompts and sessions. `mmctl`
+remains the way without keys in Server. Measurements with a real model are
+open.
 
 ## Q3 Quality in the product
 

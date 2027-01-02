@@ -177,7 +177,7 @@ function Invoke-ValidationEnvironment {
 }
 
 function Invoke-ValidationCargoTests {
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [string]$RequiredTest, [switch]$NoIgnored)
     $output = (Invoke-ValidationCommand cargo $Arguments -Capture) -join "`n"
     $summaries = [regex]::Matches($output, '(?m)^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;')
     if ($summaries.Count -eq 0) { throw 'malformed_output' }
@@ -187,8 +187,11 @@ function Invoke-ValidationCargoTests {
         $failed += [long]$summary.Groups[2].Value
         $ignored += [long]$summary.Groups[3].Value
     }
-    if ($passed -eq 0 -or $failed -ne 0) { throw 'semantic_failure' }
     $script:Validation.Current['test_summary'] = @{ passed = $passed; failed = $failed; ignored = $ignored }
+    if ($passed -eq 0 -or $failed -ne 0 -or ($NoIgnored -and $ignored)) { throw 'semantic_failure' }
+    if ($RequiredTest -and $output -cnotmatch "(?m)^test $([regex]::Escape($RequiredTest)) \.\.\. ok$") {
+        throw 'semantic_failure'
+    }
     Write-Host "Cargo: $passed passed; $failed failed; $ignored ignored (not executed)."
 }
 

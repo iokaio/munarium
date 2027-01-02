@@ -7,6 +7,8 @@ dependency graphs of this tree -- then a person reviews it (the notices rule:
     py third_party_notices.py                       # writes THIRD_PARTY_NOTICES.md beside this tree's root
     py third_party_notices.py --check               # exit 1 if the committed file's component table is stale
     py third_party_notices.py --sbom out.cdx.json   # also write a CycloneDX 1.5 SBOM of the same components
+    py third_party_notices.py --workspace compute --cargo-target x86_64-unknown-linux-gnu --cargo-target aarch64-unknown-linux-gnu
+                                                    # the compute worker image: compute/THIRD_PARTY_NOTICES.md
 
 Ecosystems, each detected by what the tree carries:
 
@@ -63,6 +65,9 @@ OUT = ROOT / "THIRD_PARTY_NOTICES.md"
 # fixture's path dependency on a first-party crate would otherwise be listed as
 # a third-party row. Paths are relative to ROOT; see docs/embedded-support.md.
 NOT_SHIPPED_WORKSPACES = ("tests/embedded-datastore",)
+# Cargo workspaces shipped as an artifact of their own, with their own notices:
+# path -> (product, the package whose binary is shipped). `--workspace` selects one.
+OWN_NOTICES = {"compute": ("Munarium compute worker", "worker")}
 
 LICENSE_FILE_RE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-._].*)?$", re.I)
 COPYRIGHT_RE = re.compile(r"copyright\s*(\(c\)|©|\d{4})", re.I)
@@ -109,10 +114,27 @@ def read_license_files(d: Path) -> tuple[dict[str, str], list[str]]:
 
 # --- cargo -----------------------------------------------------------------------------
 
-def cargo_components(root: Path, include_build: bool, target: str | None) -> list[Component]:
+def linked_packages(root: Path, package: str, targets: list[str]) -> set[tuple[str, str]]:
+    """(name, version) of what `package` links. `cargo metadata` joins the features of a
+    crate's normal and build uses, so it also names what only the build script compiles."""
+    found: set[tuple[str, str]] = set()
+    for target in targets:
+        out = run(["cargo", "tree", "--locked", "-p", package, "-e", "normal", "--target", target,
+                   "--prefix", "none", "--format", "{p}"], cwd=root)
+        for ln in out.splitlines():
+            m = re.match(r"(\S+) v(\S+)", ln)
+            if m:
+                found.add((m[1], m[2]))
+    if not found:
+        raise SystemExit(f"cargo tree named no package for {package}")
+    return found
+
+
+def cargo_components(root: Path, include_build: bool, targets: list[str], package: str | None = None) -> list[Component]:
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
-    if target:
+    for target in targets:
         cmd += ["--filter-platform", target]
+    linked = linked_packages(root, package, targets) if package else None
     meta = json.loads(run(cmd, cwd=root))
     members = set(meta["workspace_members"])
     by_id = {p["id"]: p for p in meta["packages"]}
@@ -133,6 +155,10 @@ def cargo_components(root: Path, include_build: bool, target: str | None) -> lis
     out = []
     for pid in seen - members:
         p = by_id[pid]
+        if p["source"] is None:
+            continue  # a path dependency is this repository's own code
+        if linked is not None and (p["name"], p["version"]) not in linked:
+            continue
         cdir = Path(p["manifest_path"]).parent
         texts, lines = read_license_files(cdir)
         lic = p.get("license") or ("(license file only)" if p.get("license_file") else "UNKNOWN")
@@ -367,7 +393,8 @@ def component_table(text: str, ecosystems: set[str] | None = None) -> set[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--product", default=None, help="the product name in the heading (default: from LICENSE.md / NOTICE)")
-    ap.add_argument("--cargo-target", default=None, help="resolve cargo dependencies for this target triple (the shipping image's)")
+    ap.add_argument("--cargo-target", action="append", default=[], help="resolve cargo dependencies for this target triple (the shipping image's)")
+    ap.add_argument("--workspace", choices=sorted(OWN_NOTICES), help="a Cargo workspace shipped on its own; writes the notices inside it")
     ap.add_argument("--include-build", action="store_true", help="also list cargo build dependencies")
     ap.add_argument("--python-venv", action="append", default=[], help="an environment with a Python project of this tree installed")
     ap.add_argument("--python-exclude", action="append", default=[], help="distribution names to leave out (the project itself)")
@@ -376,10 +403,12 @@ def main() -> int:
     ap.add_argument("--no-cargo", action="store_true")
     ap.add_argument("--sbom", default=None, help="also write a CycloneDX 1.5 JSON SBOM here")
     ap.add_argument("--check", action="store_true", help="compare the component table with the committed file; exit 1 on drift")
-    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--out", default=None, help="default: THIRD_PARTY_NOTICES.md at the root of this tree or of --workspace")
     args = ap.parse_args()
+    if args.workspace and not args.cargo_target:
+        ap.error("--workspace needs the --cargo-target triples of its image")
 
-    product = args.product
+    product = args.product or (OWN_NOTICES[args.workspace][0] if args.workspace else None)
     if not product:
         for cand in ("NOTICE.md", "NOTICE"):
             p = ROOT / cand
@@ -402,10 +431,12 @@ def main() -> int:
             if "[workspace]" not in txt:
                 continue
             wroot = manifest.parent
-            if wroot.relative_to(ROOT).as_posix() in NOT_SHIPPED_WORKSPACES:
+            path = wroot.relative_to(ROOT).as_posix()
+            if path != args.workspace if args.workspace else path in (*NOT_SHIPPED_WORKSPACES, *OWN_NOTICES):
                 continue
-            comps += cargo_components(wroot, args.include_build, args.cargo_target)
-            inputs.append(f"`{wroot.relative_to(ROOT).as_posix() or '.'}/Cargo.lock` via `cargo metadata`" + (f" ({args.cargo_target})" if args.cargo_target else ""))
+            comps += cargo_components(wroot, args.include_build, args.cargo_target,
+                                      OWN_NOTICES[path][1] if args.workspace else None)
+            inputs.append(f"`{wroot.relative_to(ROOT).as_posix() or '.'}/Cargo.lock` via `cargo metadata`" + (f" ({', '.join(args.cargo_target)})" if args.cargo_target else ""))
     for v in args.python_venv:
         comps += python_components(Path(v), {e.lower().replace('_', '-') for e in args.python_exclude})
         inputs.append("the installed Python environment")
@@ -422,7 +453,7 @@ def main() -> int:
     comps = list(uniq.values())
 
     text = render(comps, product, inputs)
-    out = Path(args.out)
+    out = Path(args.out) if args.out else (ROOT / args.workspace / OUT.name if args.workspace else OUT)
     if args.check:
         if not out.is_file():
             print(f"{out}: missing"); return 1

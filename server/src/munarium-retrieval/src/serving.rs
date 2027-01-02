@@ -25,17 +25,19 @@
 //! Pre-1.2 artifacts resolve missing hashes from their pinned PostgreSQL chunk
 //! rows. The latest source catalog is never substituted for historical identity.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use munarium_core::retrieval::{PreparedSearchQuery, ProvenanceEnvelope, SearchResult};
 use munarium_core::{KernelError, Result};
+use munarium_datastore::documents::DocumentRestriction;
 use munarium_datastore::hydrate::Residency;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifact_damage::ReleaseDecision;
 use munarium_store_pg::artifacts::BindingSlot;
 use munarium_store_pg::rollout::RolloutSelector;
 
-use crate::executor::{ArtifactExecutor, ExecutionOutcome, TextPayload};
+use crate::executor::{ArtifactExecutor, ExecutionOutcome, Selection, TextPayload};
 
 /// The serving-side machinery for one tenant: the selector that routes and
 /// the executor that answers.
@@ -96,10 +98,29 @@ impl ServingPlane {
         watermark: u64,
         prepared: &Arc<PreparedSearchQuery>,
     ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
-        self.search_in(pg, scope, index_version_id, watermark, prepared, None)
+        self.search_in(pg, scope, index_version_id, watermark, prepared, None, None)
             .await
     }
 
+    /// Whether the serving artifact of this version holds learned vectors of
+    /// `space`.
+    pub(crate) async fn holds_space(&self, index_version_id: &str, space: &str) -> Result<bool> {
+        let catalog = &self.executor.catalog;
+        let Some(bound) = catalog
+            .binding(index_version_id, BindingSlot::Serving)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let row = catalog
+            .artifact(index_version_id, &bound.artifact_id)
+            .await?;
+        Ok(row.is_some_and(|a| a.vector_space.as_deref() == Some(space)))
+    }
+
+    /// `space` is the embedding space and the number of dimensions of a
+    /// learned query vector. Without it the vector is a hash vector.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn search_in(
         &self,
         pg: &PgRetrieval,
@@ -107,7 +128,8 @@ impl ServingPlane {
         index_version_id: &str,
         watermark: u64,
         prepared: &Arc<PreparedSearchQuery>,
-        sources: Option<&[String]>,
+        filter: Option<&munarium_retrieval_pg::SourceFilter>,
+        space: Option<(&str, usize)>,
     ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
         let unavailable = |reason: &str| {
             KernelError::DatastoreUnavailable(format!(
@@ -116,24 +138,67 @@ impl ServingPlane {
             ))
         };
 
-        let mut execution = match self
-            .executor
-            .execute_in(
+        let restriction = filter.map(|f| DocumentRestriction {
+            path_prefixes: f.list("prefixes"),
+            media_types: f.list("media"),
+            source: f
+                .value("source")
+                .map(|id| (id, f.value("digest").unwrap_or_default())),
+            date_from: f.value("date_from"),
+            date_to: f.value("date_to"),
+        });
+        let execute = |sources: Option<HashSet<String>>| {
+            self.executor.execute_in(
                 index_version_id,
                 BindingSlot::Serving,
                 Residency::ServingRequired,
                 TextPayload::Served,
                 prepared,
-                sources,
+                Selection {
+                    facts: restriction.clone(),
+                    sources,
+                    space: space.map(|(id, _)| id.to_string()),
+                },
             )
-            .await
-        {
-            ExecutionOutcome::Executed(e) => e,
-            ExecutionOutcome::Refused(reason) => return Err(unavailable(&reason)),
-            ExecutionOutcome::Failed(reason) => return Err(unavailable(&reason)),
+        };
+        let mut outcome = execute(None).await;
+        if let (None, Some(filter)) = (&outcome, filter) {
+            // An older artifact has no table of documents.
+            let sources = pg
+                .matching_sources(scope.1, index_version_id, filter)
+                .await?;
+            outcome = execute(Some(sources.into_iter().collect())).await;
+        }
+        let mut execution = match outcome {
+            Some(ExecutionOutcome::Executed(e)) => e,
+            Some(ExecutionOutcome::Refused(reason) | ExecutionOutcome::Failed(reason)) => {
+                let given_up = self.executor.catalog.is_given_up(index_version_id).await;
+                if given_up.unwrap_or(false) {
+                    // A longer way is better advice than one that is impossible.
+                    let kept = self.executor.catalog.passages_in_postgres(index_version_id);
+                    let advice = match kept.await.unwrap_or(false) {
+                        true => ", or build the artifact of this version again".to_owned(),
+                        false => format!(
+                            "; {}",
+                            munarium_store_pg::index_removals::BUILD_A_NEW_VERSION
+                        ),
+                    };
+                    return Err(KernelError::InvalidInput(format!(
+                        "version {index_version_id} of {} {} is no longer kept, because it was not in use for longer than MUNARIUM_DATASTORE_RETIRED_RETENTION; search the active version{advice}",
+                        scope.0, scope.1
+                    )));
+                }
+                return Err(unavailable(&reason));
+            }
+            Some(ExecutionOutcome::Busy) => {
+                return Err(KernelError::Overloaded(
+                    "the search Servers have as many searches as they take".into(),
+                ))
+            }
+            None => return Err(unavailable("the artifact cannot apply this filter")),
         };
 
-        let admission = execution.admission.take();
+        let admission = std::mem::take(&mut execution.admission);
 
         // New artifacts carry immutable source hashes. Older artifacts resolve
         // them only from the pinned index's chunk rows, never the latest catalog.
@@ -184,12 +249,8 @@ impl ServingPlane {
         // that committed first refuses it, even if a clearance followed; an
         // unavailable check suppresses it. Done last, after every other step
         // that could still refuse, so nothing is authorized and then dropped.
-        if let (Some(damage), Some(admission)) = (&self.executor.damage, admission) {
-            match damage
-                .ledger
-                .release(std::slice::from_ref(&admission))
-                .await
-            {
+        if let Some(damage) = &self.executor.damage {
+            match damage.ledger.release(&admission).await {
                 Ok(ReleaseDecision::Authorized) => {}
                 Ok(ReleaseDecision::Refused(reason)) => return Err(unavailable(&reason)),
                 Err(e) => {
@@ -211,11 +272,14 @@ impl ServingPlane {
                     event_watermark: watermark,
                     // The embedder that produced the artifact's vectors — the
                     // same one the prepared query's vector came from.
-                    provider_fingerprint: Some(format!(
-                        "local/{}/{}",
-                        munarium_retrieval_pg::LOCAL_EMBEDDER,
-                        munarium_retrieval_pg::EMBED_DIMS
-                    )),
+                    provider_fingerprint: Some(match space {
+                        Some((id, dims)) => format!("endpoint/{id}/{dims}"),
+                        None => format!(
+                            "local/{}/{}",
+                            munarium_retrieval_pg::LOCAL_EMBEDDER,
+                            munarium_retrieval_pg::EMBED_DIMS
+                        ),
+                    }),
                 },
                 hits,
             },

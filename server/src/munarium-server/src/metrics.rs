@@ -20,7 +20,7 @@
 //! task. `render(state)` assembles the whole exposition.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -28,6 +28,15 @@ use munarium_retrieval::build_metrics::{
     ExtractionCacheReason, IndexBuildKind, IndexBuildMetrics, IndexBuildObserver,
     IndexBuildOutcome, IndexBuildPhase, SourceOutcomes,
 };
+
+/// The last answer of `check_claim_values`.
+pub(crate) static CLAIMS_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// The parts of the table of claims. 0 until this Server has found them.
+pub(crate) static CLAIM_PARTS: AtomicU64 = AtomicU64::new(0);
+
+/// The last answer of `session_ranges::keep`.
+pub(crate) static SESSION_RANGES: AtomicBool = AtomicBool::new(false);
 
 /// Histogram buckets in seconds. Fixed for every duration metric: request
 /// latencies and provider calls share a range from sub-10ms to the 30s
@@ -40,15 +49,43 @@ pub const BUCKETS: [f64; 12] = [
 /// HELP/TYPE only for metrics with at least one series (plus build_info and
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
+    ("munarium_db_pool_requests_total", "counter", "Explicit database checkouts attempted."),
+    ("munarium_db_pool_waits_total", "counter", "Explicit checkouts pending at pool saturation."),
+    ("munarium_db_pool_wait_seconds_total", "counter", "Elapsed seconds pending on saturated explicit checkouts."),
+    ("munarium_claims_checked", "gauge", "1 while every stored claim is known to be readable, so that fact reads with a limit or a scope read only their part."),
+    ("munarium_claim_parts", "gauge", "Parts of the table of claims, that of the claims from before included. 0 while the table is not divided."),
+    ("munarium_session_ranges_ready", "gauge", "1 while the turns of sessions are in ranges by time and the range after the present one exists."),
+    ("munarium_gate_reads_total", "counter", "Reads of a lineage for the checks of an append, by what was read."),
+    ("munarium_admission_requests_total", "counter", "Permit requests at the evidence and inference queues."),
+    ("munarium_admission_waits_total", "counter", "Permit requests that had to wait."),
+    ("munarium_admission_wait_seconds_total", "counter", "Elapsed seconds waiting for evidence or inference admission."),
+    ("munarium_direct_build_memory_wait_seconds_total", "counter", "Elapsed seconds pending direct build memory reservation."),
+    ("munarium_cache_entries", "gauge", "Entries held by each observed process cache."),
+    ("munarium_cache_bytes", "gauge", "Resident payload bytes where the cache tracks them."),
+    ("munarium_download_disk_bytes", "gauge", "Bytes currently reserved for staging original downloads, evidence uploads and Code Mode tables."),
+    ("munarium_download_disk_peak_bytes", "gauge", "Highest simultaneous staging disk reservation in bytes since process start."),
+    ("munarium_download_disk_refusals_total", "counter", "Staging disk reservations refused since process start."),
+    ("munarium_direct_build_memory_bytes", "gauge", "Preparation bytes held by spooled direct builds."),
+    ("munarium_direct_build_memory_waits_total", "counter", "Direct build waits for process memory before claiming."),
+    ("munarium_direct_build_space_stops_total", "counter", "Direct builds stopped for insufficient staging space."),
+    ("munarium_direct_build_space_unknown_total", "counter", "Direct builds continuing after a failed free space reading."),
+    ("munarium_certified_answers_total", "counter", "Certified answers reused by question path."),
+    ("munarium_audit_memory_bytes", "gauge", "Bytes currently reserved for audit records."),
+    ("munarium_audit_memory_peak_bytes", "gauge", "Highest simultaneous reservation for audit records in bytes since process start."),
+    ("munarium_audit_memory_refusals_total", "counter", "Requests refused without room for their audit record since process start."),
     ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
     ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
+    ("munarium_request_memory_replies_above_total", "counter", "Replies larger than the memory reserved for them since process start."),
     ("munarium_audit_export_delay_seconds", "gauge", "Age of the oldest event in the current audit export batch."),
     ("munarium_audit_export_last_success_seconds", "gauge", "Unix time of the last complete acknowledgment or zero."),
+    ("munarium_audit_export_last_write_seconds", "gauge", "Unix time of the last syslog batch written to the TLS connection or zero. Receipt is unknown."),
     ("munarium_audit_export_stored_batches", "gauge", "Pending durable audit batches per configured slot."),
     ("munarium_audit_export_failure", "gauge", "Current audit export failure by bounded class and slot."),
     ("munarium_vocabulary_truncations_total", "counter", "Questions with matching vocabulary terms omitted at the addition limit."),
+    ("munarium_log_dropped_lines_total", "counter", "Log lines discarded by the queue or lost on output since process start."),
     ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
+    ("munarium_limit_notices_total", "counter", "Requests answered outside a limit that a later release refuses, by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",
         "counter",
@@ -90,9 +127,19 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Requests for the exact whole-table read totals on the console, by outcome (completed, busy, no-connection, timeout, abandoned, failed).",
     ),
     (
+        "munarium_replica_events_total",
+        "counter",
+        "Physical standby reads, fallbacks and routing state changes by event.",
+    ),
+    (
         "munarium_build_info",
         "gauge",
         "Build metadata; value is always 1.",
+    ),
+    (
+        "munarium_process_info",
+        "gauge",
+        "Names this process with a value that is new after each start; value is always 1.",
     ),
     (
         "munarium_http_requests_total",
@@ -123,7 +170,12 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     (
         "munarium_replica_count",
         "gauge",
-        "Configured MUNARIUM_REPLICA_COUNT: the provider RPM/TPM divisor. Compare with the number of live scrape targets.",
+        "Configured MUNARIUM_REPLICA_COUNT. Compare with the number of live scrape targets.",
+    ),
+    (
+        "munarium_evidence_delete_retries",
+        "gauge",
+        "Manual evidence deletions refused during an original store move that still need a retry. Absent when the count is unavailable.",
     ),
     (
         "munarium_index_build_queue_up",
@@ -141,9 +193,45 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Age of the oldest pending durable build job across all tenants; 0 when none is pending.",
     ),
     (
+        "munarium_index_artifacts_waiting",
+        "gauge",
+        "Index artifacts that nothing uses any more and whose files wait for the end of the recovery window.",
+    ),
+    (
+        "munarium_index_artifacts_waiting_bytes",
+        "gauge",
+        "Bytes of the index artifacts whose files wait for their removal.",
+    ),
+    (
+        "munarium_index_artifacts_removed_total",
+        "counter",
+        "Index artifacts whose files this replica removed after the recovery window.",
+    ),
+    (
+        "munarium_index_artifact_removal_failures_total",
+        "counter",
+        "Index artifacts whose files this replica could not remove. Each one is tried again.",
+    ),
+    (
+        "munarium_audit_retention_retries_total","counter","Audit maintenance passes deferred after errors, including lock timeouts.",
+    ),
+    (
+        "munarium_audit_oldest_overdue_range_end_timestamp_seconds","gauge","Unix end time of oldest overdue audit range including holds, zero if none.",
+    ),
+    (
+        "munarium_audit_ranges_low",
+        "gauge",
+        "One when this replica last confirmed less than two days of remaining PostgreSQL audit ranges.",
+    ),
+    (
         "munarium_interactions_queue_depth",
         "gauge",
         "Interaction records waiting in the bounded writer channel.",
+    ),
+    (
+        "munarium_audit_refusals_total",
+        "counter",
+        "Requests refused before dispatch by audit memory or writer availability, by reason.",
     ),
     (
         "munarium_interactions_dropped_total",
@@ -299,6 +387,10 @@ type Key = (&'static str, String);
 
 #[derive(Default)]
 pub struct Metrics {
+    pub(crate) audit_retries: AtomicU64,
+    pub(crate) audit_overdue: AtomicU64,
+    pub(crate) audit_horizon: AtomicU64,
+    pub(crate) removals: crate::index_removal::Counts,
     pub(crate) export: crate::audit_export::Monitor,
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
@@ -624,12 +716,36 @@ pub fn render_with(
     extra: &[crate::scale_diagnostics::Sample],
 ) -> String {
     let mut out = String::with_capacity(4096);
+    #[cfg(feature = "code-mode")]
+    crate::mcp_compute::queue_metrics::render(state, &mut out);
     let mut emitted: Vec<&'static str> = Vec::new();
+
+    if let Some(reads) = state.replica_reads() {
+        help_type_once(&mut out, "munarium_replica_events_total", &mut emitted);
+        for (event, count) in reads.counters() {
+            out.push_str(&format!(
+                "munarium_replica_events_total{{event=\"{event}\"}} {count}\n"
+            ));
+        }
+    }
 
     help_type_once(&mut out, "munarium_build_info", &mut emitted);
     out.push_str(&format!(
         "munarium_build_info{{version=\"{}\"}} 1\n",
         env!("CARGO_PKG_VERSION")
+    ));
+
+    static PROCESS: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::now_v7);
+    help_type_once(&mut out, "munarium_process_info", &mut emitted);
+    out.push_str(&format!(
+        "munarium_process_info{{process=\"{}\"}} 1\n",
+        PROCESS.simple()
+    ));
+
+    help_type_once(&mut out, "munarium_log_dropped_lines_total", &mut emitted);
+    out.push_str(&format!(
+        "munarium_log_dropped_lines_total {}\n",
+        crate::logging::output::dropped()
     ));
 
     help_type_once(&mut out, "munarium_limit_refusals_total", &mut emitted);
@@ -641,7 +757,41 @@ pub fn render_with(
         ));
     }
 
+    help_type_once(&mut out, "munarium_limit_notices_total", &mut emitted);
+    for limit in munarium_limits::Limit::ALL {
+        if limit.out_of_range().refused_from().is_some() {
+            out.push_str(&format!(
+                "munarium_limit_notices_total{{limit=\"{}\"}} {}\n",
+                limit.definition().name,
+                limit.notices()
+            ));
+        }
+    }
+
+    help_type_once(&mut out, "munarium_gate_reads_total", &mut emitted);
+    for (read, count) in &crate::service::GATE_READS {
+        out.push_str(&format!(
+            "munarium_gate_reads_total{{read=\"{read}\"}} {}\n",
+            count.load(Ordering::Relaxed)
+        ));
+    }
+
     if let Some(pool) = state.pg_pool() {
+        help_type_once(&mut out, "munarium_claims_checked", &mut emitted);
+        out.push_str(&format!(
+            "munarium_claims_checked {}\n",
+            u8::from(CLAIMS_CHECKED.load(Ordering::Relaxed))
+        ));
+        help_type_once(&mut out, "munarium_claim_parts", &mut emitted);
+        out.push_str(&format!(
+            "munarium_claim_parts {}\n",
+            CLAIM_PARTS.load(Ordering::Relaxed)
+        ));
+        help_type_once(&mut out, "munarium_session_ranges_ready", &mut emitted);
+        out.push_str(&format!(
+            "munarium_session_ranges_ready {}\n",
+            u8::from(SESSION_RANGES.load(Ordering::Relaxed))
+        ));
         help_type_once(&mut out, "munarium_db_pool_connections", &mut emitted);
         out.push_str(&format!("munarium_db_pool_connections {}\n", pool.size()));
         help_type_once(&mut out, "munarium_db_pool_idle", &mut emitted);
@@ -652,6 +802,8 @@ pub fn render_with(
             state.config.db_max_conns
         ));
     }
+
+    render_waits_and_caches(state, &mut out, &mut emitted);
 
     help_type_once(&mut out, "munarium_replica_count", &mut emitted);
     out.push_str(&format!(
@@ -668,6 +820,40 @@ pub fn render_with(
         }
     }
 
+    if state.pg_pool().is_some() {
+        for (key, value) in [
+            (
+                "munarium_audit_retention_retries_total",
+                &state.metrics.audit_retries,
+            ),
+            (
+                "munarium_audit_oldest_overdue_range_end_timestamp_seconds",
+                &state.metrics.audit_overdue,
+            ),
+            (
+                "munarium_index_artifacts_waiting",
+                &state.metrics.removals.waiting,
+            ),
+            (
+                "munarium_index_artifacts_waiting_bytes",
+                &state.metrics.removals.waiting_bytes,
+            ),
+            (
+                "munarium_index_artifacts_removed_total",
+                &state.metrics.removals.removed,
+            ),
+            (
+                "munarium_index_artifact_removal_failures_total",
+                &state.metrics.removals.failed,
+            ),
+        ] {
+            help_type_once(&mut out, key, &mut emitted);
+            out.push_str(&format!("{key} {}\n", value.load(Ordering::Relaxed)));
+        }
+        help_type_once(&mut out, "munarium_audit_ranges_low", &mut emitted);
+        let low = u8::from(crate::interactions::ranges::short(&state.metrics));
+        out.push_str(&format!("munarium_audit_ranges_low {low}\n"));
+    }
     let tx = &state.interactions_tx;
     let depth = tx.max_capacity().saturating_sub(tx.capacity());
     help_type_once(&mut out, "munarium_interactions_queue_depth", &mut emitted);
@@ -697,11 +883,34 @@ pub fn render_with(
     }
 
     for (name, counter) in [
+        ("munarium_download_disk_bytes", &state.download_disk.current),
+        (
+            "munarium_download_disk_peak_bytes",
+            &state.download_disk.peak,
+        ),
+        (
+            "munarium_download_disk_refusals_total",
+            &state.download_disk.refusals,
+        ),
+        (
+            "munarium_direct_build_memory_bytes",
+            &state.memory.build_bytes,
+        ),
+        ("munarium_audit_memory_bytes", &state.audit_memory.current),
+        ("munarium_audit_memory_peak_bytes", &state.audit_memory.peak),
+        (
+            "munarium_audit_memory_refusals_total",
+            &state.audit_memory.refusals,
+        ),
         ("munarium_request_memory_bytes", &state.memory.current),
         ("munarium_request_memory_peak_bytes", &state.memory.peak),
         (
             "munarium_request_memory_refusals_total",
             &state.memory.refusals,
+        ),
+        (
+            "munarium_request_memory_replies_above_total",
+            &state.memory.above,
         ),
     ] {
         help_type_once(&mut out, name, &mut emitted);
@@ -712,6 +921,93 @@ pub fn render_with(
     }
     state.metrics.render_recorded(&mut out, &mut emitted);
     out
+}
+
+fn render_waits_and_caches(
+    state: &crate::state::AppState,
+    out: &mut String,
+    emitted: &mut Vec<&'static str>,
+) {
+    use crate::waits::{DATABASE, EVIDENCE, INFERENCE};
+    let seconds = |ns: u64| ns as f64 / 1_000_000_000.0;
+    if state.pg_pool().is_some() {
+        let (requests, waits, elapsed) = DATABASE.sample();
+        for (name, value) in [
+            ("munarium_db_pool_requests_total", requests.to_string()),
+            ("munarium_db_pool_waits_total", waits.to_string()),
+            (
+                "munarium_db_pool_wait_seconds_total",
+                seconds(elapsed).to_string(),
+            ),
+        ] {
+            help_type_once(out, name, emitted);
+            out.push_str(&format!("{name} {value}\n"));
+        }
+    }
+    let (e_requests, e_waits, e_ns) = EVIDENCE.sample();
+    let (i_requests, i_waits, i_ns) = INFERENCE.sample();
+    for (name, evidence, inference) in [
+        (
+            "munarium_admission_requests_total",
+            e_requests.to_string(),
+            i_requests.to_string(),
+        ),
+        (
+            "munarium_admission_waits_total",
+            e_waits.to_string(),
+            i_waits.to_string(),
+        ),
+        (
+            "munarium_admission_wait_seconds_total",
+            seconds(e_ns).to_string(),
+            seconds(i_ns).to_string(),
+        ),
+    ] {
+        help_type_once(out, name, emitted);
+        out.push_str(&format!("{name}{{queue=\"evidence\"}} {evidence}\n"));
+        out.push_str(&format!("{name}{{queue=\"inference\"}} {inference}\n"));
+    }
+    let memory = "munarium_direct_build_memory_wait_seconds_total";
+    help_type_once(out, memory, emitted);
+    out.push_str(&format!(
+        "{memory} {}\n",
+        seconds(state.memory.build_wait_ns.load(Ordering::Relaxed))
+    ));
+
+    let (rows, bytes) = state.evidence_tables.occupancy();
+    let embeddings = state.providers.cached_embeddings();
+    let validations = state.shapes.cached();
+    let parts = state.datastore_parts();
+    let l1 = parts.map(|p| p.cache.occupancy());
+    let entries = "munarium_cache_entries";
+    help_type_once(out, entries, emitted);
+    for (cache, count) in [
+        ("embedding", Some(embeddings.0)),
+        ("evidence", Some(rows)),
+        ("l0", parts.map(|p| p.l0.len())),
+        ("l1", l1.map(|(count, _)| count)),
+        ("validation", Some(validations.0)),
+    ] {
+        if let Some(value) = count {
+            out.push_str(&format!("{entries}{{cache=\"{cache}\"}} {value}\n"));
+        }
+    }
+    let size = "munarium_cache_bytes";
+    help_type_once(out, size, emitted);
+    for (cache, bytes) in [
+        ("embedding", embeddings.1),
+        ("evidence", bytes),
+        ("validation", validations.1),
+    ] {
+        out.push_str(&format!("{size}{{cache=\"{cache}\"}} {bytes}\n"));
+    }
+    if let Some(parts) = parts {
+        let open = parts.l0.resident_bytes();
+        out.push_str(&format!("{size}{{cache=\"l0\"}} {open}\n"));
+    }
+    if let Some((_, value)) = l1 {
+        out.push_str(&format!("{size}{{cache=\"l1\"}} {value}\n"));
+    }
 }
 
 #[cfg(test)]
@@ -759,7 +1055,15 @@ mod tests {
         (
             IndexBuildKind::Semantic,
             "semantic",
-            &["cache", "verify", "embed"],
+            &[
+                "cache",
+                "verify",
+                "stage",
+                "spool_sync",
+                "seal",
+                "publish",
+                "embed",
+            ],
         ),
     ];
     const BASE_PHASES: [&str; 8] = [
@@ -1246,6 +1550,7 @@ mod tests {
         let staging = tempfile::tempdir().unwrap();
         let artifacts = tempfile::tempdir().unwrap();
         let context = MirrorContext {
+            part_passages: None,
             catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
             attempts: BuildAttempts::new(store.pool().clone(), &tenant),
             stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -1257,6 +1562,7 @@ mod tests {
             observer: None,
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: None,
             job_signal: None,
@@ -1448,6 +1754,42 @@ mod tests {
         assert!(out.starts_with("# HELP munarium_http_requests_total"));
     }
 
+    #[tokio::test]
+    async fn wait_and_cache_samples_keep_unknown_values_absent() {
+        let state = crate::providers_api::usage_tests::test_state_with_auth(
+            None,
+            crate::config::AuthMode::Disabled,
+        )
+        .await;
+        let before = render(&state);
+        assert!(!before.contains("munarium_db_pool_wait_seconds_total"));
+        assert!(before.contains("munarium_direct_build_memory_wait_seconds_total 0\n"));
+        for queue in ["inference", "evidence"] {
+            assert!(before.contains(&format!(
+                "munarium_admission_wait_seconds_total{{queue=\"{queue}\"}} "
+            )));
+        }
+        assert!(before.contains("munarium_cache_entries{cache=\"embedding\"} 0\n"));
+        assert!(before.contains("munarium_cache_bytes{cache=\"evidence\"} 0\n"));
+        assert!(before.contains("munarium_cache_bytes{cache=\"embedding\"} 0\n"));
+        assert!(before.contains("munarium_cache_bytes{cache=\"validation\"} 0\n"));
+        assert!(!before.contains("munarium_cache_entries{cache=\"l1\"}"));
+        let one = munarium_core::provider::EmbeddingResponse {
+            vectors: vec![vec![1.0]],
+            dimensions: 1,
+            request_hash: "private-hash".into(),
+        };
+        for _ in 0..2 {
+            state
+                .providers
+                .cache_embedding("private-tenant", "private-hash", &one);
+        }
+        let after = render(&state);
+        assert!(after.contains("munarium_cache_entries{cache=\"embedding\"} 1\n"));
+        assert!(!after.contains("private-tenant"));
+        assert!(!after.contains("private-hash"));
+    }
+
     #[test]
     fn every_recorded_metric_name_has_meta() {
         // The registry is the HELP/TYPE source; a name without meta renders
@@ -1455,6 +1797,7 @@ mod tests {
         for name in [
             "munarium_http_requests_total",
             "munarium_http_request_duration_seconds",
+            "munarium_audit_refusals_total",
             "munarium_interactions_dropped_total",
             "munarium_interactions_insert_failures_total",
             "munarium_provider_calls_total",

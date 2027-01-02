@@ -19,7 +19,7 @@ role/IRSA, `GOOGLE_APPLICATION_CREDENTIALS`) unless a static override is
 configured. See the README's env-var table for the per-backend variables.
 Whatever the backend, the row records `storage_backend` and a credential-free
 `blob_uri`, so `GET /v1/sources/{id}` always tells you where the bytes went.
-Per-backend setup — MinIO for local dev, the ambient-credential posture for
+Per-backend setup — SeaweedFS for local dev, the ambient-credential posture for
 each cloud, the Azure specifics — is worked through in
 [source-stores.md](source-stores.md).
 
@@ -37,8 +37,9 @@ Three consequences worth internalizing before you load anything:
 
 | You upload | What happens |
 |---|---|
-| same path, same bytes | idempotent replay (`existed: true`) |
+| same path, same bytes, same document date or none both times | idempotent replay (`existed: true`) |
 | same path, new bytes | an **update** in place; a rebuild is now owed |
+| same path, same bytes, another or no document date | an **update** in place; a rebuild is now owed |
 | different path, same bytes | two **separate** sources, bound and retired independently |
 
 That last row is deliberate. Staging the same policy document under both
@@ -60,34 +61,96 @@ curl localhost:8080/v1/sources/src-1a2b3c4d5e6f7890 "${H[@]}"
 # -> filename, content_hash, storage_backend, blob_uri, extraction_status
 ```
 
-Batches take up to 500 files. Both ingest routes accept bodies up to 256 MiB
-(base64 is 4/3, so budget ~190 MB of document bytes per request).
+Batches take up to 5,000 files. Both ingest routes accept bodies up to 256 MiB
+(base64 is 4/3, so budget ~190 MB of document bytes per request). Send a larger
+document with `PUT /v1/sources`, which needs no base64 and takes up to
+[1 GiB or more](../ops/admission.md#large-documents).
 
 ## Bulk upload sessions — the recommended path for anything over a few hundred files
 
-For whole corpora, open a **bulk upload session** instead of hand-rolling
-batches. The session takes a manifest up front, tells you exactly what still
-owes bytes, and makes every retry safe:
+Use `mmctl bulk upload` to resume an interrupted load without resending
+every document. Keep the session ID printed by the command.
 
 ```bash
 mmctl bulk upload --dir sources/corpus_text --prefix rev/ --label history-core
-# hashes every file, opens the session, streams <=500-file chunks,
+# hashes every file, opens the session, streams chunks of 400 files,
 # finalizes, and prints the completion report.
 mmctl bulk status <bulk-id> --needed     # progress + remaining work list
 mmctl bulk upload --dir ... --prefix rev/ --resume <bulk-id>   # after any failure
 ```
 
-Under the hood: `POST /v1/ingest/bulk` (manifest: filename + sha256 +
-bytes_len + media_type per document) → the server diffs the manifest against
-`sources` and answers with `needed` — same path + same bytes means nothing
-owed, so a re-run over an already-loaded corpus uploads zero bytes. Chunks go
-to `POST /v1/ingest/bulk/{id}/chunk` (same limits and storage/binding path as
-batch ingest; each file's bytes verified against the manifest sha256, with a
-mismatch failing that file only), and `POST /v1/ingest/bulk/{id}/complete`
-re-verifies every entry against `sources` before declaring the load done —
-`incomplete` names what is missing or hash-drifted. Every step is
-per-document idempotent: kill the loader anywhere, run it again with
-`--resume`, and only the un-landed files move. Sessions expire after 7 days.
+### State document dates
+
+To [filter by document date](../api/rest.md#document-filters), name the dates
+in a JSON file. Each key is a path below `--dir`, written with forward slashes.
+
+```json
+{"letters/2026-03-31.md": "2026-03-31", "minutes/may.md": "2026-05-04"}
+```
+
+```bash
+mmctl bulk upload --dir sources/corpus_text --prefix rev/ --document-dates dates.json
+```
+
+`mmctl` refuses a path that is not below `--dir`. Files that the JSON file
+does not name are sent without a date, which **removes** an earlier date.
+`mmctl` prints how many files lost one. Use the same JSON file with
+`--resume`. Build the collection index again to apply the dates. See
+[document dates](../api/rest.md#document-dates).
+
+### Choose a manifest size
+
+For up to 100,000 files, `mmctl` sends the complete list in one request.
+Larger directories use a multipart manifest. The Server accepts up to
+1,000,000 documents by default. An operator can lower that limit with
+`MUNARIUM_BULK_SESSION_DOCUMENTS` (1 to 1,000,000). The setting applies
+when opening a multipart session. Each part must fit in 8 MiB of JSON.
+The CLI sorts filenames in temporary files and hashes one file at a time.
+Allow temporary disk space for the names and local paths.
+
+Each tenant can have four lists under construction. Seal or cancel a list
+to free a slot. You have seven days to send the list. Sealing the exact
+declared count starts another seven days to upload the documents. Retrying
+the seal leaves the deadline unchanged. If you abandon a list, send
+`POST /v1/ingest/bulk/{bulk_id}/cancel`. Cancellation and later multipart
+opens remove file rows and part receipts in batches for lists cancelled
+or expired before sealing. Sealed sessions retain their manifest rows
+whether the upload completes or expires. In a local PostgreSQL 16 run, one
+completed list of 1,000,000 short paths in 200 parts used about 332 MiB
+for the manifest tables and indexes, excluding document storage. Longer
+paths and more parts can increase that figure.
+
+### Resume on the same or another machine
+
+Use the same relative filenames, contents and prefix. The directory itself
+may move. While the list is unfinished, `--resume` rebuilds accepted parts
+in order, using their original sizes. If a part differs, start a new session
+and cancel the old list. After sealing, the CLI reads the remaining names in
+pages and sends the files in chunks. A chunk has 400 files, or the
+number that `--chunk-files` gives, up to 5,000. Larger chunks save requests
+when the files are small. Server 1.6 accepts at most 500.
+
+A matching source hash and document date save an upload unless a collection should receive
+the document and it is still unbound. Completion rechecks stored hashes and
+document dates. An `incomplete` response gives exact counts and up to 100
+examples each of missing files and files whose hash or date differs. See the [bulk API](../api/rest.md#multipart-bulk-manifests)
+for the request sequence.
+
+### Upgrade a replicated installation
+
+Migration 0132 adds empty columns for document dates and rewrites no rows.
+Replicas of the earlier release ignore dates. State dates only after the last
+replica is upgraded.
+
+Apply migration 0127 with the Server upgrade. It creates two tables and a
+partial index on the existing file table. Plan for the index build to scan
+that table and block writes while it runs. Set the same session limit on
+all replicas. Server refuses to open a multipart manifest while a replica of an
+earlier release runs, or has stopped without signing off in the last 10
+minutes, and names that replica. Older replicas return “not found” for multipart
+IDs at every stage, including after sealing. Do not go back to one while a
+session is unfinished. Existing sessions and clients continue to
+use the single-request protocol.
 
 For corpus-specific path mapping — hash-bucketed shards, year-parsed
 newspaper prefixes, excluding an answer key — write a thin layout driver over
@@ -160,24 +223,22 @@ a re-upload. `GET /v1/sources/{id}` reports which path a document took:
 | `text` | already text (markdown, plain, JSON…) |
 | `docx` | unzipped `word/document.xml` |
 | `pdf-text` | the PDF's embedded text layer |
-| `ocr` | recognized from page images (feature `ocr`) |
+| `ocr` | text returned by the configured document intelligence provider |
 
 `extraction_status` is `ok`, `empty`, or `failed`. **`empty` is the one to
 watch**: it means the document contributed zero chunks. A scanned PDF with no
-text layer reads `empty`, and without OCR enabled it is in the index in name
-only.
+text layer can be present in the collection yet contribute no searchable text.
 
 ### The honest PDF limit
 
-Local OCR covers JPEG and Flate-encoded scans. **JBIG2 and CCITT pages have no
-pure-Rust decoder** and read as `empty` locally — and those encodings are
-common in older court filings, which is exactly what legal-appeal reads.
+Server does not run local OCR. It reads the PDF text layer. A scan without
+one stays `empty` unless [document intelligence](document-intelligence.md)
+is enabled and returns text. The optional `munarium-extract` library
+feature reads TIFF, PNG and JPEG images. It cannot read PDF pages.
 
-That is what the [document-intelligence
-escalation](document-intelligence.md) exists for: a hosted analyzer handles
-those encodings natively. It is **off by default** because it bills per page
-and sends documents outside the cluster — read that guide before turning it
-on.
+The hosted analyzer can read scanned PDFs. It is **off by default**
+because it bills per page and sends documents outside the cluster.
+Read the guide before turning it on.
 
 Still worth measuring before committing to a corpus like legal-appeal: sample
 a dozen of its PDFs and see how many carry a real text layer. That decides

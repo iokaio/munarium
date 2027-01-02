@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Locations describe the exact extracted text of a pinned index, not mutable files.
+use crate::passages::{placed, Placed, PLACED_PAGE};
 use crate::{chunk_text, storage_err, PgRetrieval, EXACT_CHUNKER_VERSION};
 use munarium_core::{retrieval::SearchHit, KernelError, Result};
-use munarium_extract::{CellSpan, Coordinates, Extracted, ExtractionMethod, Located};
+use munarium_extract::{
+    CellSpan, Coordinates, Extracted, ExtractionMethod, Layout, LineRegion, Located, PageRegions,
+    RegionMissing,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -148,6 +152,181 @@ fn cell_address(mut column: u32, row: u32) -> String {
     cell
 }
 
+/// More rectangles than this do not help a reader to find a passage. A passage
+/// that touches more lines gets none, with the reason `too_many_lines`.
+const MAX_CITATION_LINES: usize = 200;
+
+/// Record the rectangles of the lines that a chunk touches, or the reason why
+/// there are none. Where the chunk begins or ends inside a line, the rectangle
+/// holds only the whole words of the chunk. `region_missing` beside `lines`
+/// says why one rectangle around all of them could enclose other text, or that
+/// a line of the chunk is not among them.
+fn record_regions(
+    page: &mut Value,
+    text: &str,
+    regions: &PageRegions,
+    block: &Range<usize>,
+    chunk: Range<usize>,
+) {
+    let (lines, reason) = chunk_lines(text, regions, block, &chunk);
+    if !lines.is_empty() {
+        page["lines"] = lines_record(&lines).into();
+    }
+    if let Some(reason) = reason {
+        page["region_missing"] = reason.into();
+    }
+}
+
+fn chunk_lines(
+    text: &str,
+    regions: &PageRegions,
+    block: &Range<usize>,
+    chunk: &Range<usize>,
+) -> (Vec<LineRegion>, Option<&'static str>) {
+    fn within<T>(
+        items: &[T],
+        span: impl Fn(&T) -> (u32, u32),
+        range: &Range<usize>,
+    ) -> Range<usize> {
+        let first = items.partition_point(|item| span(item).1 as usize <= range.start);
+        let last = items.partition_point(|item| (span(item).0 as usize) < range.end);
+        first..last.max(first)
+    }
+    let line_span = |line: &LineRegion| (line.start, line.end);
+    let gap_span = |gap: &munarium_extract::RegionGap| (gap.start, gap.end);
+    let own_gaps = within(&regions.gaps, gap_span, chunk);
+    if let Some(gap) = regions
+        .gaps
+        .get(own_gaps.start)
+        .filter(|_| !own_gaps.is_empty())
+    {
+        return (Vec::new(), Some(gap.reason.as_str()));
+    }
+    let own = within(&regions.lines, line_span, chunk);
+    let touched = &regions.lines[own.clone()];
+    // Every letter of the chunk has to lie in one of the lines.
+    let mut seen = chunk.start;
+    let mut complete = !touched.is_empty();
+    for line in touched {
+        let before = text.get(seen..(line.start as usize).max(seen));
+        complete &= before.is_some_and(|between| between.trim().is_empty());
+        seen = line.end as usize;
+    }
+    complete &= seen >= chunk.end
+        || text
+            .get(seen..chunk.end)
+            .is_some_and(|t| t.trim().is_empty());
+    if !complete {
+        return (Vec::new(), Some(RegionMissing::NotMeasured.as_str()));
+    }
+    if touched.len() > MAX_CITATION_LINES {
+        return (Vec::new(), Some(RegionMissing::TooManyLines.as_str()));
+    }
+    let lines: Vec<LineRegion> = own
+        .clone()
+        .filter_map(|index| regions.part(index, text, chunk))
+        .collect();
+    if lines.len() < touched.len() {
+        return (lines, Some("part_of_line"));
+    }
+    // Text of this page without a known place could lie between the lines.
+    // Text outside the page does not, because every rectangle ends at its edge.
+    let unplaced = regions.gaps[within(&regions.gaps, gap_span, block)]
+        .iter()
+        .any(|gap| gap.reason != RegionMissing::TextOutsidePage);
+    if unplaced {
+        return (lines, Some("other_text_unplaced"));
+    }
+    let on_page = within(&regions.lines, line_span, block);
+    let around = lines.iter().skip(1).fold(lines[0], |a, b| LineRegion {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+        ..a
+    });
+    // The rectangles of neighboring lines overlap a little in tight text.
+    // Allow a quarter of the lower one of the two lines.
+    let height = |line: &LineRegion| line.bottom - line.top;
+    let lowest = lines.iter().map(height).min().unwrap_or(0);
+    let inside = |line: &LineRegion| {
+        let shared = line
+            .bottom
+            .min(around.bottom)
+            .saturating_sub(line.top.max(around.top));
+        shared.saturating_mul(4) > height(line).min(lowest)
+            && line.left < around.right
+            && line.right > around.left
+    };
+    // The words of a cut line that the chunk does not contain.
+    let rest = touched.iter().zip(&lines).flat_map(|(line, part)| {
+        let before = LineRegion {
+            right: part.left,
+            ..*line
+        };
+        let after = LineRegion {
+            left: part.right,
+            ..*line
+        };
+        [before, after]
+    });
+    let enclosed = regions.lines[on_page.start..own.start]
+        .iter()
+        .chain(&regions.lines[own.end..on_page.end.max(own.end)])
+        .copied()
+        .chain(rest.filter(|rest| rest.left < rest.right))
+        .any(|line| inside(&line));
+    (lines, enclosed.then_some("other_text_inside"))
+}
+
+/// `x y width height` of each line in points, separated by semicolons. As a
+/// JSON array of numbers the same values take three times the space.
+fn lines_record(lines: &[LineRegion]) -> String {
+    let mut out = String::with_capacity(lines.len() * 22);
+    for line in lines {
+        if !out.is_empty() {
+            out.push(';');
+        }
+        let values = [
+            line.left,
+            line.top,
+            line.right - line.left,
+            line.bottom - line.top,
+        ];
+        for (index, tenths) in values.into_iter().enumerate() {
+            if index > 0 {
+                out.push(' ');
+            }
+            out.push_str(&(tenths / 10).to_string());
+            if tenths % 10 > 0 {
+                out.push('.');
+                out.push_str(&(tenths % 10).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The page of a Word passage when the file was last saved.
+fn record_saved_page(location: &mut Value, layout: &Layout, chunk: Range<usize>) {
+    let missing = match layout {
+        Layout::LastSaved(breaks) => {
+            let before = breaks.partition_point(|at| *at as usize <= chunk.start);
+            if breaks
+                .get(before)
+                .is_none_or(|at| *at as usize >= chunk.end)
+            {
+                location["page"] = json!({ "number": before + 1, "basis": "last_saved_layout" });
+                return;
+            }
+            "several_pages"
+        }
+        Layout::NoPages(reason) => reason.as_str(),
+        _ => return,
+    };
+    location["page_missing"] = missing.into();
+}
+
 /// Visit text and metadata together. Exact chunks are contiguous slices of a
 /// parser block. The byte limit can be exceeded only by a single UTF-8 scalar.
 pub(crate) fn visit_index_chunks(
@@ -221,6 +400,19 @@ pub(crate) fn visit_index_chunks(
                         "number": n, "utf8_start": cursor - range.start, "utf8_length": len,
                         "character_start": page_scalar, "character_length": character_length,
                     });
+                    let chunk = cursor..cursor + len;
+                    match &extracted.layout {
+                        Layout::Measured(regions) => {
+                            record_regions(&mut location["page"], text, regions, &range, chunk);
+                        }
+                        _ => {
+                            location["page"]["region_missing"] =
+                                RegionMissing::NotMeasured.as_str().into();
+                        }
+                    }
+                }
+                Block::Paragraph(_) => {
+                    record_saved_page(&mut location, &extracted.layout, cursor..cursor + len);
                 }
                 Block::Cell(cell) => {
                     location["cell"] = json!({
@@ -365,6 +557,16 @@ impl PgRetrieval {
     /// Compare the stored chunks with the receipts computed from their exact
     /// source slices, without reopening originals or repeating OCR.
     pub async fn index_location_coverage(&self, index: &str) -> Result<Value> {
+        let (_, coverage) = self.coverage_with_collection(index).await?;
+        Ok(coverage)
+    }
+
+    // Verification needs the authorized version's partition key even when
+    // this version predates location receipts.
+    pub(crate) async fn coverage_with_collection(
+        &self,
+        index: &str,
+    ) -> Result<(Option<String>, Value)> {
         let row = sqlx::query("SELECT collection_id, shape_ref, manifest FROM index_versions WHERE tenant_id=$1 AND id=$2")
             .bind(&self.tenant_id).bind(index).fetch_optional(self.pool()).await.map_err(storage_err)?
             .ok_or_else(|| KernelError::NotFound { kind: "index", id: index.to_string() })?;
@@ -377,7 +579,7 @@ impl PgRetrieval {
         }
         let manifest: Value = row.get("manifest");
         let Some(intended) = manifest["location_coverage_sources"].as_u64() else {
-            return Ok(json!({ "status": "granularity unavailable" }));
+            return Ok((collection, json!({ "status": "granularity unavailable" })));
         };
         let outcomes = sqlx::query(
             "SELECT source_id, source_hash, source_path, extraction_status, partial,
@@ -395,24 +597,12 @@ impl PgRetrieval {
             .collect();
         self.assert_sources_readable(&source_ids).await?;
 
-        // Table names are constants chosen by the registered version's scope.
-        let table = if collection.is_some() {
-            "collection_chunks"
-        } else {
-            "index_chunks"
+        // The documents of a version in parts carry the numbers that its build
+        // counted from the same passages.
+        let counted = match self.in_parts(index).await? {
+            true => Some(self.counted_documents(index).await?),
+            false => None,
         };
-        let collection_filter = if collection.is_some() {
-            "AND c.collection_id=$5"
-        } else {
-            ""
-        };
-        let query = format!(
-            "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
-             FROM {table} c
-             LEFT JOIN chunk_provenance p USING (tenant_id, index_version_id, chunk_id)
-             WHERE c.tenant_id=$1 AND c.index_version_id=$2 AND c.source_id=$3 AND c.ordinal>$4
-             {collection_filter} ORDER BY c.ordinal LIMIT 256"
-        );
         let mut extraction_gaps = 0;
         let mut extraction_gap_reasons = BTreeMap::new();
         let mut invalid_sources = 0;
@@ -426,33 +616,37 @@ impl PgRetrieval {
             let mut audit = SpanAudit::default();
             let mut valid = true;
             let mut after = -1i32;
-            loop {
-                let mut page = sqlx::query(&query)
-                    .bind(&self.tenant_id)
-                    .bind(index)
-                    .bind(source)
-                    .bind(after);
-                if let Some(collection) = &collection {
-                    page = page.bind(collection);
+            while counted.is_none() {
+                let page = match &collection {
+                    Some(collection) => {
+                        self.passages(collection, index)
+                            .of_document(source, after)
+                            .await?
+                    }
+                    None => self.legacy_of_document(index, source, after).await?,
+                };
+                for chunk in &page {
+                    valid &= i64::from(chunk.ordinal) == audit.chunks
+                        && chunk.chunk_id == format!("{source}#{}", chunk.ordinal)
+                        && chunk.source_hash == hash
+                        && chunk.source_path.as_deref() == Some(path);
+                    audit.add(&chunk.text, &chunk.metadata);
+                    after = chunk.ordinal;
                 }
-                let rows = page.fetch_all(self.pool()).await.map_err(storage_err)?;
-                for chunk in &rows {
-                    let ordinal: i32 = chunk.get("ordinal");
-                    let id: &str = chunk.get("chunk_id");
-                    valid &= i64::from(ordinal) == audit.chunks
-                        && id == format!("{source}#{ordinal}")
-                        && chunk.get::<&str, _>("source_hash") == hash
-                        && chunk.get::<Option<&str>, _>("source_path") == Some(path);
-                    let metadata: Option<Value> = chunk.get("metadata");
-                    audit.add(chunk.get("text"), &metadata.unwrap_or(Value::Null));
-                    after = ordinal;
-                }
-                if rows.len() < 256 {
+                if page.len() < PLACED_PAGE {
                     break;
                 }
             }
-            valid &= audit.chunks == row.get::<i64, _>("chunk_count")
-                && audit.hash() == expected_span_hash;
+            if let Some(counted) = &counted {
+                audit.chunks = row.get("chunk_count");
+                valid = counted.get(source).is_some_and(|d| {
+                    (d.source_hash.as_str(), d.source_path.as_str(), d.passages)
+                        == (hash, path, Some(audit.chunks))
+                });
+            } else {
+                valid &= audit.chunks == row.get::<i64, _>("chunk_count")
+                    && audit.hash() == expected_span_hash;
+            }
             invalid_sources += u64::from(!valid);
             extraction_gaps += u64::from(
                 row.get::<&str, _>("extraction_status") != "ok" || row.get::<bool, _>("partial"),
@@ -465,35 +659,59 @@ impl PgRetrieval {
                 located += row.get::<i64, _>("located_count");
             }
         }
-        let total_query = format!(
-            "SELECT count(*) FROM {table} WHERE tenant_id=$1 AND index_version_id=$2{}",
-            if collection.is_some() {
-                " AND collection_id=$3"
-            } else {
-                ""
-            }
-        );
-        let mut total = sqlx::query_scalar(&total_query)
+        let total: i64 = match &collection {
+            Some(collection) => self.passages(collection, index).count().await?,
+            None => sqlx::query_scalar(
+                "SELECT count(*) FROM index_chunks WHERE tenant_id = $1 AND index_version_id = $2",
+            )
             .bind(&self.tenant_id)
-            .bind(index);
-        if let Some(collection) = collection {
-            total = total.bind(collection);
-        }
-        let total: i64 = total.fetch_one(self.pool()).await.map_err(storage_err)?;
+            .bind(index)
+            .fetch_one(self.pool())
+            .await
+            .map_err(storage_err)?,
+        };
         let missing_outcomes = intended.saturating_sub(outcomes.len() as u64);
         let complete = intended == outcomes.len() as u64
             && extraction_gaps == 0
             && invalid_sources == 0
             && total == chunks
             && total == located;
-        Ok(json!({
-            "status": if complete { "complete" } else { "incomplete" },
-            "intended_sources": intended, "source_outcomes": outcomes.len(),
-            "missing_outcomes": missing_outcomes, "extraction_gaps": extraction_gaps,
-            "extraction_gap_reasons": extraction_gap_reasons,
-            "invalid_sources": invalid_sources, "chunks": total, "located_chunks": located,
-            "chunks_without_outcome": total.saturating_sub(chunks).max(0),
-        }))
+        Ok((
+            collection,
+            json!({
+                "status": if complete { "complete" } else { "incomplete" },
+                "intended_sources": intended, "source_outcomes": outcomes.len(),
+                "missing_outcomes": missing_outcomes, "extraction_gaps": extraction_gaps,
+                "extraction_gap_reasons": extraction_gap_reasons,
+                "invalid_sources": invalid_sources, "chunks": total, "located_chunks": located,
+                "chunks_without_outcome": total.saturating_sub(chunks).max(0),
+            }),
+        ))
+    }
+
+    async fn legacy_of_document(
+        &self,
+        index: &str,
+        source: &str,
+        after: i32,
+    ) -> Result<Vec<Placed>> {
+        let rows = sqlx::query(
+            "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
+               FROM index_chunks c
+               LEFT JOIN chunk_provenance p USING (tenant_id, index_version_id, chunk_id)
+              WHERE c.tenant_id = $1 AND c.index_version_id = $2 AND c.source_id = $3
+                AND c.ordinal > $4
+              ORDER BY c.ordinal LIMIT $5",
+        )
+        .bind(&self.tenant_id)
+        .bind(index)
+        .bind(source)
+        .bind(after)
+        .bind(PLACED_PAGE as i64)
+        .fetch_all(self.pool())
+        .await
+        .map_err(storage_err)?;
+        Ok(rows.into_iter().map(placed).collect())
     }
 
     pub(crate) async fn record_chunk_provenance(
@@ -517,14 +735,22 @@ impl PgRetrieval {
 
     pub async fn enrich_chunk_provenance(&self, index: &str, hits: &mut [SearchHit]) -> Result<()> {
         let ids: Vec<&str> = hits.iter().map(|h| h.chunk_id.as_str()).collect();
+        let sources: Vec<&str> = hits.iter().map(|h| h.source_id.as_str()).collect();
         let rows = sqlx::query(
-            "SELECT chunk_id, source_path, metadata FROM chunk_provenance
-            WHERE tenant_id = $1 AND index_version_id = $2 AND chunk_id = ANY($3)",
+            "SELECT p.chunk_id, p.source_path, p.metadata
+               FROM unnest($3::text[], $4::text[]) AS h(chunk_id, source_id)
+               JOIN chunk_provenance p
+                 ON p.tenant_id = $1 AND p.chunk_id = h.chunk_id
+                AND p.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
+              WHERE p.index_version_id = $2 OR NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = h.source_id)",
         )
         .bind(&self.tenant_id)
         .bind(index)
         .bind(ids)
-        .fetch_all(self.pool())
+        .bind(sources)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         let by_id: HashMap<String, (String, Value)> = rows
@@ -556,12 +782,11 @@ impl PgRetrieval {
         ids: &[String],
     ) -> Result<HashMap<String, String>> {
         let rows: Vec<(String, String)> = if let Some(collection) = collection {
-            sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id=$3 AND source_id=ANY($4)")
-                .bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
+            self.passages(collection, index).source_hashes(ids).await?
         } else {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM index_chunks WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=ANY($3)")
-                .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(self.pool()).await
-        }.map_err(storage_err)?;
+                .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(&mut *self.reader().await?).await.map_err(storage_err)?
+        };
         let mut hashes = HashMap::new();
         for (id, hash) in rows {
             if hashes
@@ -654,6 +879,7 @@ mod tests {
                     status: ExtractionStatus::Ok,
                     method: ExtractionMethod::PdfTextLayer,
                     pages: Vec::new(),
+                    layout: munarium_extract::Layout::None,
                     note: None,
                     failure: None,
                 });
@@ -705,6 +931,7 @@ mod tests {
                 start: 0,
                 end: 6,
             }],
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         });
@@ -743,6 +970,7 @@ mod tests {
                     end: 12,
                 },
             ],
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         };
@@ -760,6 +988,7 @@ mod tests {
             method: ExtractionMethod::Text,
             status: ExtractionStatus::Ok,
             pages: vec![],
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         };
@@ -793,6 +1022,236 @@ mod tests {
         assert_eq!(chunks[1].1["utf8_start"], 12);
         assert_eq!(chunks[1].1["character_start"], 8);
         assert_eq!(chunks[1].1["numbers"], json!([2]));
+    }
+
+    /// A page of text whose lines have the given corners, in tenths.
+    fn page_of(text: &str, lines: &[(&str, [u32; 4])]) -> Located {
+        let mut regions = PageRegions::default();
+        let mut from = 0;
+        for (words, [left, top, right, bottom]) in lines {
+            let start = from + text[from..].find(words).unwrap();
+            from = start + words.len();
+            regions.lines.push(LineRegion {
+                start: start as u32,
+                end: from as u32,
+                left: *left,
+                top: *top,
+                right: *right,
+                bottom: *bottom,
+                first_cut: 0,
+            });
+        }
+        let mut source = Located::unknown(Extracted {
+            text: text.into(),
+            status: ExtractionStatus::Ok,
+            method: ExtractionMethod::PdfTextLayer,
+            pages: vec![PageSpan {
+                number: 1,
+                start: 0,
+                end: text.len(),
+            }],
+            layout: Layout::Measured(Box::new(regions)),
+            note: None,
+            failure: None,
+        });
+        source.coordinates = Coordinates::Page;
+        source
+    }
+
+    fn page_records(source: &Located, max_chars: usize) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        visit_index_chunks(source, true, max_chars, |text, metadata| {
+            out.push((text, metadata["location"]["page"].clone()));
+            Ok(())
+        })
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_passage_records_the_lines_it_touches() {
+        let text = "one line\n\ntwo lines\n\nthree";
+        let source = page_of(
+            text,
+            &[
+                ("one line", [720, 645, 1105, 756]),
+                ("two lines", [720, 800, 1200, 911]),
+                ("three", [720, 1000, 980, 1111]),
+            ],
+        );
+        let all = page_records(&source, 100);
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            all[0].1["lines"],
+            "72 64.5 38.5 11.1;72 80 48 11.1;72 100 26 11.1"
+        );
+        assert!(all[0].1.get("region_missing").is_none());
+        let each = page_records(&source, 10);
+        assert_eq!(each.len(), 3);
+        assert_eq!(each[1].0, "two lines\n");
+        assert_eq!(each[1].1["lines"], "72 80 48 11.1");
+    }
+
+    #[test]
+    fn a_passage_that_cuts_a_line_keeps_to_its_own_words() {
+        let text = "one two three\n\nfour five";
+        let mut source = page_of(
+            text,
+            &[
+                ("one two three", [100, 100, 800, 200]),
+                ("four five", [100, 300, 600, 400]),
+            ],
+        );
+        let Layout::Measured(regions) = &mut source.extracted.layout else {
+            unreachable!()
+        };
+        regions.cuts = vec![200, 400, 250];
+        regions.lines[1].first_cut = 2;
+        // "one tw", "o thre", "e\n\nfou" and "r five".
+        let chunks = page_records(&source, 6);
+        assert_eq!(chunks[0].1["lines"], "10 10 20 10");
+        assert_eq!(chunks[1].1["region_missing"], "part_of_line");
+        assert!(chunks[1].1.get("lines").is_none());
+        assert_eq!(chunks[2].1["region_missing"], "part_of_line");
+        assert_eq!(chunks[3].1["lines"], "35 30 25 10");
+        assert!(chunks[3].1.get("region_missing").is_none());
+        // One rectangle around "two three" and "four" would hold "one" too.
+        let Layout::Measured(regions) = &source.extracted.layout else {
+            unreachable!()
+        };
+        let (lines, reason) = chunk_lines(text, regions, &(0..text.len()), &(4..19));
+        assert_eq!(lines_record(&lines), "30 10 50 10;10 30 25 10");
+        assert_eq!(reason, Some("other_text_inside"));
+    }
+
+    #[test]
+    fn one_rectangle_needs_a_passage_without_other_text_inside() {
+        // Two columns: the passage runs from the left one into the right one.
+        let text = "left top\n\nleft end\n\nright top\n\nright end";
+        let left = [
+            ("left top", [100, 100, 500, 210]),
+            ("left end", [100, 300, 500, 410]),
+        ];
+        let mut lines = left.to_vec();
+        lines.extend([
+            ("right top", [700, 100, 1100, 210]),
+            ("right end", [700, 300, 1100, 410]),
+        ]);
+        let source = page_of(text, &lines);
+        let chunks = page_records(&source, 20);
+        assert_eq!(chunks[0].0, "left top\n\nleft end\n\n");
+        assert!(chunks[0].1.get("region_missing").is_none());
+        // The middle two lines alone would enclose both others.
+        let Layout::Measured(regions) = &source.extracted.layout else {
+            unreachable!()
+        };
+        let (touched, reason) = chunk_lines(text, regions, &(0..text.len()), &(10..29));
+        assert_eq!(touched.len(), 2);
+        assert_eq!(reason, Some("other_text_inside"));
+    }
+
+    #[test]
+    fn a_line_of_another_size_counts_when_it_reaches_into_the_passage() {
+        let text = "cited\n\nother";
+        let reason = |other: [u32; 4]| {
+            let source = page_of(text, &[("cited", [720, 833, 1000, 945]), ("other", other)]);
+            let Layout::Measured(regions) = &source.extracted.layout else {
+                unreachable!()
+            };
+            chunk_lines(text, regions, &(0..text.len()), &(0..5)).1
+        };
+        // 36 points high. Its middle lies below the cited line.
+        assert_eq!(reason([720, 861, 2000, 1195]), Some("other_text_inside"));
+        // The next line of tight text, and the same line in another column.
+        assert_eq!(reason([720, 930, 2000, 1042]), None);
+        assert_eq!(reason([1100, 833, 2000, 945]), None);
+        // Small text between the lines.
+        assert_eq!(reason([800, 915, 900, 955]), Some("other_text_inside"));
+    }
+
+    #[test]
+    fn text_outside_the_page_leaves_the_one_rectangle() {
+        let text = "cited\n\nother";
+        let mut source = page_of(text, &[("cited", [720, 833, 1000, 945])]);
+        for (reason, expected) in [
+            (RegionMissing::TextOutsidePage, None),
+            (RegionMissing::RotatedText, Some("other_text_unplaced")),
+        ] {
+            let Layout::Measured(regions) = &mut source.extracted.layout else {
+                unreachable!()
+            };
+            regions.gaps = vec![munarium_extract::RegionGap {
+                start: 7,
+                end: 12,
+                reason,
+            }];
+            let (lines, seen) = chunk_lines(text, regions, &(0..text.len()), &(0..5));
+            assert_eq!((lines.len(), seen), (1, expected));
+        }
+    }
+
+    #[test]
+    fn a_missing_position_is_named_and_never_filled_in() {
+        let text = "know\n\nlost\n\nknow again";
+        let mut source = page_of(
+            text,
+            &[
+                ("know", [100, 100, 500, 210]),
+                ("know again", [100, 500, 500, 610]),
+            ],
+        );
+        // No record at all about the middle part.
+        let chunks = page_records(&source, 6);
+        assert_eq!(chunks[1].0, "lost\n\n");
+        assert_eq!(chunks[1].1["region_missing"], "not_measured");
+        assert!(chunks[1].1.get("lines").is_none());
+        let whole = page_records(&source, 100);
+        assert_eq!(whole[0].1["region_missing"], "not_measured");
+        assert!(whole[0].1.get("lines").is_none());
+        // With a recorded reason its neighbors keep their own lines only.
+        if let Layout::Measured(regions) = &mut source.extracted.layout {
+            regions.gaps.push(munarium_extract::RegionGap {
+                start: 6,
+                end: 10,
+                reason: RegionMissing::RotatedText,
+            });
+        }
+        let chunks = page_records(&source, 6);
+        assert_eq!(chunks[1].1["region_missing"], "rotated_text");
+        assert_eq!(chunks[0].1["region_missing"], "other_text_unplaced");
+        assert_eq!(chunks[0].1["lines"], "10 10 40 11");
+        // Recognized pages have no layout.
+        source.extracted.layout = Layout::None;
+        let chunks = page_records(&source, 100);
+        assert_eq!(chunks[0].1["number"], 1);
+        assert_eq!(chunks[0].1["region_missing"], "not_measured");
+    }
+
+    #[test]
+    fn a_word_passage_names_a_page_only_when_it_lies_on_one() {
+        let text = "First\n\nBefore after\n\nLast";
+        let place = |layout: &Layout, chunk: Range<usize>| {
+            let mut location = json!({});
+            record_saved_page(&mut location, layout, chunk);
+            location
+        };
+        let saved = Layout::LastSaved(vec![13, 19]);
+        let on = |number: usize| json!({"page": {"number": number, "basis": "last_saved_layout"}});
+        assert_eq!(place(&saved, 0..5), on(1));
+        assert_eq!(place(&saved, 0..13), on(1));
+        assert_eq!(place(&saved, 13..19), on(2));
+        assert_eq!(place(&saved, 21..text.len()), on(3));
+        assert_eq!(
+            place(&saved, 7..19),
+            json!({"page_missing": "several_pages"})
+        );
+        for reason in munarium_extract::PageMissing::ALL {
+            assert_eq!(
+                place(&Layout::NoPages(*reason), 0..5),
+                json!({"page_missing": reason.as_str()})
+            );
+        }
+        assert_eq!(place(&Layout::None, 0..5), json!({}));
     }
 
     #[test]

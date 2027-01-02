@@ -136,22 +136,19 @@ pub async fn budget_adjustments(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> std::result::Result<Json<Vec<dto::BudgetAdjustment>>, ApiError> {
+) -> std::result::Result<axum::response::Response, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        state
-            .budgets()
-            .adjustments(&ctx.tenant_id, &id)
-            .await?
-            .into_iter()
-            .map(|a| dto::BudgetAdjustment {
-                correction: correction(a.correction),
-                previous: evidence(a.previous),
-                result: evidence(a.result),
-            })
-            .collect(),
-    ))
+    let rows = state.budgets().adjustments(&ctx.tenant_id, &id).await?;
+    let reply: Vec<_> = rows
+        .into_iter()
+        .map(|a| dto::BudgetAdjustment {
+            correction: correction(a.correction),
+            previous: evidence(a.previous),
+            result: evidence(a.result),
+        })
+        .collect();
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[derive(serde::Deserialize)]
@@ -159,11 +156,12 @@ pub struct DayQuery {
     day: String,
 }
 
-#[utoipa::path(get, path = "/v1/reports/budget-usage", params(("day" = String, Query, description = "Original UTC accounting day, YYYY-MM-DD")), responses((status = 200, body = dto::BudgetUsageReport)), tag = "reports")]
+#[utoipa::path(get, path = "/v1/reports/budget-usage", params(crate::report_page::PageQuery,("day" = String, Query, description = "Original UTC accounting day, YYYY-MM-DD")), responses((status = 200, body = dto::BudgetUsageReport)), tag = "reports")]
 pub async fn budget_usage_report(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<DayQuery>,
+    Query(query): Query<crate::report_page::PageQuery>,
 ) -> std::result::Result<Json<dto::BudgetUsageReport>, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
@@ -175,11 +173,37 @@ pub async fn budget_usage_report(
     {
         return Err(KernelError::InvalidInput("day must be YYYY-MM-DD".into()).into());
     }
-    let rows = state
-        .budgets()
-        .evidence_for_day(&ctx.tenant_id, &q.day)
-        .await?;
+    let page = query.bind::<String>(
+        &ctx.tenant_id,
+        "budget-usage",
+        "reservation_id",
+        &q.day,
+        munarium_limits::Limit::ReportList,
+        None,
+    )?;
+    let mut rows = match page.fetch() {
+        None => {
+            state
+                .budgets()
+                .evidence_for_day(&ctx.tenant_id, &q.day)
+                .await?
+        }
+        Some(fetch) => {
+            state
+                .budgets()
+                .evidence_page(
+                    &ctx.tenant_id,
+                    &q.day,
+                    page.after.as_deref(),
+                    fetch as usize,
+                )
+                .await?
+        }
+    };
+    let next_cursor = page.finish(&mut rows, |r| r.reservation_id.clone())?;
     let mut report = dto::BudgetUsageReport {
+        next_cursor,
+        totals_scope: page.size.map(|_| "page".into()),
         scope: "recorded_token_reservations".into(),
         day: q.day,
         reservations: vec![],

@@ -354,3 +354,32 @@ fn postgres_option_warning_omits_supplied_fields() {
         "PostgreSQL option warning includes supplied fields in {formats_with_details:?}"
     );
 }
+
+#[test]
+fn grant_rule_diagnostic_names_tenant_and_rule_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grants.json");
+    std::fs::write(&path,r#"[{"tenant":"west","revision":1,"rules":[{
+        "id":"payroll","application_id":"application-demo","purpose":"report",
+        "principal":{"kind":"user","subject":"private-selector","issuer":"invalid","audience":"server"},
+        "scopes":["query"],"access_level":1,"compartments":[],"runbooks":[],"max_ttl_secs":120
+    }]}]"#).unwrap();
+    // The occupied listener bounds this check even when policy loading is absent.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let out = server()
+        .env("MUNARIUM_GRANT_POLICY_FILE", path)
+        .env("MUNARIUM_GRPC_ADDR", "disabled")
+        .env(
+            "MUNARIUM_HTTP_ADDR",
+            listener.local_addr().unwrap().to_string(),
+        )
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("west") && stderr.contains("payroll"),
+        "missing rule location"
+    );
+    assert!(!stderr.contains("private-selector"));
+}

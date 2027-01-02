@@ -41,6 +41,19 @@ pub struct ApiError(pub Problem);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        self.response_for(None, None)
+    }
+}
+
+impl ApiError {
+    fn response_for(self, tenant: Option<&str>, request_id: Option<&str>) -> Response {
+        tracing::info!(target: "munarium_refusals",
+            {event.name = crate::logging::PROBLEM,
+            tenant,
+            request_id,
+            error.code = self.0.slug()},
+            "request refused"
+        );
         let status =
             StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let mut r = (status, Json(&self.0)).into_response();
@@ -866,7 +879,7 @@ async fn journal_outcome(
     rec: munarium_matrix_store::journal::JournalRecord,
 ) {
     if let Err(e) = state.store.journal(&caller.tenant, caller.stamp(rec)).await {
-        tracing::warn!(error = %e, tenant = %caller.tenant, "journal write failed");
+        tracing::warn!(event.name = crate::logging::JOURNAL, error = %e, tenant = %caller.tenant, "journal write failed");
     }
 }
 
@@ -964,20 +977,28 @@ async fn execute_contract(
         Some(kind) => rec.asset(kind, &name),
         None => rec.untyped_ref(&name),
     };
-    checked(&state, &caller, caller.require_rw(), rec).await?;
+    let request_id = request_id(&headers);
+    let refused = |e: ApiError| e.response_for(Some(&caller.tenant), request_id.as_deref());
+    if let Err(e) = checked(&state, &caller, caller.require_rw(), rec).await {
+        return Ok(refused(e));
+    }
     // The body lives in `execute.rs`, shared with the gRPC plane, so the two
     // cannot diverge. It journals its own refusals. REST has no progress to
     // report.
-    let (block, report) = crate::execute::execute_intent_timed(
+    let (block, report) = match crate::execute::execute_intent_timed(
         &state,
         &caller,
         &name,
         &intent,
-        request_id(&headers),
-        "api",
+        request_id.clone(),
+        VIA_API,
         |_| {},
     )
-    .await?;
+    .await
+    {
+        Ok(result) => result,
+        Err(refusal) => return Ok(refused(refusal.into())),
+    };
     // Where the time went, as a header rather than a body field: the block is
     // the vendored contract's `EvidenceBlock`, and a measurement is not part
     // of what an answer cites. `Server-Timing` is the standard shape for it
@@ -1521,6 +1542,9 @@ async fn enqueue_sync_inner(
 
     crate::roles::require_single_sync_destination(&source.spec.authorization)?;
     let classes = munarium_matrix_workers::resolve_classes(&source.spec.authorization)?;
+    for class in &classes {
+        crate::runtime::check_landing_principal(&source, class)?;
+    }
     let mut jobs = Vec::new();
     for class in &classes {
         jobs.push(
@@ -2508,7 +2532,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             .route("/v1/dataviews/{name}/verify", post(verify_data_view));
     }
 
-    app.with_state(state)
+    app.layer(axum::middleware::from_fn(crate::correlation::http))
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -2516,7 +2541,7 @@ mod refusal_journal;
 
 #[cfg(test)]
 #[path = "telemetry_profile.rs"]
-mod telemetry_profile;
+pub(crate) mod telemetry_profile;
 
 #[cfg(test)]
 mod tests {
@@ -2536,6 +2561,7 @@ mod tests {
             auth: AuthMode::Disabled,
             server_url: None,
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "0.3.0".into(),
             max_concurrency: 8,
             egress_default_deny: true,

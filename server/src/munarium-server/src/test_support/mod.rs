@@ -14,7 +14,9 @@
 
 pub(crate) mod certs;
 pub(crate) mod rust_sources;
+mod sql_inventory;
 pub(crate) mod stubs;
+mod tenant_inventory;
 
 // Requests for transport tests. Keeping these literals with test fixtures
 // lets the source guard check the entire console tree, including its tests.

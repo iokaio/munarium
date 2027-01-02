@@ -11,7 +11,20 @@ in [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-re
 
 Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
 
-Nothing changes on upgrade. Installation alone downloads no model, makes no
+Since 1.7.0 Server sends `x-munarium-request-id` and `traceparent` to every
+configured `openai-compatible` endpoint on the governed inference path,
+including readiness and model inventory reads. Any implementation of the Lens
+profile receives those headers and may ignore them. Server follows no redirects.
+By default Server sends its own fresh trace and discards outside trace state.
+Only `MUNARIUM_TRACE_TRUST_INBOUND=true` lets a valid outside parent continue
+with valid `tracestate`. Set it only on a trusted link.
+
+A caller-supplied request ID that passes the
+[header checks](../../../docs/reference/telemetry-profile.md#following-a-request)
+reaches the endpoint as written. Keep personal data and secrets out of it.
+Other model provider kinds receive none of these correlation headers.
+
+Installation alone downloads no model, makes no
 inference call, rebuilds no corpus and changes no index id. Every collection
 keeps the v1.4 hash path until an operator completes all of the steps
 below.
@@ -288,6 +301,11 @@ coverage.
 Hash-only collections and the hash index keep their v1.4 ids: the semantic
 identity is appended only to the new index's identity.
 
+A very large collection can keep the passages and vectors of its semantic index
+only in the object store. The job then also builds the parts of the index and
+reuses those of the semantic index before it. See
+[Passages only in the parts of an index](datastore.md#passages-only-in-the-parts-of-an-index).
+
 ## Compare in shadow
 
 With `shadow.semantic_index`, every served read of a bound collection also
@@ -305,6 +323,10 @@ curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
   -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference/enroll -d '{"expected_revision": 2}'
 ```
+
+A collection served from sealed index files needs the semantic index promoted
+first. [Search Servers](../ops/search-servers.md#new-versions-of-an-index)
+describes the calls.
 
 Enrollment refuses (`inference-not-qualified`, 409) unless: inference is
 enabled, the configuration has a current passing probe, the semantic index
@@ -538,6 +560,78 @@ limits for the exact reranking identity before enabling strict refusal.
   successful ones.
 - **Deadline.** One deadline (`timeout_ms`) covers queueing for an outbound
   slot, every attempt and delivery, across both stages of a read.
+  [Search statements](#search-statements-and-the-deadline) get what is left of it
+  as their limit.
+
+### Search statements and the deadline
+
+A search statement in PostgreSQL gets the time that its request has left as its
+`statement_timeout`, for its own transaction only. A lower `statement_timeout` of
+the database or of Server's login stays in force, and nothing stays set on the
+connection, also behind a transaction pooler. Server sends no search statement
+when it finds no time left. When Server refuses a statement for that, or takes
+its cancellation for the deadline, the search answers 503
+`inference-stage-unavailable` with `stage=search state=unavailable
+reason=deadline`, never a partial or empty result, also under `prefer`.
+
+An MCP tool call that reaches its own deadline first ends as MCP ends any call
+at that point, with an unknown outcome and the problem `storage-error`.
+
+A question over several collections fails as a whole with the 503 refusal, with
+one exception. A turn with an explicit `collection_availability` policy treats a
+collection that ran into the `timeout_ms` of its own binding as it treats a
+failed inference stage: the collection is `unavailable` in the coverage, with the
+reason `binding_timeout`, and contributes none of its candidates. This is the
+case when a search statement of the collection was ended at that time, or when
+Server sent none because the time was used up, for example by waiting for a
+database connection. The turn then follows the policy as for any unavailable
+member: under `report` it can answer from the other collections, unless none
+completed or a required research-profile layer misses the member; under
+`require` it is refused with 424 `required-evidence-unavailable`. The exception
+applies only while the caller has time left: once the deadline of an MCP call or
+a gRPC caller is over, the collection is not reported as a gap and the question
+fails.
+
+The deadlines are:
+
+- `timeout_ms` of the collection's binding, from the start of its read;
+- `MUNARIUM_MCP_CALL_DEADLINE_SECS`, for the searches of an MCP tool call;
+- the deadline of a gRPC caller (`grpc-timeout`).
+
+The shortest one applies. There is one exception: when the embedder fails under
+`prefer`, the words-only search may run for `timeout_ms` once more, because the
+endpoint may have used the whole deadline. A REST search or question over a
+collection without a binding has no deadline, and its statements have no limit
+from Server.
+
+A caller who goes away does not end a statement. The statement ends when it is
+done or at its limit, whichever is first; that is the bound. PostgreSQL counts
+the limit from the start of each exchange, not from the start of the request, so
+a statement can end after the deadline:
+
+- by the time from working the limit out to PostgreSQL starting to count it.
+  Server works it out again before it sends the statement when it is more than
+  5 ms old; setting it, scheduling and the network add their own time;
+- for a statement that its connection does not hold prepared, by the time that
+  PostgreSQL takes to parse it, which the driver asks for in an exchange of its
+  own before it runs the statement. That is a statement's first use on a
+  connection, and without a transaction pooler each use of the search statements
+  that Server sends without a name, so that PostgreSQL plans them for their
+  collection. This is a round trip. It is more when the parse waits for a lock
+  on a table; then the statement can run for up to the time that was left, once
+  to be parsed and once more to run.
+
+A standby is asked only when the request has at least 450 ms left, which is
+longer than all of its statements can run. A statement that the database's or the
+login's own `statement_timeout` cancels is reported as a fault of the database,
+unless the deadline has passed when Server reads the answer.
+
+An index that an older release built can lack the counts of its frequent words or
+its number forms. The first search that needs them counts them. When that search
+has a deadline, the count runs as a task of its own without a limit, one for each
+index version in a process, so that it can finish; the search waits for it only
+until its deadline. Statements that run before a collection's plan is read, such
+as authorization and the expansion of the query, get no limit from a binding.
 
 ## The endpoint protocol Server speaks
 
@@ -594,11 +688,20 @@ queries on an enrolled index. Only matching passages reach the reranker.
 A filtered read skips the shadow comparison because the shadow index can
 hold a different set of source versions.
 
-- Semantic dimensions range from 64 through 4,096. The vector leg performs an
-  exact scan of one index version; cost grows with dimension and chunk count.
-  An approximate index awaits I3 measurements.
-- Semantic indexes are served from PostgreSQL only. In `datastore` retrieval
-  mode an enrolled semantic read reports `unconfigured` (`engine_unsupported`).
+- Semantic dimensions range from 64 through 4,096. In PostgreSQL the vector leg
+  performs an exact scan of one index version; cost grows with dimension and
+  chunk count.
+- In `datastore` retrieval mode, collections that the rollout selector leaves on
+  PostgreSQL are searched there. To serve a semantic index from the datastore,
+  finish its vectors, run a rebuild job for its index version, promote the
+  artifact and then route the collection. The artifact holds the learned
+  vectors, and above `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` chunks it gets
+  an approximate index. An artifact that an earlier release built has no learned
+  vectors. Until it is rebuilt and promoted, a semantic read reports
+  `unconfigured` (`engine_unsupported`), and the index cannot be activated.
+- After you remove the semantic binding of a collection that the datastore
+  serves, activate its hash index. An artifact with learned vectors refuses a
+  hash query vector.
 - A turn with collection selection searches its probe and its deep search
   with different query formulations, so each phase has its own query
   embedding. The receipt disclosed for a member is the one of the result

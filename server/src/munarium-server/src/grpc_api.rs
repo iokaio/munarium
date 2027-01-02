@@ -2,7 +2,7 @@
 //! Complete named RPC surface. Dispatch is in-process through the same bounded,
 //! authorized and audited handlers as REST; no network request or alternate
 //! service credential is involved. Clients cannot choose an arbitrary URI.
-use crate::{rest, state::AppState};
+use crate::{body_budget::SMALL, rest, state::AppState};
 use axum::{body::Body, http};
 use munarium_proto::mmp::v1 as pb;
 use std::{collections::HashMap, pin::Pin, sync::Arc};
@@ -68,6 +68,14 @@ impl ServerApiSvc {
             .uri(uri)
             .extension(crate::curation::GrpcRequest);
         if let Some(admitted) = extensions.get::<BridgeAdmission>() {
+            // The decoder gives small bodies room for protobuf parameters.
+            // Once separated, charge the exact body if it crosses SMALL.
+            admitted
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .grow_to(input.body.len())
+                .map_err(|e| refusal(e.into()))?;
             request = request.extension(admitted.clone());
         }
         if let Some(peer) = peer {
@@ -90,7 +98,14 @@ impl ServerApiSvc {
             }
         }
         for (name, value) in &input.source_headers {
-            if !["x-filename", "x-content-sha256", "x-shape-ref"].contains(&name.as_str()) {
+            if ![
+                "x-filename",
+                "x-content-sha256",
+                "x-shape-ref",
+                "x-document-date",
+            ]
+            .contains(&name.as_str())
+            {
                 return Err(Status::invalid_argument("unsupported source header"));
             }
             request = request.header(name, value);
@@ -132,24 +147,32 @@ impl ServerApiSvc {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_string();
-        let body = axum::body::to_bytes(response.into_body(), rest::MAX_SOURCE_BYTES)
-            .await
-            .map_err(|_| Status::resource_exhausted("response exceeds unary payload budget"))?;
         // Dispatch has dropped the input. Reuse its charge for the Vec
         // and the encoded reply. The outer layer holds it through delivery.
-        if let Some(admitted) = admission {
-            if body.len() > crate::body_budget::SMALL {
+        let charge = |size: usize, copies: usize| {
+            if let Some(admitted) = admission.as_ref().filter(|_| size > SMALL) {
                 admitted
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .grow_reply(body.len().saturating_mul(2));
+                    .grow_reply(size.saturating_mul(copies));
             }
-        }
+        };
+        // A reply in pieces is joined, so the block for it is counted first.
+        let known = http_body::Body::size_hint(response.body()).lower();
+        charge(usize::try_from(known).unwrap_or(usize::MAX), 1);
+        let body = axum::body::to_bytes(response.into_body(), rest::MAX_SOURCE_BYTES)
+            .await
+            .map_err(|_| Status::resource_exhausted("response exceeds unary payload budget"))?;
+        // The handler's reply is counted until it is copied, and only then
+        // does the encoded reply need its room.
+        charge(body.len(), 1);
+        let body = Vec::from(body);
+        charge(body.len(), 2);
         Ok(Response::new(pb::ServerApiResponse {
             status,
             content_type,
-            body: body.to_vec(),
+            body,
         }))
     }
 
@@ -241,13 +264,13 @@ fn request_uri(template: &str, input: &pb::ServerApiRequest) -> Result<String, S
     Ok(uri)
 }
 
-async fn response_status(response: http::Response<Body>) -> Status {
+pub(crate) async fn response_status(response: http::Response<Body>) -> Status {
     let code = response.status().as_u16();
     let seconds = response
         .headers()
         .get(http::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok()?.parse().ok());
-    match axum::body::to_bytes(response.into_body(), rest::DEFAULT_BODY_LIMIT).await {
+    match axum::body::to_bytes(response.into_body(), crate::body_budget::SMALL).await {
         Ok(body) => problem_status(code, &body, seconds),
         Err(_) => Status::internal("invalid error response"),
     }

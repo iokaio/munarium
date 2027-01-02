@@ -4,11 +4,21 @@
 //! handle is already scoped to one tenant when it reaches the kernel; no
 //! method takes a tenant parameter, so no call can forget the predicate.
 
+use crate::gates::GateNeed;
 use crate::ledger::FactQuery;
 use crate::types::*;
 use crate::Result;
 use async_trait::async_trait;
 use std::collections::BTreeMap;
+
+/// The facts and anchors that decide the gates of one append.
+#[derive(Debug)]
+pub struct GateView {
+    pub snapshot: Result<MeshSnapshot>,
+    /// Whether the whole view and the read by key agree, if both were read.
+    /// `snapshot` is the whole view then.
+    pub compared: Option<bool>,
+}
 
 /// Input for a new claim append (id and seq are allocated by the backend).
 #[derive(Debug, Clone)]
@@ -84,12 +94,15 @@ pub trait StorageBackend: Send + Sync {
     /// Version ids root -> leaf inclusive.
     async fn lineage(&self, version_id: &str) -> Result<Vec<String>>;
 
-    /// MAX(seq) across the whole lineage — the single monotonic domain.
+    /// The highest seq that a read of this version sees: its own and those of
+    /// its ancestors. Another version of the lineage can have a higher one.
     async fn head(&self, version_id: &str) -> Result<Seq>;
 
     // --- ledger ------------------------------------------------------------
-    /// Appends one claim, allocating `seq = head + 1` atomically (the
-    /// BEGIN IMMEDIATE / SELECT FOR UPDATE equivalent). `expected_head`
+    /// Appends one claim. Like every write, it atomically takes the next seq of
+    /// the lineage (the BEGIN IMMEDIATE / SELECT FOR UPDATE equivalent), above
+    /// every seq already given to any of its versions. That is `head + 1` only
+    /// if no other version has a higher one. `expected_head`
     /// Some(n) => optimistic check; mismatch is `KernelError::HeadConflict`.
     async fn append_claim(
         &self,
@@ -99,7 +112,7 @@ pub trait StorageBackend: Send + Sync {
     ) -> Result<Claim>;
 
     /// Appends a batch as ONE unit: every claim lands or none does, seqs are
-    /// consecutive from head + 1, and `expected_head` is checked under the
+    /// consecutive, and `expected_head` is checked under the
     /// same lock that allocates them. Real storage backends MUST override
     /// this with a transactional implementation; the default per-claim loop
     /// (chained through each claim's resulting seq) exists only for thin
@@ -138,14 +151,31 @@ pub trait StorageBackend: Send + Sync {
     /// (`ledger::resolve_slice` is the reference semantics).
     async fn slice_facts(&self, version_id: &str, q: &FactQuery) -> Result<Vec<Claim>>;
 
+    /// What the gates of an append read at `pin`, without the rest of the
+    /// view. `None` if this backend does not read it by key, or not now: the
+    /// caller loads the whole view then.
+    async fn gate_view(
+        &self,
+        _version_id: &str,
+        _pin: Seq,
+        _need: &GateNeed,
+    ) -> Result<Option<GateView>> {
+        Ok(None)
+    }
+
+    /// [`Self::slice_facts`] and a head that is at or above each of them.
+    async fn facts_and_head(&self, version_id: &str, q: &FactQuery) -> Result<(Vec<Claim>, Seq)> {
+        let facts = self.slice_facts(version_id, q).await?;
+        Ok((facts, self.head(version_id).await?))
+    }
+
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>>;
 
     /// Whether any visible claim supersedes this id (and which one).
     async fn superseded_by(&self, claim_id: &str) -> Result<Option<String>>;
 
     // --- anchors -------------------------------------------------------------
-    /// Locks `subject.key` at `value`; stamps seq = head + 1 (the seq its
-    /// companion claim will get).
+    /// Locks `subject.key` at `value` and stamps the next seq of the lineage.
     async fn lock_anchor(
         &self,
         version_id: &str,
@@ -207,6 +237,62 @@ pub trait StorageBackend: Send + Sync {
     /// Stored rungs for a lineage. Callers must NOT use these under a pin.
     async fn digests(&self, version_id: &str) -> Result<Vec<Digest>>;
 
+    /// The view that [`load_snapshot`] returns. This default reads its parts
+    /// one after the other.
+    async fn snapshot(
+        &self,
+        version_id: &str,
+        scope_prefix: Option<&str>,
+        fact_limit: Option<usize>,
+        as_of_seq: Option<Seq>,
+    ) -> Result<MeshSnapshot> {
+        let facts = self
+            .slice_facts(
+                version_id,
+                &FactQuery {
+                    scope_prefix: scope_prefix.map(String::from),
+                    as_of_seq,
+                    statuses: vec![],
+                    limit: fact_limit,
+                },
+            )
+            .await?;
+
+        let digests = if as_of_seq.is_some() {
+            // Rebuild from the FULL pinned fact view (not the scope-filtered one).
+            let all_pinned = self
+                .slice_facts(
+                    version_id,
+                    &FactQuery {
+                        as_of_seq,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            crate::digests::build_ladder(version_id, &all_pinned)
+        } else {
+            let stored = self.digests(version_id).await?;
+            if stored.is_empty() {
+                let all = self.slice_facts(version_id, &FactQuery::default()).await?;
+                crate::digests::build_ladder(version_id, &all)
+            } else {
+                stored
+            }
+        };
+
+        Ok(MeshSnapshot {
+            version_id: version_id.to_string(),
+            facts,
+            anchors: self.anchors(version_id, as_of_seq).await?,
+            digests,
+            promises: self.promises(version_id, as_of_seq).await?,
+            counters: self.counter_totals(version_id, as_of_seq).await?,
+            entities: Vec::new(),
+            as_of_seq,
+            as_of_date: None,
+        })
+    }
+
     /// The metadata the version was created with (None when absent). Added
     /// 2026-08-17 for the chronology arming surface — a version arms the
     /// sixth gate by naming a rules asset under `chronology_rules`. Default:
@@ -255,49 +341,7 @@ pub async fn load_snapshot(
     fact_limit: Option<usize>,
     as_of_seq: Option<Seq>,
 ) -> Result<MeshSnapshot> {
-    let facts = store
-        .slice_facts(
-            version_id,
-            &FactQuery {
-                scope_prefix: scope_prefix.map(String::from),
-                as_of_seq,
-                statuses: vec![],
-                limit: fact_limit,
-            },
-        )
-        .await?;
-
-    let digests = if as_of_seq.is_some() {
-        // Rebuild from the FULL pinned fact view (not the scope-filtered one).
-        let all_pinned = store
-            .slice_facts(
-                version_id,
-                &FactQuery {
-                    as_of_seq,
-                    ..Default::default()
-                },
-            )
-            .await?;
-        crate::digests::build_ladder(version_id, &all_pinned)
-    } else {
-        let stored = store.digests(version_id).await?;
-        if stored.is_empty() {
-            let all = store.slice_facts(version_id, &FactQuery::default()).await?;
-            crate::digests::build_ladder(version_id, &all)
-        } else {
-            stored
-        }
-    };
-
-    Ok(MeshSnapshot {
-        version_id: version_id.to_string(),
-        facts,
-        anchors: store.anchors(version_id, as_of_seq).await?,
-        digests,
-        promises: store.promises(version_id, as_of_seq).await?,
-        counters: store.counter_totals(version_id, as_of_seq).await?,
-        entities: Vec::new(),
-        as_of_seq,
-        as_of_date: None,
-    })
+    store
+        .snapshot(version_id, scope_prefix, fact_limit, as_of_seq)
+        .await
 }

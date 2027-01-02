@@ -26,9 +26,10 @@ Every production crate root in [the Server workspace](../Cargo.toml) carries:
 )]
 ```
 
-That is 18 library crates, the conformance library, and four binaries
-(`munarium-server`, `mmctl`, `mmp-conformance` and `gen-grpc-docs`). The
-existing clippy steps enforce it with no workflow change: `--all-targets` lints
+The Server package applies the policy to both [the process entry point](../src/munarium-server/src/main.rs)
+and [the internal library](../src/munarium-server/src/lib.rs). Both allow
+`clippy::result_large_err` and `clippy::too_many_arguments`, which do not
+change the panic policy. Clippy with `--all-targets` lints
 each library and binary target without `cfg(test)`. Unit-test modules, `#[path]`
 test modules, integration tests under `tests/`, build scripts and doctests are
 exempt by construction. A plain `cargo build` ignores `clippy::` lints, so the
@@ -39,7 +40,7 @@ attribute changes nothing for anyone compiling these crates.
 root without the attribute fails
 [`panic_policy`](../src/munarium-server/src/panic_policy.rs), a test that reads
 the workspace members and asserts the attribute in each root. It also checks
-that at least 23 roots were found, so broken discovery cannot pass vacuously.
+that discovery includes both Server roots and finds at least 25 roots overall.
 The matcher parses actual Rust crate attributes: policy text in comments,
 string literals or nested modules does not satisfy the gate. Lint paths must
 match exactly.

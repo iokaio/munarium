@@ -12,6 +12,10 @@ no long-term support branch, reserving production support for a separate
 Munarium Enterprise subscription. Compatibility between Server, Matrix, Lens
 and the clients is stated in several places across the component directories.
 
+**For 1.7.0.** [SUPPORT.md](../../SUPPORT.md#versions) names the supported 1.7
+version and says how a deprecation is announced. The cadence, a
+supported-version window and long-term support stay open.
+
 **Proposal (S; needs a maintainer and business decision).**
 - Publish a release cadence and a supported-version window, for example
   the current and previous minor versions.

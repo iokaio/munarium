@@ -244,9 +244,9 @@ fn inventory_scan_skips_test_items_and_finds_later_production_readers() {
 #[test]
 fn typed_settings_registry_owns_inventory_and_core_config_reads() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let main_src = fs::read_to_string(root.join("src/main.rs")).unwrap();
-    let main_ast = syn::parse_file(&main_src).unwrap();
-    let has_settings_mod = main_ast.items.iter().any(|item| {
+    let lib_src = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    let lib_ast = syn::parse_file(&lib_src).unwrap();
+    let has_settings_mod = lib_ast.items.iter().any(|item| {
         matches!(
             item,
             syn::Item::Mod(m) if !is_cfg_test(&m.attrs) && m.ident == "settings"

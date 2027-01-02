@@ -2,6 +2,77 @@
 
 ## Unreleased
 
+- The complete Server API has `ListEvaluations` and `GetEvaluation`, which return
+  the [evaluations run in the console](../server/docs/guides/console-evaluations.md)
+  to the management role.
+- The generated answer reference models have `regions`, `region_missing`,
+  `page_basis` and `page_missing`. See [citation locators](../server/docs/reference/citation-locators.md#open-a-cited-page).
+
+- The generated models have `multi_collection` in the requests and replies of
+  collection queries and composed answers. It returns
+  [possible conflicts between collections](README.md#multi-collection-answers)
+  for a single question.
+
+- One batch and one chunk of a bulk upload can have 5,000 files instead of 500.
+  The clients refuse only larger ones. Server 1.6 accepts at most 500, so
+  update every Server before you send more.
+
+- The OpenAPI models contain the new `QuotaChange` for `PUT /v1/quotas`.
+  The model `Change`, which the document named for that request, has the
+  fields of a review decision and is now called `ReviewChange`. Rename it
+  where you use it.
+
+- State a [document date](docs/guides/ingest.md#document-dates) on every typed
+  upload: `document_date` on `put_source` and on files and manifest entries in
+  Python, `SourceMeta`, files and entries in Rust, `SourceMeta` and
+  `DocumentDate` in .NET, `withDocumentDate` in Java. Results carry the stored
+  date and say when an upload removed one. The complete Server API accepts the
+  `x-document-date` source header. Upgrade loaders before you state dates: an
+  upload by an earlier client removes the date of its path without mentioning it.
+  Rust struct literals of `SourceMeta`, `IngestFileRequest` and
+  `BulkManifestEntry` need the new field or `..Default::default()`. Literals of
+  the results `PutSourceResponse` and `IngestResultDto` need both new fields.
+
+- The released Python response models now accept unknown claim types,
+  statuses, provenance values and finding severities over REST. Previously
+  these raised validation errors. As in gRPC, unknown claim types become
+  `fact`, statuses become `disputed`, provenance becomes `emergent` and
+  severities become `block`. The new
+  [`models_generated` module](python/README.md#openapi-models-in-this-checkout)
+  keeps the original strings.
+- Rust typed ledger responses use the same fallbacks for unknown REST labels.
+  The new OpenAPI models in [Rust](rust/README.md#openapi-models-in-this-checkout),
+  [.NET](dotnet/README.md#openapi-models-in-this-checkout) and
+  [Java](java/README.md#openapi-models-in-this-checkout) keep the original
+  labels alongside the existing client types.
+
+- The .NET, Java and Python clients can now say whether a list of issued tokens
+  is complete. `ListResultAsync`, `listResult` and `list_result` return the
+  tokens together with `truncated`. The existing list methods are unchanged, and the
+  [Rust client](docs/guides/tokens-and-reports.md#the-issuance-audit--revoke)
+  already returned it.
+
+- Use [`ServerApiService`](README.md#choosing-a-grpc-service) for new gRPC calls.
+  Existing typed calls remain supported.
+
+- The four complete Server API clients support [report paging](docs/guides/tokens-and-reports.md#report-pages)
+  over REST and gRPC. A new request can reuse the filters while changing
+  the page size and continuation.
+
+- On updated servers, a pending direct build can report `waiting_memory` in
+  job progress. A failed build can return the
+  [`staging_space` code](../server/docs/api/errors.md#job-failure-staging_space)
+  when staging space is insufficient before extraction.
+
+- Python, Rust, Java and .NET expose the quota name and wait separately
+  from overload and provider rate limits. Only a minute refusal with a
+  valid delay can trigger a quota retry. Existing attempt timeouts and
+  send-once rules still apply.
+
+- Rust, Python, .NET and Java support certified answer review operations,
+  the first-turn opt-out, the review ID and date, and counts in usage reports.
+  See [certified answers](README.md#certified-answers).
+
 - Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
   over REST and gRPC when a runbook version opts in.
 - List review items, read history and record review actions through the
@@ -31,6 +102,11 @@
   and expose the applied filter on search and turn results. In Rust use
   `search_disclosed`, `turn_covered` or `turn_stream_covered`. Upgrade Server
   before using this option. Older servers may ignore new turn fields.
+
+- The complete Server API clients for Rust, Python, .NET and Java add
+  [read grants](../server/docs/guides/application-credentials.md#read-grants-for-a-user-or-a-scheduled-service)
+  on REST and gRPC. Exchange an application key for user or service access.
+  Use `ManageApplicationGrants` to list, reconcile and revoke the application's grants.
 
 - The complete Server API clients for Rust, Python, .NET and Java add
   [application administration and key exchange](../server/docs/guides/application-credentials.md)

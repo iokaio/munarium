@@ -221,11 +221,7 @@ async fn vocabulary_scenario(grpc: bool) {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let fixture = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [fixture-model]\n    fast: fixture-model\n");
-    state
-        .providers
-        .apply(&state, &tenant, &fixture)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &fixture).await.unwrap();
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let collection = retrieval
         .ensure_collection("manuals", "text@1", 1, &["manuals".into()], None)
@@ -759,7 +755,7 @@ async fn vocabulary_scenario(grpc: bool) {
     )
     .unwrap();
     let governance_path = format!("/v1.2/collections/{}/governance", governed.id);
-    state.providers.apply(&state,&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture-review}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [review-model]\n    fast: review-model\n")).await.unwrap();
+    state.providers.apply(&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture-review}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [review-model]\n    fast: review-model\n")).await.unwrap();
     let governance = json!({"revision":0,"publications":[{"id":"edition-one","document_id":"ordering",
         "collection":collection.id,"index_version":index.id,"source_id":source,"source_content_hash":hash,
         "effective_from":"2020-01-01","effective_until":null,"published_at":"2020-01-01T00:00:00Z","state":"approved"}],
@@ -907,11 +903,7 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(code, StatusCode::OK, "{long_query}");
     assert_eq!(long_query["model_context"]["passages_sent"], 1);
     let bounded = format!("{fixture}  contextWindows: {{fixture-model: 5000}}\n");
-    state
-        .providers
-        .apply(&state, &tenant, &bounded)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &bounded).await.unwrap();
     let before = calls.lock().unwrap().len();
     let mut oversized = answer_body.clone();
     oversized["question"] = json!(large);
@@ -943,11 +935,7 @@ async fn vocabulary_scenario(grpc: bool) {
     )
     .unwrap();
     assert_eq!(prompt["passages"].as_array().unwrap().len(), sent as usize);
-    state
-        .providers
-        .apply(&state, &tenant, &fixture)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &fixture).await.unwrap();
     let before = calls.lock().unwrap().len();
     many["collections"][63] = json!(other.id);
     assert_eq!(
@@ -1362,7 +1350,7 @@ async fn vocabulary_scenario(grpc: bool) {
     sqlx::query("UPDATE collection_sources SET bound_at=now()-interval '2 minutes' WHERE tenant_id=$1 AND collection_id=$2")
         .bind(&tenant).bind(&automatic.id).execute(state.pg_pool().unwrap()).await.unwrap();
     *output.lock().unwrap() = json!({"groups":[["purchase order","PO"]]}).to_string();
-    crate::vocabulary_api::automatic_batch(&state, &tenant)
+    crate::vocabulary_api::automatic_batch(&state, &tenant, None)
         .await
         .unwrap();
     let automatic_result = crate::vocabulary_api::load(&state, &tenant, &automatic.id)
@@ -1371,6 +1359,15 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(automatic_result.origin, "generated");
     assert_eq!(automatic_result.sampled_sources, vec![source.clone()]);
     assert_eq!(automatic_result.groups, vec![vec!["purchase order", "PO"]]);
+    let basis = munarium_store_pg::vocabulary_corpus::basis(
+        state.pg_pool().unwrap(),
+        &tenant,
+        &automatic.id,
+        &automatic_result.corpus_fingerprint,
+    )
+    .await
+    .unwrap();
+    assert_eq!(basis.unwrap().documents, 1);
     // Durable reads do not depend on an application-side dictionary.
     assert_eq!(
         crate::vocabulary_api::load(&state, &tenant, &collection.id)
@@ -1427,6 +1424,119 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(code, StatusCode::OK, "{answer}");
     assert_eq!(answer["vocabulary_truncated"], true);
     if !grpc {
+        // Other documents may change while the model works. The sampled ones
+        // may not, as the vocabulary comes from them.
+        let pool = state.pg_pool().unwrap();
+        let growing = retrieval
+            .ensure_collection("growing", "text@1", 1, &["growing".into()], None)
+            .await
+            .unwrap();
+        let mut others = Vec::new();
+        for name in ["empty", "later"] {
+            let text = if name == "empty" { "  " } else { "Later text." };
+            let (id, _, _) = retrieval
+                .put_source(
+                    "",
+                    "text/plain",
+                    &format!("growing/{name}.txt"),
+                    None,
+                    text.as_bytes(),
+                )
+                .await
+                .unwrap();
+            others.push(id);
+        }
+        for id in [&source, &others[0]] {
+            retrieval.bind_source(&growing.id, id, None).await.unwrap();
+        }
+        let refresh_path = format!("/v1.2/collections/{}/vocabulary/refresh", growing.id);
+        // Refreshes from `chosen` and runs `change` before the model answers.
+        let during = async |revision: i64, chosen: Vec<&String>, change: &str| {
+            pause_model.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (reply, ()) = tokio::join!(
+                call(
+                    &app,
+                    "POST",
+                    &refresh_path,
+                    "fixture-rw",
+                    json!({"revision":revision,"source_ids":chosen}),
+                ),
+                async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        model_entered.notified(),
+                    )
+                    .await
+                    .expect("the generation did not reach the model");
+                    let changed = sqlx::query(change)
+                        .bind(&tenant)
+                        .bind(&growing.id)
+                        .bind(&others)
+                        .execute(pool)
+                        .await;
+                    model_release.notify_one();
+                    assert_eq!(changed.unwrap().rows_affected(), 1, "{change}");
+                }
+            );
+            reply
+        };
+        let (code, kept) = during(
+            0,
+            vec![&source],
+            "INSERT INTO collection_sources (tenant_id, collection_id, source_id)
+             SELECT $1, $2, ($3::text[])[2]",
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{kept}");
+        assert_eq!(kept["sampled_sources"], json!([source]));
+        // The fingerprint is the one from the start, so the next look at the
+        // collection sees the new document.
+        let stored = kept["corpus_fingerprint"].as_str().unwrap();
+        let now = munarium_store_pg::vocabulary_corpus::read(
+            pool,
+            &tenant,
+            &growing.id,
+            Some(stored),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(!now.unchanged);
+        let revision = kept["revision"].as_i64().unwrap();
+        // A chosen document without text counts as well.
+        let (code, lost) = during(
+            revision,
+            vec![&source, &others[0]],
+            "DELETE FROM collection_sources WHERE tenant_id = $1 AND collection_id = $2
+                AND source_id = ($3::text[])[1]",
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{lost}");
+        assert!(
+            lost.to_string().contains("sampled source changed"),
+            "{lost}"
+        );
+        // Neither a document outside the collection nor one given twice.
+        for chosen in [[&source, &others[0]], [&source, &source]] {
+            let (code, refused) = call(
+                &app,
+                "POST",
+                &refresh_path,
+                "fixture-rw",
+                json!({"revision":revision,"source_ids":chosen}),
+            )
+            .await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{refused}");
+        }
+        call(
+            &app,
+            "PATCH",
+            &format!("/v1.2/collections/{}/vocabulary", growing.id),
+            "fixture-rw",
+            json!({"revision":revision,"auto_generate":false}),
+        )
+        .await;
+
         // Pause an automatic refresh after it has committed a lease. Drive
         // one batch directly so this check need not wait for a polling tick.
         use std::time::Duration;
@@ -1457,7 +1567,8 @@ async fn vocabulary_scenario(grpc: bool) {
         let current = state.clone();
         let owner = tenant.clone();
         state.workers.start(async move {
-            let _ = finished.send(crate::vocabulary_api::automatic_batch(&current, &owner).await);
+            let _ =
+                finished.send(crate::vocabulary_api::automatic_batch(&current, &owner, None).await);
         });
         tokio::time::timeout(Duration::from_secs(10), model_entered.notified())
             .await
@@ -1477,12 +1588,12 @@ async fn vocabulary_scenario(grpc: bool) {
         let before = automatic_result.revision;
         assert_eq!(snapshot().await, (before, before, true));
         let next = AppState::new(state.config.clone()).await.unwrap();
-        crate::vocabulary_api::automatic_batch(&next, &tenant)
+        crate::vocabulary_api::automatic_batch(&next, &tenant, None)
             .await
             .unwrap();
         assert_eq!(snapshot().await, (before, before, true));
         expire().await;
-        crate::vocabulary_api::automatic_batch(&next, &tenant)
+        crate::vocabulary_api::automatic_batch(&next, &tenant, None)
             .await
             .unwrap();
         assert_eq!(snapshot().await, (before + 1, before + 1, false));

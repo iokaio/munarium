@@ -45,13 +45,14 @@ use base64::Engine;
 use munarium_core::evidence::{
     EvidenceAccess, EvidenceArtifact, EvidenceGrant, EvidenceManifest, EvidenceState, SealOutcome,
     DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
-    MAX_ARTIFACT_BYTES, MAX_ROW_LIMIT, MEDIA_TYPE_CSV,
+    MAX_ARTIFACT_BYTES, MEDIA_TYPE_CSV,
 };
-use munarium_core::sources::SourceKey;
+use munarium_core::sources::{
+    SourceDigest, SourceKey, SourceWriteError, VerifiedWrite, SOURCE_WINDOW,
+};
 use munarium_core::KernelError;
 
 use crate::error::{ApiError, CustomError};
-use crate::evidence_csv::VerifiedCsvTable;
 
 /// Local alias, matching every other api module in this crate.
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -113,32 +114,82 @@ fn parse_manifest(
     Ok(manifest)
 }
 
+fn length_mismatch(manifest: &EvidenceManifest, actual: u64) -> ApiError {
+    ApiError::Custom(CustomError::evidence_hash_mismatch(format!(
+        "manifest declares bytes_len {} but {actual} bytes arrived",
+        manifest.bytes_len
+    )))
+}
+
+fn hash_mismatch(manifest: &EvidenceManifest, actual: &str) -> ApiError {
+    ApiError::Custom(CustomError::evidence_hash_mismatch(format!(
+        "artifact_hash mismatch: manifest declares {}, the bytes hash to sha256:{actual}",
+        manifest.artifact_hash
+    )))
+}
+
 /// Verify the bytes are the bytes the manifest declared. Fails closed.
-fn verify_bytes(manifest: &EvidenceManifest, bytes: &[u8]) -> ApiResult<()> {
+pub(crate) fn verify_bytes(manifest: &EvidenceManifest, bytes: &[u8]) -> ApiResult<()> {
     use sha2::Digest;
     if bytes.len() as i64 != manifest.bytes_len {
-        return Err(ApiError::Custom(CustomError::evidence_hash_mismatch(
-            format!(
-                "manifest declares bytes_len {} but {} bytes arrived",
-                manifest.bytes_len,
-                bytes.len()
-            ),
-        )));
+        return Err(length_mismatch(manifest, bytes.len() as u64));
     }
-    let actual = format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)));
-    if actual != manifest.artifact_hash {
-        return Err(ApiError::Custom(CustomError::evidence_hash_mismatch(
-            format!(
-                "artifact_hash mismatch: manifest declares {}, the bytes hash to {actual}",
-                manifest.artifact_hash
-            ),
-        )));
+    let digest = hex::encode(sha2::Sha256::digest(bytes));
+    if manifest.artifact_hash.strip_prefix("sha256:") != Some(&digest) {
+        return Err(hash_mismatch(manifest, &digest));
     }
     Ok(())
 }
 
+/// Keep publication separate so a rejected body never spends a grant.
+async fn stage_bytes<'a>(
+    state: &'a AppState,
+    manifest: &'a EvidenceManifest,
+    key: &'a SourceKey,
+    upload: Upload,
+    limit: usize,
+) -> ApiResult<Box<dyn VerifiedWrite + 'a>> {
+    let actual = upload.len() as u64;
+    let refusal = |error| match error {
+        SourceWriteError::Length(_) => length_mismatch(manifest, actual),
+        SourceWriteError::Digest(digest) => hash_mismatch(manifest, &digest),
+        SourceWriteError::Store(error) => ApiError::Mesh(error),
+    };
+    munarium_store_pg::original_writers::before_io(
+        state.pg_pool(),
+        key,
+        state.source_store().store_identity(),
+    )
+    .await?;
+    let mut stage = state
+        .source_store()
+        .begin_write(
+            key,
+            &manifest.media_type,
+            manifest.bytes_len as usize,
+            limit,
+        )
+        .await
+        .map_err(refusal)?;
+    upload.write_to(stage.as_mut()).await.map_err(refusal)?;
+    stage.verify().map_err(refusal)
+}
+
 /// `POST /v1/evidence` — inline seal, or issue an upload grant.
 pub async fn op_seal(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    raw_manifest: &serde_json::Value,
+    bytes_base64: Option<&str>,
+) -> ApiResult<munarium_api_types::SealEvidenceResponse> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        seal_admitted(state, access, raw_manifest, bytes_base64),
+    )
+    .await
+}
+
+async fn seal_admitted(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     raw_manifest: &serde_json::Value,
@@ -180,7 +231,11 @@ pub async fn op_seal(
                     INLINE_SEAL_MAX_BYTES,
                 )));
             }
-            verify_bytes(&manifest, &bytes)?;
+            let key = SourceKey::new(&tenant, &path, trim_hash(&manifest.artifact_hash))
+                .map_err(ApiError::Mesh)?;
+            let len = bytes.len();
+            let upload = Upload::Memory(bytes.into());
+            let ready = stage_bytes(state, &manifest, &key, upload, INLINE_SEAL_MAX_BYTES).await?;
 
             let now = now_rfc3339();
             let artifact = EvidenceArtifact {
@@ -196,12 +251,16 @@ pub async fn op_seal(
             // committed row pointing at bytes that were never written — a
             // citation that resolves to nothing. This order can leave an
             // orphan blob, which costs storage and lies to nobody.
-            let key = SourceKey::new(&tenant, &path, trim_hash(&manifest.artifact_hash))
-                .map_err(ApiError::Mesh)?;
-            state
-                .source_store()
-                .put(&key, &manifest.media_type, &bytes)
-                .await?;
+            if let Some(pool) = state.pg_pool() {
+                munarium_store_pg::quota::renew(pool, &tenant, len).await?;
+            }
+            munarium_store_pg::original_writers::before_io(
+                state.pg_pool(),
+                &key,
+                state.source_store().store_identity(),
+            )
+            .await?;
+            ready.finish().await?;
 
             let SealOutcome {
                 evidence_id,
@@ -269,6 +328,9 @@ fn trim_hash(hash: &str) -> &str {
     hash.strip_prefix("sha256:").unwrap_or(hash)
 }
 
+pub(crate) mod upload;
+use upload::Upload;
+
 /// Check the upload credential before accepting bytes. A slow sender can
 /// outlive or race a grant, so op_put_bytes still verifies and spends it.
 pub(crate) async fn preflight_upload(
@@ -276,7 +338,7 @@ pub(crate) async fn preflight_upload(
     access: &munarium_access::AccessCtx,
     id: &str,
     grant: &str,
-) -> ApiResult<()> {
+) -> ApiResult<EvidenceManifest> {
     let store = state.evidence();
     if !store
         .grant_available(&access.tenant_id, id, grant, &now_rfc3339())
@@ -295,16 +357,30 @@ pub(crate) async fn preflight_upload(
     ) {
         return Err(CustomError::evidence_forbidden().into());
     }
-    Ok(())
+    Ok(artifact.manifest)
 }
 
 /// `PUT /v1/evidence/{id}/bytes` — spend a grant and store the bytes.
-pub async fn op_put_bytes(
+pub(crate) async fn op_put_bytes(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
     grant_id: &str,
-    bytes: &[u8],
+    upload: impl Into<Upload>,
+) -> ApiResult<()> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        put_admitted(state, access, evidence_id, grant_id, upload.into()),
+    )
+    .await
+}
+
+async fn put_admitted(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+    grant_id: &str,
+    upload: Upload,
 ) -> ApiResult<()> {
     let tenant = &access.tenant_id;
     let evidence = state.evidence();
@@ -324,10 +400,21 @@ pub async fn op_put_bytes(
     // Verify BEFORE spending the grant. A caller who uploads corrupt bytes
     // should be able to retry; burning their single-use grant on a hash
     // mismatch would turn a client-side error into an unrecoverable one.
-    verify_bytes(&artifact.manifest, bytes)?;
+    let key = SourceKey::new(
+        tenant,
+        &artifact.blob_path,
+        trim_hash(&artifact.manifest.artifact_hash),
+    )
+    .map_err(ApiError::Mesh)?;
+    // A store that got pieces makes no copy of the whole artifact.
+    let copy = match &upload {
+        Upload::Memory(bytes) => bytes.len(),
+        Upload::File(_) => 0,
+    };
+    let ready = stage_bytes(state, &artifact.manifest, &key, upload, MAX_ARTIFACT_BYTES).await?;
 
     // A refusal to allocate the storage copy must not spend a grant.
-    let _store = state.memory.reserve(bytes.len())?;
+    let _store = state.memory.reserve(copy)?;
     let spent = evidence
         .consume_grant(tenant, evidence_id, grant_id, &now_rfc3339())
         .await?;
@@ -335,21 +422,43 @@ pub async fn op_put_bytes(
         return Err(ApiError::Custom(CustomError::evidence_grant_invalid()));
     }
 
-    let key = SourceKey::new(
-        tenant,
-        &artifact.blob_path,
-        trim_hash(&artifact.manifest.artifact_hash),
+    let ticket = munarium_store_pg::quota::current();
+    munarium_store_pg::original_writers::before_io(
+        state.pg_pool(),
+        &key,
+        state.source_store().store_identity(),
     )
-    .map_err(ApiError::Mesh)?;
-    state
-        .source_store()
-        .put(&key, &artifact.manifest.media_type, bytes)
-        .await?;
+    .await?;
+    ready.finish().await?;
+    if let Some(ticket) = ticket {
+        state
+            .quotas
+            .finish_grant(
+                tenant,
+                evidence_id,
+                &artifact.manifest.artifact_hash,
+                artifact.manifest.bytes_len,
+                ticket,
+            )
+            .await?;
+    }
     Ok(())
 }
 
 /// `POST /v1/evidence/{id}/commit` — the grant flow's final step.
 pub async fn op_commit(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+) -> ApiResult<munarium_api_types::CommitEvidenceResponse> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        commit_admitted(state, access, evidence_id),
+    )
+    .await
+}
+
+async fn commit_admitted(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
@@ -380,19 +489,31 @@ pub async fn op_commit(
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
-    // Only ABSENCE is the client's state (`evidence-not-committed`, 409:
-    // upload first). A backend outage on the read is a storage error and
-    // must not send the caller off to re-upload bytes that are there.
-    let _memory = state
-        .memory
-        .copies(artifact.manifest.bytes_len as usize, 2)?;
-    let stored = state.source_store().get(&key).await.map_err(|e| match e {
-        KernelError::NotFound { .. } => {
-            ApiError::Custom(CustomError::evidence_not_committed(evidence_id))
+    let manifest = &artifact.manifest;
+    let window = state.memory.reserve_exact(SOURCE_WINDOW)?;
+    let digest = state
+        .source_store()
+        .digest(&key)
+        .await
+        .map_err(|e| match e {
+            // Only an absent upload asks the client to upload again.
+            KernelError::NotFound { .. } => {
+                ApiError::Custom(CustomError::evidence_not_committed(evidence_id))
+            }
+            other => ApiError::Mesh(other),
+        })?;
+    drop(window);
+    match digest {
+        SourceDigest::Incomplete(len) => return Err(length_mismatch(manifest, len)),
+        SourceDigest::Complete { bytes_len, sha256 } => {
+            if bytes_len != manifest.bytes_len as u64 {
+                return Err(length_mismatch(manifest, bytes_len));
+            }
+            if manifest.artifact_hash.strip_prefix("sha256:") != Some(&sha256) {
+                return Err(hash_mismatch(manifest, &sha256));
+            }
         }
-        other => ApiError::Mesh(other),
-    })?;
-    verify_bytes(&artifact.manifest, &stored)?;
+    }
 
     let committed = evidence.commit(tenant, evidence_id, &now_rfc3339()).await?;
     Ok(munarium_api_types::CommitEvidenceResponse {
@@ -402,36 +523,16 @@ pub async fn op_commit(
     })
 }
 
-/// Resolve an artifact for reading: exists, dominated, committed, not purged.
-///
-/// One helper for both read routes so the four checks cannot drift between
-/// them — and so the audit row is written on the denial paths too, which is
-/// where an audit log actually earns its keep.
-async fn resolve_readable(
+/// Authorize one read. A refusal is recorded here. The caller records the
+/// successful access, because that is an effect, and only after the read has
+/// been admitted.
+async fn authorize_read(
     state: &AppState,
     access: &munarium_access::AccessCtx,
-    evidence_id: &str,
-    kind: &str,
-    row_from: Option<i64>,
-    row_limit: Option<i64>,
-    mcp_invocation_id: Option<&str>,
-) -> ApiResult<(EvidenceArtifact, crate::body_budget::Reservation)> {
-    let tenant = &access.tenant_id;
+    audit: &mut EvidenceAccess,
+) -> ApiResult<EvidenceArtifact> {
     let evidence = state.evidence();
-
-    let mut audit = EvidenceAccess {
-        evidence_id: evidence_id.to_string(),
-        tenant: tenant.to_string(),
-        uid: access.uid.clone(),
-        kind: kind.to_string(),
-        row_from,
-        row_limit,
-        outcome: "denied".into(),
-        at: now_rfc3339(),
-        mcp_invocation_id: mcp_invocation_id.map(str::to_string),
-    };
-
-    let found = evidence.get(tenant, evidence_id).await?;
+    let found = evidence.get(&audit.tenant, &audit.evidence_id).await?;
     let Some(artifact) = found else {
         // Deliberately NOT audited: there is no artifact to attach the row to,
         // and recording every miss would let an unauthenticated scan fill the
@@ -439,49 +540,103 @@ async fn resolve_readable(
         // in this tenant.
         return Err(ApiError::Mesh(KernelError::NotFound {
             kind: "evidence",
-            id: evidence_id.to_string(),
+            id: audit.evidence_id.clone(),
         }));
     };
+    if let Err(error) = readable(&artifact, access) {
+        if matches!(&error, ApiError::Custom(e) if e.slug == "evidence-expired") {
+            audit.outcome = "expired".into();
+        }
+        if let Err(failed) = evidence.record_access(audit).await {
+            tracing::error!(evidence_id = %audit.evidence_id, error = %failed, "a refused evidence read could not be recorded");
+        }
+        return Err(error);
+    }
+    if let Some(pool) = state.pg_pool() {
+        if let Some(reason) = munarium_store_pg::original_restore::unavailable(
+            pool,
+            &audit.tenant,
+            "evidence",
+            &audit.evidence_id,
+        )
+        .await?
+        {
+            audit.outcome = "expired".into();
+            evidence.record_access(audit).await?;
+            let mut error = CustomError::evidence_expired(&audit.evidence_id);
+            error.detail = if reason == "lost" {
+                "The operator reported this evidence lost during recovery."
+            } else {
+                "This evidence was erased after the recovery point."
+            }
+            .into();
+            return Err(ApiError::Custom(error));
+        }
+    }
+    audit.outcome = "ok".into();
+    Ok(artifact)
+}
 
+fn access_record(
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+    kind: &str,
+    rows: Option<(i64, i64)>,
+    mcp_invocation_id: Option<&str>,
+) -> EvidenceAccess {
+    EvidenceAccess {
+        evidence_id: evidence_id.to_string(),
+        tenant: access.tenant_id.clone(),
+        uid: access.uid.clone(),
+        kind: kind.to_string(),
+        row_from: rows.map(|r| r.0),
+        row_limit: rows.map(|r| r.1),
+        outcome: "denied".into(),
+        at: now_rfc3339(),
+        mcp_invocation_id: mcp_invocation_id.map(str::to_string),
+    }
+}
+
+/// Resolve an artifact for reading: exists, dominated, committed, not purged.
+///
+/// One helper for both read routes so the four checks cannot drift between
+/// them — and so the audit row is written on the denial paths too, which is
+/// where an audit log actually earns its keep.
+pub(crate) async fn resolve_readable(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+    kind: &str,
+    mcp_invocation_id: Option<&str>,
+) -> ApiResult<EvidenceArtifact> {
+    let mut audit = access_record(access, evidence_id, kind, None, mcp_invocation_id);
+    let artifact = authorize_read(state, access, &mut audit).await?;
+    state.evidence().record_access(&audit).await?;
+    Ok(artifact)
+}
+
+/// Shared by the audited read and the locked release check.
+pub(crate) fn readable(
+    artifact: &EvidenceArtifact,
+    access: &munarium_access::AccessCtx,
+) -> ApiResult<()> {
+    let evidence_id = &artifact.evidence_id;
     if !artifact.manifest.authorization_class.dominated_by(
         access.level,
         &access.compartments,
         access.all_compartments,
     ) {
-        let _ = evidence.record_access(&audit).await;
         return Err(ApiError::Custom(CustomError::evidence_forbidden()));
     }
     if artifact.state == EvidenceState::Purged {
-        audit.outcome = "expired".into();
-        let _ = evidence.record_access(&audit).await;
         return Err(ApiError::Custom(CustomError::evidence_expired(evidence_id)));
     }
     if artifact.state != EvidenceState::Committed {
-        audit.outcome = "denied".into();
-        let _ = evidence.record_access(&audit).await;
         return Err(ApiError::Custom(CustomError::evidence_not_committed(
             evidence_id,
         )));
     }
-    // A successful access record is an effect. Admit the verified CSV
-    // read first. MCP already has a durable invocation at this point.
-    let bytes = if kind == "rows" {
-        artifact.manifest.bytes_len as usize
-    } else {
-        0
-    };
-    let memory = if mcp_invocation_id.is_some() {
-        state.memory.reply(if bytes > crate::body_budget::SMALL {
-            bytes.saturating_mul(2)
-        } else {
-            0
-        })
-    } else {
-        state.memory.copies(bytes, 2)?
-    };
-    audit.outcome = "ok".into();
-    evidence.record_access(&audit).await?;
-    Ok((artifact, memory))
+    Ok(())
 }
 
 /// `GET /v1/evidence/{id}` — the manifest, access-checked and audited.
@@ -499,16 +654,8 @@ pub async fn op_get_manifest(
     evidence_id: &str,
     mcp_invocation_id: Option<&str>,
 ) -> ApiResult<munarium_api_types::EvidenceManifestResponse> {
-    let (artifact, _) = resolve_readable(
-        state,
-        access,
-        evidence_id,
-        "manifest",
-        None,
-        None,
-        mcp_invocation_id,
-    )
-    .await?;
+    let artifact =
+        resolve_readable(state, access, evidence_id, "manifest", mcp_invocation_id).await?;
     let mut manifest = artifact.manifest;
     manifest.evidence_id = Some(artifact.evidence_id.clone());
     serde_json::to_value(&manifest).map_err(|e| ApiError::Mesh(KernelError::Storage(e.to_string())))
@@ -530,32 +677,17 @@ pub async fn op_get_rows(
     mcp_invocation_id: Option<&str>,
 ) -> ApiResult<(
     munarium_api_types::EvidenceRowsResponse,
-    crate::body_budget::Reservation,
+    crate::body_budget::Room,
 )> {
-    let limit = limit.clamp(1, MAX_ROW_LIMIT);
+    let limit =
+        crate::limit_notice::adjust(munarium_limits::Limit::EvidenceRows, limit as i128) as usize;
     let row_from = i64::try_from(from)
         .map_err(|_| KernelError::InvalidInput("row from exceeds signed-64 range".into()))?;
     let row_limit = i64::try_from(limit)
         .map_err(|_| KernelError::InvalidInput("row limit exceeds signed-64 range".into()))?;
-    let (artifact, read_memory) = resolve_readable(
-        state,
-        access,
-        evidence_id,
-        "rows",
-        Some(row_from),
-        Some(row_limit),
-        mcp_invocation_id,
-    )
-    .await?;
-
-    if artifact.manifest.media_type != MEDIA_TYPE_CSV {
-        return Err(ApiError::Mesh(KernelError::InvalidInput(format!(
-            "rows are served for '{MEDIA_TYPE_CSV}' artifacts only; this artifact is '{}'. \
-             Its bytes are sealed and replayable, but this server does not decode them",
-            artifact.manifest.media_type
-        ))));
-    }
-
+    let rows = Some((row_from, row_limit));
+    let mut audit = access_record(access, evidence_id, "rows", rows, mcp_invocation_id);
+    let artifact = authorize_read(state, access, &mut audit).await?;
     let columns: Vec<&str> = artifact
         .manifest
         .schema
@@ -563,20 +695,54 @@ pub async fn op_get_rows(
         .iter()
         .map(|c| c.name.as_str())
         .collect();
-    validate_unique_column_names(&columns)?;
-
-    let key = SourceKey::new(
-        &access.tenant_id,
-        &artifact.blob_path,
-        trim_hash(&artifact.manifest.artifact_hash),
-    )
-    .map_err(ApiError::Mesh)?;
-    let table = state
-        .evidence_rows
-        .read(state, key, &artifact.manifest, columns.len())
-        .await?;
-    drop(read_memory);
-    let page_memory = state.memory.reply(table.page_bytes(from, limit, &columns));
+    let servable = if artifact.manifest.media_type == MEDIA_TYPE_CSV {
+        validate_unique_column_names(&columns)
+    } else {
+        Err(ApiError::Mesh(KernelError::InvalidInput(format!(
+            "rows are served for '{MEDIA_TYPE_CSV}' artifacts only; this artifact is '{}'. \
+             Its bytes are sealed and replayable, but this server does not decode them",
+            artifact.manifest.media_type
+        ))))
+    };
+    // A full memory pool refuses before the successful access is recorded, and
+    // the read starts after it. An MCP read already has a durable invocation.
+    let admitted = mcp_invocation_id.is_some();
+    let (tables, memory) = (&state.evidence_tables, &state.memory);
+    // The MCP layer holds memory for its result, which is made after the page.
+    let covered = if admitted {
+        state.mcp.settings.reserved()
+    } else {
+        0
+    };
+    let page_room = |table: &crate::evidence_tables::EvidenceTable| {
+        let most = table.page_bytes(from, limit, &columns);
+        memory.room(most.saturating_sub(covered), crate::body_budget::FEWER_ROWS)
+    };
+    let found = match servable {
+        Ok(()) => {
+            let key = SourceKey::new(
+                &access.tenant_id,
+                &artifact.blob_path,
+                trim_hash(&artifact.manifest.artifact_hash),
+            )
+            .map_err(ApiError::Mesh)?;
+            let room = tables.room(memory, &key, &artifact.manifest, admitted)?;
+            let page = tables.present(&key).map(|t| page_room(&t)).transpose()?;
+            Ok((key, room, page))
+        }
+        Err(refusal) => Err(refusal),
+    };
+    state.evidence().record_access(&audit).await?;
+    let (key, room, page_memory) = found?;
+    let (store, manifest) = (state.source_store(), &artifact.manifest);
+    let read = tables.enter(store, memory, key, manifest, admitted, room)?;
+    let table = read.table().await?;
+    // The size of this page is known only now if the table was not at hand.
+    // The access is then recorded already, and a full pool still refuses.
+    let page_memory = match page_memory {
+        Some(room) => room,
+        None => page_room(&table)?,
+    };
     let page = table
         .page(from, limit, &columns)
         .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?;
@@ -585,105 +751,12 @@ pub async fn op_get_rows(
         munarium_api_types::EvidenceRowsResponse {
             evidence_id: artifact.evidence_id,
             from,
-            has_more: from + page.len() < table.total,
+            has_more: from + page.len() < table.total(),
             rows: page,
-            total: Some(table.total),
+            total: Some(table.total()),
         },
         page_memory,
     ))
-}
-
-#[derive(Default)]
-pub(crate) struct EvidenceRowCache {
-    tables: std::sync::Mutex<CachedTables>,
-    // Only one cold read and verification at a time, while cache hits take
-    // the shorter tables lock and proceed independently of a cold read.
-    cold_read: tokio::sync::Mutex<()>,
-}
-
-#[derive(Default)]
-struct CachedTables {
-    // Least recently used first. The index is intentionally small.
-    tables: std::collections::VecDeque<(SourceKey, Arc<VerifiedCsvTable>)>,
-    purge_generation: u64,
-}
-
-const CSV_CACHE_ENTRIES: usize = 16;
-const CSV_CACHE_BYTES: usize = MAX_ARTIFACT_BYTES + 32 * 1024 * 1024;
-
-impl CachedTables {
-    fn get(&mut self, key: &SourceKey) -> Option<Arc<VerifiedCsvTable>> {
-        let index = self.tables.iter().position(|(stored, _)| stored == key)?;
-        let entry = self.tables.remove(index)?;
-        let table = Arc::clone(&entry.1);
-        self.tables.push_back(entry);
-        Some(table)
-    }
-
-    fn insert(&mut self, key: SourceKey, table: Arc<VerifiedCsvTable>, generation: u64) {
-        let size = table.resident_bytes();
-        if generation != self.purge_generation || size > CSV_CACHE_BYTES {
-            return;
-        }
-        let mut used = size
-            + self
-                .tables
-                .iter()
-                .map(|(_, entry)| entry.resident_bytes())
-                .sum::<usize>();
-        while self.tables.len() == CSV_CACHE_ENTRIES || used > CSV_CACHE_BYTES {
-            let Some((_, removed)) = self.tables.pop_front() else {
-                return;
-            };
-            used -= removed.resident_bytes();
-        }
-        self.tables.push_back((key, table));
-    }
-}
-
-impl EvidenceRowCache {
-    fn tables(&self) -> std::sync::MutexGuard<'_, CachedTables> {
-        self.tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    async fn read(
-        &self,
-        state: &AppState,
-        key: SourceKey,
-        manifest: &EvidenceManifest,
-        width: usize,
-    ) -> ApiResult<Arc<VerifiedCsvTable>> {
-        if let Some(table) = self.tables().get(&key) {
-            return Ok(table);
-        }
-        let _cold_read = self.cold_read.lock().await;
-        let generation = {
-            let mut tables = self.tables();
-            if let Some(table) = tables.get(&key) {
-                return Ok(table);
-            }
-            tables.purge_generation
-        };
-
-        let bytes = state.source_store().get(&key).await?;
-        verify_bytes(manifest, &bytes)?;
-        let table = Arc::new(
-            VerifiedCsvTable::parse(bytes, width)
-                .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?,
-        );
-        self.tables().insert(key, Arc::clone(&table), generation);
-        Ok(table)
-    }
-
-    fn discard(&self, key: &SourceKey) {
-        let mut tables = self.tables();
-        // A read already loading bytes when a purge occurs may finish, but
-        // it cannot put its table back into the cache after invalidation.
-        tables.purge_generation = tables.purge_generation.wrapping_add(1);
-        tables.tables.retain(|(stored, _)| stored != key);
-    }
 }
 
 fn validate_unique_column_names(columns: &[&str]) -> ApiResult<()> {
@@ -735,6 +808,13 @@ pub async fn op_accesses(
 pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
     let now = now_rfc3339();
     let due = state.evidence().purge_due(&now, limit).await?;
+    if due.is_empty() {
+        return Ok(0);
+    }
+    munarium_store_pg::original_writers::run(state.pg_pool(), purge_due(state, due, now)).await
+}
+
+async fn purge_due(state: &AppState, due: Vec<EvidenceArtifact>, now: String) -> ApiResult<usize> {
     let mut purged = 0usize;
     for artifact in due {
         let key = match SourceKey::new(
@@ -755,6 +835,35 @@ pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
                 continue;
             }
         };
+        if let Some(pool) = state.pg_pool() {
+            if munarium_store_pg::evidence::move_purge_pending(
+                pool,
+                &artifact.tenant,
+                &artifact.evidence_id,
+            )
+            .await?
+            {
+                continue;
+            }
+        }
+        munarium_store_pg::original_writers::before_io(
+            state.pg_pool(),
+            &key,
+            state.source_store().store_identity(),
+        )
+        .await?;
+        if let Some(pool) = state.pg_pool() {
+            if munarium_store_pg::evidence::move_purge_pending(
+                pool,
+                &artifact.tenant,
+                &artifact.evidence_id,
+            )
+            .await?
+            {
+                continue;
+            }
+        }
+
         if let Err(e) = state.source_store().delete(&key).await {
             tracing::warn!(
                 evidence_id = %artifact.evidence_id,
@@ -763,7 +872,7 @@ pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
             );
             continue;
         }
-        state.evidence_rows.discard(&key);
+        state.evidence_tables.discard(&key);
         match state
             .evidence()
             .mark_purged(&artifact.tenant, &artifact.evidence_id, &now)
@@ -796,7 +905,45 @@ pub const PURGE_BATCH: usize = 500;
 /// artifact keeps resolving — as `evidence-expired`, an honest statement about
 /// retention, rather than `not-found`, which would read as though the citation
 /// had been fabricated.
+///
+/// A purged artifact goes through the same steps and answers `false`. Its bytes
+/// can be there again if the object store came back from an older copy than the
+/// database, and no sweep looks at a purged row.
 pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiResult<bool> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        purge_admitted(state, tenant, evidence_id),
+    )
+    .await
+}
+
+/// The bytes of a move are at two places until the old one is retired. A later
+/// cleanup finishes a live row. It passes over a purged row, so that one is not
+/// accepted here.
+async fn refuse_second_location(
+    state: &AppState,
+    tenant: &str,
+    evidence_id: &str,
+    purged: bool,
+) -> ApiResult<()> {
+    use munarium_store_pg::evidence::{manual_move_purge_pending, move_purge_pending};
+    let Some(pool) = state.pg_pool() else {
+        return Ok(());
+    };
+    if purged && move_purge_pending(pool, tenant, evidence_id).await? {
+        return Err(ApiError::Mesh(KernelError::InvalidInput(
+            "the evidence is purged, but a move of its bytes is still open. The database and \
+             the object stores do not belong together; reconcile them before you delete again"
+                .into(),
+        )));
+    }
+    if !purged && manual_move_purge_pending(pool, tenant, evidence_id).await? {
+        return Err(ApiError::Custom(CustomError::evidence_delete_retry()));
+    }
+    Ok(())
+}
+
+async fn purge_admitted(state: &AppState, tenant: &str, evidence_id: &str) -> ApiResult<bool> {
     let Some(artifact) = state.evidence().get(tenant, evidence_id).await? else {
         return Err(ApiError::Mesh(KernelError::NotFound {
             kind: "evidence",
@@ -811,17 +958,24 @@ pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiR
     {
         return Err(ApiError::Custom(CustomError::evidence_on_hold(evidence_id)));
     }
-    if artifact.state == EvidenceState::Purged {
-        return Ok(false);
-    }
+    let purged = artifact.state == EvidenceState::Purged;
     let key = SourceKey::new(
         tenant,
         &artifact.blob_path,
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
+    refuse_second_location(state, tenant, evidence_id, purged).await?;
+    munarium_store_pg::original_writers::before_io(
+        state.pg_pool(),
+        &key,
+        state.source_store().store_identity(),
+    )
+    .await?;
+    refuse_second_location(state, tenant, evidence_id, purged).await?;
+
     state.source_store().delete(&key).await?;
-    state.evidence_rows.discard(&key);
+    state.evidence_tables.discard(&key);
     Ok(state
         .evidence()
         .mark_purged(tenant, evidence_id, &now_rfc3339())
@@ -898,31 +1052,5 @@ mod tests {
     fn the_stored_hash_drops_the_algorithm_prefix() {
         assert_eq!(trim_hash("sha256:abc"), "abc");
         assert_eq!(trim_hash("abc"), "abc");
-    }
-
-    #[test]
-    fn evidence_cache_evicts_least_recently_used_at_entry_bound() {
-        let mut cache = CachedTables::default();
-        let make_key = |i: usize| {
-            SourceKey::new(
-                "tenant-default",
-                &format!("evidence/ev-{i}"),
-                &format!("{i:064x}"),
-            )
-            .unwrap()
-        };
-        let make_table = || Arc::new(VerifiedCsvTable::parse(b"a\n1\n".to_vec(), 1).unwrap());
-
-        for i in 0..CSV_CACHE_ENTRIES {
-            cache.insert(make_key(i), make_table(), 0);
-        }
-        assert_eq!(cache.tables.len(), CSV_CACHE_ENTRIES);
-        // Touch entry 0 so entry 1 becomes least recently used.
-        assert!(cache.get(&make_key(0)).is_some());
-        cache.insert(make_key(CSV_CACHE_ENTRIES), make_table(), 0);
-        assert_eq!(cache.tables.len(), CSV_CACHE_ENTRIES);
-        assert!(cache.get(&make_key(0)).is_some());
-        assert!(cache.get(&make_key(1)).is_none());
-        assert!(cache.get(&make_key(CSV_CACHE_ENTRIES)).is_some());
     }
 }

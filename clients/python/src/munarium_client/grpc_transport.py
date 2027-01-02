@@ -30,6 +30,7 @@ from ._chunks import ChunkSource, resolve_chunks
 from ._errors import (
     InvalidInputError,
     OverloadedError,
+    QuotaExceededError,
     TransportError,
     UnexpectedError,
     UnsupportedError,
@@ -157,7 +158,7 @@ class _Core:
         ``is_command_retry_safe``).
 
         Reads retry any transient failure. Commands re-send the SAME key
-        ONLY on the typed ``overloaded`` — the server shed the request
+        only on overload or a minute quota refusal. The server refused the request
         before executing it. NEVER on a transport failure: the server
         records an idempotency key only AFTER the command completes, so a
         retry that overtakes an in-flight attempt executes it twice, and
@@ -185,7 +186,7 @@ class _Core:
                 if retry_class == "read":
                     again = err.transient
                 elif retry_class == "command":
-                    again = isinstance(err, OverloadedError)
+                    again = err.transient and isinstance(err, (OverloadedError, QuotaExceededError))
                 else:
                     again = False
                 if again and attempt <= self.retries:
@@ -571,6 +572,7 @@ class SyncGrpcIngest:
         media_type: str | None = None,
         filename: str | None = None,
         shape_ref: str | None = None,
+        document_date: str | None = None,
     ) -> m.PutSourceResult:
         """Upload source bytes. ``data`` is bytes or a zero-arg FACTORY
         returning an iterable of chunks: uploads are idempotent by content
@@ -583,7 +585,14 @@ class SyncGrpcIngest:
             try:
                 # Streaming uploads run without the per-request deadline.
                 resp = self._c.ingest.PutSource(
-                    gc.source_chunks(chunks, declared_sha256, media_type, filename, shape_ref),
+                    gc.source_chunks(
+                        chunks,
+                        declared_sha256,
+                        media_type,
+                        filename,
+                        shape_ref,
+                        document_date=document_date,
+                    ),
                     metadata=gc.metadata(self._c.token, None, self._c.uid),
                 )
             except grpc.RpcError as e:
@@ -597,6 +606,8 @@ class SyncGrpcIngest:
                 content_hash=resp.content_hash,
                 bytes_len=resp.bytes_len,
                 already_existed=resp.already_existed,
+                document_date=resp.document_date or None,
+                document_date_removed=resp.document_date_removed,
             )
 
     def record_ingest(
@@ -645,7 +656,7 @@ class SyncGrpcIngest:
         return result
 
     def ingest_batch(self, files: list[m.IngestFile | dict[str, Any]]) -> list[m.IngestResult]:
-        """Batch ingest (1..=500 files, client-guarded) with per-item
+        """Batch ingest (1..=5,000 files, client-guarded) with per-item
         outcomes — one failed file does not fail the batch."""
         check_bulk_files("batch", len(files))
         return self._send_slots(gc.prepare_ingest_files([m.coerce(m.IngestFile, f) for f in files]))
@@ -1007,6 +1018,7 @@ class SyncGrpcSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> m.TurnResult:
         gc.reject_zero("top_k", top_k)
         override = None
@@ -1027,6 +1039,7 @@ class SyncGrpcSessions:
             research_profile=research_profile or "",
             # ClearView C1: "" is the v1.4 behavior (no policy selected).
             collection_availability=collection_availability or "",
+            decline_certified=decline_certified,
             filter_json=json.dumps(filter) if filter is not None else "",
         )
         # A turn spends provider tokens — send once, never auto-retried,
@@ -1046,6 +1059,7 @@ class SyncGrpcSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> Iterator[m.TurnStreamEvent]:
         raise UnsupportedError(
             "streaming turns have no gRPC RPC today — use the REST client "
@@ -1103,13 +1117,18 @@ class SyncGrpcTokens:
         return m.TokenGrant(token=resp.token, jti=resp.jti, expires_at=resp.expires_at)
 
     def list(self, *, uid: str | None = None, active: bool | None = None) -> list[m.TokenInfo]:
+        return self.list_result(uid=uid, active=active).tokens
+
+    def list_result(self, *, uid: str | None = None, active: bool | None = None) -> m.TokenList:
         # proto3 bool: active=False and active=None land on the SAME wire
         # value (false) BY DESIGN — the server treats active=false as "all",
         # identical to the REST default — so unlike the zero/empty-list
         # sentinels this is NOT a reject case: nothing is lost.
         msg = admin_pb2.ListAccessTokensRequest(uid=uid or "", active=active or False)
         resp = self._c.call(self._c.admin.ListAccessTokens, msg, retry_class="read")
-        return [gc.parse_token_info(t) for t in resp.tokens]
+        return m.TokenList(
+            tokens=[gc.parse_token_info(t) for t in resp.tokens], truncated=resp.truncated
+        )
 
     def revoke(self, jti: str) -> m.RevokeResult:
         resp = self._c.call(

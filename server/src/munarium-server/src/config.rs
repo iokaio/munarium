@@ -5,11 +5,14 @@ use crate::settings::{self, values};
 use munarium_retrieval::direct::DirectSpoolLimits;
 
 /// Queued PostgreSQL direct preparation is opt-in on builders.
-pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoolLimits>> {
-    direct_spool_from_lookup(|key| std::env::var(key))
+pub(crate) fn direct_spool_from_env(
+    machine: crate::sizing::Builder,
+) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+    direct_spool_from_lookup(machine, |key| std::env::var(key))
 }
 
-fn direct_spool_from_lookup(
+pub(crate) fn direct_spool_from_lookup(
+    machine: crate::sizing::Builder,
     lookup: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> munarium_core::Result<Option<DirectSpoolLimits>> {
     use munarium_core::KernelError;
@@ -39,23 +42,22 @@ fn direct_spool_from_lookup(
         }
     }
 
-    let limits = DirectSpoolLimits::new(
+    const MEMORY: &str = "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES";
+    const DISK: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
+    let set = |key| !matches!(lookup(key), Err(VarError::NotPresent));
+    let sources = machine.sources(set(MEMORY)).0;
+    let mut limits = DirectSpoolLimits::new(
+        number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", sources)?,
+        number(&lookup, MEMORY, machine.memory().0)?,
         number(
             &lookup,
-            "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES",
-            munarium_limits::Limit::BuildSources.default_value() as usize,
-        )?,
-        number(
-            &lookup,
-            "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
-            munarium_limits::Limit::BuildMemory.default_value() as usize,
-        )?,
-        number(
-            &lookup,
-            "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
+            DISK,
             munarium_limits::Limit::BuildDisk.default_value(),
         )?,
     )?;
+    if !set(DISK) {
+        limits = limits.sharing_disk();
+    }
     const SEAL_BYTES: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
     if matches!(lookup(SEAL_BYTES), Err(VarError::NotPresent)) {
         return Ok(Some(limits));
@@ -83,7 +85,7 @@ pub struct Config {
     pub token_keys: munarium_access::CapabilityKeys,
     /// Legacy HS256 secret. Retain during a mixed-version rollout.
     pub token_secret: Option<Vec<u8>>,
-    /// Default TTL for issued tokens; issuance clamps to munarium_access::MAX_TTL_SECS.
+    /// Default TTL for issued tokens, already within `token.ttl_seconds`.
     pub token_ttl_secs: u64,
     /// Require X-Munarium-Uid / munarium-uid on every /v1 request (the uid contract).
     /// false substitutes uid="anonymous" — the migration escape hatch.
@@ -120,9 +122,9 @@ pub struct Config {
     /// `Retry-After: 1` (REST) / RESOURCE_EXHAUSTED (gRPC) instead of
     /// queueing into a latency collapse.
     pub max_concurrency: usize,
-    /// sqlx pool size (per instance). Cluster math: N_instances ×
-    /// MUNARIUM_DB_MAX_CONNS + in-flight runbook advisory-lock connections
-    /// must stay under postgres max_connections.
+    /// Request pool per Server, including seals until startup splits the budget.
+    /// Sizing also counts the heartbeat, run
+    /// leases, Code Mode claims and lookups and audit export connections separately.
     pub db_max_conns: u32,
     /// Idempotency-record retention; the janitor deletes older rows.
     /// 0 disables the janitor (records kept forever).
@@ -419,6 +421,7 @@ pub(crate) fn console_proxy_from_lookup(
         Some(crate::console_oidc::Direct {
             redirect_uri: format!("{}{}", public.origin, crate::console_oidc::CALLBACK),
             secret,
+            secret_ref,
         })
     } else {
         None
@@ -529,6 +532,7 @@ impl Config {
 
     pub fn from_env() -> Result<Self, String> {
         crate::metadata_filter::limits()?;
+        crate::recovery_window::seconds()?;
         let store = match settings::STORE.text().as_str() {
             "postgres" => StoreKind::Postgres,
             "memory" => StoreKind::Memory,
@@ -555,6 +559,8 @@ impl Config {
                         Ok(path) => std::fs::read_to_string(&path)
                             .map_err(|e| format!("MUNARIUM_STATIC_TOKEN_FILE {path}: {e}"))?,
                         Err(_) if std::env::var("MUNARIUM_CONSOLE_BOOTSTRAP").as_deref() == Ok("enabled") => String::new(),
+                        // Its only caller shows a certificate.
+                        Err(_) if std::env::var("MUNARIUM_SERVER_ROLE").as_deref() == Ok("search") => String::new(),
                         Err(_) => {
                             return Err(
                                 "MUNARIUM_AUTH_MODE=static requires MUNARIUM_STATIC_TOKENS or _FILE \
@@ -648,7 +654,7 @@ impl Config {
             shutdown_grace_secs: values::SHUTDOWN_GRACE_SECS.read()?,
             token_keys,
             token_secret,
-            token_ttl_secs: values::TOKEN_TTL_SECS.read()?,
+            token_ttl_secs: token_ttl_in_use(values::TOKEN_TTL_SECS.read()?),
             require_uid,
             interaction_body_max: values::INTERACTION_BODY_MAX.read()?,
             token_revocation_check,
@@ -741,7 +747,7 @@ mod extraction_reuse_tests {
 /// otherwise) and `az` under Postgres — production posture without making
 /// every local `docker compose up` reach for Azure, which the compose file
 /// overrides to `pg` explicitly.
-fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> {
+pub(crate) fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> {
     let default = match store {
         StoreKind::Postgres => "az",
         StoreKind::Memory => "mem",
@@ -956,6 +962,53 @@ pub fn pdf_extraction_from_env() -> Result<PdfExtractionConfig, String> {
 fn pdf_extraction_from(
     var: impl Fn(&str) -> Option<String>,
 ) -> Result<PdfExtractionConfig, String> {
+    pdf_extraction_for(var, true, usize::MAX, u64::MAX)
+}
+
+pub(crate) fn pdf_extraction_for(
+    var: impl Fn(&str) -> Option<String>,
+    larger: bool,
+    cpus: usize,
+    pool: u64,
+) -> Result<PdfExtractionConfig, String> {
+    use munarium_extract::IsolatedPdfLimits as Limits;
+    if !larger {
+        return pdf_with_defaults(var, Limits::LEGACY_PROFILE, false, cpus, pool);
+    }
+    let proposed = proposed_pdf_extraction(&var, cpus, pool)?;
+    if let PdfExtractionConfig::Isolated(limits, _) = proposed {
+        let defaults = limits.defaults_for_pool(pool);
+        if defaults != limits {
+            // Reapply every explicit setting and size slots for the limits
+            // that will actually run on this process.
+            return pdf_with_defaults(var, defaults, true, cpus, pool);
+        }
+    }
+    Ok(proposed)
+}
+
+/// Adoption must still check the larger reservation before accepting it.
+pub(crate) fn proposed_pdf_extraction(
+    var: impl Fn(&str) -> Option<String>,
+    cpus: usize,
+    pool: u64,
+) -> Result<PdfExtractionConfig, String> {
+    pdf_with_defaults(
+        var,
+        munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE,
+        true,
+        cpus,
+        pool,
+    )
+}
+
+fn pdf_with_defaults(
+    var: impl Fn(&str) -> Option<String>,
+    d: munarium_extract::IsolatedPdfLimits,
+    auto_slots: bool,
+    cpus: usize,
+    pool: u64,
+) -> Result<PdfExtractionConfig, String> {
     const MIB: u64 = 1024 * 1024;
     let number = |key: &str, default: u64| -> Result<u64, String> {
         match var(key) {
@@ -974,8 +1027,7 @@ fn pdf_extraction_from(
     {
         "inline" | "" => Ok(PdfExtractionConfig::Inline),
         "isolated" => {
-            let d = munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE;
-            let limits = munarium_extract::IsolatedPdfLimits {
+            let mut limits = munarium_extract::IsolatedPdfLimits {
                 memory_bytes: mebibytes("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", d.memory_bytes)?,
                 cpu_seconds: number("MUNARIUM_PDF_EXTRACTION_CPU_SECS", d.cpu_seconds)?,
                 wall_clock: std::time::Duration::from_secs(number(
@@ -997,6 +1049,9 @@ fn pdf_extraction_from(
                     d.queue_wait.as_secs(),
                 )?),
             };
+            if auto_slots && var("MUNARIUM_PDF_EXTRACTION_CONCURRENCY").is_none() {
+                limits.max_concurrent = limits.worker_count(cpus, pool);
+            }
             limits
                 .validate()
                 .map_err(|e| format!("MUNARIUM_PDF_EXTRACTION=isolated: {e}"))?;
@@ -1061,10 +1116,33 @@ pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
 /// while other work holds connections; a pool of 1 deadlocks writers
 /// against anything else (the store-pg lib.rs locked_head note).
 fn parse_db_max_conns() -> Result<u32, String> {
-    let n: u32 = values::DB_MAX_CONNS.read()?;
-    munarium_limits::Limit::DatabaseConnections.check(n.into()).map_err(|e|
-        format!("MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's FOR UPDATE transaction against any concurrent work): {e}"))?;
+    let n: u32 =
+        values::DB_MAX_CONNS.read_or(munarium_limits::Limit::DatabaseConnections.default_text())?;
+    check_db_max_conns(n)?;
     Ok(n)
+}
+
+pub(crate) fn check_db_max_conns(n: u32) -> Result<(), String> {
+    munarium_limits::Limit::DatabaseConnections.check(n.into()).map_err(|e|
+        format!("MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's FOR UPDATE transaction against any concurrent work): {e}"))
+}
+
+/// A default outside the limit still starts Server, which issues tokens with
+/// the nearest permitted lifetime, as earlier releases did.
+fn token_ttl_in_use(asked: u64) -> u64 {
+    let limit = munarium_limits::Limit::TokenTtl;
+    let used = asked.clamp(limit.definition().minimum, limit.max());
+    if used != asked {
+        tracing::warn!(
+            "MUNARIUM_TOKEN_TTL_SECS is {asked}, outside {} ({} to {}). Server uses {used}. \
+             Server {} refuses to start with such a value",
+            limit.definition().name,
+            limit.definition().minimum,
+            limit.max(),
+            munarium_limits::REFUSED_FROM
+        );
+    }
+    used
 }
 
 /// MUNARIUM_REPLICA_COUNT: how many instances share the database. 0 is a
@@ -1100,7 +1178,8 @@ fn resolve_instance_id() -> String {
 /// config error, not "unlimited" — it would refuse every request, and a
 /// server that starts only to shed everything is a half-started process.
 fn parse_max_concurrency() -> Result<usize, String> {
-    let n: usize = values::MAX_CONCURRENCY.read()?;
+    let n: usize =
+        values::MAX_CONCURRENCY.read_or(munarium_limits::Limit::PlaneRequests.default_text())?;
     munarium_limits::Limit::PlaneRequests
         .check(n as u64)
         .map_err(|e| {
@@ -1117,6 +1196,25 @@ pub(crate) fn env_test_lock() -> std::sync::MutexGuard<'static, ()> {
     // read a var another module's clear() had just removed).
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
     L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod token_ttl_tests {
+    #[test]
+    fn the_default_token_lifetime_stays_within_its_limit() {
+        let most = munarium_access::MAX_TTL_SECS;
+        assert_eq!(munarium_limits::Limit::TokenTtl.max(), most);
+        for (asked, used) in [
+            (0, 1),
+            (1, 1),
+            (3_600, 3_600),
+            (most, most),
+            (most + 1, most),
+            (u64::MAX, most),
+        ] {
+            assert_eq!(super::token_ttl_in_use(asked), used, "{asked}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1462,7 +1560,113 @@ mod pdf_extraction_tests {
     }
 
     #[test]
-    fn isolated_uses_the_provisional_defaults_and_reads_overrides() {
+    fn upgrades_keep_worker_identity_until_adoption() {
+        use munarium_extract::IsolatedPdfLimits;
+        let profile = |larger, cpus, pool, override_slots: Option<&str>| {
+            let PdfExtractionConfig::Isolated(profile, _) = pdf_extraction_for(
+                |key| match key {
+                    "MUNARIUM_PDF_EXTRACTION" => Some("isolated".into()),
+                    "MUNARIUM_PDF_EXTRACTION_CONCURRENCY" => override_slots.map(String::from),
+                    _ => None,
+                },
+                larger,
+                cpus,
+                pool,
+            )
+            .unwrap() else {
+                panic!("worker disabled")
+            };
+            profile
+        };
+        let old = profile(false, 32, u64::MAX, None);
+        assert_eq!(old, IsolatedPdfLimits::LEGACY_PROFILE);
+        assert_eq!(
+            (
+                old.memory_bytes,
+                old.cpu_seconds,
+                old.wall_clock.as_secs(),
+                old.max_output_bytes,
+                old.max_concurrent
+            ),
+            (536870912, 30, 60, 67108864, 2)
+        );
+        assert_ne!(old.identity(), profile(true, 32, u64::MAX, None).identity());
+        assert_eq!(profile(true, 32, u64::MAX, None).max_concurrent, 16);
+        assert_eq!(profile(true, 3, u64::MAX, None).max_concurrent, 3);
+        assert_eq!(
+            profile(true, 32, 6 * 1024 * 1024 * 1024, None).max_concurrent,
+            2
+        );
+        assert_eq!(
+            profile(true, 32, 1024 * 1024 * 1024, None).max_concurrent,
+            1
+        );
+        for larger in [false, true] {
+            assert_eq!(profile(larger, 1, 1024, Some("64")).max_concurrent, 64);
+        }
+    }
+
+    #[test]
+    fn isolated_identity_tracks_the_pool_without_replacing_explicit_limits() {
+        use munarium_extract::IsolatedPdfLimits as Limits;
+        let full = Limits::DEFAULT_PROFILE
+            .reservation(munarium_limits::Limit::UploadBytes.default_value() as usize)
+            as u64;
+        let profile = |pool, overrides: &[(&str, &str)]| {
+            let PdfExtractionConfig::Isolated(limits, _) = pdf_extraction_for(
+                |key| match key {
+                    "MUNARIUM_PDF_EXTRACTION" => Some("isolated".into()),
+                    _ => overrides
+                        .iter()
+                        .find(|(k, _)| key == *k)
+                        .map(|(_, v)| v.to_string()),
+                },
+                true,
+                4,
+                pool,
+            )
+            .unwrap() else {
+                panic!("worker disabled")
+            };
+            limits
+        };
+        assert_eq!(
+            profile(full - 1, &[]).identity(),
+            Limits::LEGACY_PROFILE.identity()
+        );
+        assert_eq!(
+            profile(full, &[]).identity(),
+            Limits::DEFAULT_PROFILE.identity()
+        );
+        assert_eq!(profile(2 << 30, &[]).max_concurrent, 2);
+        let PdfExtractionConfig::Isolated(proposed, _) = proposed_pdf_extraction(
+            |key| (key == "MUNARIUM_PDF_EXTRACTION").then(|| "isolated".to_owned()),
+            4,
+            1 << 30,
+        )
+        .unwrap() else {
+            panic!("worker disabled")
+        };
+        assert_eq!(proposed.identity(), Limits::DEFAULT_PROFILE.identity());
+        let explicit = profile(
+            1 << 30,
+            &[
+                ("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", "2048"),
+                ("MUNARIUM_PDF_EXTRACTION_CPU_SECS", "47"),
+                ("MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS", "98"),
+                ("MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB", "80"),
+                ("MUNARIUM_PDF_EXTRACTION_CONCURRENCY", "3"),
+            ],
+        );
+        assert_eq!(explicit.memory_bytes, 2 << 30);
+        assert_eq!(explicit.cpu_seconds, 47);
+        assert_eq!(explicit.wall_clock.as_secs(), 98);
+        assert_eq!(explicit.max_output_bytes, 80 << 20);
+        assert_eq!(explicit.max_concurrent, 3);
+    }
+
+    #[test]
+    fn isolated_uses_the_document_defaults_and_reads_overrides() {
         assert_eq!(
             parse(&[("MUNARIUM_PDF_EXTRACTION", "isolated")]).expect("isolated"),
             PdfExtractionConfig::Isolated(
@@ -1732,8 +1936,18 @@ mod direct_spool_tests {
     const QUOTA: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
     const SEAL: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
 
+    const GIB: u64 = 1 << 30;
+
     fn lookup(settings: &[(&str, &str)]) -> munarium_core::Result<Option<DirectSpoolLimits>> {
-        direct_spool_from_lookup(|key| {
+        on((1, GIB / 2), settings)
+    }
+
+    fn on(
+        (processors, memory): (u32, u64),
+        settings: &[(&str, &str)],
+    ) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+        let machine = crate::sizing::Builder { processors, memory };
+        direct_spool_from_lookup(machine, |key| {
             settings
                 .iter()
                 .find_map(|&(k, v)| (k == key).then(|| v.to_owned()))
@@ -1747,12 +1961,35 @@ mod direct_spool_tests {
         assert_eq!(lookup(&[(MODE, "off"), (SOURCES, "unused")]).unwrap(), None);
         assert_eq!(
             lookup(&[(MODE, "enabled")]).unwrap(),
-            Some(DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024).unwrap())
+            Some(
+                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * GIB)
+                    .unwrap()
+                    .sharing_disk()
+            )
         );
         assert!(lookup(&[(MODE, "automatic")])
             .unwrap_err()
             .to_string()
             .contains(MODE));
+    }
+
+    /// The machine decides only what the deployer left open. A source keeps
+    /// at least the room it always had, so each document still fits.
+    #[test]
+    fn build_defaults_follow_the_machine() {
+        let bounds = |machine, settings: &[(&str, &str)]| {
+            let all = [&[(MODE, "enabled")], settings].concat();
+            on(machine, &all).unwrap().unwrap().bounds()
+        };
+        let small = (1, GIB / 8);
+        let large = (16, 8 * GIB);
+        assert_eq!(bounds(small, &[]), (1, 128 << 20, 8 * GIB));
+        assert_eq!(bounds(large, &[]), (8, 1 << 30, 8 * GIB));
+        assert_eq!(bounds((4, 8 * GIB), &[]), (4, 1 << 30, 8 * GIB));
+        let memory = [(PREPARATION, "536870912")];
+        assert_eq!(bounds(large, &memory), (2, 512 << 20, 8 * GIB));
+        let sources = [(SOURCES, "3"), (QUOTA, "7")];
+        assert_eq!(bounds(large, &sources), (3, 1 << 30, 7));
     }
 
     #[test]
@@ -1790,8 +2027,9 @@ mod direct_spool_tests {
         assert_eq!(
             lookup(&[(MODE, "enabled"), (SEAL, "1000000")]).unwrap(),
             Some(
-                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * GIB)
                     .unwrap()
+                    .sharing_disk()
                     .with_seal_bytes(1_000_000)
                     .unwrap()
             ),

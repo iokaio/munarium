@@ -1,76 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use munarium_store_pg::audit_export as db;
+pub(super) use munarium_store_pg::audit_export::{page, sweep, Chain, Event};
 
 type DbResult<T> = Result<T, sqlx::Error>;
 
-// A snapshot cannot acquire another committed writer below its xmin.
-// Transactions with later commits, including subtransactions, stay on
-// the unread side. Rollbacks leave harmless holes in the identity.
-const PAGE: &str = "SELECT writer, serial, source, tenant_id, recorded_at,
-    CASE WHEN source='interactions' AND metadata->>'plane'='grpc'
-         THEN metadata || jsonb_build_object('method',(
-            SELECT CASE WHEN octet_length(i.method)<=256 THEN i.method END
-            FROM interactions i WHERE i.tenant_id=e.tenant_id AND i.id=e.row_key))
-         ELSE metadata END AS metadata, destination
-    FROM audit_export_events e
-    WHERE (writer,serial) > ($1,$2)
-      AND writer < pg_snapshot_xmin(pg_current_snapshot())::text::bigint
-    ORDER BY writer,serial LIMIT 128";
-
-pub(super) async fn page(c: &mut PgConnection, cursor: (i64, i64)) -> DbResult<Vec<Event>> {
-    sqlx::query_as(PAGE)
-        .bind(cursor.0)
-        .bind(cursor.1)
-        .fetch_all(c)
-        .await
-}
-
-#[derive(sqlx::FromRow)]
-struct Chain {
-    definition: String,
-    first_serial: i64,
-    rejected: i64,
-    expired_count: i64,
-    writer: i64,
-    serial: i64,
-    number: i64,
-    previous: String,
-    pending: Option<Vec<u8>>,
-    oldest: Option<DateTime<Utc>>,
-    last_success: Option<DateTime<Utc>>,
-    failure: Option<String>,
-    attempts: i32,
-    ready: bool,
-}
-
-impl Chain {
-    fn observe(&self, slot: &Slot) {
-        slot.update(|s| {
-            *s = Status {
-                oldest: self.oldest,
-                last_success: self.last_success,
-                pending: self.pending.is_some(),
-                failure: self.failure.clone().unwrap_or_default(),
-            }
-        });
-    }
+fn observe(row: &Chain, slot: &Slot) {
+    slot.update(|s| {
+        *s = Status {
+            oldest: row.oldest,
+            last_success: row.last_success,
+            pending: row.pending.is_some(),
+            failure: row.failure.clone().unwrap_or_default(),
+        }
+    });
 }
 
 async fn lock(c: &mut PgConnection, slot: &Slot, definition: &str) -> DbResult<Option<Chain>> {
-    let state: Option<Chain> = sqlx::query_as(
-        "SELECT definition,first_serial,rejected,expired_count,writer,serial,number,previous,pending,oldest,last_success,failure,attempts,
-         (retry_at IS NULL OR retry_at <= now()) AS ready
-         FROM audit_export_destinations d JOIN audit_export_registrations USING(name)
-         WHERE name=$1 FOR UPDATE OF d SKIP LOCKED")
-        .bind(&slot.dest.name)
-        .fetch_optional(c)
-        .await?;
+    let state = db::lock(c, &slot.dest.name).await?;
     if let Some(row) = &state {
         if row.definition != definition {
             slot.update(|s| s.failure = "configuration".into());
             return Ok(None);
         }
-        row.observe(slot);
+        observe(row, slot);
     }
     Ok(state)
 }
@@ -83,86 +36,20 @@ async fn flush(pool: &PgPool, slot: &Slot, definition: &str) -> DbResult<()> {
         if n == 0 {
             continue;
         }
-        let written = sqlx::query(
-            "INSERT INTO audit_export_events(source,destination,metadata)
-             SELECT 'capture',name,$3 FROM audit_export_registrations
-             WHERE name=$1 AND definition=$2",
-        )
-        .bind(&slot.dest.name)
-        .bind(definition)
-        .bind(json!({"gap":reason,"count":n}))
-        .execute(pool)
-        .await?;
-        if written.rows_affected() == 1 {
+        let loss = json!({"gap":reason,"count":n});
+        if db::add_loss(pool, &slot.dest.name, definition, loss).await? {
             counter.fetch_sub(n, Ordering::Relaxed);
         }
     }
     Ok(())
 }
 
-// Registration is part of preparing the first page. The sequence marker
-// only excludes events indexed before this registration. It is never the
-// cursor, since transactions can commit out of sequence.
-async fn register(c: &mut PgConnection, dest: &Destination, definition: &str) -> DbResult<()> {
-    let current: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM audit_export_registrations WHERE name=$1
-            AND (definition<>$2 OR configured_at>clock_timestamp()-interval '1 minute'))",
-    )
-    .bind(&dest.name)
-    .bind(definition)
-    .fetch_one(&mut *c)
-    .await?;
-    if current {
-        return Ok(());
+fn registration(dest: &Destination) -> db::Registration<'_> {
+    db::Registration {
+        name: &dest.name,
+        tenants: dest.tenants.as_deref(),
+        sources: dest.sources.as_deref(),
     }
-
-    // Serialize only actual registrations and refreshes. Read the previous
-    // deployment-wide horizon in a fresh statement after winning the lock.
-    // Another healthy destination means there was no capture outage.
-    sqlx::query("SELECT pg_advisory_xact_lock('audit_export_registrations'::regclass::int,119)")
-        .execute(&mut *c)
-        .await?;
-    let (off, resumed): (Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
-        "SELECT max(configured_at)+interval '30 days',clock_timestamp()
-         FROM audit_export_registrations",
-    )
-    .fetch_one(&mut *c)
-    .await?;
-    let changed = sqlx::query(
-        "INSERT INTO audit_export_registrations(name,definition,tenants,sources,configured_at)
-         VALUES ($1,$2,$3,$4,$5)
-         ON CONFLICT(name) DO UPDATE SET configured_at=$5
-         WHERE audit_export_registrations.definition=$2
-           AND audit_export_registrations.configured_at<=$5-interval '1 minute'",
-    )
-    .bind(&dest.name)
-    .bind(definition)
-    .bind(&dest.tenants)
-    .bind(&dest.sources)
-    .bind(resumed)
-    .execute(&mut *c)
-    .await?
-    .rows_affected();
-    if changed == 0 {
-        return Ok(());
-    }
-    sqlx::query("INSERT INTO audit_export_destinations(name) VALUES ($1) ON CONFLICT DO NOTHING")
-        .bind(&dest.name)
-        .execute(&mut *c)
-        .await?;
-    if let Some(start) = off.filter(|t| *t < resumed) {
-        // Fan out once to the names registered at resumption. The interval
-        // and the refresh commit together, even if a prior batch is pending.
-        sqlx::query(
-            "INSERT INTO audit_export_events(source,destination,recorded_at,metadata)
-            SELECT 'capture',name,$1,$2 FROM audit_export_registrations",
-        )
-        .bind(resumed)
-        .bind(json!({"gap":"capture_off","start":start,"end":resumed}))
-        .execute(c)
-        .await?;
-    }
-    Ok(())
 }
 
 // Synthetic counts occupy ordinary batch positions. Their transaction
@@ -174,9 +61,7 @@ async fn gaps(c: &mut PgConnection, row: &Chain) -> DbResult<Vec<Value>> {
         ("retention", row.expired_count),
     ] {
         if count > 0 {
-            let event: i64 = sqlx::query_scalar("SELECT nextval('audit_export_events_serial_seq')")
-                .fetch_one(&mut *c)
-                .await?;
+            let event = db::next_serial(c).await?;
             records.push(
                 json!({"version":1,"source":"capture","event":event.to_string(),
                 "at":Utc::now(),"gap":reason,"count":count}),
@@ -186,15 +71,12 @@ async fn gaps(c: &mut PgConnection, row: &Chain) -> DbResult<Vec<Value>> {
     Ok(records)
 }
 
-pub(super) const PREPARE_LOCK: &str =
-    "SELECT pg_advisory_xact_lock_shared('audit_export_events'::regclass::int,119)";
-
 pub(super) async fn prepare(pool: &PgPool, slot: &Slot, definition: &str) -> DbResult<bool> {
     let dest = &slot.dest;
     flush(pool, slot, definition).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query(PREPARE_LOCK).execute(&mut *tx).await?;
-    register(&mut tx, dest, definition).await?;
+    db::hold_events(&mut tx).await?;
+    db::register(&mut tx, registration(dest), definition).await?;
     let Some(row) = lock(&mut tx, slot, definition).await? else {
         // A matching replica can hold the send lock during a refresh.
         tx.commit().await?;
@@ -208,14 +90,7 @@ pub(super) async fn prepare(pool: &PgPool, slot: &Slot, definition: &str) -> DbR
     let mut selected = gaps(&mut tx, &row).await?;
     let prefix = selected.len();
     if events.is_empty() && selected.is_empty() {
-        let oldest: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT recorded_at FROM audit_export_events WHERE (writer,serial)>($1,$2)
-             ORDER BY writer,serial LIMIT 1",
-        )
-        .bind(row.writer)
-        .bind(row.serial)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let oldest = db::oldest_after(&mut tx, (row.writer, row.serial)).await?;
         slot.update(|s| s.oldest = oldest);
         tx.commit().await?;
         return Ok(false);
@@ -270,94 +145,21 @@ pub(super) async fn prepare(pool: &PgPool, slot: &Slot, definition: &str) -> DbR
         .last()
         .map_or((row.writer, row.serial), |e| (e.writer, e.serial));
     if prefix > 0 && body.is_some() {
-        sqlx::query("UPDATE audit_export_registrations SET expired_count=0 WHERE name=$1")
-            .bind(&dest.name)
-            .execute(&mut *tx)
-            .await?;
+        db::reset_expired(&mut tx, &dest.name).await?;
     }
-    sqlx::query(
-        "UPDATE audit_export_destinations SET writer=$2,serial=$3,pending=$4,
-            pending_hash=$5,oldest=$6,rejected=CASE WHEN $4 IS NULL THEN rejected ELSE 0 END
-            WHERE name=$1",
-    )
-    .bind(&dest.name)
-    .bind(last.0)
-    .bind(last.1)
-    .bind(&body)
-    .bind(hash)
-    .bind(oldest)
-    .execute(&mut *tx)
-    .await?;
+    let batch = db::Batch {
+        end: last,
+        body: body.as_deref(),
+        hash,
+        oldest,
+    };
+    db::store_batch(&mut tx, &dest.name, batch).await?;
     tx.commit().await?;
     slot.update(|s| {
         s.pending = body.is_some();
         s.oldest = oldest;
     });
     Ok(true)
-}
-
-// Serialize only against page preparation and other sweepers. A sender
-// waiting for a remote acknowledgment holds neither this advisory lock
-// nor the registration row used for loss accounting.
-pub(super) async fn sweep(pool: &PgPool) -> DbResult<u64> {
-    let mut tx = pool.begin().await?;
-    // Queue briefly behind active readers so overlapping page preparations
-    // cannot starve expiry. Bound the wait and retry on a later sweep.
-    sqlx::query("SET LOCAL lock_timeout='250ms'")
-        .execute(&mut *tx)
-        .await?;
-    if let Err(error) =
-        sqlx::query("SELECT pg_advisory_xact_lock('audit_export_events'::regclass::int,119)")
-            .execute(&mut *tx)
-            .await
-    {
-        if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03") {
-            tx.rollback().await?;
-            return Ok(0);
-        }
-        return Err(error);
-    }
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM audit_export_registrations
-        WHERE configured_at > now()-interval '30 days')",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    let passed = sqlx::query(
-        "DELETE FROM audit_export_events e USING (
-        SELECT writer,serial FROM audit_export_events WHERE (writer,serial) <=
-        (SELECT writer,serial FROM audit_export_destinations ORDER BY writer,serial LIMIT 1)
-        ORDER BY writer,serial LIMIT 2048 FOR UPDATE SKIP LOCKED
-    ) p WHERE (e.writer,e.serial)=(p.writer,p.serial)",
-    )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    // The indexed timestamp is the local capture time, not the caller's
-    // event time. Do not count filtered or already frozen events as lost.
-    let expired: i64 = sqlx::query_scalar(
-        "WITH removed AS (
-        DELETE FROM audit_export_events e USING (
-            SELECT writer,serial FROM audit_export_events
-            WHERE indexed_at <= CASE WHEN $1 THEN now()-interval '30 days' ELSE 'infinity'::timestamptz END
-            ORDER BY indexed_at LIMIT 2048 FOR UPDATE SKIP LOCKED
-        ) q WHERE (e.writer,e.serial)=(q.writer,q.serial) RETURNING e.*
-    ), losses AS (
-        SELECT r.name, count(*) AS n FROM audit_export_registrations r
-        JOIN audit_export_destinations d USING(name)
-        JOIN removed e ON (e.writer,e.serial)>(d.writer,d.serial)
-          AND e.serial>r.first_serial AND (e.destination=r.name OR
-              (e.destination IS NULL AND (r.tenants IS NULL OR e.tenant_id=ANY(r.tenants))
-               AND (r.sources IS NULL OR e.source=ANY(r.sources))))
-        GROUP BY r.name
-    ), counted AS (
-        UPDATE audit_export_registrations r SET expired_count=expired_count+l.n
-        FROM losses l WHERE r.name=l.name
-    ) SELECT count(*) FROM removed")
-        .bind(active)
-        .fetch_one(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(passed + expired as u64)
 }
 
 pub(crate) fn spawn_cleanup(workers: &crate::lifecycle::Workers, pool: &PgPool) {
@@ -449,22 +251,13 @@ pub(super) async fn tick(
                 (0, false)
             };
             let pause = retry_pause(if none_accepted { row.attempts } else { 0 }, None);
-            let last: Option<DateTime<Utc>> = sqlx::query_scalar(
-                "UPDATE audit_export_destinations SET number=number+1,previous=pending_hash,
-                pending=NULL,pending_hash=NULL,oldest=NULL,rejected=$2,
-                last_success=CASE WHEN $3 THEN last_success ELSE clock_timestamp() END,
-                failure=CASE WHEN $3 THEN 'receiver_rejected' END,
-                attempts=CASE WHEN $5 THEN least(7,attempts+1) ELSE 0 END,
-                retry_at=CASE WHEN $3 THEN clock_timestamp()+make_interval(secs=>$4) END
-                WHERE name=$1 RETURNING last_success",
-            )
-            .bind(&slot.dest.name)
-            .bind(rejected)
-            .bind(partial)
-            .bind(pause)
-            .bind(none_accepted)
-            .fetch_one(&mut *tx)
-            .await?;
+            let answer = db::Answer {
+                rejected,
+                partial,
+                pause,
+                none_accepted,
+            };
+            let last = db::finish_batch(&mut tx, &slot.dest.name, answer).await?;
             tx.commit().await?;
             slot.update(|s| {
                 *s = Status {
@@ -487,16 +280,7 @@ pub(super) async fn tick(
             } else {
                 reason
             };
-            sqlx::query(
-                "UPDATE audit_export_destinations SET failure=$2,
-                attempts=least(7,attempts+1),retry_at=clock_timestamp()+make_interval(secs=>$3)
-                WHERE name=$1",
-            )
-            .bind(&slot.dest.name)
-            .bind(reason)
-            .bind(pause)
-            .execute(&mut *tx)
-            .await?;
+            db::retry_batch(&mut tx, &slot.dest.name, reason, pause).await?;
             tx.commit().await?;
             slot.update(|s| s.failure = reason.into());
             Ok(false)

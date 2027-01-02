@@ -81,6 +81,7 @@ impl PgRetrieval {
                  WHERE o.tenant_id=$1 AND o.collection_id=$2 AND NOT o.explicit AND r.denied
              )
              SELECT c.source_id, s.filename, s.content_hash, s.media_type, s.bytes_len,
+                    to_char(s.document_date, 'YYYY-MM-DD') AS document_date,
                     r.path AS denied_path, COALESCE(o.explicit, true) AS explicit
                FROM candidates c
                LEFT JOIN sources s ON s.tenant_id=$1 AND s.source_id=c.source_id
@@ -118,7 +119,7 @@ impl PgRetrieval {
         version: &str,
     ) -> Result<()> {
         source_retention::assert_collection_version(
-            self.pool(),
+            &mut *self.reader().await?,
             &self.tenant_id,
             collection,
             version,
@@ -132,6 +133,8 @@ impl PgRetrieval {
         collection: &str,
         exclusions: &RetentionExclusions,
     ) -> Result<()> {
+        // No denial can commit between this check and the commit of the build.
+        source_retention::hold_denials(tx, &self.tenant_id).await?;
         let denied: bool = sqlx::query_scalar("SELECT collection_retention_denied($1, $2, $3)")
             .bind(&self.tenant_id)
             .bind(collection)
@@ -156,6 +159,16 @@ impl PgRetrieval {
     ) -> Result<()> {
         source_retention::assert_collection_version(&mut **tx, &self.tenant_id, collection, index)
             .await?;
+        munarium_store_pg::index_removals::refuse_retired(
+            tx,
+            &self.tenant_id,
+            "collection",
+            collection,
+            index,
+        )
+        .await?;
+        munarium_store_pg::rollout::hold_for_passages(&mut *tx, &self.tenant_id, collection, index)
+            .await?;
         sqlx::query(
             "UPDATE collection_vocabularies
                 SET vocabulary = vocabulary || '{\"groups\":[],\"sampled_sources\":[],\"corpus_fingerprint\":\"\",\"origin\":\"none\",\"status\":\"pending\"}',
@@ -177,10 +190,11 @@ impl PgRetrieval {
         .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
-        Ok(())
+        munarium_store_pg::search_servers::end(&mut **tx, &self.tenant_id, "collection", collection)
+            .await
     }
 
-    pub(crate) async fn lock_collection_activation(
+    pub async fn lock_collection_activation(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         collection: &str,

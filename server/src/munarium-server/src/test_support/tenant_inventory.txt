@@ -1,0 +1,176 @@
+# file function table count: reason. See tenant_inventory.rs.
+munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
+munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
+munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_pins 1: joined on the tenant of each candidate
+munarium-store-pg/src/artifact_damage.rs verifying_attempts artifact_integrity_incidents 1: joined on the tenant of each attempt
+munarium-store-pg/src/artifact_damage.rs verifying_attempts artifact_repair_attempts 1: a replica verifies for every tenant it serves
+munarium-store-pg/src/attempts.rs retire_orphaned_direct_stage index_build_attempts 2: the attempt ID of a local directory finds its tenant, an ID that is not unique is refused
+munarium-store-pg/src/attempts.rs tenants_with_sealed_attempts index_build_attempts 1: lists the tenants with unfinished work on this node
+munarium-store-pg/src/audit_export.rs PAGE audit_export_events 1: the export sends the audit records of all tenants to the operator
+munarium-store-pg/src/audit_export.rs PAGE interactions 1: the audit record being sent names the tenant and the row
+munarium-store-pg/src/audit_export.rs add_loss audit_export_events 1: a record of lost events belongs to no tenant
+munarium-store-pg/src/audit_export.rs oldest_after audit_export_events 1: the export sends the audit records of all tenants to the operator
+munarium-store-pg/src/audit_export.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
+munarium-store-pg/src/audit_export.rs sweep audit_export_events 2: removes sent records of all tenants by age
+munarium-store-pg/src/audit_split/receipts.rs step audit_effect_receipts 2: receipt maintenance scans unconfirmed effects across tenants and confirms each by its tenant and effect key
+munarium-store-pg/src/audit_split/receipts.rs step interactions 1: each receipt matches an interaction by tenant, interaction ID, creation time and generation
+munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
+munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
+munarium-store-pg/src/claim_buckets.rs TABLE_FIRST claims 1: locks the table and reads no row
+munarium-store-pg/src/claim_buckets.rs source {table} 1: puts the parts of the table together, and each caller adds the tenant
+munarium-store-pg/src/claim_parts.rs check claims 1: looks in the whole table for one ID with the reserved form
+munarium-store-pg/src/cleanup.rs remove sessions 1: closes idle sessions of all tenants by age
+munarium-store-pg/src/cleanup.rs remove {table} 2: removes old records of all tenants by age
+munarium-store-pg/src/compute.rs save mcp_invocations 1: the invocation primary key selects the row and IS NOT DISTINCT FROM compares a non-null tenant column with a required tenant string
+munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion
+munarium-store-pg/src/compute/queue_metrics.rs load cq_run 1: worker scaling counts all tenants of one queue by profile and worker without returning tenant data
+munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here
+munarium-store-pg/src/console_sessions.rs create console_sessions 1: removes expired sessions of all tenants by age
+munarium-store-pg/src/console_sessions.rs end_in console_sessions 2: the target names the tenant, or the secret session handle at sign-out
+munarium-store-pg/src/console_sessions.rs mapping_inputs console_sessions 1: the secret session handle finds the session, its tenant is checked afterwards
+munarium-store-pg/src/console_sessions.rs resolve console_sessions 2: the secret session handle finds the tenant, a proxy session must match its tenant too
+munarium-store-pg/src/console_sign_in.rs changes console_sign_in_changes 1: the offline command of the database operator reads the changes of every tenant, the console passes its tenant
+munarium-store-pg/src/console_sign_in.rs end console_sign_in_changes 1: the offline command ends the settings of the whole environment and keeps the tenant of its last decision
+munarium-store-pg/src/document_defaults/adoption.rs impact collection_sources 2: the preview for the database operator counts the sources of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs impact collections 3: the preview for the database operator counts the collections of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs impact index_versions 2: the preview for the database operator counts the active indexes of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs impact source_retention 2: joined on the tenant of each source
+munarium-store-pg/src/document_defaults/adoption.rs impact sources 2: the preview for the database operator counts the sources of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs snapshot index_build_jobs 1: the change for the whole Server waits for the running jobs of all tenants
+munarium-store-pg/src/evaluations.rs complete evaluation_questions 1: joined on the tenant of each run
+munarium-store-pg/src/evaluations.rs complete evaluation_runs 1: any Server finishes the runs of all tenants, and each is then read and ended by its tenant and id
+munarium-store-pg/src/evaluations.rs settle_lost evaluation_questions 1: any Server settles abandoned questions of all tenants by age
+munarium-store-pg/src/evaluations.rs take evaluation_questions 2: joined on the tenant of each run
+munarium-store-pg/src/evaluations.rs take evaluation_runs 1: any Server continues the evaluations of all tenants, and each question is taken by its tenant and run
+munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scans expiry and declared erasures across tenants
+munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
+munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID
+munarium-store-pg/src/index_removals.rs claim index_artifact_removals 2: takes the given up index files of all tenants whose recovery window has ended, each is removed under its own address
+munarium-store-pg/src/index_removals.rs release index_artifact_removals 2: dates the given up index files of all tenants, whoever gave them up
+munarium-store-pg/src/index_removals.rs versions_after index_artifacts 1: lists the versions of all tenants that have index files, each is looked at under its own tenant
+munarium-store-pg/src/index_removals.rs versions_with_files_after index_artifact_removals 1: joined to the artifact of the same tenant
+munarium-store-pg/src/index_removals.rs versions_with_files_after index_artifacts 1: lists the versions of all tenants with index files for the erasure report, each is looked at under its own tenant
+munarium-store-pg/src/index_removals.rs versions_with_files_after source_retention 1: joined to the artifact of the same tenant
+munarium-store-pg/src/index_removals.rs waiting index_artifact_removals 2: counts the index files that wait for their removal over all tenants for a metric, and returns only two numbers
+munarium-store-pg/src/interaction_archive.rs page {} 1: the verified export copies one whole expired range of every tenant, in the order of tenant and record
+munarium-store-pg/src/interaction_bodies.rs confirm interaction_admissions 1: any pending admission in the detached range blocks removal for the whole range
+munarium-store-pg/src/interaction_bodies.rs confirm interaction_holds 1: any hold in the detached range blocks removal for the whole range
+munarium-store-pg/src/interaction_bodies.rs totals interactions 1: storage totals compare body links for the entire range with the object inventory
+munarium-store-pg/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
+munarium-store-pg/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
+munarium-store-pg/src/interactions.rs verify_batch interaction_admissions 1: each admission matches the tenant and ID bound in its batch entry
+munarium-store-pg/src/interactions.rs verify_batch interactions 1: each interaction matches the tenant and ID bound in its batch entry
+munarium-store-pg/src/jobs.rs backlog index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
+munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
+munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
+munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
+munarium-store-pg/src/mcp_calls.rs note_session mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-store-pg/src/mcp_calls.rs record_outcome mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_calls.rs record_receipt mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-store-pg/src/mcp_calls.rs start mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_calls.rs withhold mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_calls.rs withhold mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-store-pg/src/mcp_token_attempts.rs mark_uncertain mcp_token_attempts 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_token_attempts.rs release mcp_token_attempts 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_token_attempts.rs reserve mcp_token_attempts 1: joined on its primary key to a scope row that has the tenant
+munarium-store-pg/src/mcp_token_attempts.rs settle mcp_token_attempts 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/object_check.rs read evidence_artifacts 1: the check after a restore compares the rows of all tenants with the object store
+munarium-store-pg/src/object_check.rs read evidence_grants 1: joined on the tenant of each evidence row that the check after a restore reads
+munarium-store-pg/src/object_check.rs read index_artifacts 1: the check after a restore compares the rows of all tenants with the object store
+munarium-store-pg/src/object_check.rs read source_retention 1: joined on the tenant of each source that the check after a restore reads
+munarium-store-pg/src/object_check.rs read sources 1: the check after a restore compares the rows of all tenants with the object store
+munarium-store-pg/src/object_check.rs still_named evidence_artifacts 1: the check after a restore looks for live rows that name an erased object, joined on the tenant of each object
+munarium-store-pg/src/object_check.rs still_named source_retention 1: the check after a restore looks for live rows that name an erased object, joined on the tenant of each object
+munarium-store-pg/src/object_check.rs still_named sources 1: the check after a restore looks for live rows that name an erased object, joined on the tenant of each object
+munarium-store-pg/src/original_moves.rs blockers evidence_artifacts 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs blockers source_retention 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs extra original_move_locations 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs extra source_retention 1: match denied target paths to their tenant and original
+munarium-store-pg/src/original_moves.rs outstanding original_move_locations 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs outstanding source_retention 1: operator totals exclude denied sources matched by tenant and source ID
+munarium-store-pg/src/original_moves.rs page evidence_artifacts 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs page evidence_grants 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs page source_retention 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_moves.rs page sources 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_restore.rs abandoned_targets original_move_locations 1: operator status totals open target obligations per abandoned move across tenants
+munarium-store-pg/src/original_restore.rs compatible original_move_locations 2: compare open locations by tenant and object across two physical stores during recovery
+munarium-store-pg/src/original_restore.rs compatible original_restore_records 1: a return can recover a declared loss of the same tenant and object
+munarium-store-pg/src/original_restore.rs extras evidence_artifacts 1: match restored keys to unpurged artifacts by tenant and path
+munarium-store-pg/src/original_restore.rs extras original_restore_records 1: reject restored bytes of an erased artifact by tenant and ID
+munarium-store-pg/src/original_restore.rs extras source_retention 1: exclude completed purges by tenant and source
+munarium-store-pg/src/original_restore.rs extras sources 1: match the full restored listing to source paths in each tenant
+munarium-store-pg/src/original_restore.rs finish original_restore_records 1: resolve only the verified losses of this offline comparison on publication
+munarium-store-pg/src/original_restore.rs invalid evidence_artifacts 1: validate each declared artifact against its tenant and ID before comparison
+munarium-store-pg/src/original_restore.rs invalid source_retention 1: reject declared erasures on hold by tenant and source
+munarium-store-pg/src/original_restore.rs invalid sources 1: validate each declared source against its tenant and ID before comparison
+munarium-store-pg/src/original_restore.rs losses original_restore_records 1: operator status counts unresolved losses across the catalog
+munarium-store-pg/src/original_restore.rs pg_keys source_blobs 1: offline recovery checks every tenant and blob name against the catalog
+munarium-store-pg/src/original_restore.rs record_page original_restore_records 1: stage verified losses by tenant and object for this restore pass
+munarium-store-pg/src/original_restore.rs record_page source_retention 1: preserve denial by tenant and source during offline recovery
+munarium-store-pg/src/original_restore.rs record_page sources 1: update the URI of the checked tenant and revision after full comparison
+munarium-store-pg/src/original_restore.rs referenced evidence_artifacts 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced original_delete_retries 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced original_move_locations 1: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced original_restore_records 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced source_retention 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced sources 1: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_retirement.rs page original_move_locations 1: operator retirement pages through all tenants for one location of one move
+munarium-store-pg/src/original_retirement.rs pending original_move_locations 1: match outstanding obligations to each tenant and source in operator status
+munarium-store-pg/src/original_retirement.rs pending source_retention 1: operator status counts denied sources across the catalog
+munarium-store-pg/src/original_retirement.rs pg_rows_remain source_blobs 1: refuse whole store completion if any tenant still has PostgreSQL original bytes
+munarium-store-pg/src/original_switch.rs pg_conflicts evidence_artifacts 1: preflight compares each destination row against evidence of the same tenant and path
+munarium-store-pg/src/original_switch.rs pg_conflicts original_move_locations 2: compare owned copies and verified receipts against the same tenant and path
+munarium-store-pg/src/original_switch.rs pg_conflicts source_blobs 2: preflight checks all tenants and final comparison checks missing PostgreSQL destination rows
+munarium-store-pg/src/original_switch.rs pg_conflicts source_retention 1: exempt only a denied original matched by tenant and source
+munarium-store-pg/src/original_switch.rs pg_conflicts sources 1: preflight matches each destination row by tenant and original path
+munarium-store-pg/src/original_switch.rs reconcile original_move_locations 1: reconcile a verified catalog page by tenant, source, path and content hash
+munarium-store-pg/src/original_switch.rs reconcile source_retention 1: skip denials matched to the tenant and source of each metadata update
+munarium-store-pg/src/original_switch.rs reconcile sources 1: change recorded locations only for the same tenant, source, path and revision in the verified page
+munarium-store-pg/src/original_switch.rs retries original_delete_retries 1: operator status lists refused deletions for the entire catalog
+munarium-store-pg/src/original_switch.rs retry_count original_delete_retries 1: ops gauge counts all refused deletions without tenant labels
+munarium-store-pg/src/original_switch.rs reusable original_move_locations 1: receipt comparison joins a catalog page on tenant, object and revision
+munarium-store-pg/src/original_switch.rs verified_count original_move_locations 1: compare all verified target paths with the full destination listing
+munarium-store-pg/src/original_switch/cleanup.rs due evidence_artifacts 1: keyset sweep of expired unheld artifacts in the moving catalog
+munarium-store-pg/src/original_switch/cleanup.rs due original_move_locations 1: exclude artifacts with obligations by tenant and evidence ID from the pre-copy sweep
+munarium-store-pg/src/original_switch/cleanup.rs interrupted evidence_artifacts 1: list all unheld artifacts awaiting an authorized retry before the switch
+munarium-store-pg/src/original_switch/cleanup.rs interrupted original_delete_retries 1: retain interrupted DELETE requests by tenant and artifact after provisional copies are cleared
+munarium-store-pg/src/original_switch/cleanup.rs interrupted original_move_locations 2: compare interrupted move obligations by tenant and evidence ID with the verified target
+munarium-store-pg/src/original_switch/cleanup.rs report evidence_artifacts 2: operator totals of expired copies and holds for the entire catalog
+munarium-store-pg/src/original_switch/cleanup.rs report original_move_locations 2: operator totals of verified and pending locations for the entire catalog
+munarium-store-pg/src/original_switch/cleanup.rs report source_retention 3: operator totals of held and denied originals for the entire catalog
+munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
+munarium-store-pg/src/platform_authority.rs any_enrolled platform_authority 1: a start asks whether any tenant is enrolled
+munarium-store-pg/src/prepare.rs number_findings gate_findings 1: upgrade preparation assigns finding IDs across all tenants in physical page batches
+munarium-store-pg/src/prepare.rs raise_lineages anchors 1: each anchor contributes only to the matching tenant and version in the upgrade batch
+munarium-store-pg/src/prepare.rs raise_lineages lineage_heads 1: the upgrade raises each sequence by matching both tenant and lineage root
+munarium-store-pg/src/prepare.rs raise_lineages memory_versions 1: the upgrade visits every version in tenant and version order to rebuild lineage sequences
+munarium-store-pg/src/prepare.rs raise_lineages mesh_counters 1: each counter contributes only to the matching tenant and version in the upgrade batch
+munarium-store-pg/src/prepare.rs raise_lineages promises 1: promise and fulfillment sequences are counted only for the matching tenant and version
+munarium-store-pg/src/prepare.rs report_other_severities gate_findings 1: upgrade preparation counts the findings of all tenants whose severity the console does not list, and logs only the number
+munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
+munarium-store-pg/src/reports.rs usage sessions 1: joined on the tenant of the turns, in the other part of the statement
+munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant
+munarium-store-pg/src/run_leases.rs take_interrupted runbook_runs 1: any Server continues the interrupted runs of all tenants, and each is taken by its tenant and id
+munarium-store-pg/src/search_servers.rs ready index_artifact_bindings 1: joined on the tenant of each version that waits
+munarium-store-pg/src/search_servers.rs ready index_artifact_residency_snapshots 1: compared with the tenant of each version that waits
+munarium-store-pg/src/search_servers.rs ready index_version_waits 1: a search Server serves all tenants and activates each version under its own tenant
+munarium-store-pg/src/search_servers.rs waits index_version_waits 1: a search Server serves all tenants and checks each waiting version under its own tenant
+munarium-store-pg/src/session_ranges.rs is_empty {table} 1: asks whether a range has any row, of no matter which tenant
+munarium-store-pg/src/session_ranges.rs reaches_beyond {table} 1: a range has one bound for all tenants
+munarium-store-pg/src/session_ranges.rs time_order session_turns 1: reads no row, the column only gives its sort order
+munarium-store-pg/src/session_removal.rs keeps session_holds 1: a range has the turns of all tenants, so a hold of any tenant keeps it
+munarium-store-pg/src/session_removal.rs keeps sessions 1: reads the sessions of each tenant in turn, because a range has the turns of all tenants
+munarium-store-pg/src/session_removal.rs tenants {table} 2: lists the tenants whose sessions a range can have
+munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant
+munarium-store-pg/src/vocabulary_turns.rs take vocabulary_tenant_turns 2: the worker takes the next tenants that are due and then works on each by itself
+munarium-store-pg/src/warmer.rs publish index_artifact_residency_snapshots 2: withdraw or renew all tenant observations of this environment and node, using tenant in every artifact key
+munarium-store-pg/src/warmer.rs scopes artifact_integrity_pins 1: read each selected artifact's pin in its tenant for process readiness
+munarium-store-pg/src/warmer.rs scopes collection_source_binding_origins 1: match each denied source to its binding origin in the same tenant
+munarium-store-pg/src/warmer.rs scopes collection_sources 1: join denied sources to collections of the same tenant for process readiness
+munarium-store-pg/src/warmer.rs scopes index_artifact_bindings 1: match each selected version to both slots in its tenant
+munarium-store-pg/src/warmer.rs scopes index_artifact_members 1: resolve all parts of each selected head within its tenant
+munarium-store-pg/src/warmer.rs scopes index_artifacts 2: read the bound head and its sources within each selector's tenant
+munarium-store-pg/src/warmer.rs scopes index_version_waits 1: a search Server opens the waiting versions of all tenants, each under its own tenant
+munarium-store-pg/src/warmer.rs scopes index_versions 1: resolve every selected scope within its tenant for process readiness
+munarium-store-pg/src/warmer.rs scopes retrieval_rollout 1: a replica loads the indexes of every tenant it serves
+munarium-store-pg/src/warmer.rs scopes source_retention 1: collect denials of all tenants for the process-wide serving set

@@ -1,0 +1,19 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if and .Values.gateway.enabled (include "munarium.zones" .) }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: munarium-zone-proxy
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          labels: { app: munarium-zone-proxy }
+          topologySpreadConstraints:
+            {{- include "munarium.zoneRule" "munarium-zone-proxy" | nindent 12 }}
+      envoyPDB:
+        maxUnavailable: 1
+{{- end }}

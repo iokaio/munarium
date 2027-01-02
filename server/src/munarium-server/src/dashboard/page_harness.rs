@@ -278,6 +278,9 @@ pub(super) fn cases() -> Vec<Case> {
             .matrix(Transport::NameMismatch, Condition::Healthy)
             .expect(&["not-configured"]),
         Case::page("/admin/reviews").expect(&["empty"]),
+        Case::page("/admin/evaluations").expect(&[]),
+        Case::page("/admin/evaluations/new").expect(&[]),
+        Case::page("/admin/evaluations/new?runbook=a@1").view().expect(&[]),
         Case::page("/admin/reviews?kind=finding").expect(&["ok"]),
         Case::page("/admin/reviews?kind=finding")
             .view()
@@ -821,7 +824,7 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
             let token = issuer.sign(&claims, "issuer-key");
             let proxy = state.console.proxy.as_ref().unwrap();
             let claims = proxy.verifier.verify(&token).await.unwrap();
-            let (tenant, operator) = proxy.mapping.resolve(&claims).await.unwrap();
+            let (tenant, operator) = proxy.mapping.resolve(&claims, None).await.unwrap();
             let id = console_sessions::new_session_id();
             let reentry = console_sessions::proxy_reentry(&state, &tenant, &operator)
                 .await
@@ -1451,7 +1454,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn settings_postgres_harness_keeps_records_tenant_scoped() {
         let database_url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");
         let tenant = format!("s16-{}", uuid::Uuid::new_v4());
@@ -1498,7 +1501,7 @@ mod tests {
             );
             state
                 .providers
-                .apply(&state, owner, &yaml)
+                .apply(owner, &yaml)
                 .await
                 .expect("fixture provider must be accepted");
         }
@@ -1670,7 +1673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn s15_collection_actions_review_and_confirm_against_postgres() {
         let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");
         let tenant = format!("s15-{}", uuid::Uuid::new_v4());
@@ -1842,11 +1845,7 @@ mod tests {
         assert_eq!(pointer.as_deref(), Some("s15-v1"));
 
         let provider = "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: s15-endpoint}\nspec:\n  provider: openai-compatible\n  endpoint: https://127.0.0.1:9\n  models: {rerank: [s15-model]}\n  budgets: {dailyTotalTokens: 5000}\n";
-        state
-            .providers
-            .apply(&state, &tenant, provider)
-            .await
-            .unwrap();
+        state.providers.apply(&tenant, provider).await.unwrap();
         sqlx::query(
             "INSERT INTO collection_inference_bindings
               (tenant_id, collection_id, revision, state, provider_config, rerank, timeout_ms, prior_index_id, updated_by)
@@ -1923,7 +1922,7 @@ mod tests {
         assert_eq!(post(rollback.clone(), form("wrong", &review)).await.0, 422);
         assert_eq!(post(rollback.clone(), form(&id, &review)).await.0, 200);
         assert_eq!(post(rollback, form(&id, &review)).await.0, 409);
-        let binding = crate::inference::describe(&state, &tenant, &id)
+        let binding = crate::inference::describe(&state.inference_for(&tenant).unwrap(), &id)
             .await
             .unwrap();
         assert_eq!(binding.state, "rolled_back");

@@ -13,20 +13,28 @@ use bytes::Bytes;
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
 use std::{
+    future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::Duration,
 };
+use tokio::time::{sleep, Sleep};
 use tonic::{body::BoxBody, Status};
 
 pub type Hold = Arc<Mutex<Reservation>>;
 
 pub fn limit(path: &str) -> usize {
+    if path.starts_with("/munarium.search.v1.") {
+        return crate::search_servers::REQUEST_BYTES;
+    }
     if !path.starts_with("/mmp.v1.") {
         return body_budget::PUBLIC;
     }
     if let Some((_, route)) = grpc_api::route(path) {
-        if !route.starts_with("/v1") || route == "/v1/application-tokens" {
+        if !route.starts_with("/v1")
+            || matches!(route, "/v1/application-tokens" | "/v1/application-grants")
+        {
             return body_budget::PUBLIC;
         }
         let cap = match route {
@@ -48,8 +56,12 @@ fn oversize(len: u64, limit: usize, bridge: bool) -> Status {
         && len <= (rest::MAX_SOURCE_BYTES + body_budget::PUBLIC) as u64
     {
         let cap = limit.saturating_sub(body_budget::PUBLIC);
-        let error =
-            body_budget::too_large(munarium_limits::Limit::RequestBytes.refusal(cap as u64, None));
+        let id = if cap as u64 == munarium_limits::Limit::SealRequest.max() {
+            munarium_limits::Limit::SealRequest
+        } else {
+            munarium_limits::Limit::RequestBytes
+        };
+        let error = body_budget::too_large(id.refusal(cap as u64, None));
         return grpc_api::refusal(error.into());
     }
     Status::out_of_range(format!(
@@ -299,6 +311,74 @@ impl Body for Checked {
     }
 }
 
+/// Ends a call whose body stops arriving, before anything reads from it.
+/// A reflection stream holds no slot and may stay open between questions.
+pub fn timed(req: Request<BoxBody>, idle: Duration) -> Request<BoxBody> {
+    let path = req.uri().path();
+    if path.starts_with("/grpc.reflection.") {
+        return req;
+    }
+    let bridge = grpc_api::route(path).is_some();
+    req.map(|body| {
+        BoxBody::new(Timed {
+            body,
+            bridge,
+            idle,
+            wait: None,
+        })
+    })
+}
+
+struct Timed {
+    body: BoxBody,
+    bridge: bool,
+    idle: Duration,
+    /// Runs while a reader waits for data, not while the call works.
+    wait: Option<Pin<Box<Sleep>>>,
+}
+impl Timed {
+    fn stopped(&mut self, cx: &mut Context<'_>) -> Poll<Status> {
+        let (idle, bridge) = (self.idle, self.bridge);
+        let wait = self.wait.get_or_insert_with(|| Box::pin(sleep(idle)));
+        wait.as_mut().poll(cx).map(|()| {
+            let limit = munarium_limits::Limit::RequestIdle;
+            let error = body_budget::timed_out(limit, idle.as_secs());
+            if bridge {
+                grpc_api::refusal(error.into())
+            } else {
+                error.to_status()
+            }
+        })
+    }
+}
+impl Body for Timed {
+    type Data = Bytes;
+    type Error = Status;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
+        let frame = match Pin::new(&mut self.body).poll_frame(cx) {
+            Poll::Pending => return self.stopped(cx).map(|e| Some(Err(e))),
+            Poll::Ready(frame) => frame,
+        };
+        // An empty part is not progress.
+        let empty = |f: &Frame<Bytes>| f.data_ref().is_some_and(Bytes::is_empty);
+        if !matches!(&frame, Some(Ok(f)) if empty(f)) {
+            self.wait = None;
+        } else if let Poll::Ready(e) = self.stopped(cx) {
+            return Poll::Ready(Some(Err(e)));
+        }
+        Poll::Ready(frame)
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
 // ServerApiRequest fields 1 and 2 carry path and query parameters. Read
 // only the bounded envelope before field 3, never materialize the file to
 // discover its grant. The normal handler checks the decoded parameters again.
@@ -390,7 +470,7 @@ pub async fn bridge(
         return Err(Status::permission_denied("platform peer required"));
     }
     if !platform
-        && route != "/v1/application-tokens"
+        && !matches!(route, "/v1/application-tokens" | "/v1/application-grants")
         && (route.starts_with("/v1") || route == "/healthai")
     {
         let uid = if route.starts_with("/v1") {
@@ -415,6 +495,11 @@ pub async fn bridge(
             }
         }
     }
+    if !platform && crate::quotas::counted(method, route) {
+        if let Err(e) = crate::quotas::principal(state, req.headers()).await {
+            return Err(e.status().await);
+        }
+    }
     let declared = length(&req)?;
     if platform || (method == "PUT" && route == "/v1/evidence/{evidence_id}/bytes") {
         let cap = limit(req.uri().path());
@@ -427,6 +512,9 @@ pub async fn bridge(
                 .ok_or_else(|| Status::invalid_argument("missing tenant"))?;
             body_access::platform(state, peer.as_ref(), tenant, route, method)
                 .map_err(grpc_api::refusal)?;
+            if let Err(e) = state.quotas.charge(tenant, "").await {
+                return Err(e.status().await);
+            }
         } else {
             let uid = body_access::uid(state, req.headers(), "munarium-uid")
                 .map_err(grpc_api::refusal)?;
@@ -476,6 +564,25 @@ impl AsRef<[u8]> for Encoded {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// A call that needs no check but the one of its bytes, in both directions.
+pub async fn counted<S>(
+    state: Arc<AppState>,
+    req: Request<BoxBody>,
+    mut inner: S,
+) -> Result<axum::http::Response<BoxBody>, S::Error>
+where
+    S: tower::Service<Request<BoxBody>, Response = axum::http::Response<BoxBody>>,
+{
+    let req = timed(req, state.request_idle);
+    let checked = length(&req).and_then(|declared| guard(&state, req, declared, Bytes::new()));
+    let (req, hold) = match checked {
+        Ok(pair) => pair,
+        Err(e) => return Ok(e.into_http()),
+    };
+    let response = inner.call(req).await?;
+    Ok(response.map(|body| retain(body, hold, None)))
 }
 
 pub fn retain(body: BoxBody, hold: Hold, permit: Permit) -> BoxBody {

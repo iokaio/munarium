@@ -4,7 +4,7 @@
 #   docker compose --profile cluster up    -> + a SECOND server instance and an Envoy
 #                                             round-robining both on :8443 — the local
 #                                             N-replica demo (docs/ops/clustering.md)
-#   docker compose --profile s3 up minio   -> + MinIO for the s3 source-store smoke
+#   docker compose --profile s3 up s3      -> + SeaweedFS for the s3 source-store smoke
 #                                             (gated test: MUNARIUM_TEST_S3_ENDPOINT)
 #
 # HTTPS end to end (1.6.0): the one-shot tls-init service generates a
@@ -147,19 +147,26 @@ services:
       ENVOY_UID: "65532"
       ENVOY_GID: "65532"
 
-  minio:
-    # S3-compatible smoke target for the munarium-store-objects s3 backend.
-    # Off by default (profile) — CI and the normal dev loop never start it.
+  s3:
+    # SeaweedFS (Apache-2.0), an S3-compatible target for the s3 backend of
+    # munarium-store-objects. Off by default (profile): CI and the normal dev
+    # loop never start it. It creates the bucket "sources" on start.
     profiles: [s3]
-    image: minio/minio:latest@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
-    command: ["server", "/data", "--console-address", ":9001"]
+    image: chrislusf/seaweedfs:4.60@sha256:0a796e4ce986c7ebe3993de8b356ef5c702fe113f18ce999b82f872170e98bae
+    command: ["mini", "-dir=/data", "-bucket=sources"]
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      AWS_ACCESS_KEY_ID: s3dev
+      AWS_SECRET_ACCESS_KEY: s3dev-secret
     ports:
-      - "${MUNARIUM_HOST_MINIO:-9000}:9000"   # S3 API
-      - "${MUNARIUM_HOST_MINIO_UI:-9001}:9001" # web console
-    volumes: [miniodata:/data]
+      - "${MUNARIUM_HOST_S3:-9000}:8333" # S3 API
+    volumes: [s3data:/data]
+    healthcheck:
+      # Healthy once the bucket is there and the store can give out space, so
+      # "up --wait" returns when an upload succeeds.
+      test: ["CMD-SHELL", "curl -fs -o /dev/null http://127.0.0.1:8888/buckets/sources/ && curl -fs http://127.0.0.1:9333/dir/assign | grep -q fid"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
   envoy:
     profiles: [gateway]
@@ -183,5 +190,5 @@ services:
 
 volumes:
   pgdata:
-  miniodata:
+  s3data:
   tls:

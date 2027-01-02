@@ -1,0 +1,51 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if include "munarium.scaleWorkers" . }}
+{{- $q := include "munarium.queue" . | fromJson }}
+{{- if not $q }}
+{{- fail "compute.autoscaling requires compute.enabled" }}
+{{- end }}
+{{- if or (gt (len $q.name) 63) (not (regexMatch "^[A-Za-z0-9]([-_.A-Za-z0-9]*[A-Za-z0-9])?$" $q.name)) }}
+{{- fail "compute.autoscaling needs a queue name suitable for a Kubernetes label" }}
+{{- end }}
+{{- $a := .Values.compute.autoscaling }}
+{{- $min := dig "minReplicas" 1 $a }}
+{{- $max := $a.maxReplicas }}
+{{- range $n := list $min $max }}
+  {{- if or (not (regexMatch "^[1-9][0-9]{0,9}$" (toString $n))) (gt (int64 $n) 2147483647) }}
+    {{- fail "compute.autoscaling needs positive minReplicas and maxReplicas" }}
+  {{- end }}
+{{- end }}
+{{- if gt (int64 $min) (int64 $max) }}
+{{- fail "compute.autoscaling.minReplicas exceeds maxReplicas" }}
+{{- end }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: munarium-compute
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: munarium-compute
+  minReplicas: {{ $min }}
+  maxReplicas: {{ $max }}
+  metrics:
+    - type: External
+      external:
+        metric:
+          name: munarium_compute_desired_workers
+          selector:
+            matchLabels:
+              deployment: munarium-server
+              queue: {{ $q.name | quote }}
+        target:
+          type: AverageValue
+          averageValue: "1"
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+{{- end }}

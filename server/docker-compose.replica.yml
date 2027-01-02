@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Optional overlay for externally provisioned PgBouncer and a standby.
+# Supply the three URIs from the environment. See docs/guides/replica-reads.md.
+x-database: &database
+  MUNARIUM_DATABASE_URL: "${MUNARIUM_DATABASE_URL:?Set the primary pooler URI}"
+  MUNARIUM_DATABASE_DIRECT_URL: "${MUNARIUM_DATABASE_DIRECT_URL:?Set the direct primary URI}"
+  MUNARIUM_REPLICA_URL: "${MUNARIUM_REPLICA_URL:?Set the read-only standby URI}"
+  MUNARIUM_REPLICA_RECEIVER: "${MUNARIUM_REPLICA_RECEIVER:-replica_ops.receiver}"
+  MUNARIUM_REPLICA_MAX_CONNS:
+
+services:
+  munarium-server:
+    environment: *database
+  munarium-server-b:
+    environment: *database

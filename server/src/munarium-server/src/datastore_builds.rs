@@ -28,18 +28,18 @@ use munarium_retrieval::build_metrics::{
 use munarium_retrieval::mirror::{
     ArtifactStoreFactory, LocalStoreFactory, MirrorContext, MirrorOutcome,
 };
-use munarium_retrieval::RequiredVersionsPolicy;
-use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
+use munarium_retrieval::{Activation, RequiredVersionsPolicy};
+use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::attempts::BuildAttempts;
 use munarium_store_pg::jobs::{JobFence, JobSignal};
+use munarium_store_pg::storage_report::{self, Fleet};
 
 use munarium_api_types as dto;
 
 use crate::error::ApiError;
 use crate::state::AppState;
-use sqlx::Row as _;
 
-fn staging_root() -> Result<std::path::PathBuf> {
+pub(crate) fn staging_root() -> Result<std::path::PathBuf> {
     std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
         .or_else(|_| {
             std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
@@ -155,6 +155,27 @@ impl ArtifactStoreFactory for ObjectStoreFactory {
     }
 }
 
+/// The directory of `MUNARIUM_DATASTORE_ARTIFACT_STORE=file`.
+pub(crate) fn local_artifact_root() -> Result<String> {
+    std::env::var("MUNARIUM_DATASTORE_ARTIFACT_ROOT")
+        .or_else(|_| {
+            std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                .map(|r| format!("{}/l2", r.trim_end_matches(['/', '\\'])))
+        })
+        .map_err(|_| {
+            KernelError::InvalidInput(
+                "MUNARIUM_DATASTORE_ARTIFACT_STORE=file needs \
+                 MUNARIUM_DATASTORE_ARTIFACT_ROOT (or MUNARIUM_DATASTORE_LOCAL_ROOT, \
+                 under which an l2/ directory is used)"
+                    .into(),
+            )
+        })
+}
+
+fn artifact_store_kind() -> String {
+    std::env::var("MUNARIUM_DATASTORE_ARTIFACT_STORE").unwrap_or_else(|_| "file".to_string())
+}
+
 /// Where L2 artifacts live for this deployment.
 ///
 /// Built per call rather than cached on the state: it is used by builds and
@@ -164,27 +185,13 @@ impl ArtifactStoreFactory for ObjectStoreFactory {
 pub(crate) fn artifact_store_factory(
     source: &crate::config::SourceStoreConfig,
 ) -> Result<Arc<dyn ArtifactStoreFactory>> {
-    let kind =
-        std::env::var("MUNARIUM_DATASTORE_ARTIFACT_STORE").unwrap_or_else(|_| "file".to_string());
-    match kind.as_str() {
+    match artifact_store_kind().as_str() {
         "file" => {
             // A directory of its own, NOT the L1 cache root. L1 holds
             // hydrated copies that eviction may delete at any moment; L2 is
             // durable truth. One directory serving both would let the
             // evictor delete the only copy.
-            let root = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_ROOT")
-                .or_else(|_| {
-                    std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
-                        .map(|r| format!("{}/l2", r.trim_end_matches(['/', '\\'])))
-                })
-                .map_err(|_| {
-                    KernelError::InvalidInput(
-                        "MUNARIUM_DATASTORE_ARTIFACT_STORE=file needs \
-                             MUNARIUM_DATASTORE_ARTIFACT_ROOT (or MUNARIUM_DATASTORE_LOCAL_ROOT, \
-                             under which an l2/ directory is used)"
-                            .into(),
-                    )
-                })?;
+            let root = local_artifact_root()?;
             Ok(Arc::new(LocalStoreFactory::new(root)))
         }
         "az" | "s3" | "gcs" => {
@@ -205,15 +212,17 @@ pub(crate) fn artifact_store_factory(
 }
 
 impl AppState {
-    /// A tenant-scoped mirror-build context.
+    /// The artifact catalog of a tenant. Status, verify, bind and promote need
+    /// no build context, and so no staging directory: a Server that only
+    /// answers requests has none.
+    pub(crate) fn artifact_catalog(&self, tenant_id: &str) -> Result<ArtifactCatalog> {
+        let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
+        Ok(ArtifactCatalog::new(pool.clone(), tenant_id))
+    }
+
+    /// A tenant-scoped mirror-build context. It asks for the staging directory.
     pub fn mirror_context(&self, tenant_id: &str) -> Result<MirrorContext> {
-        let pool = self.pg_pool().ok_or_else(|| {
-            KernelError::InvalidInput(
-                "index artifacts require the postgres store (MUNARIUM_STORE=postgres): the \
-                 catalog, bindings and attempts are all durable truth"
-                    .into(),
-            )
-        })?;
+        let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
         mirror_context(
             pool,
             &self.config.source_store,
@@ -222,6 +231,131 @@ impl AppState {
             tenant_id,
         )
     }
+
+    /// [`Self::mirror_context`] for a build. It divides an index into parts
+    /// only while every Server that may serve requests can search them. An
+    /// older Server would refuse the index during a rolling update.
+    pub(crate) async fn build_context(
+        &self,
+        tenant_id: &str,
+        fence: Option<&JobFence>,
+        signal: Option<&JobSignal>,
+    ) -> Result<MirrorContext> {
+        let mut ctx = self.mirror_context(tenant_id)?;
+        ctx.job_fence = fence.cloned();
+        ctx.job_signal = signal.cloned();
+        if ctx.part_passages.is_some() {
+            let obstacle = match crate::replica_fleet::index_parts_obstacle(self).await {
+                Ok(obstacle) => obstacle,
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(reason) = obstacle {
+                tracing::info!(%reason, "this build seals the whole index into one artifact");
+                ctx.part_passages = None;
+            }
+        }
+        Ok(ctx)
+    }
+
+    /// `retrieval` for a build of a collection index. The new version stores
+    /// only the passages of changed documents while every Server that may
+    /// serve requests can read such a version. An older one would answer from
+    /// the changed documents alone.
+    pub(crate) async fn storing_changes(
+        &self,
+        retrieval: munarium_retrieval::Retrieval,
+    ) -> Result<munarium_retrieval::Retrieval> {
+        let mut from = munarium_retrieval::changed_rows_from(
+            std::env::var("MUNARIUM_INDEX_CHANGED_ROWS_FROM")
+                .ok()
+                .as_deref(),
+        )?;
+        if from.is_some() {
+            let obstacle = match crate::replica_fleet::changed_rows_obstacle(self).await {
+                Ok(obstacle) => obstacle,
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(reason) = obstacle {
+                tracing::info!(%reason, "this build stores every passage of the version");
+                from = None;
+            }
+        }
+        Ok(retrieval.with_changed_rows_from(from))
+    }
+
+    /// `retrieval` for a queued build of `collection`. A large version keeps
+    /// its passages only in the parts of its index if the operator set a size
+    /// for that, the collection is searched there, and every Server that may
+    /// serve requests does so.
+    pub(crate) async fn keeping_passages_in_parts(
+        &self,
+        retrieval: munarium_retrieval::Retrieval,
+        tenant: &str,
+        collection: &str,
+        spool: Option<munarium_retrieval::direct::DirectSpoolLimits>,
+    ) -> Result<munarium_retrieval::Retrieval> {
+        let mut from = passages_in_parts_from()?;
+        if from.is_some() {
+            let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
+            let served = munarium_store_pg::rollout::RolloutSelector::new(pool.clone(), tenant)
+                .get("collection", collection)
+                .await?
+                .is_some_and(|entry| entry.serving == "datastore");
+            let obstacle = match rows_needed(spool, &artifact_store_kind(), served) {
+                Some(reason) => Some(reason.to_owned()),
+                None => match crate::replica_fleet::passages_in_parts_obstacle(self).await {
+                    Ok(obstacle) => obstacle,
+                    Err(e) => Some(e.to_string()),
+                },
+            };
+            if let Some(reason) = obstacle {
+                tracing::info!(%reason, collection, "this build stores its passages in PostgreSQL");
+                from = None;
+            }
+        }
+        Ok(retrieval.with_passages_in_parts_from(from))
+    }
+}
+
+/// Why a build of a collection stores its passages in PostgreSQL, apart from
+/// the other Servers.
+fn rows_needed(
+    spool: Option<munarium_retrieval::direct::DirectSpoolLimits>,
+    artifact_store: &str,
+    served_from_parts: bool,
+) -> Option<&'static str> {
+    match spool {
+        None => Some("MUNARIUM_DATASTORE_DIRECT_SPOOL is not enabled"),
+        Some(limits) if limits.seals_one_artifact() => {
+            Some("MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES makes one artifact of the whole index")
+        }
+        // Nobody can make a lost part again from PostgreSQL.
+        Some(_) if artifact_store == "file" => {
+            Some("MUNARIUM_DATASTORE_ARTIFACT_STORE=file is not an object store")
+        }
+        Some(_) if !served_from_parts => Some("the collection is searched in PostgreSQL"),
+        Some(_) => None,
+    }
+}
+
+/// The size from which the passages of a version are only in the parts of its
+/// index. Nobody can make such a part again from PostgreSQL. A restore of the
+/// database must therefore still find it, and that needs a recovery window.
+pub(crate) fn passages_in_parts_from() -> Result<Option<u64>> {
+    let from = munarium_retrieval::passages_in_parts_from(
+        std::env::var("MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM")
+            .ok()
+            .as_deref(),
+    )?;
+    let window = crate::recovery_window::seconds().map_err(KernelError::InvalidInput)?;
+    if from.is_some() && window.is_none() {
+        return Err(KernelError::InvalidInput(
+            "MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM needs MUNARIUM_RECOVERY_WINDOW_DAYS, so that \
+             a restored database still finds the parts that hold its passages"
+                .into(),
+        ));
+    }
+    Ok(from)
 }
 
 fn mirror_context(
@@ -242,6 +376,11 @@ fn mirror_context(
     )?;
 
     Ok(MirrorContext {
+        part_passages: munarium_retrieval::parts::part_passages(
+            std::env::var("MUNARIUM_DATASTORE_PART_PASSAGES")
+                .ok()
+                .as_deref(),
+        )?,
         publication_damage: munarium_retrieval::damage::PublicationGate::for_mode(
             damage_mode,
             pool.clone(),
@@ -285,7 +424,7 @@ pub fn tenant_path_hash(tenant_id: &str) -> String {
 /// container replaced: the credential path — managed identity, SAS, the ambient
 /// AWS chain — is the part worth sharing, and reusing the source client itself
 /// would point artifacts at the sources container.
-fn artifact_object_store(
+pub(crate) fn artifact_object_store(
     source: &crate::config::SourceStoreConfig,
     container: &str,
 ) -> Result<Arc<munarium_store_objects::ObjectSourceStore>> {
@@ -359,9 +498,8 @@ pub async fn op_artifact_status(
     tenant_id: &str,
     index_version_id: &str,
 ) -> Result<dto::IndexArtifactStatusDto> {
-    let ctx = state.mirror_context(tenant_id)?;
-    let artifacts = ctx
-        .catalog
+    let catalog = state.artifact_catalog(tenant_id)?;
+    let artifacts = catalog
         .artifacts_for_version(index_version_id)
         .await?
         .into_iter()
@@ -382,7 +520,7 @@ pub async fn op_artifact_status(
         BindingSlot::Shadow,
         BindingSlot::Serving,
     ] {
-        if let Some(b) = ctx.catalog.binding(index_version_id, slot).await? {
+        if let Some(b) = catalog.binding(index_version_id, slot).await? {
             bindings.push(dto::IndexArtifactBindingDto {
                 slot: slot.as_str().to_string(),
                 artifact_id: b.artifact_id,
@@ -409,8 +547,9 @@ pub async fn op_verify_artifacts(
     tenant_id: &str,
     index_version_id: &str,
 ) -> Result<Vec<dto::IndexArtifactVerifyDto>> {
-    let ctx = state.mirror_context(tenant_id)?;
-    let rows = ctx.catalog.artifacts_for_version(index_version_id).await?;
+    let catalog = state.artifact_catalog(tenant_id)?;
+    let stores = artifact_store_factory(&state.config.source_store)?;
+    let rows = catalog.artifacts_for_version(index_version_id).await?;
     if rows.is_empty() {
         return Err(KernelError::NotFound {
             kind: "index artifact",
@@ -420,7 +559,7 @@ pub async fn op_verify_artifacts(
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let store = ctx.stores.store_for_prefix(&row.artifact_uri)?;
+        let store = stores.store_for_prefix(&row.artifact_uri)?;
         let artifact_id = row.artifact_id.clone();
         // Opening an artifact is CPU- and IO-bound synchronous work: hashing
         // every component and materializing a lexical index. It runs on the
@@ -475,9 +614,7 @@ pub async fn op_rebuild_artifact_fenced(
     fence: Option<&JobFence>,
     signal: Option<&JobSignal>,
 ) -> Result<dto::IndexArtifactBuildDto> {
-    let mut ctx = state.mirror_context(tenant_id)?;
-    ctx.job_fence = fence.cloned();
-    ctx.job_signal = signal.cloned();
+    let ctx = state.build_context(tenant_id, fence, signal).await?;
     let outcome = state
         .retrieval_for(tenant_id)?
         .rebuild_version(&ctx, index_version_id)
@@ -504,10 +641,10 @@ pub async fn op_bind_artifact(
                 .into(),
         ));
     }
-    let ctx = state.mirror_context(tenant_id)?;
+    let catalog = state.artifact_catalog(tenant_id)?;
     let bound = match req.expected_generation {
         None => {
-            ctx.catalog
+            catalog
                 .bind_new(
                     index_version_id,
                     slot,
@@ -518,7 +655,7 @@ pub async fn op_bind_artifact(
                 .await?
         }
         Some(expected) => {
-            ctx.catalog
+            catalog
                 .rebind(
                     index_version_id,
                     slot,
@@ -561,103 +698,13 @@ pub async fn op_promote_artifact(
     req: &dto::IndexArtifactPromoteRequest,
     actor: &str,
 ) -> Result<dto::IndexArtifactBindingDto> {
-    let pool = state
-        .pg_pool()
-        .ok_or_else(|| KernelError::InvalidInput("promotion requires the postgres store".into()))?;
-
-    let env = state.deployment_environment_id();
-    let expectations = sqlx::query(
-        "SELECT plane, deployment_revision, minimum_fresh_nodes, minimum_open_nodes,
-                required_mode
-           FROM retrieval_plane_expectations WHERE environment_id = $1",
-    )
-    .bind(&env)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    for exp in &expectations {
-        let plane: String = exp.get("plane");
-        let revision: String = exp.get("deployment_revision");
-        let minimum: i32 = exp.get("minimum_fresh_nodes");
-        let required_mode: String = exp.get("required_mode");
-        let fresh: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM retrieval_node_snapshots
-              WHERE environment_id = $1 AND plane = $2 AND deployment_revision = $3
-                AND retrieval_mode = $4 AND admission_state = 'ready'
-                AND last_seen_at > now() - make_interval(secs => $5)",
-        )
-        .bind(&env)
-        .bind(&plane)
-        .bind(&revision)
-        .bind(&required_mode)
-        .bind(crate::storage_api::STALE_AFTER_SECS as f64)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        if fresh < minimum as i64 {
-            return Err(KernelError::InvalidInput(format!(
-                "plane {plane}@{revision} expects {minimum} fresh ready node(s) in mode                  {required_mode}; observed {fresh}. Promotion waits for the fleet, not the other way around"
-            )));
-        }
-    }
-
-    let ctx = state.mirror_context(tenant_id)?;
-
-    // The staged-open half of the fleet gate needs the staged ARTIFACT id,
-    // read before the CAS. A rebind between this read and the CAS is caught
-    // by the CAS itself (the caller supplied the staged generation), so the
-    // read does not need its own lock.
-    let staged = ctx
-        .catalog
-        .binding(index_version_id, BindingSlot::Staged)
-        .await?
-        .ok_or_else(|| {
-            KernelError::InvalidInput(format!(
-                "no staged binding for {index_version_id}; there is nothing to promote"
-            ))
-        })?;
-    for exp in &expectations {
-        let plane: String = exp.get("plane");
-        let revision: String = exp.get("deployment_revision");
-        let minimum_open: i32 = exp
-            .try_get::<Option<i32>, _>("minimum_open_nodes")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        if minimum_open <= 0 {
-            continue;
-        }
-        let open: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT r.node_id)
-               FROM index_artifact_residency_snapshots r
-               JOIN retrieval_node_snapshots n
-                 ON n.environment_id = r.environment_id AND n.node_id = r.node_id
-              WHERE r.environment_id = $1 AND r.tenant_id = $2
-                AND r.index_version_id = $3 AND r.artifact_id = $4
-                AND r.residency_state = 'open'
-                AND r.last_seen_at > now() - make_interval(secs => $5)
-                AND n.plane = $6 AND n.deployment_revision = $7",
-        )
-        .bind(&env)
-        .bind(tenant_id)
-        .bind(index_version_id)
-        .bind(&staged.artifact_id)
-        .bind(crate::storage_api::STALE_AFTER_SECS as f64)
-        .bind(&plane)
-        .bind(&revision)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        if open < minimum_open as i64 {
-            return Err(KernelError::InvalidInput(format!(
-                "plane {plane}@{revision} expects the staged candidate open on {minimum_open} \
-                 node(s); observed {open}. Prewarm first (prewarm_staged=true), then promote"
-            )));
-        }
-    }
-
-    let bound = ctx
-        .catalog
+    let expected = (
+        req.expected_staged_generation,
+        req.expected_serving_generation,
+    );
+    check_promotion(state, tenant_id, index_version_id, Some(expected)).await?;
+    let bound = state
+        .artifact_catalog(tenant_id)?
         .promote_staged(
             index_version_id,
             req.expected_staged_generation,
@@ -671,6 +718,125 @@ pub async fn op_promote_artifact(
         artifact_id: bound.artifact_id,
         generation: bound.generation,
     })
+}
+
+fn fleet<'a>(environment: &'a str, expected: &'a storage_report::Expectation) -> Fleet<'a> {
+    Fleet {
+        environment,
+        plane: &expected.plane,
+        revision: &expected.deployment_revision,
+        fresh_secs: crate::storage_api::STALE_AFTER_SECS as f64,
+    }
+}
+
+/// `open_for` names the generations of the staged and the serving binding of
+/// a caller who may promote. A promotion that is refused only because the
+/// artifact is not open then has it opened.
+pub(crate) async fn check_promotion(
+    state: &AppState,
+    tenant_id: &str,
+    index_version_id: &str,
+    open_for: Option<(i64, i64)>,
+) -> Result<()> {
+    let pool = crate::postgres_only::INDEX_PROMOTION.pool(state)?;
+
+    let env = state.deployment_environment_id();
+    let expectations = storage_report::expectations(pool, &env, None).await?;
+    for exp in &expectations {
+        let (plane, revision) = (&exp.plane, &exp.deployment_revision);
+        let (minimum, required_mode) = (exp.minimum_fresh_nodes, &exp.required_mode);
+        let fresh = fleet(&env, exp).ready(pool, required_mode).await?;
+        if fresh < minimum as i64 {
+            return Err(KernelError::InvalidInput(format!(
+                "plane {plane}@{revision} expects {minimum} fresh ready node(s) in mode                  {required_mode}; observed {fresh}. Promotion waits for the fleet, not the other way around"
+            )));
+        }
+    }
+
+    let catalog = state.artifact_catalog(tenant_id)?;
+
+    // The staged-open half of the fleet gate needs the staged ARTIFACT id,
+    // read before the CAS. A rebind between this read and the CAS is caught
+    // by the CAS itself (the caller supplied the staged generation), so the
+    // read does not need its own lock.
+    let staged = catalog
+        .binding(index_version_id, BindingSlot::Staged)
+        .await?
+        .ok_or_else(|| {
+            KernelError::InvalidInput(format!(
+                "no staged binding for {index_version_id}; there is nothing to promote"
+            ))
+        })?;
+    let gate = state.server_role().gate(env.clone());
+    // Nothing opens a version that was never in use until it is asked for.
+    let open_it = || async {
+        let Some((staged_generation, serving_generation)) = open_for else {
+            return Ok(());
+        };
+        let serving = catalog
+            .binding(index_version_id, BindingSlot::Serving)
+            .await?
+            .map_or(0, |b| b.generation);
+        if (staged.generation, serving) != (staged_generation, serving_generation) {
+            return Err(KernelError::InvalidInput(format!(
+                "staged is at generation {} and serving at {serving}, not {staged_generation} and {serving_generation}; re-read the bindings and decide again",
+                staged.generation
+            )));
+        }
+        let artifact = catalog
+            .artifact(index_version_id, &staged.artifact_id)
+            .await?;
+        if !artifact.is_some_and(|a| a.state == ArtifactState::Verified) {
+            return Err(KernelError::InvalidInput(format!(
+                "staged artifact {} is not verified; a promotion asserts servability",
+                staged.artifact_id
+            )));
+        }
+        let retrieval = state.retrieval_for(tenant_id)?;
+        retrieval
+            .reference()
+            .open_before_promotion(&gate, index_version_id)
+            .await
+    };
+    for exp in &expectations {
+        let (plane, revision) = (&exp.plane, &exp.deployment_revision);
+        let minimum_open = exp.minimum_open_nodes;
+        if minimum_open <= 0 {
+            continue;
+        }
+        let open = fleet(&env, exp)
+            .with_open(pool, tenant_id, index_version_id, &staged.artifact_id)
+            .await?;
+        if open < minimum_open as i64 {
+            open_it().await?;
+            return Err(KernelError::InvalidInput(format!(
+                "plane {plane}@{revision} expects the staged candidate open on {minimum_open} \
+                 node(s); observed {open}. If the collection is not served from the datastore, \
+                 set prewarm_staged=true; try again in a minute"
+            )));
+        }
+    }
+
+    let holders = gate
+        .holders(pool, tenant_id, index_version_id, &staged.artifact_id)
+        .await?;
+    if !gate.admits(holders) {
+        open_it().await?;
+        return Err(KernelError::InvalidInput(format!(
+            "{} of {} live search Servers have the staged artifact open. Promotion waits until all have; try again in a minute",
+            holders.open, holders.live
+        )));
+    }
+    if holders.live < i64::from(gate.listed) {
+        tracing::warn!(
+            index_version_id,
+            live = holders.live,
+            listed = gate.listed,
+            "an artifact is promoted while search Servers are missing"
+        );
+    }
+
+    Ok(())
 }
 
 /// Mirror every serving-required version of a collection.
@@ -693,9 +859,7 @@ pub async fn op_backfill_collection_fenced(
     fence: Option<&JobFence>,
     signal: Option<&JobSignal>,
 ) -> Result<dto::IndexArtifactBackfillResponse> {
-    let mut ctx = state.mirror_context(tenant_id)?;
-    ctx.job_fence = fence.cloned();
-    ctx.job_signal = signal.cloned();
+    let ctx = state.build_context(tenant_id, fence, signal).await?;
 
     // The policy comes from the scope's own rollout row when it has one, so a
     // backfill covers exactly what the selector will later demand. A scope with
@@ -809,6 +973,27 @@ mod tests {
         assert_ne!(h, tenant_path_hash("acme-corp2"));
     }
 
+    /// Passages leave PostgreSQL only if an object store holds the parts and
+    /// the build makes parts.
+    #[test]
+    fn rows_stay_until_parts_can_replace_them() {
+        let limits = munarium_retrieval::direct::DirectSpoolLimits::new(1, 1 << 20, 1 << 20);
+        let limits = limits.unwrap();
+        for store in ["az", "s3", "gcs"] {
+            assert_eq!(rows_needed(Some(limits), store, true), None);
+        }
+        let bounded = limits.with_seal_bytes(1 << 20).unwrap();
+        for (spool, store, served, setting) in [
+            (None, "s3", true, "DIRECT_SPOOL"),
+            (Some(bounded), "s3", true, "SEAL_BYTES"),
+            (Some(limits), "file", true, "ARTIFACT_STORE"),
+            (Some(limits), "s3", false, "searched in PostgreSQL"),
+        ] {
+            let reason = rows_needed(spool, store, served).unwrap();
+            assert!(reason.contains(setting), "{reason}");
+        }
+    }
+
     /// A `pg` or `mem` source store has no cloud credential path to borrow.
     /// Refusing beats falling back to local files, which would put durable
     /// truth on a disk the next restart discards.
@@ -816,6 +1001,100 @@ mod tests {
     fn a_cloud_artifact_store_over_a_non_cloud_source_store_is_refused() {
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Pg, "indexes").is_err());
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Mem, "indexes").is_err());
+    }
+
+    /// A Server that only answers requests has no staging directory. It reads,
+    /// verifies, binds and promotes a sealed index. Only a build asks for one.
+    /// A child process holds the environment without the two variables.
+    #[tokio::test]
+    async fn only_a_build_needs_the_staging_directory() {
+        const CHILD: &str = "NO_STAGING_TEST_CHILD";
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("UNAVAILABLE: requires MUNARIUM_TEST_DATABASE_URL");
+            return;
+        };
+        if std::env::var_os(CHILD).is_none() {
+            let artifacts = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "datastore_builds::tests::only_a_build_needs_the_staging_directory",
+                ])
+                .env(CHILD, "1")
+                .env("MUNARIUM_DATASTORE_ARTIFACT_STORE", "file")
+                .env("MUNARIUM_DATASTORE_ARTIFACT_ROOT", artifacts.path())
+                .env_remove("MUNARIUM_DATASTORE_STAGING_ROOT")
+                .env_remove("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+
+        let tenant = format!("no-staging-{}", uuid::Uuid::new_v4().simple());
+        let auth = crate::config::AuthMode::Static(Vec::new());
+        let mut config = crate::providers_api::usage_tests::test_config(Some(url), auth, false);
+        config.source_store = crate::config::SourceStoreConfig::Pg;
+        let state = AppState::new(config).await.unwrap();
+        let catalog = state.artifact_catalog(&tenant).unwrap();
+        catalog
+            .insert_sealed(&munarium_store_pg::artifacts::NewArtifact {
+                index_version_id: "v1".into(),
+                artifact_id: "artifact-a".into(),
+                engine_id: "test".into(),
+                format_version: 1,
+                artifact_uri: "example".into(),
+                artifact_plan: serde_json::json!({}),
+                artifact_plan_sha256: "a".repeat(64),
+                artifact_manifest: serde_json::json!({}),
+                bytes_len: 1,
+                file_count: 1,
+                built_by: None,
+                attempt_id: None,
+                parts: Vec::new(),
+            })
+            .await
+            .unwrap();
+        catalog
+            .mark_verified("v1", "artifact-a", "test")
+            .await
+            .unwrap();
+
+        let bind = dto::IndexArtifactBindRequest {
+            slot: "staged".into(),
+            artifact_id: "artifact-a".into(),
+            expected_generation: None,
+            reason: None,
+        };
+        op_bind_artifact(&state, &tenant, "v1", &bind, "test")
+            .await
+            .unwrap();
+        let status = op_artifact_status(&state, &tenant, "v1").await.unwrap();
+        assert_eq!(status.bindings.len(), 1);
+        // Nothing is stored under this name: verify answers, and says so.
+        let verified = op_verify_artifacts(&state, &tenant, "v1").await.unwrap();
+        assert!(!verified[0].verified);
+        let promote = dto::IndexArtifactPromoteRequest {
+            expected_staged_generation: 1,
+            expected_serving_generation: 0,
+            reason: None,
+        };
+        let serving = op_promote_artifact(&state, &tenant, "v1", &promote, "test")
+            .await
+            .unwrap();
+        assert_eq!(serving.slot, "serving");
+
+        let refused = op_rebuild_artifact(&state, &tenant, "v1")
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, KernelError::InvalidInput(_)), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("MUNARIUM_DATASTORE_STAGING_ROOT"),
+            "{refused}"
+        );
     }
 
     #[tokio::test]
@@ -1038,6 +1317,7 @@ pub async fn activate_collection_index(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::CollectionIndexActivateRequest>,
 ) -> ApiResult<axum::Json<dto::CollectionIndexActivateResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "collection.index.activate")?;
     Ok(axum::Json(
         op_activate_collection_index(&state, &ctx, &collection_id, &req).await?,
     ))
@@ -1051,7 +1331,7 @@ pub(crate) async fn op_activate_collection_index(
 ) -> munarium_core::Result<dto::CollectionIndexActivateResponse> {
     ctx.require_rw()?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
-    let activated = retrieval
+    let activation = retrieval
         .activate_collection_index_cas(
             collection_id,
             &req.index_version_id,
@@ -1059,7 +1339,11 @@ pub(crate) async fn op_activate_collection_index(
         )
         .await?;
     let active = retrieval.active_collection_index(collection_id).await?;
-    Ok(dto::CollectionIndexActivateResponse { activated, active })
+    Ok(dto::CollectionIndexActivateResponse {
+        activated: activation == Activation::Active,
+        waits: activation == Activation::Waits,
+        active,
+    })
 }
 
 /// POST /v1/index-artifacts/{index_version_id}/bind
@@ -1114,6 +1398,7 @@ pub async fn promote_artifact(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::IndexArtifactPromoteRequest>,
 ) -> ApiResult<axum::Json<dto::IndexArtifactBindingDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "index.promote")?;
     ctx.require_rw()?;
     Ok(axum::Json(
         op_promote_artifact(

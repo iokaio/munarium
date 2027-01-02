@@ -88,6 +88,9 @@ public sealed record IngestFile
     [JsonPropertyName("media_type")] public required string MediaType { get; init; }
     [JsonPropertyName("content_base64")] public required string ContentBase64 { get; init; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; init; }
+    /// <summary>Calendar date of the document, YYYY-MM-DD. An upload without
+    /// one removes a date that an earlier upload of this path stated.</summary>
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
     /// <summary>Explicit collection names to bind into. Null = auto-bind via
     /// the declarative <c>sources:</c> matchers of every active runbook the
     /// token may reach.</summary>
@@ -102,9 +105,13 @@ public sealed record IngestResult
     /// <summary>Stable identity of the stored source; null on per-item error.</summary>
     [JsonPropertyName("source_id")] public string? SourceId { get; init; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; init; }
-    /// <summary>True only when this path already held these exact bytes — a
-    /// genuine idempotent replay.</summary>
+    /// <summary>True only when this path already held these exact bytes with
+    /// the same document date — a genuine idempotent replay.</summary>
     [JsonPropertyName("existed")] public bool Existed { get; init; }
+    /// <summary>Calendar date stored with the source, YYYY-MM-DD. Null = none was stated.</summary>
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
+    /// <summary>True when the path had a document date and this upload stated none.</summary>
+    [JsonPropertyName("document_date_removed")] public bool DocumentDateRemoved { get; init; }
     /// <summary>Collections this file is now bound to (from this call).</summary>
     [JsonPropertyName("bound_to")] public IReadOnlyList<string> BoundTo { get; init; } = [];
     [JsonPropertyName("error")] public string? Error { get; init; }
@@ -120,6 +127,9 @@ public sealed record BulkManifestEntry
     [JsonPropertyName("sha256")] public required string Sha256 { get; init; }
     [JsonPropertyName("bytes_len")] public ulong BytesLen { get; init; }
     [JsonPropertyName("media_type")] public required string MediaType { get; init; }
+    /// <summary>Calendar date of the document, YYYY-MM-DD. The chunk file
+    /// states the same date.</summary>
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
 }
 
 public sealed record BulkOpenResult
@@ -207,6 +217,8 @@ public sealed record SourceInfo
     [JsonPropertyName("extraction_status")] public string? ExtractionStatus { get; init; }
     /// <summary>text | docx | pdf-text | ocr.</summary>
     [JsonPropertyName("extraction_method")] public string? ExtractionMethod { get; init; }
+    /// <summary>Calendar date stated at upload, YYYY-MM-DD. Null = none was stated.</summary>
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
     [JsonPropertyName("created_at")] public required string CreatedAt { get; init; }
 }
 
@@ -469,6 +481,7 @@ public sealed record ModelOverride
 /// <summary>One retrieval turn's request.</summary>
 public sealed record TurnRequest
 {
+    [JsonPropertyName("decline_certified")] public bool? DeclineCertified { get; init; }
     [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("query")] public required string Query { get; init; }
     /// <summary>Null = runbook default.</summary>
@@ -610,8 +623,13 @@ public sealed record ModelContext(
     [property: JsonPropertyName("passages_omitted")] uint PassagesOmitted,
     [property: JsonPropertyName("reserved_output_tokens")] uint ReservedOutputTokens);
 
+public sealed record Certification(
+    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("reviewed_at")] string ReviewedAt);
+
 public sealed record TurnCompletion
 {
+    [JsonPropertyName("certification")] public Certification? Certification { get; init; }
     [JsonPropertyName("model_context")] public ModelContext? ModelContext { get; init; }
     [JsonPropertyName("provider")] public required string Provider { get; init; }
     [JsonPropertyName("model")] public required string Model { get; init; }
@@ -922,6 +940,16 @@ public sealed record TokenInfo
     [JsonPropertyName("revoked_at")] public string? RevokedAt { get; init; }
 }
 
+/// <summary>Issued tokens, and whether the list is complete.</summary>
+public sealed record TokenList
+{
+    [JsonPropertyName("tokens")] public required IReadOnlyList<TokenInfo> Tokens { get; init; }
+    /// <summary>True if more tokens match than Server returns in one list.
+    /// Ask for a single <c>uid</c> or for active tokens only. Server before
+    /// 1.7.0 cuts long lists without saying so, and this is false.</summary>
+    [JsonPropertyName("truncated")] public bool Truncated { get; init; }
+}
+
 public sealed record TokenRevocation
 {
     [JsonPropertyName("jti")] public required string Jti { get; init; }
@@ -935,6 +963,7 @@ public sealed record TokenRevocation
 
 public sealed record UsageRow
 {
+    [JsonPropertyName("certified_answers")] public long? CertifiedAnswers { get; init; }
     /// <summary>The grouping key value (a uid, session id, runbook ref, or
     /// collection id).</summary>
     [JsonPropertyName("key")] public required string Key { get; init; }
@@ -1400,6 +1429,7 @@ internal sealed record IssueTokenBody
 internal sealed record TokensResponse
 {
     [JsonPropertyName("tokens")] public required IReadOnlyList<TokenInfo> Tokens { get; init; }
+    [JsonPropertyName("truncated")] public bool Truncated { get; init; }
 }
 
 internal sealed record PatternsResponse

@@ -45,27 +45,57 @@ async fn requests() {
     )
     .await;
     let health = common::request(addr, "GET", "/healthz", None).await;
-    let metrics = common::request(addr, "GET", "/metrics", None).await;
+    // The service scrape is useful but does not meet the separate ops listener rule.
+    let scrape_addr = addr;
+    let metrics = common::request(scrape_addr, "GET", "/metrics", None).await;
     stop.send(()).unwrap();
     service.await.unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(health.status, 204);
-    assert_eq!(metrics.status, 404, "review Lens ops coverage");
+    assert_eq!(metrics.status, 200);
+    assert!(metrics.head.contains("text/plain; version=0.0.4"));
     let text = &metrics.body;
     assert!([KEY, DOC, QUERY, USER].iter().all(|s| !text.contains(s)));
+    let samples: Vec<_> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    assert!(text.contains("# TYPE munarium_lens_log_dropped_lines_total counter\n"));
+    assert_eq!(
+        samples
+            .iter()
+            .filter(|s| s.starts_with("munarium_lens_log_dropped_lines_total"))
+            .count(),
+        1
+    );
+    assert!(samples.contains(&"munarium_lens_log_dropped_lines_total 0"));
+    let samples: Vec<_> = samples
+        .into_iter()
+        .filter(|s| *s != "munarium_lens_log_dropped_lines_total 0")
+        .collect();
+    assert!(!samples.is_empty());
     profile::verify(
         "lens",
         "metrics",
         &[
             (
                 "metrics.ops",
-                metrics.status == 200 && metrics.head.contains("text/plain"),
+                scrape_addr != addr && metrics.status == 200 && metrics.head.contains("text/plain"),
             ),
-            ("metrics.names", text.contains("munarium_lens_")),
+            (
+                "metrics.names",
+                samples.iter().all(|s| s.starts_with("munarium_lens_")),
+            ),
             ("metrics.seconds", text.contains("_seconds")),
-            ("metrics.counters", text.contains("_total ")),
+            (
+                "metrics.counters",
+                samples.iter().all(|s| s.contains("_total{")),
+            ),
             ("metrics.buckets", text.contains("_bucket{")),
-            ("metrics.labels", text.contains("route=\"")),
+            (
+                "metrics.labels",
+                samples.iter().all(|s| {
+                    s.split_once('{')
+                        .is_some_and(|(_, labels)| labels.starts_with("stage=\"reranking\"} "))
+                }),
+            ),
             ("metrics.build", text.contains("build_info{")),
             ("metrics.contract", text.contains("outcome=\"")),
         ],
@@ -115,7 +145,10 @@ async fn telemetry_profile() {
             .unwrap();
         return;
     }
-    let (out, err) = capture(&[("MUNARIUM_LOG_FORMAT", "json")]);
+    let (out, err) = capture(&[
+        ("MUNARIUM_LOG_FORMAT", "json"),
+        ("MUNARIUM_TRACE_TRUST_INBOUND", "true"),
+    ]);
     let (default_out, default) = capture(&[]);
     let (filtered_out, filtered) = capture(&[("MUNARIUM_LOG", "off")]);
     let log = [&out, &err, &default_out, &default, &filtered_out, &filtered]
@@ -140,7 +173,12 @@ async fn telemetry_profile() {
             .unwrap(),
     )
     .unwrap();
+    assert!(err.contains("trace_id=4bf92f3577b34da6a3ce929d0e0e4736"));
+    assert!(!err.contains("fixture=one"));
+    assert!(default.contains("link.trace_id=4bf92f3577b34da6a3ce929d0e0e4736"));
+    assert!(!default.contains(" trace_id=4bf92f3577b34da6a3ce929d0e0e4736"));
     let source = concat!(
+        include_str!("../src/correlation.rs"),
         include_str!("../src/lib.rs"),
         include_str!("../src/config.rs"),
         include_str!("../src/main.rs")
@@ -200,7 +238,10 @@ async fn telemetry_profile() {
             ("log.event", field("event.name")),
             ("log.error", field("error.code")),
             ("log.tenant", field("tenant_id")),
-            ("log.trace", field("trace_id") && field("span_id")),
+            (
+                "log.trace",
+                err.contains(" trace_id=") && err.contains(" span_id="),
+            ),
         ],
     );
     let spec: Value = serde_json::from_str(include_str!("../telemetry-profile.json")).unwrap();

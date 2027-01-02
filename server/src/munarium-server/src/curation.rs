@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Customer-authored records. Neither write updates the object it describes.
 use crate::{
+    body_budget::Room,
     error::{ApiError, CustomError},
     middleware::Uid,
     state::AppState,
@@ -25,16 +26,49 @@ use store::Store;
 #[derive(Clone)]
 pub(crate) struct GrpcRequest;
 
+/// The curation records, their limits and what a write checks with them.
 pub(crate) struct Records {
+    /// Absent with the memory store, which keeps the records in `memory`.
+    pool: Option<sqlx::PgPool>,
+    idempotency: Arc<crate::idempotency::Records>,
+    fleet: Arc<crate::replica_fleet::FleetIdentity>,
+    /// A session without use for this long has expired. Zero means never.
+    session_idle_ttl_secs: u64,
+    pub(crate) certified_max_records: usize,
     pub(crate) max_records: usize,
     pub(crate) text_bytes: usize,
     pub(crate) record_bytes: usize,
     memory: tokio::sync::Mutex<store::Memory>,
 }
 
+pub(crate) fn check_limits(
+    certified: u64,
+    records: u64,
+    text: u64,
+    record: u64,
+) -> std::result::Result<(), String> {
+    use munarium_limits::Limit;
+    Limit::CertifiedRecords.check(certified)?;
+    Limit::CurationRecords.check(records)?;
+    Limit::CurationText.check(text)?;
+    Limit::CurationRecord.check(record)?;
+    if text > record {
+        return Err("curation.text_bytes must not exceed curation.record_bytes".into());
+    }
+    Ok(())
+}
+
 impl Records {
-    pub(crate) fn from_env() -> Result<Self> {
+    pub(crate) fn from_env(
+        pool: Option<sqlx::PgPool>,
+        idempotency: Arc<crate::idempotency::Records>,
+        fleet: Arc<crate::replica_fleet::FleetIdentity>,
+        session_idle_ttl_secs: u64,
+    ) -> Result<Self> {
         use crate::settings::values;
+        let certified_max_records = values::CERTIFIED_MAX_RECORDS
+            .read()
+            .map_err(KernelError::InvalidInput)?;
         let max_records = values::CURATION_MAX_RECORDS
             .read()
             .map_err(KernelError::InvalidInput)?;
@@ -44,16 +78,19 @@ impl Records {
         let record_bytes = values::CURATION_MAX_RECORD_BYTES
             .read()
             .map_err(KernelError::InvalidInput)?;
-        if !munarium_limits::Limit::CurationRecords.accepts(max_records as u64)
-            || !munarium_limits::Limit::CurationText.accepts(text_bytes as u64)
-            || !munarium_limits::Limit::CurationRecord.accepts(record_bytes as u64)
-            || text_bytes > record_bytes
-        {
-            return Err(invalid(
-                "curation limits must be positive, with text <= record <= 2097152 bytes",
-            ));
-        }
+        check_limits(
+            certified_max_records as u64,
+            max_records as u64,
+            text_bytes as u64,
+            record_bytes as u64,
+        )
+        .map_err(KernelError::InvalidInput)?;
         Ok(Self {
+            pool,
+            idempotency,
+            fleet,
+            session_idle_ttl_secs,
+            certified_max_records,
             max_records,
             text_bytes,
             record_bytes,
@@ -245,6 +282,9 @@ async fn create(
         Submission::Vocabulary(_) => SCOPE_VOCABULARY,
     };
     let access = caller(state, &headers, &uid, scope).await?;
+    if access.jti.starts_with("grant-") {
+        return Err(KernelError::Forbidden("a read grant cannot submit feedback".into()).into());
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -258,7 +298,7 @@ async fn create(
     let plane = if grpc { "grpc" } else { "rest" };
     let hash = format!("{plane}:curation:{}", crate::state::request_hash(&body));
     Ok(Json(
-        store::append(state, &access, key, &hash, input).await?,
+        state.curation.append(&access, key, &hash, input).await?,
     ))
 }
 
@@ -308,7 +348,7 @@ async fn list(
     uid: Uid,
     scope: &str,
     query: Result<Query<PageQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<CurationPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<CurationPage>), ApiError> {
     let access = caller(state, &headers, &uid, scope).await?;
     let Query(query) = query.map_err(|_| invalid("invalid record page"))?;
     let after = query.after.unwrap_or(0);
@@ -316,8 +356,12 @@ async fn list(
     if after < 0 || !(1..=100).contains(&limit) {
         return Err(invalid("after must be nonnegative and limit must be 1 to 100").into());
     }
-    let mut store = Store::open(state, &access.tenant_id, false).await?;
-    Ok(Json(store.page(&access, scope, after, limit).await?))
+    let most = store::page_memory(state.curation.record_bytes, limit);
+    let room = state.memory.room(most, crate::body_budget::FEWER_ROWS)?;
+    let mut store = Store::open(&state.curation, &access.tenant_id, false).await?;
+    let batch = store::batch_size(state.curation.record_bytes);
+    let page = store.page(&access, scope, after, limit, batch).await?;
+    Ok((Extension(room), Json(page)))
 }
 
 /// List answer feedback in increasing record id order.
@@ -332,7 +376,7 @@ pub async fn list_answer_feedback(
     headers: HeaderMap,
     Extension(uid): Extension<Uid>,
     query: Result<Query<PageQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<CurationPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<CurationPage>), ApiError> {
     list(&state, headers, uid, SCOPE_QUERY, query).await
 }
 
@@ -342,6 +386,6 @@ pub async fn list_vocabulary_proposals(
     headers: HeaderMap,
     Extension(uid): Extension<Uid>,
     query: Result<Query<PageQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<CurationPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<CurationPage>), ApiError> {
     list(&state, headers, uid, SCOPE_VOCABULARY, query).await
 }

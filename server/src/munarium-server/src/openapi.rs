@@ -179,6 +179,8 @@ impl Modify for SecurityAddon {
         crate::command_recovery::policy,
         crate::command_recovery::enable,
         crate::command_recovery::receipt,
+        crate::session_holds_api::change_session_hold,
+        crate::session_holds_api::list_session_holds,
         crate::source_retention_api::change_source_retention,
         crate::source_retention_api::list_source_retention,
         crate::runbooks_api::apply_runbook,
@@ -204,11 +206,17 @@ impl Modify for SecurityAddon {
         crate::ingest_api::ingest_file,
         crate::ingest_api::ingest_batch,
         crate::ingest_api::bulk_open,
+        crate::ingest_api::manifest::bulk_manifest,
+        crate::ingest_api::manifest::bulk_parts,
+        crate::ingest_api::manifest::bulk_seal,
+        crate::ingest_api::manifest::bulk_cancel,
+        crate::ingest_api::manifest::bulk_needed,
         crate::ingest_api::bulk_chunk,
         crate::ingest_api::bulk_status,
         crate::ingest_api::bulk_complete,
         crate::applications::exchange_application_key,
         crate::applications::manage_application,
+        crate::applications::management::manage_application_grants,
         crate::tokens_api::issue_access_token,
         crate::reports_api::usage,
         crate::audit::trace_answer,
@@ -223,7 +231,11 @@ impl Modify for SecurityAddon {
         crate::money_api::add_monetary_price,
         crate::money_api::add_monetary_observation,
         crate::reports_api::budgets,
+        crate::quotas::get_quotas,
+        crate::quotas::set_quota,
         crate::settings::limits::get_limits,
+        crate::evaluations::api::list_evaluations,
+        crate::evaluations::api::get_evaluation,
         crate::max_tokens_api::get_max_tokens,
         crate::max_tokens_api::replace_max_tokens,
         crate::reports_api::timeseries,
@@ -235,6 +247,11 @@ impl Modify for SecurityAddon {
         crate::scale_diagnostics::scale_report,
         crate::reports_api::list_tokens,
         crate::reports_api::revoke_token,
+        crate::certified::list_certified_answers,
+        crate::certified::certify_answer,
+        crate::certified::get_certified_answer,
+        crate::certified::withdraw_certified_answer,
+        crate::certified::set_certified_answers,
         crate::curation::review::list_reviews,
         crate::curation::review::get_review,
         crate::curation::review::change_review,
@@ -267,11 +284,19 @@ impl Modify for SecurityAddon {
         crate::capabilities::CapabilityReason,
         crate::capabilities::Coverage,
         crate::capabilities::Continuity,
+        crate::postgres_only::PostgresFeature,
+        crate::postgres_only::StoreSupport,
+        crate::certified::CertifiedSetting,
+        crate::certified::AnswerReview,
+        crate::certified::AnswerPage,
+        crate::certified::CertifyAnswer,
+        crate::certified::WithdrawAnswer,
+        munarium_api_types::CertificationDto,
         crate::curation::review::ReviewItem,
         crate::curation::review::ReviewPage,
         crate::curation::review::ReviewDetail,
         crate::curation::review::ReviewAction,
-        crate::curation::review::Change,
+        crate::curation::review::ReviewChange,
         crate::curation::FeedbackCategory,
         crate::curation::RecordLink,
         crate::curation::AnswerFeedback,
@@ -389,6 +414,11 @@ impl Modify for SecurityAddon {
         crate::applications::ApplicationExchange,
         crate::applications::ApplicationCommand,
         crate::applications::Registration,
+        crate::applications::WorkloadBinding,
+        crate::applications::GrantKind,
+        crate::applications::management::GrantCommand,
+        crate::applications::management::Action,
+        crate::applications::GrantRequest,
         munarium_api_types::IssueTokenRequest,
         munarium_api_types::IssueTokenResponse,
         munarium_api_types::RunbookCollectionDto,
@@ -429,7 +459,12 @@ impl Modify for SecurityAddon {
         munarium_api_types::CostResponse,
         munarium_api_types::BudgetRow,
         munarium_api_types::BudgetReportResponse,
+        crate::quotas::QuotaChange,
+        crate::quotas::Usage,
         crate::settings::limits::LimitReport,
+        crate::evaluations::api::Evaluation,
+        crate::evaluations::api::EvaluationList,
+        crate::evaluations::api::EvaluationResult,
         crate::settings::limits::LimitRow,
         munarium_api_types::MaxTokensBudgets,
         munarium_api_types::MaxTokensResponse,
@@ -446,12 +481,19 @@ impl Modify for SecurityAddon {
         munarium_api_types::EvidenceLayerStatsDto,
         munarium_api_types::MatrixReportResponse,
         crate::scale_diagnostics::ScaleReport,
+        crate::memory_plan::MemoryPlan,
+        crate::memory_plan::CacheUse,
         crate::scale_diagnostics::DbPoolUsage,
         crate::scale_diagnostics::AdmissionPoolUsage,
         crate::scale_diagnostics::BuildQueueReport,
         crate::scale_diagnostics::BuildQueueBacklog,
         crate::scale_diagnostics::ReplicaMembership,
         crate::replica_fleet::LiveReplica,
+        crate::search_servers::report::SearchServersReport,
+        crate::search_servers::report::LiveSearchServer,
+        crate::search_servers::report::SearchGroup,
+        crate::search_servers::report::SearchGroupList,
+        crate::search_servers::report::WaitingVersion,
         munarium_api_types::MatrixDataViewDto,
         munarium_api_types::EvidenceHierarchyDecisionDto,
         munarium_api_types::LayerOutcomeDto,
@@ -463,6 +505,10 @@ impl Modify for SecurityAddon {
         munarium_api_types::IngestBatchRequest,
         munarium_api_types::IngestBatchResponse,
         munarium_api_types::BulkManifestEntry,
+        munarium_api_types::BulkManifestRequest,
+        munarium_api_types::BulkPartRequest,
+        munarium_api_types::BulkManifestProgress,
+        munarium_api_types::BulkNeededPage,
         munarium_api_types::BulkOpenRequest,
         munarium_api_types::BulkOpenResponse,
         munarium_api_types::BulkChunkRequest,
@@ -494,6 +540,9 @@ impl Modify for SecurityAddon {
         munarium_api_types::ProviderDiagnosticsResponse,
         munarium_api_types::CommandRecoveryPolicy,
         munarium_api_types::CommandRecoveryReceipt,
+        munarium_api_types::SessionHoldRequest,
+        munarium_api_types::SessionHoldRecord,
+        munarium_api_types::SessionHoldList,
         munarium_api_types::SourceRetentionRequest,
         munarium_api_types::SourceRetentionRecord,
         munarium_api_types::SourceRetentionList,
@@ -525,4 +574,132 @@ pub struct ApiDoc;
 
 pub fn doc() -> utoipa::openapi::OpenApi {
     ApiDoc::openapi()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::rust_sources::{is_cfg_test, production_files};
+    use std::{collections::BTreeMap, fs, path::Path};
+    use syn::visit::Visit;
+
+    /// The types of one file that derive a schema.
+    struct Schemas(Vec<String>);
+
+    impl Schemas {
+        fn add(&mut self, attrs: &[syn::Attribute], ident: &syn::Ident) {
+            let mut derived = false;
+            let mut name = ident.to_string();
+            for attr in attrs {
+                if attr.path().is_ident("derive") {
+                    let _ = attr.parse_nested_meta(|meta| {
+                        derived |= meta.path.segments.last().unwrap().ident == "ToSchema";
+                        Ok(())
+                    });
+                } else if attr.path().is_ident("schema") {
+                    // `as = Name` replaces the name of the type. No type uses
+                    // another setting yet. Read it here when one does, so
+                    // that it cannot hide an `as`.
+                    attr.parse_nested_meta(|meta| {
+                        if !meta.path.is_ident("as") {
+                            return Err(meta.error("unknown setting of a schema type"));
+                        }
+                        let other: syn::Path = meta.value()?.parse()?;
+                        name = other.segments.last().unwrap().ident.to_string();
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }
+            if derived && !is_cfg_test(attrs) {
+                // utoipa joins a generic type and its arguments with `_`, so
+                // only such a use may have a name of this form.
+                assert!(!name.contains('_'), "{name}: no _ in a schema name");
+                self.0.push(name);
+            }
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Schemas {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if !is_cfg_test(&item.attrs) {
+                syn::visit::visit_item_mod(self, item);
+            }
+        }
+        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+            self.add(&item.attrs, &item.ident);
+        }
+        fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+            self.add(&item.attrs, &item.ident);
+        }
+    }
+
+    fn schemas(source: &str) -> Vec<String> {
+        let mut found = Schemas(Vec::new());
+        found.visit_file(&syn::parse_file(source).unwrap());
+        found.0
+    }
+
+    /// Names that more than one type has, with their files.
+    fn shared(types: &[(String, String)]) -> Vec<String> {
+        let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (file, name) in types {
+            names.entry(name).or_default().push(file);
+        }
+        names
+            .into_iter()
+            .filter(|(_, files)| files.len() > 1)
+            .map(|(name, files)| format!("{name}: {}", files.join(", ")))
+            .collect()
+    }
+
+    /// The document has one place for each name, so the schema of one type
+    /// would silently stand for the other.
+    #[test]
+    fn no_two_types_share_a_schema_name() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut types = Vec::new();
+        for entry in fs::read_dir(crates).unwrap() {
+            let root = entry.unwrap().path().join("src/lib.rs");
+            if !root.is_file() {
+                continue;
+            }
+            for file in production_files(&root) {
+                let source = fs::read_to_string(&file).unwrap();
+                let shown = file.strip_prefix(crates).unwrap().display().to_string();
+                types.extend(schemas(&source).into_iter().map(|n| (shown.clone(), n)));
+            }
+        }
+        // The reading finds the types: most schemas of the document are here.
+        let document = serde_json::to_value(super::doc()).unwrap();
+        let listed = document["components"]["schemas"].as_object().unwrap();
+        let missing: Vec<_> = listed
+            .keys()
+            // `StatusCheck_Readiness` is a use of `StatusCheck`, and `Value`
+            // is the type of serde_json.
+            .filter(|name| *name != "Value")
+            .filter(|name| !types.iter().any(|(_, t)| name.split('_').next() == Some(t)))
+            .collect();
+        assert!(missing.is_empty(), "schemas without a type: {missing:?}");
+        let shared = shared(&types);
+        assert!(shared.is_empty(), "{}", shared.join("\n"));
+    }
+
+    #[test]
+    fn the_control_sees_a_shared_name() {
+        let found = |source: &str| {
+            let types = schemas(source).into_iter().map(|n| ("f".into(), n));
+            shared(&types.collect::<Vec<_>>()).len()
+        };
+        let pair = |a: &str, b: &str| {
+            format!("mod x {{ #[derive(ToSchema)] {a} }} mod y {{ #[derive(Debug, utoipa::ToSchema)] {b} }}")
+        };
+        assert_eq!(found(&pair("struct A;", "enum A {}")), 1);
+        assert_eq!(found(&pair("struct A;", "#[schema(as = A)] struct B;")), 1);
+        assert_eq!(found(&pair("struct A;", "#[schema(as = B)] struct A;")), 0);
+        assert_eq!(found(&pair("struct A;", "struct B;")), 0);
+        assert_eq!(
+            found("struct A; mod x { #[derive(ToSchema)] struct A; } #[cfg(test)] mod t { #[derive(ToSchema)] struct A; }"),
+            0
+        );
+    }
 }

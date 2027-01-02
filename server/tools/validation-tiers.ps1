@@ -17,7 +17,7 @@ function Start-ValidationPostgres {
     if ($binding -notmatch '^127\.0\.0\.1:(\d+)$') { throw 'malformed_output' }
     $script:Validation.DatabaseUrl = "postgres://munarium:munarium-test@127.0.0.1:$($Matches[1])/munarium"
     foreach ($i in 1..60) {
-        Invoke-ValidationCommand docker @('exec',$id,'pg_isready','-U','munarium') -Capture -AcceptExitCodes @(0,1,2) | Out-Null
+        Invoke-ValidationCommand docker @('exec',$id,'pg_isready','-h','127.0.0.1','-U','munarium') -Capture -AcceptExitCodes @(0,1,2) | Out-Null
         if ($script:Validation.Current.commands[-1].exit_code -eq 0) { return }
         Start-Sleep -Seconds 1
     }
@@ -113,6 +113,15 @@ function Add-ValidationTiers {
         Add-ValidationStep 'tests.diskann' {
             Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'tests.diskann' -Tests }
         } -Requires cargo -DependsOn 'postgres.setup'
+        Add-ValidationStep 'inventory.code-mode' {
+            Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'inventory.code-mode' }
+        } -Requires @('cargo','py') -DependsOn 'postgres.setup'
+        Add-ValidationStep 'tests.code-mode' {
+            Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'tests.code-mode' -Tests }
+        } -Requires cargo -DependsOn @('postgres.setup','inventory.code-mode')
+        Add-ValidationStep 'tests.without-code-mode' {
+            Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'tests.without-code-mode' -Tests }
+        } -Requires cargo -DependsOn @('postgres.setup','inventory.code-mode')
     }
     if ($Postgres) {
         Add-ValidationStep 'tests.json-postgres' {

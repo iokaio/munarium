@@ -111,11 +111,17 @@ def runbook_yaml(version: int) -> str:
     return _RUNBOOK_TEMPLATE.replace("@VERSION@", str(version))
 
 
-def ingest_file(name: str, text: str, collections: list[str] | None = None) -> models.IngestFile:
+def ingest_file(
+    name: str,
+    text: str,
+    collections: list[str] | None = None,
+    document_date: str | None = None,
+) -> models.IngestFile:
     return models.IngestFile(
         filename=name,
         media_type="text/markdown",
         content_base64=b64(text),
+        document_date=document_date,
         collections=collections,
     )
 
@@ -224,11 +230,16 @@ def test_application_and_compartments(
     loader = make_client(mint(mgr, "loader", 2, ["eng"], ["ingest"]).token, "loader")
     batch = loader.ingest.ingest_batch(
         [
-            ingest_file("public/handbook.md", "The public handbook grants twenty vacation days."),
+            ingest_file(
+                "public/handbook.md",
+                "The public handbook grants twenty vacation days.",
+                document_date="2026-03-31",
+            ),
             ingest_file("eng/launch.md", "Secret launch window: vacation blackout in Q4."),
         ]
     )
     assert len(batch) == 2, f"expected 2 results: {batch}"
+    assert [r.document_date for r in batch] == ["2026-03-31", None]
     assert batch[0].bound_to == ["ent-public"] and batch[1].bound_to == ["ent-secret"], (
         f"matcher auto-bind wrong: {batch}"
     )
@@ -517,8 +528,8 @@ spec:
     c = f"Bulk document gamma {n}: the assembly dissolved."
 
     # CLIENT-side guard: an over-cap chunk never leaves the process.
-    oversized = [ingest_file(f"bulkdocs/f{i}.md", "x") for i in range(501)]
-    with pytest.raises(InvalidInputError, match="500"):
+    oversized = [ingest_file(f"bulkdocs/f{i}.md", "x") for i in range(5_001)]
+    with pytest.raises(InvalidInputError, match="5000"):
         loader.ingest.bulk_chunk("blk-any", oversized)
 
     # Manifest validation server-side: duplicates rejected whole.

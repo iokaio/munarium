@@ -76,7 +76,8 @@ best-effort findings behavior and are not durable claim assessments.
 5. Route producers and runbooks to the new memory version (`mmctl run <runbook>
    --version-id <new-version> --watch`). Keep ancestor writers paused during the
    transition review and retire their write targets after cutover. Memory lineage
-   is live inheritance: later ancestor writes are visible in descendants. The
+   is live inheritance: later ancestor writes are visible in descendants, with
+   numbers above all earlier ones, so reads pinned before them do not change. The
    assessment covers only its recorded head; it is not a freeze of the ancestor
    and must not be represented as covering later writes.
 6. Rebuild affected collections and validate fresh sessions as below. Resume

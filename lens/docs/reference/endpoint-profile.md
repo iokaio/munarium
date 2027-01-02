@@ -74,6 +74,13 @@ and the bearer still authenticates the caller. A Server base URL is therefore
 `https://<host>:8787/v1`, and the host must be a name the certificate lists.
 See the [serving guide](../operations/serving.md#tls).
 
+**Operations endpoint outside wire-v1.** The service listener also exposes
+`GET /metrics` for [stage counters](../operations/serving.md#stage-metrics).
+Scrapers need the same bearer as readiness when configured. Older Lens
+versions return 404. This endpoint can answer while stages are loading.
+
+The wire-v1 routes are listed below.
+
 | Route | Result |
 |---|---|
 | `GET /healthz` | 204, no body. Process liveness only. |
@@ -148,6 +155,12 @@ with JSON bodies. The first failed check determines the response.
 | 10 | 503 `overloaded` with `Retry-After: 1` | No execution slot and the bounded queue is full, or the queue wait exceeded its timeout. Refused before dispatch. |
 | 11 | 500 `inference_failed` or 503 `inference_unavailable` | During execution, an unavailable backend gives 503. A panic, wrong count, wrong dimension or non-finite value gives 500. No partial result is sent. |
 
+After the item count check, a request can wait up to the queue timeout for
+a tokenizer. Lens refuses immediately when that queue is full. A full
+queue or an expired wait returns 503 `overloaded` with
+`Retry-After: 1` before it can check the token limits. Once tokenized,
+the execution queue has its own wait of up to the same duration.
+
 Wait for readiness to change before retrying either form of `inference_unavailable`.
 
 Example with more than one failure: a request naming another model with too
@@ -166,7 +179,8 @@ body. On the four protected routes, a missing or invalid configured bearer
 takes precedence and returns 401 with `Allow`. `/healthz` keeps the 405.
 
 **Limits and admission.** Each stage has its own execution slots
-(`LENS_MAX_IN_FLIGHT`) and queue (`LENS_MAX_QUEUE`). The defaults above are
+(`LENS_MAX_IN_FLIGHT`) and separate preparation and execution queues
+(`LENS_MAX_QUEUE` waiting requests each). The defaults above are
 placeholders for local checks, not measured capacity. Limits apply per
 process; a pool's capacity is the sum of its ready workers.
 

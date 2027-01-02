@@ -140,6 +140,9 @@ pub struct DatastoreCapabilities {
     /// them computing it separately is how a version becomes evictable while a
     /// session still holds it.
     pub pin_horizon_secs: u64,
+    /// How long an index version that is not in use keeps its files. Never
+    /// shorter than the pin horizon.
+    pub retired_retention: std::time::Duration,
 }
 
 impl DatastoreCapabilities {
@@ -186,6 +189,9 @@ impl DatastoreCapabilities {
 
         caps.push(
             match (infra.local_root_configured, infra.local_root_writable) {
+                _ if config.searches_elsewhere => {
+                    Capability::off("l1-cache", "the search Servers hold the indexes")
+                }
                 (false, _) => Capability::off(
                     "l1-cache",
                     "MUNARIUM_DATASTORE_LOCAL_ROOT unset; nowhere to hydrate to",
@@ -228,7 +234,7 @@ impl DatastoreCapabilities {
         // needs the same set.
         let can_build = infra.has_postgres_catalog
             && store != ArtifactStoreKind::None
-            && infra.local_root_writable
+            && (infra.local_root_writable || config.searches_elsewhere)
             && lexical;
 
         let blocking = config.validate(infra.has_postgres_catalog, session_idle_ttl, runbook_ttl);
@@ -265,6 +271,7 @@ impl DatastoreCapabilities {
             capabilities: caps,
             blocking,
             pin_horizon_secs: config.pin_horizon.as_duration().as_secs(),
+            retired_retention: config.retired_retention,
         }
     }
 }
@@ -297,6 +304,7 @@ mod tests {
             allow_short_pin_horizon: false,
             supported_formats: (1, 1),
             compiled_engines: vec!["tantivy".into()],
+            searches_elsewhere: false,
         }
     }
 

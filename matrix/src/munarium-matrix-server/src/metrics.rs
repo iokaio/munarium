@@ -17,6 +17,8 @@ pub struct Metrics {
     /// Histogram buckets in milliseconds, per metric+labels.
     histograms: Mutex<BTreeMap<String, Vec<u64>>>,
     pub inflight: AtomicU64,
+    pub(crate) audit: crate::audit_export::Gauges,
+    document_pass: Mutex<(Option<u64>, Option<i64>)>,
 }
 
 /// The bucket boundaries. Chosen around what actually matters here: a source
@@ -64,6 +66,52 @@ impl Metrics {
             .push(ms);
     }
 
+    pub(crate) fn document_pass(&self, bytes: Option<u64>, lag: Option<i64>) {
+        if bytes.is_some() {
+            *self.document_pass.lock().expect("metrics") = (bytes, lag);
+        }
+    }
+
+    fn render_sources(&self, out: &mut String) {
+        use munarium_matrix_adapter::source_metrics::{COSMOS, DYNAMODB};
+        use std::fmt::Write;
+
+        let throttles = DYNAMODB
+            .throttles()
+            .saturating_add(COSMOS.throttles())
+            .saturating_add(munarium_matrix_docsource::source_throttles());
+        out.push_str("# TYPE munarium_matrix_source_throttles_total counter\n");
+        writeln!(out, "munarium_matrix_source_throttles_total {throttles}").unwrap();
+
+        let (bytes, lag) = *self.document_pass.lock().expect("metrics");
+        let mut first = true;
+        for (kind, size) in [
+            ("cosmos", COSMOS.bytes()),
+            ("dynamodb", DYNAMODB.bytes()),
+            ("document", bytes),
+        ] {
+            if let Some(value) = size {
+                if first {
+                    out.push_str("# TYPE munarium_matrix_source_pass_bytes gauge\n");
+                    first = false;
+                }
+                writeln!(
+                    out,
+                    "munarium_matrix_source_pass_bytes{{kind=\"{kind}\"}} {value}"
+                )
+                .unwrap();
+            }
+        }
+        if let Some(value) = lag {
+            out.push_str("# TYPE munarium_matrix_source_lag_seconds gauge\n");
+            writeln!(
+                out,
+                "munarium_matrix_source_lag_seconds{{kind=\"document\"}} {value}"
+            )
+            .unwrap();
+        }
+    }
+
     /// Render the exposition. Kept deterministic (BTreeMap) so a diff of two
     /// scrapes is readable.
     pub fn render(&self, role: &str, version: &str) -> String {
@@ -74,6 +122,13 @@ impl Metrics {
             "munarium_matrix_build_info{{version=\"{version}\",role=\"{role}\"}} 1\n"
         ));
 
+        out.push_str("# HELP munarium_matrix_log_dropped_lines_total Log lines discarded by the queue or lost on output since process start.\n");
+        out.push_str("# TYPE munarium_matrix_log_dropped_lines_total counter\n");
+        out.push_str(&format!(
+            "munarium_matrix_log_dropped_lines_total {}\n",
+            crate::logging::output::dropped()
+        ));
+
         out.push_str("# HELP munarium_matrix_inflight_requests Requests currently being served.\n");
         out.push_str("# TYPE munarium_matrix_inflight_requests gauge\n");
         out.push_str(&format!(
@@ -81,6 +136,8 @@ impl Metrics {
             self.inflight.load(Ordering::Relaxed)
         ));
 
+        crate::audit_export::render(&self.audit, &mut out);
+        self.render_sources(&mut out);
         let counters = self.counters.lock().expect("metrics");
         let mut current = "";
         for (key, value) in counters.iter() {
@@ -148,6 +205,42 @@ fn key_of(name: &str, labels: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_observations_keep_unknowns_absent_and_throttles_separate() {
+        let metrics = Metrics::default();
+        let scrape = || metrics.render("sync", "test");
+        let empty = scrape();
+        assert!(!empty.contains("source_lag_seconds"));
+        assert!(!empty.contains("source_pass_bytes"));
+        assert!(empty.contains("munarium_matrix_source_throttles_total 0\n"));
+        munarium_matrix_adapter::source_metrics::DYNAMODB.throttled();
+        munarium_matrix_adapter::source_metrics::COSMOS.throttled();
+        munarium_matrix_docsource::record_http_status(true, 503);
+        munarium_matrix_docsource::record_http_status(false, 429);
+        munarium_matrix_docsource::record_http_status(true, 429);
+        let retried = scrape();
+        assert!(retried.contains("munarium_matrix_source_throttles_total 3\n"));
+        assert!(!retried.contains("refused"));
+        munarium_matrix_adapter::source_metrics::DYNAMODB.pass(Some(51));
+        metrics.document_pass(Some(47), Some(19));
+        let seen = scrape();
+        assert!(seen.contains("munarium_matrix_source_pass_bytes{kind=\"dynamodb\"} 51\n"));
+        assert!(seen.contains("munarium_matrix_source_pass_bytes{kind=\"document\"} 47\n"));
+        assert!(seen.contains("munarium_matrix_source_lag_seconds{kind=\"document\"} 19\n"));
+        assert!(!seen.contains("source_lag_seconds{kind=\"dynamodb\""));
+        assert!(!seen.contains("kind=\"cosmos\""));
+        metrics.document_pass(None, None);
+        assert_eq!(scrape(), seen);
+        metrics.document_pass(Some(0), Some(0));
+        munarium_matrix_adapter::source_metrics::COSMOS.pass(Some(0));
+        let zero = scrape();
+        assert!(zero.contains("source_pass_bytes{kind=\"cosmos\"} 0\n"));
+        assert!(zero.contains("source_pass_bytes{kind=\"document\"} 0\n"));
+        assert!(zero.contains("source_lag_seconds{kind=\"document\"} 0\n"));
+        metrics.document_pass(Some(12), None);
+        assert!(!scrape().contains("source_lag_seconds"));
+    }
 
     #[test]
     fn counters_render_with_their_labels() {

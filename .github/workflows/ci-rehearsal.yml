@@ -9,13 +9,96 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, packages, images, native, assemble, certify, lens-images]
+        options: [all, packages, images, native, assemble, certify, lens-images, code-mode]
 
 permissions: {}
 
 jobs:
+  code-mode-kubernetes:
+    if: inputs.stage == 'code-mode'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.100.1
+      - name: Verify cluster tools
+        run: |
+          bin="$RUNNER_TEMP/cm4-bin"
+          mkdir "$bin"
+          cd "$bin"
+          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o kind
+          curl -fsSL https://dl.k8s.io/release/v1.35.8/bin/linux/amd64/kubectl -o kubectl
+          curl -fsSL https://get.helm.sh/helm-v3.21.0-linux-amd64.tar.gz -o helm.tar.gz
+          sha256sum -c <<'SHA256'
+          aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind
+          874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf  kubectl
+          0093eb572e3d2380f094df162ddb525e219249de88957afe24cfbb19632acd36  helm.tar.gz
+          SHA256
+          tar -xzf helm.tar.gz --strip-components=1 linux-amd64/helm
+          chmod +x kind kubectl helm
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Build and check Kubernetes worker capacity
+        working-directory: server
+        env:
+          KUBECONFIG: ${{ runner.temp }}/cm4-kubeconfig
+          CM4_CONTEXT: kind-cm4
+          CM4_NODE_CONTAINER: cm4-control-plane
+        run: |
+          test "$(uname -m)" = x86_64
+          docker info --format 'Docker cgroup version {{.CgroupVersion}}'
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+          image="munarium-compute-worker:cm4-$GITHUB_SHA"
+          docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" \
+            --build-arg DOCKER_HUB=mirror.gcr.io \
+            --build-arg BUILDKIT_SYNTAX=mirror.gcr.io/docker/dockerfile:1 \
+            -f compute/Dockerfile -t "$image" .
+          docker image inspect "$image" --format '{{.Architecture}} {{.Id}}'
+          trap 'kind delete cluster --name cm4' EXIT
+          echo 'The pinned public kind node image is pulled anonymously from Docker Hub.'
+          kind create cluster --name cm4 --wait 120s \
+            --image docker.io/kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          kind load docker-image --name cm4 "$image"
+          echo 'The eight-run case needs a larger native node and is outside this job.'
+          for case in seven large mixed; do
+            bash compute/worker/tests/kubernetes.sh "$image" "$case"
+          done
+
+  code-mode-arm64:
+    if: inputs.stage == 'code-mode'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.100.1
+      - name: Build and verify the native ARM64 worker
+        working-directory: server
+        run: |
+          uname -m
+          test "$(uname -m)" = aarch64
+          image="munarium-compute-worker:cm4-$GITHUB_SHA"
+          docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" \
+            --build-arg DOCKER_HUB=mirror.gcr.io \
+            --build-arg BUILDKIT_SYNTAX=mirror.gcr.io/docker/dockerfile:1 \
+            -f compute/Dockerfile -t "$image" .
+          docker image inspect "$image" --format '{{.Architecture}} {{.Id}}'
+          test "$(docker image inspect "$image" --format '{{.Architecture}}')" = arm64
+          bash compute/worker/tests/image.sh "$image"
+          bash compute/worker/tests/arm64-policy.sh
+
   server:
-    if: inputs.stage != 'lens-images' && inputs.stage != 'packages'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'lens-images' && inputs.stage != 'packages'
     permissions:
       contents: read
     uses: ./.github/workflows/server-ci.yml
@@ -23,7 +106,7 @@ jobs:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
   clients:
-    if: inputs.stage != 'lens-images'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'lens-images'
     permissions:
       contents: read
     uses: ./.github/workflows/clients-ci.yml
@@ -36,12 +119,12 @@ jobs:
       contents: read
     uses: ./.github/workflows/client-planner-ci.yml
   matrix-ci:
-    if: inputs.stage != 'lens-images'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'lens-images'
     permissions:
       contents: read
     uses: ./.github/workflows/matrix-ci.yml
   contract:
-    if: inputs.stage != 'lens-images' && inputs.stage != 'packages'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'lens-images' && inputs.stage != 'packages'
     permissions:
       contents: read
     uses: ./.github/workflows/matrix-server-contract.yml
@@ -57,7 +140,7 @@ jobs:
     uses: ./.github/workflows/demo-ci.yml
 
   native:
-    if: inputs.stage != 'packages' && inputs.stage != 'lens-images'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'packages' && inputs.stage != 'lens-images'
     needs: [server, clients, matrix-ci, contract]
     permissions:
       contents: read
@@ -90,7 +173,7 @@ jobs:
           retention-days: 1
 
   assemble:
-    if: inputs.stage != 'native'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'native'
     needs: native
     permissions:
       contents: read
@@ -129,7 +212,7 @@ jobs:
           retention-days: 1
 
   certify:
-    if: inputs.stage != 'assemble' && inputs.stage != 'native'
+    if: inputs.stage != 'code-mode' && inputs.stage != 'assemble' && inputs.stage != 'native'
     needs: assemble
     permissions:
       contents: read
@@ -182,6 +265,7 @@ jobs:
           if-no-files-found: error
 
   lens-images:
+    if: inputs.stage != 'code-mode'
     needs: lens
     permissions:
       contents: read

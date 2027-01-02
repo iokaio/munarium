@@ -36,6 +36,11 @@ pub struct ByteRange {
 pub trait ArtifactStore: Send + Sync {
     fn put_component(&self, path: &str, bytes: &[u8]) -> Result<(), Error>;
     fn get_component(&self, path: &str, range: Option<ByteRange>) -> Result<Vec<u8>, Error>;
+    /// A whole component for reading. A store whose files never change can map
+    /// the file instead of copying it to memory.
+    fn open_bytes(&self, path: &str) -> Result<ComponentBytes, Error> {
+        self.get_component(path, None).map(ComponentBytes::from)
+    }
     fn head_component(&self, path: &str) -> Result<u64, Error>;
     fn exists(&self, path: &str) -> Result<bool, Error>;
 
@@ -75,6 +80,73 @@ pub trait ArtifactStore: Send + Sync {
             bytes: self.get_component(path, None)?,
             generation: None,
         })
+    }
+
+    /// Remove every file of this artifact, also one that its manifest does
+    /// not list, and return their number. Without any file this succeeds.
+    /// The caller has made sure that nothing uses the artifact any more.
+    fn remove_all(&self) -> Result<u64, Error> {
+        Err(Error::Unsupported(
+            "this artifact store does not remove artifacts".into(),
+        ))
+    }
+}
+
+/// The bytes of one component, in memory or mapped from a file.
+#[derive(Debug)]
+pub struct ComponentBytes(Bytes);
+
+#[derive(Debug)]
+enum Bytes {
+    Held(Vec<u8>),
+    #[cfg(unix)]
+    Mapped(memmap2::Mmap),
+}
+
+impl From<Vec<u8>> for ComponentBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Bytes::Held(bytes))
+    }
+}
+
+impl Default for ComponentBytes {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl std::ops::Deref for ComponentBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            Bytes::Held(bytes) => bytes,
+            #[cfg(unix)]
+            Bytes::Mapped(map) => map,
+        }
+    }
+}
+
+impl ComponentBytes {
+    /// The system reads a mapped file when it is used and can drop it again.
+    pub fn is_mapped(&self) -> bool {
+        !matches!(self.0, Bytes::Held(_))
+    }
+
+    pub(crate) fn resident_bytes(&self) -> usize {
+        match &self.0 {
+            Bytes::Held(bytes) => bytes.len(),
+            #[cfg(unix)]
+            Bytes::Mapped(_) => 0,
+        }
+    }
+
+    /// Advice only: read single pages, not long stretches.
+    pub(crate) fn expect_random_reads(&self) {
+        #[cfg(unix)]
+        if let Bytes::Mapped(map) = &self.0 {
+            let _ = map.advise(memmap2::Advice::Random);
+        }
     }
 }
 
@@ -128,6 +200,8 @@ pub fn storage_generation_token(version: Option<&str>, e_tag: Option<&str>) -> O
 #[derive(Debug, Clone)]
 pub struct LocalFileStore {
     root: PathBuf,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix maps files"))]
+    mapped: bool,
 }
 
 impl LocalFileStore {
@@ -135,7 +209,23 @@ impl LocalFileStore {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, Error> {
         let root = root.into();
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            mapped: false,
+        })
+    }
+
+    /// The files of an artifact that nobody changes or shortens while it is
+    /// open, such as a directory of the L1 cache. Its passages and full
+    /// vectors stay in the files. Removing the files is allowed: the system
+    /// frees them when the artifact is closed.
+    ///
+    /// Windows cannot remove a mapped file, so there this is [`Self::new`].
+    pub fn mapped(root: impl Into<PathBuf>) -> Result<Self, Error> {
+        Ok(Self {
+            mapped: cfg!(unix),
+            ..Self::new(root)?
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -216,6 +306,18 @@ impl ArtifactStore for LocalFileStore {
         }
     }
 
+    fn open_bytes(&self, path: &str) -> Result<ComponentBytes, Error> {
+        #[cfg(unix)]
+        if self.mapped {
+            let file = fs::File::open(self.resolve(path)?)?;
+            // SAFETY: nobody changes or shortens the file while it is mapped.
+            // That is the condition of `LocalFileStore::mapped`.
+            let map = unsafe { memmap2::Mmap::map(&file)? };
+            return Ok(ComponentBytes(Bytes::Mapped(map)));
+        }
+        self.get_component(path, None).map(ComponentBytes::from)
+    }
+
     fn head_component(&self, path: &str) -> Result<u64, Error> {
         Ok(fs::metadata(self.resolve(path)?)?.len())
     }
@@ -223,11 +325,48 @@ impl ArtifactStore for LocalFileStore {
     fn exists(&self, path: &str) -> Result<bool, Error> {
         Ok(self.resolve(path)?.exists())
     }
+
+    fn remove_all(&self) -> Result<u64, Error> {
+        fn files(directory: &Path) -> std::io::Result<u64> {
+            let mut found = 0;
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                found += match entry.file_type()?.is_dir() {
+                    true => files(&entry.path())?,
+                    false => 1,
+                };
+            }
+            Ok(found)
+        }
+        let removed = files(&self.root).and_then(|found| {
+            fs::remove_dir_all(&self.root)?;
+            Ok(found)
+        });
+        match removed {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            removed => Ok(removed?),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_artifact_goes_with_all_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = |id: &str| LocalFileStore::new(dir.path().join(id)).unwrap();
+        let (gone, other) = (store("art-1"), store("art-10"));
+        for s in [&gone, &other] {
+            s.put_component("manifest.json", b"{}").unwrap();
+            s.put_component("records/chunks.bin", b"hello").unwrap();
+        }
+        assert_eq!(gone.remove_all().unwrap(), 2);
+        assert_eq!(gone.remove_all().unwrap(), 0);
+        assert!(!dir.path().join("art-1").exists());
+        assert!(other.exists("records/chunks.bin").unwrap());
+    }
 
     #[test]
     fn round_trips_a_component() {

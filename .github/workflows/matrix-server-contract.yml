@@ -73,7 +73,7 @@ jobs:
           POSTGRES_DB: munarium
         ports: ['5435:5432']
         options: >-
-          --health-cmd "pg_isready -U munarium"
+          --health-cmd "pg_isready -h 127.0.0.1 -U munarium -d munarium"
           --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -173,7 +173,24 @@ jobs:
           python contract/publish.py --check ../munarium/server/contract/matrix
           cd ../munarium/server
           cargo test --locked -p munarium-api-types --test matrix_contract
-          cargo test --locked -p munarium-server --bin munarium-server evidence_providers::
+          set -o pipefail
+          src=src/munarium-server/src
+          module='^[[:space:]]*mod[[:space:]]+evidence_providers[[:space:]]*;'
+          if [[ -f "$src/lib.rs" ]] && grep -Eq "$module" "$src/lib.rs"; then
+            target=(--lib)
+          elif [[ -f "$src/main.rs" ]] && grep -Eq "$module" "$src/main.rs"; then
+            target=(--bin munarium-server)
+          else
+            echo "::error::Neither lib.rs nor main.rs declares evidence_providers" >&2
+            exit 1
+          fi
+          results="$(mktemp)"
+          trap 'rm -f "$results"' EXIT
+          cargo test --locked -p munarium-server "${target[@]}" evidence_providers:: | tee "$results"
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$results"; then
+            echo "::error::No evidence_providers tests passed" >&2
+            exit 1
+          fi
 
       - name: compare Matrix's CLI profile with mmctl from this Server source
         run: |

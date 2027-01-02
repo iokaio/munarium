@@ -53,7 +53,7 @@ its Microsoft author and NuGet repository signatures also passed
 
 The CUDA container uses NVIDIA's CUDA 13.1.1 and cuDNN runtime image, pinned
 at `sha256:bcc2ddb358d2a64ee3379b184ea3bc46a0926f1b1ec63df136ba61cd4d85f30d`,
-with Ubuntu security updates from the 2026-12-05 00:00 UTC snapshot.
+with Ubuntu security updates from the 2026-12-17 00:00 UTC snapshot.
 NVIDIA distributes those components under the [NVIDIA Deep Learning Container
 License](https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license)
 and accompanying component terms; NVIDIA proprietary components are licensed
@@ -71,7 +71,7 @@ The [Dockerfile](Dockerfile) builds on `rust:1.100.1-bookworm` pinned at
 `sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85`.
 Its minimal runtime libraries and certificate bundle come from `debian:12-slim`
 pinned at `sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`,
-with packages from the 2026-12-05 00:00 UTC Debian snapshots. The image retains
+with packages from the 2026-12-09 00:00 UTC Debian snapshots. The image retains
 the copied packages' Debian copyright files and package metadata. The default
 image includes the model runtime and INT8 models; the CUDA image also includes
 FP16 models.

@@ -103,6 +103,25 @@ pub async fn run_one_job(
     execute_job(state, job, fence, signal, None).await
 }
 
+struct DirectAttempt {
+    _reservation: crate::body_budget::Reservation,
+    metrics: Arc<crate::metrics::Metrics>,
+    short: std::sync::atomic::AtomicBool,
+}
+
+impl munarium_retrieval::direct::DirectBuildGuard for DirectAttempt {
+    fn insufficient_space(&self) {
+        self.short.store(true, std::sync::atomic::Ordering::Release);
+        self.metrics
+            .inc("munarium_direct_build_space_stops_total", String::new());
+    }
+
+    fn unavailable_space(&self) {
+        self.metrics
+            .inc("munarium_direct_build_space_unknown_total", String::new());
+    }
+}
+
 /// Execute one claimed job through the ordinary operations, returning the
 /// bounded result the job row stores.
 ///
@@ -122,7 +141,7 @@ async fn execute_job(
     job: &BuildJob,
     fence: Option<&JobFence>,
     signal: Option<&JobSignal>,
-    direct_spool: Option<DirectSpoolLimits>,
+    direct_spool: Option<(DirectSpoolLimits, Arc<DirectAttempt>)>,
 ) -> Result<serde_json::Value> {
     let tenant = job.tenant_id.as_str();
     match JobKind::parse(&job.kind)? {
@@ -151,14 +170,37 @@ async fn execute_job(
             .await?;
             Ok(serde_json::to_value(&built).map_err(|e| KernelError::Storage(e.to_string()))?)
         }
-        JobKind::Semantic => crate::inference::run_semantic_job(state, job, fence, signal).await,
+        JobKind::Semantic => {
+            let mut scope = state.inference_for(tenant)?;
+            let in_parts = match (direct_spool, job.scope_id.as_deref(), fence) {
+                (Some((limits, guard)), Some(collection), Some(_)) => {
+                    scope.retrieval = state
+                        .keeping_passages_in_parts(
+                            scope.retrieval,
+                            tenant,
+                            collection,
+                            Some(limits),
+                        )
+                        .await?;
+                    // Otherwise the build needs no place for artifacts.
+                    match scope.retrieval.reference().passages_in_parts() {
+                        Some(_) => {
+                            scope.retrieval = scope.retrieval.with_direct_guard(guard);
+                            let ctx = state.build_context(tenant, fence, signal).await?;
+                            Some(crate::inference::SemanticParts { ctx, limits })
+                        }
+                        None => None,
+                    }
+                }
+                _ => None,
+            };
+            crate::inference::run_semantic_job(scope, job, fence, signal, in_parts).await
+        }
         JobKind::Direct => {
             let collection = job.scope_id.as_deref().ok_or_else(|| {
                 KernelError::InvalidInput("a direct job names a collection".into())
             })?;
-            let mut ctx = state.mirror_context(tenant)?;
-            ctx.job_fence = fence.cloned();
-            ctx.job_signal = signal.cloned();
+            let ctx = state.build_context(tenant, fence, signal).await?;
             execute_direct_job(state, job, collection, &ctx, direct_spool).await
         }
     }
@@ -169,11 +211,25 @@ async fn execute_direct_job(
     job: &BuildJob,
     collection: &str,
     ctx: &munarium_retrieval::mirror::MirrorContext,
-    spool: Option<DirectSpoolLimits>,
+    spool: Option<(DirectSpoolLimits, Arc<DirectAttempt>)>,
 ) -> Result<serde_json::Value> {
     let watermark = job.params["watermark_seq"].as_u64().unwrap_or(0);
-    let retrieval = state.retrieval_for(&job.tenant_id)?;
+    let retrieval = state
+        .storing_changes(state.retrieval_for(&job.tenant_id)?)
+        .await?;
+    let retrieval = state
+        .keeping_passages_in_parts(
+            retrieval,
+            &job.tenant_id,
+            collection,
+            spool.as_ref().map(|(limits, _)| *limits),
+        )
+        .await?;
     let (retrieval, max_chars, exact) = job_build_recipe(retrieval, job)?;
+    let (retrieval, spool) = match spool {
+        Some((limits, guard)) => (retrieval.with_direct_guard(guard), Some(limits)),
+        None => (retrieval, None),
+    };
     let outcome = retrieval
         .build_collection_direct_with_limits(ctx, collection, max_chars, watermark, spool)
         .await?;
@@ -203,7 +259,7 @@ pub(crate) struct BuilderSettings {
 impl BuilderSettings {
     /// `None` when `MUNARIUM_DATASTORE_BUILDER` is not `enabled`. `Some(Err)`
     /// names a setting that stops the builder from starting.
-    fn from_env() -> Option<std::result::Result<Self, String>> {
+    fn from_env(machine: crate::sizing::Builder) -> Option<std::result::Result<Self, String>> {
         let enabled = std::env::var("MUNARIUM_DATASTORE_BUILDER")
             .map(|v| v.eq_ignore_ascii_case("enabled"))
             .unwrap_or(false);
@@ -243,7 +299,7 @@ impl BuilderSettings {
             .and_then(|v| v.parse().ok())
             .unwrap_or(600i64)
             .max(30);
-        let direct_spool = match crate::config::direct_spool_from_env() {
+        let direct_spool = match crate::config::direct_spool_from_env(machine) {
             Ok(limits) => limits,
             Err(e) => return Some(Err(e.to_string())),
         };
@@ -264,8 +320,11 @@ const DRAIN_CHECK: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Resolve once so the limits page and the running loop agree. Invalid
 /// settings disable this worker without changing the serving role.
-pub(crate) fn builder_settings(has_postgres: bool) -> Option<BuilderSettings> {
-    match BuilderSettings::from_env()? {
+pub(crate) fn builder_settings(
+    has_postgres: bool,
+    machine: crate::sizing::Builder,
+) -> Option<BuilderSettings> {
+    match BuilderSettings::from_env(machine)? {
         Ok(settings) if has_postgres => Some(settings),
         Ok(_) => {
             tracing::error!("MUNARIUM_DATASTORE_BUILDER=enabled requires the postgres store");
@@ -284,14 +343,52 @@ pub(crate) fn builder_settings(has_postgres: bool) -> Option<BuilderSettings> {
 /// loop claims nothing more and returns. A build in flight is told to stop
 /// at its next safe boundary ([`StopReason::Draining`]); if it finishes
 /// first, its outcome is recorded as usual, otherwise the claim is released
-/// for another builder (see [`settle_claim`]).
+/// for another builder (see [`settle_attempt`]).
 ///
 /// [`StopReason::Draining`]: munarium_store_pg::jobs::StopReason::Draining
 pub(crate) fn spawn_builder_with(
     state: &Arc<AppState>,
     pool: sqlx::PgPool,
     settings: BuilderSettings,
-) -> tokio::task::JoinHandle<()> {
+) -> crate::lifecycle::Builder {
+    let weak = Arc::downgrade(state);
+    let running_workers = state.extraction.larger_workers;
+    crate::lifecycle::Builder::spawn(move |stopped| async move {
+        let jobs = BuildJobs::new(pool.clone()).with_worker_defaults(running_workers);
+        // A stop can land after the database commits a wait but before
+        // the selection future returns. Retain both candidates until the
+        // earlier marker has actually been withdrawn.
+        let mut waits = BuildWaits::default();
+        tokio::select! {
+            biased;
+            _ = stopped => {}
+            _ = run_builder(weak, pool, settings, &jobs, &mut waits) => {}
+        }
+        // The loop and its local ticket or reservation have been dropped.
+        let candidate = waits
+            .candidate
+            .as_ref()
+            .filter(|id| Some(*id) != waits.marked.as_ref());
+        tokio::join!(
+            withdraw_wait(&jobs, waits.marked.as_ref()),
+            withdraw_wait(&jobs, candidate)
+        );
+    })
+}
+
+#[derive(Default)]
+struct BuildWaits {
+    marked: Option<(String, String)>,
+    candidate: Option<(String, String)>,
+}
+
+async fn run_builder(
+    weak: std::sync::Weak<AppState>,
+    pool: sqlx::PgPool,
+    settings: BuilderSettings,
+    jobs: &BuildJobs,
+    waits: &mut BuildWaits,
+) {
     let BuilderSettings {
         poll_ms,
         policy,
@@ -300,110 +397,196 @@ pub(crate) fn spawn_builder_with(
         direct_spool,
     } = settings;
     tracing::info!(scheduling = policy.as_str(), "build-job builder starting");
-    let weak = Arc::downgrade(state);
-    tokio::spawn(async move {
-        if direct_spool.is_some() {
-            match crate::datastore_builds::reclaim_direct_spools_at_startup().await {
-                Ok(removed) => tracing::info!(removed, "reclaimed orphaned direct spools"),
-                Err(e) => tracing::warn!(error = %e, "direct spool startup reclamation failed"),
-            }
+    if direct_spool.is_some() {
+        match crate::datastore_builds::reclaim_direct_spools_at_startup().await {
+            Ok(removed) => tracing::info!(removed, "reclaimed orphaned direct spools"),
+            Err(e) => tracing::warn!(error = %e, "direct spool startup reclamation failed"),
         }
-        if let Some(n) = events_per_tenant {
-            match munarium_store_pg::jobs::set_event_retention(&pool, n).await {
-                Ok(()) => tracing::info!(events_per_tenant = n, "build-job event retention set"),
-                Err(e) => tracing::warn!(error = %e, "could not set build-job event retention"),
-            }
+    }
+    if let Some(n) = events_per_tenant {
+        match munarium_store_pg::jobs::set_event_retention(&pool, n).await {
+            Ok(()) => tracing::info!(events_per_tenant = n, "build-job event retention set"),
+            Err(e) => tracing::warn!(error = %e, "could not set build-job event retention"),
         }
-        let jobs = BuildJobs::new(pool);
-        loop {
-            let Some(state) = weak.upgrade() else { return };
-            if is_draining(&state) {
-                tracing::info!("builder draining: no further claims");
-                return;
-            }
-            let node = state.config.instance_id.clone();
-            // Fail expired final claims before claiming (ClearView R4). This
-            // runs on every poll, including an empty queue, and consumes no
-            // scheduling turn: a bounded batch, then the normal claim.
-            match jobs
-                .fail_expired_final_claims(lease_secs, MAX_JOB_ATTEMPTS, EXPIRED_CLAIM_BATCH)
-                .await
-            {
-                Ok(failed) => {
-                    for (tenant, job_id) in failed {
-                        tracing::warn!(
-                            tenant_id = %tenant,
-                            job_id = %job_id,
-                            "build job failed: final attempt's lease expired; target released"
-                        );
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "expired-claim cleanup failed"),
-            }
-            // A stop signal may have arrived during the cleanup.
-            if is_draining(&state) {
-                tracing::info!("builder draining: no further claims");
-                return;
-            }
-            match jobs
-                .claim_next(&node, lease_secs, MAX_JOB_ATTEMPTS, policy)
-                .await
-            {
-                Ok(Some(job)) => {
-                    // The claim's fencing generation, captured in the claiming
-                    // transaction. Every later write for this job carries it.
-                    let generation = job.attempts;
-                    tracing::info!(job_id = %job.job_id, kind = %job.kind, generation, "build job claimed");
-                    // Keep the JOB lease alive for as long as the build runs.
-                    // The attempt lease underneath is heartbeated by the
-                    // mirror; the job lease was not, so any build longer than
-                    // `lease_secs` was re-offered to another replica while
-                    // this one was still working on it. Stopped by the guard
-                    // whichever way the build ends. The renewal also drives
-                    // the worker-local stop signal (ClearView R6).
-                    let fence = JobFence::of_claim(&job, &node);
-                    let signal = JobSignal::new();
-                    let beat = spawn_lease_watch(
-                        jobs.clone(),
-                        fence.clone(),
-                        signal.clone(),
-                        std::time::Duration::from_secs((lease_secs as u64 / 3).max(5)),
+    }
+    // Only then does a semantic build prepare its passages in the spool.
+    let semantic_spools = crate::datastore_builds::passages_in_parts_from()
+        .ok()
+        .flatten()
+        .is_some();
+    let mut waiting = None;
+    loop {
+        let Some(state) = weak.upgrade() else { break };
+        if is_draining(&state) {
+            tracing::info!("builder draining: no further claims");
+            break;
+        }
+        let node = state.config.instance_id.clone();
+        // Fail expired final claims before claiming (ClearView R4). This
+        // runs on every poll, including an empty queue, and consumes no
+        // scheduling turn: a bounded batch, then the normal claim.
+        match jobs
+            .fail_expired_final_claims(lease_secs, MAX_JOB_ATTEMPTS, EXPIRED_CLAIM_BATCH)
+            .await
+        {
+            Ok(failed) => {
+                for (tenant, job_id) in failed {
+                    tracing::warn!(
+                        tenant_id = %tenant,
+                        job_id = %job_id,
+                        "build job failed: final attempt's lease expired; target released"
                     );
-                    // SCALE-2: a stop signal stops the build at its next safe
-                    // boundary.
-                    let drain = spawn_drain_watch(weak.clone(), signal.clone());
-                    let outcome =
-                        execute_job(&state, &job, Some(&fence), Some(&signal), direct_spool).await;
-                    drop(beat);
-                    drop(drain);
-                    if let Some(reason) = signal.stopped() {
-                        tracing::info!(
-                            job_id = %job.job_id,
-                            generation,
-                            cancelled = reason == munarium_store_pg::jobs::StopReason::Cancelled,
-                            draining = reason == munarium_store_pg::jobs::StopReason::Draining,
-                            "build job stopped at a safe boundary; builder slot released"
-                        );
-                    }
-                    match settle_claim(&jobs, &job, &fence, &signal, outcome).await {
-                        Ok(Settled::Recorded | Settled::Released) => {}
-                        Ok(Settled::NotOurs) => tracing::warn!(
-                            job_id = %job.job_id,
-                            "job completion was a no-op; the lease lapsed and another builder owns it"
-                        ),
-                        Err(e) => tracing::warn!(error = %e, "job completion failed"),
-                    }
-                    // A non-empty queue drains without sleeping.
-                    drop(state);
-                    continue;
                 }
-                Ok(None) => {}
-                Err(e) => tracing::warn!(error = %e, "job claim failed"),
+            }
+            Err(e) => tracing::warn!(error = %e, "expired-claim cleanup failed"),
+        }
+        // A stop signal may have arrived during the cleanup.
+        if is_draining(&state) {
+            tracing::info!("builder draining: no further claims");
+            break;
+        }
+        // Run only a synchronous try while the candidate row is locked.
+        // A waiter spends neither the tenant's turn nor a claim generation.
+        let mut attempt = None;
+        waits.candidate = None;
+        let claim = jobs
+            .claim_next_with_memory(
+                &node,
+                lease_secs,
+                MAX_JOB_ATTEMPTS,
+                policy,
+                |kind, tenant, id| {
+                    let Some(limits) = direct_spool else {
+                        return true;
+                    };
+                    if kind == JobKind::Semantic
+                        && (!semantic_spools || limits.seals_one_artifact())
+                    {
+                        return true;
+                    }
+                    let candidate = (tenant.to_owned(), id.to_owned());
+                    if waits.marked.as_ref() != Some(&candidate) {
+                        waiting = None;
+                    }
+                    let ticket = waiting
+                        .get_or_insert_with(|| state.memory.queue_build(limits.bounds().1 as u64));
+                    let Some(reservation) = ticket.try_reserve() else {
+                        waits.candidate = Some(candidate);
+                        return false;
+                    };
+                    attempt = Some((
+                        limits,
+                        Arc::new(DirectAttempt {
+                            _reservation: reservation,
+                            metrics: state.metrics.clone(),
+                            short: false.into(),
+                        }),
+                    ));
+                    true
+                },
+            )
+            .await;
+        if claim.is_err() || waits.candidate.is_none() {
+            waiting = None;
+        }
+        let changed = waits.marked != waits.candidate;
+        if !matches!(claim, Ok(Some(_))) {
+            if changed {
+                withdraw_wait(jobs, waits.marked.as_ref()).await;
+            }
+            waits.marked = waits.candidate.take();
+        }
+        if waiting.is_some() {
+            if changed {
+                state
+                    .metrics
+                    .inc("munarium_direct_build_memory_waits_total", String::new());
+                tracing::info!("direct build waiting for preparation memory before claiming");
             }
             drop(state);
-            idle(&weak, std::time::Duration::from_millis(poll_ms)).await;
+            idle(&weak, DRAIN_CHECK).await;
+            continue;
         }
-    })
+        match claim {
+            Ok(Some(job)) => {
+                // The claim's fencing generation, captured in the claiming
+                // transaction. Every later write for this job carries it.
+                let generation = job.attempts;
+                tracing::info!(job_id = %job.job_id, kind = %job.kind, generation, "build job claimed");
+                // Keep the JOB lease alive for as long as the build runs.
+                // The attempt lease underneath is heartbeated by the
+                // mirror; the job lease was not, so any build longer than
+                // `lease_secs` was re-offered to another replica while
+                // this one was still working on it. Stopped by the guard
+                // whichever way the build ends. The renewal also drives
+                // the worker-local stop signal (ClearView R6).
+                let fence = JobFence::of_claim(&job, &node);
+                let signal = JobSignal::new();
+                let beat = spawn_lease_watch(
+                    jobs.clone(),
+                    fence.clone(),
+                    signal.clone(),
+                    std::time::Duration::from_secs((lease_secs as u64 / 3).max(5)),
+                );
+                // SCALE-2: a stop signal stops the build at its next safe
+                // boundary.
+                let drain = spawn_drain_watch(weak.clone(), signal.clone());
+                // Claiming the same job already cleared its phase. On a
+                // switch, withdraw the old hint alongside the new work,
+                // after starting the heartbeat and drain watch.
+                let previous = waits
+                    .marked
+                    .as_ref()
+                    .filter(|(tenant, id)| *tenant != job.tenant_id || *id != job.job_id);
+                let (_, outcome) = tokio::join!(
+                    withdraw_wait(jobs, previous),
+                    execute_job(&state, &job, Some(&fence), Some(&signal), attempt.clone())
+                );
+                waits.marked = None;
+                drop(beat);
+                drop(drain);
+                if let Some(reason) = signal.stopped() {
+                    tracing::info!(
+                        job_id = %job.job_id,
+                        generation,
+                        cancelled = reason == munarium_store_pg::jobs::StopReason::Cancelled,
+                        draining = reason == munarium_store_pg::jobs::StopReason::Draining,
+                        "build job stopped at a safe boundary; builder slot released"
+                    );
+                }
+                let short = attempt.is_some_and(|(_, guard)| {
+                    guard.short.load(std::sync::atomic::Ordering::Acquire)
+                });
+                match settle_attempt(jobs, &job, &fence, &signal, outcome, short).await {
+                    Ok(Settled::Recorded | Settled::Released) => {}
+                    Ok(Settled::NotOurs) => tracing::warn!(
+                        job_id = %job.job_id,
+                        "job completion was a no-op; the lease lapsed and another builder owns it"
+                    ),
+                    Err(e) => tracing::warn!(error = %e, "job completion failed"),
+                }
+                // A non-empty queue drains without sleeping.
+                drop(state);
+                continue;
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "job claim failed"),
+        }
+        drop(attempt);
+        drop(state);
+        idle(&weak, std::time::Duration::from_millis(poll_ms)).await;
+    }
+}
+
+async fn withdraw_wait(jobs: &BuildJobs, marked: Option<&(String, String)>) {
+    if let Some((tenant, id)) = marked {
+        let clear = jobs.clear_memory_wait(tenant, id);
+        match tokio::time::timeout(std::time::Duration::from_secs(1), clear).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "could not clear pending job memory wait"),
+            Err(_) => tracing::warn!("timed out clearing pending job memory wait"),
+        }
+    }
 }
 
 fn is_draining(state: &AppState) -> bool {
@@ -457,6 +640,17 @@ pub(crate) enum Settled {
     NotOurs,
 }
 
+#[cfg(test)]
+async fn settle_claim(
+    jobs: &BuildJobs,
+    job: &BuildJob,
+    fence: &JobFence,
+    signal: &JobSignal,
+    outcome: Result<serde_json::Value>,
+) -> Result<Settled> {
+    settle_attempt(jobs, job, fence, signal, outcome, false).await
+}
+
 /// Record a build's outcome, or release its claim when it stopped for a
 /// drain (SCALE-2).
 ///
@@ -478,12 +672,13 @@ pub(crate) enum Settled {
 /// outcome.
 ///
 /// [`StopReason::Draining`]: munarium_store_pg::jobs::StopReason::Draining
-pub(crate) async fn settle_claim(
+async fn settle_attempt(
     jobs: &BuildJobs,
     job: &BuildJob,
     fence: &JobFence,
     signal: &JobSignal,
     outcome: Result<serde_json::Value>,
+    space_short: bool,
 ) -> Result<Settled> {
     let generation = fence.generation;
     let drained =
@@ -499,7 +694,14 @@ pub(crate) async fn settle_claim(
         }
         return Ok(Settled::NotOurs);
     }
-    let outcome = outcome.map_err(|e| job_failure(job, generation, &e));
+    let outcome = outcome.map_err(|e| {
+        if space_short {
+            tracing::warn!(job_id = %job.job_id, generation, error = %e, "direct build stopped before extraction");
+            JobFailure::classified(munarium_store_pg::job_failure::JobFailureCode::StagingSpace)
+        } else {
+            job_failure(job, generation, &e)
+        }
+    });
     let recorded = jobs
         .complete_fenced_classified(
             &job.tenant_id,
@@ -530,7 +732,7 @@ pub(crate) async fn drain_builder(state: &AppState, grace: std::time::Duration) 
     let Some(mut handle) = handle else {
         return true;
     };
-    match tokio::time::timeout(grace, &mut handle).await {
+    match tokio::time::timeout(grace, &mut handle.task).await {
         Ok(_) => {
             tracing::info!("builder drained");
             true
@@ -539,7 +741,7 @@ pub(crate) async fn drain_builder(state: &AppState, grace: std::time::Duration) 
             tracing::warn!(
                 "builder drain exceeded the grace period; its claim is left to lapse and be reclaimed"
             );
-            handle.abort();
+            handle.interrupt();
             false
         }
     }
@@ -699,11 +901,7 @@ pub async fn enqueue_job(
 ) -> ApiResult<axum::Json<dto::IndexBuildJobDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_rw()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let kind = JobKind::parse(&req.kind)?;
     let target = match (
         kind,
@@ -817,11 +1015,7 @@ pub async fn get_job(
     headers: axum::http::HeaderMap,
 ) -> ApiResult<axum::Json<dto::IndexBuildJobDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let job = BuildJobs::new(pool.clone())
         .get(&ctx.tenant_id, &job_id)
         .await?
@@ -844,15 +1038,13 @@ pub async fn list_jobs(
     headers: axum::http::HeaderMap,
 ) -> ApiResult<axum::Json<dto::IndexBuildJobListResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
-    let jobs = BuildJobs::new(pool.clone())
-        .list(&ctx.tenant_id, 50)
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
+    const LISTED: usize = 50;
+    let mut jobs = BuildJobs::new(pool.clone())
+        .list(&ctx.tenant_id, LISTED as i64 + 1)
         .await?;
     Ok(axum::Json(dto::IndexBuildJobListResponse {
+        truncated: crate::report_page::cut(&mut jobs, LISTED),
         jobs: jobs.into_iter().map(job_dto).collect(),
     }))
 }
@@ -874,11 +1066,7 @@ pub async fn cancel_job(
 ) -> ApiResult<axum::Json<dto::OkResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_rw()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let cancelled = BuildJobs::new(pool.clone())
         .cancel(&ctx.tenant_id, &job_id)
         .await?;
@@ -985,11 +1173,7 @@ pub async fn get_job_progress(
 ) -> ApiResult<axum::Json<dto::IndexBuildJobProgressDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     let job_id = path.parse()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let p = BuildJobs::new(pool.clone())
         .progress(&ctx.tenant_id, &job_id)
         .await?
@@ -1060,11 +1244,7 @@ pub async fn list_job_events(
 ) -> ApiResult<axum::Json<dto::IndexBuildJobEventsResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     let job = path.parse()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let limit = page.limit()?;
     let job_id = job.to_string();
     let after = match page.cursor.as_deref() {
@@ -1124,11 +1304,7 @@ pub async fn list_job_versions(
         .as_deref()
         .map(VersionCursor::parse)
         .transpose()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let limit = page.limit()?;
     let history = BuildJobs::new(pool.clone())
         .version_history(&ctx.tenant_id, &job_id, cursor.as_ref(), limit)
@@ -1450,6 +1626,7 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
         let rows = fixture["rows"].as_array().unwrap();
         let list = dto::IndexBuildJobListResponse {
+            truncated: false,
             jobs: rows.iter().map(|r| job_dto(job_from_row(r))).collect(),
         };
         let got = serde_json::to_value(list).unwrap();

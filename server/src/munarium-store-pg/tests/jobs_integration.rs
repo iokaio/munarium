@@ -14,7 +14,7 @@
 //! deterministic choice here.
 //!
 //! Owning the queue also means owning the DATABASE. Other suites (the
-//! `munarium-server` binary tests, for one) leave pending jobs behind in the
+//! `munarium-server` unit tests, for one) leave pending jobs behind in the
 //! shared test database, and a global `claim_any` would take them. So the
 //! test creates its own throwaway database on the configured server, lets
 //! `PgStore::connect` migrate it, and drops it afterwards through a guard

@@ -225,38 +225,42 @@ impl MatrixQuery for MatrixQuerySvc {
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<ExecuteEvent, Status>>(32);
         let state = self.state.clone();
-        let handle = tokio::spawn(async move {
-            let _ = tx.send(Ok(convert::progress("authenticated"))).await;
-            let ptx = tx.clone();
-            let outcome = crate::execute::execute_intent(
-                &state,
-                &caller,
-                &name,
-                &intent,
-                request_id,
-                "grpc",
-                |stage| {
-                    // Progress is best-effort: a client that is not reading
-                    // fast enough loses a stage, never the answer.
-                    let _ = ptx.try_send(Ok(convert::progress(stage)));
-                },
-            )
-            .await;
-            let terminal = match outcome {
-                Ok(block) => match pb::EvidenceBlock::try_from(&block) {
-                    Ok(b) => Ok(ExecuteEvent {
-                        event: Some(Event::Block(b)),
+        use tracing::Instrument;
+        let handle = tokio::spawn(
+            async move {
+                let _ = tx.send(Ok(convert::progress("authenticated"))).await;
+                let ptx = tx.clone();
+                let outcome = crate::execute::execute_intent(
+                    &state,
+                    &caller,
+                    &name,
+                    &intent,
+                    request_id,
+                    "grpc",
+                    |stage| {
+                        // Progress is best-effort: a client that is not reading
+                        // fast enough loses a stage, never the answer.
+                        let _ = ptx.try_send(Ok(convert::progress(stage)));
+                    },
+                )
+                .await;
+                let terminal = match outcome {
+                    Ok(block) => match pb::EvidenceBlock::try_from(&block) {
+                        Ok(b) => Ok(ExecuteEvent {
+                            event: Some(Event::Block(b)),
+                        }),
+                        Err(e) => Err(Status::internal(format!(
+                            "the block did not convert to the wire form: {e}"
+                        ))),
+                    },
+                    Err(refusal) => Ok(ExecuteEvent {
+                        event: Some(Event::Refusal((&refusal).into())),
                     }),
-                    Err(e) => Err(Status::internal(format!(
-                        "the block did not convert to the wire form: {e}"
-                    ))),
-                },
-                Err(refusal) => Ok(ExecuteEvent {
-                    event: Some(Event::Refusal((&refusal).into())),
-                }),
-            };
-            let _ = tx.send(terminal).await;
-        });
+                };
+                let _ = tx.send(terminal).await;
+            }
+            .in_current_span(),
+        );
 
         Ok(Response::new(Box::pin(AbortOnDrop {
             inner: tokio_stream::wrappers::ReceiverStream::new(rx),
@@ -307,7 +311,11 @@ pub(crate) async fn serve_tls_on(
 }
 
 /// The services the gRPC plane serves, transport aside.
-async fn router(state: Arc<AppState>) -> tonic::transport::server::Router {
+async fn router(
+    state: Arc<AppState>,
+) -> tonic::transport::server::Router<
+    tower::layer::util::Stack<crate::correlation::RpcLayer, tower::layer::util::Identity>,
+> {
     let (mut health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
         .set_serving::<MatrixQueryServer<MatrixQuerySvc>>()
@@ -325,6 +333,9 @@ async fn router(state: Arc<AppState>) -> tonic::transport::server::Router {
         .expect("the embedded descriptor set is valid");
 
     tonic::transport::Server::builder()
+        .layer(crate::correlation::RpcLayer(
+            crate::correlation::trust_inbound(),
+        ))
         .add_service(health_service)
         .add_service(reflection)
         .add_service(MatrixQuerySvc::server(state))
@@ -347,6 +358,7 @@ mod query_document_tests {
             auth: AuthMode::Disabled,
             server_url: None,
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "0.3.0".into(),
             max_concurrency: 8,
             egress_default_deny: true,

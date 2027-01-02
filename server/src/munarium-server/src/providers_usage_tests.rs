@@ -101,14 +101,20 @@ async fn total_cap_case(state: Arc<AppState>) {
     };
     state
         .providers
-        .apply(&state, &tenant, &yaml("retry", reserve))
+        .apply(&tenant, &yaml("retry", reserve))
         .await
         .unwrap();
     // A 503 may have executed. Its retry must reserve again, and is denied
     // before HTTP when the first attempt consumed the remaining allowance.
-    let err = op_complete(&state, &tenant, store.as_ref(), "retry", request("retry"))
-        .await
-        .unwrap_err();
+    let err = op_complete(
+        &state.provider_calls,
+        &tenant,
+        store.as_ref(),
+        "retry",
+        request("retry"),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, KernelError::RateLimited(_)));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let rows = state.budgets().ledger(&tenant).await.unwrap();
@@ -119,7 +125,7 @@ async fn total_cap_case(state: Arc<AppState>) {
 
     state
         .providers
-        .apply(&state, &tenant, &yaml("shared", 1000))
+        .apply(&tenant, &yaml("shared", 1000))
         .await
         .unwrap();
     let report = crate::reports_api::op_budgets(&state, &tenant)
@@ -132,7 +138,7 @@ async fn total_cap_case(state: Arc<AppState>) {
     );
     // Explicit models require no invented tier; embeddings share the same cap.
     op_complete(
-        &state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "shared",
@@ -142,16 +148,28 @@ async fn total_cap_case(state: Arc<AppState>) {
     .unwrap();
     let embed = || serde_json::from_value::<dto::EmbedRequest>(json!({"inputs":["x"]})).unwrap();
     assert!(
-        !op_embed(&state, &tenant, store.as_ref(), "shared", embed())
-            .await
-            .unwrap()
-            .cache_hit
+        !op_embed(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "shared",
+            embed()
+        )
+        .await
+        .unwrap()
+        .cache_hit
     );
     assert!(
-        op_embed(&state, &tenant, store.as_ref(), "shared", embed())
-            .await
-            .unwrap()
-            .cache_hit
+        op_embed(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "shared",
+            embed()
+        )
+        .await
+        .unwrap()
+        .cache_hit
     );
     let rows = state.budgets().ledger(&tenant).await.unwrap();
     let shared = rows.iter().find(|r| r.config == "shared").unwrap();
@@ -162,11 +180,11 @@ async fn total_cap_case(state: Arc<AppState>) {
     // Tightening the cap rejects new paid work but retains free cached data.
     state
         .providers
-        .apply(&state, &tenant, &yaml("shared", 0))
+        .apply(&tenant, &yaml("shared", 0))
         .await
         .unwrap();
     assert!(op_complete(
-        &state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "shared",
@@ -175,10 +193,16 @@ async fn total_cap_case(state: Arc<AppState>) {
     .await
     .is_err());
     assert!(
-        op_embed(&state, &tenant, store.as_ref(), "shared", embed())
-            .await
-            .unwrap()
-            .cache_hit
+        op_embed(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "shared",
+            embed()
+        )
+        .await
+        .unwrap()
+        .cache_hit
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let report = crate::reports_api::op_budgets(&state, &tenant)
@@ -191,15 +215,18 @@ async fn total_cap_case(state: Arc<AppState>) {
         "dailyTotalTokens: 0",
         "dailyTotalTokens: 0, dailyTokens: {fast: 1000}",
     );
-    state
-        .providers
-        .apply(&state, &tenant, &combined)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &combined).await.unwrap();
     let mut tiered = request("fixture");
     tiered.tier = Some("fast".into());
     assert!(matches!(
-        op_complete(&state, &tenant, store.as_ref(), "combined", tiered).await,
+        op_complete(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "combined",
+            tiered
+        )
+        .await,
         Err(KernelError::RateLimited(_))
     ));
     let rows = state.budgets().ledger(&tenant).await.unwrap();
@@ -256,7 +283,7 @@ async fn total_cap_two_postgres_instances_admit_one_http_attempt() {
     }));
     let tenant = format!("replicas-{}", uuid::Uuid::new_v4());
     let units = fixture_estimate("fixture", None).total().unwrap();
-    first.providers.apply(&first, &tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  budgets: {{dailyTotalTokens: {units}}}\n")).await.unwrap();
+    first.providers.apply(&tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  budgets: {{dailyTotalTokens: {units}}}\n")).await.unwrap();
     let barrier = Arc::new(tokio::sync::Barrier::new(10));
     let mut tasks = Vec::new();
     for i in 0..10 {
@@ -271,7 +298,7 @@ async fn total_cap_two_postgres_instances_admit_one_http_attempt() {
             let store = state.store_for(&tenant).await.unwrap();
             barrier.wait().await;
             op_complete(
-                &state,
+                &state.provider_calls,
                 &tenant,
                 store.as_ref(),
                 "fixture",
@@ -296,6 +323,170 @@ async fn total_cap_two_postgres_instances_admit_one_http_attempt() {
     );
 }
 
+/// Servers of one database with a provider that counts its calls and fails
+/// the ones for the model `broken`.
+struct RateFixture {
+    url: String,
+    tenant: String,
+    endpoint: String,
+    calls: Arc<AtomicUsize>,
+    _server: Abort,
+}
+
+impl RateFixture {
+    async fn new() -> Option<Self> {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("unavailable: isolated PostgreSQL not configured");
+            return None;
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let app = axum::Router::new().route(
+            "/api/chat",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if body["model"] == "broken" {
+                        return (StatusCode::BAD_REQUEST, Json(json!({})));
+                    }
+                    (StatusCode::OK, Json(json!({"message":{"content":"ok"},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1})))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let _server = Abort(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap()
+        }));
+        Some(Self {
+            url,
+            tenant: format!("rate-{}", uuid::Uuid::new_v4()),
+            endpoint,
+            calls,
+            _server,
+        })
+    }
+
+    async fn server(&self) -> Arc<AppState> {
+        test_state(Some(self.url.clone())).await
+    }
+
+    async fn apply(&self, state: &AppState, budgets: &str) {
+        let endpoint = &self.endpoint;
+        let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  budgets: {{{budgets}}}\n");
+        state.providers.apply(&self.tenant, &yaml).await.unwrap();
+    }
+
+    async fn call(&self, state: &Arc<AppState>, model: &str) -> Result<()> {
+        let store = state.store_for(&self.tenant).await.unwrap();
+        let request = json!({"model":model,"prompt":"test","max_tokens":9});
+        op_complete(
+            &state.provider_calls,
+            &self.tenant,
+            store.as_ref(),
+            "fixture",
+            serde_json::from_value(request).unwrap(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn end_window(&self, state: &AppState) {
+        sqlx::query("UPDATE provider_rate_windows SET started_at = started_at - interval '61 seconds' WHERE tenant_id = $1")
+            .bind(&self.tenant)
+            .execute(state.pg_pool().unwrap())
+            .await
+            .unwrap();
+    }
+}
+
+fn exhausted(result: Result<()>, limit: &str) {
+    match result {
+        Err(KernelError::RateLimited(text)) => assert_eq!(text, format!("{limit} exhausted")),
+        other => panic!("expected {limit} to be used up, got {other:?}"),
+    }
+}
+
+/// No Server is told how many there are. A third one that starts later finds
+/// the same count, and a changed limit keeps it.
+#[tokio::test]
+async fn provider_rate_limit_is_one_count_for_every_server() {
+    let Some(f) = RateFixture::new().await else {
+        return;
+    };
+    let (a, b) = (f.server().await, f.server().await);
+    f.apply(&a, "rpm: 3").await;
+    f.call(&a, "fixture").await.unwrap();
+    f.call(&b, "fixture").await.unwrap();
+    // A failed call was counted before it was made, and stays counted.
+    assert!(matches!(
+        f.call(&b, "broken").await,
+        Err(KernelError::Provider(_))
+    ));
+    exhausted(f.call(&a, "fixture").await, "rpm budget 3");
+    exhausted(f.call(&b, "fixture").await, "rpm budget 3");
+    let c = f.server().await;
+    exhausted(f.call(&c, "fixture").await, "rpm budget 3");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+
+    // A learns the new limit at once, B after MUNARIUM_REGISTRY_TTL_SECS. Both
+    // add to the same count, and a changed limit does not clear it.
+    f.apply(&a, "rpm: 5").await;
+    f.call(&a, "fixture").await.unwrap();
+    exhausted(f.call(&b, "fixture").await, "rpm budget 3");
+    f.call(&a, "fixture").await.unwrap();
+    exhausted(f.call(&a, "fixture").await, "rpm budget 5");
+
+    f.end_window(&a).await;
+    f.call(&b, "fixture").await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_token_limit_is_one_count_for_every_server() {
+    let Some(f) = RateFixture::new().await else {
+        return;
+    };
+    let (a, b) = (f.server().await, f.server().await);
+    let units = fixture_estimate("fixture", None).total().unwrap();
+    f.apply(&a, &format!("tpm: {}", 2 * units)).await;
+    f.call(&a, "fixture").await.unwrap();
+    f.call(&b, "fixture").await.unwrap();
+    let limit = format!("tpm budget {}", 2 * units);
+    exhausted(f.call(&a, "fixture").await, &limit);
+    exhausted(f.call(&b, "fixture").await, &limit);
+    // One call alone above the limit is refused in an empty window too.
+    f.apply(&a, &format!("tpm: {}", units - 1)).await;
+    f.end_window(&a).await;
+    exhausted(
+        f.call(&a, "fixture").await,
+        &format!("tpm budget {}", units - 1),
+    );
+}
+
+#[tokio::test]
+async fn parallel_calls_on_three_servers_keep_the_provider_limit() {
+    let Some(f) = RateFixture::new().await else {
+        return;
+    };
+    let servers = [f.server().await, f.server().await, f.server().await];
+    f.apply(&servers[0], "rpm: 7").await;
+    let f = Arc::new(f);
+    let mut calls = tokio::task::JoinSet::new();
+    for i in 0..30 {
+        let (f, server) = (f.clone(), servers[i % 3].clone());
+        calls.spawn(async move { f.call(&server, "fixture").await });
+    }
+    let mut accepted = 0;
+    while let Some(result) = calls.join_next().await {
+        match result.unwrap() {
+            Ok(()) => accepted += 1,
+            refused => exhausted(refused, "rpm budget 7"),
+        }
+    }
+    assert_eq!(accepted, 7);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 7);
+}
+
 #[tokio::test]
 async fn total_cap_cancelled_submission_retains_estimate() {
     let state = test_state(None).await;
@@ -316,12 +507,12 @@ async fn total_cap_cancelled_submission_retains_estimate() {
     let _server = Abort(tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap()
     }));
-    state.providers.apply(&state, "cancel", &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  budgets: {{dailyTotalTokens: 1000}}\n")).await.unwrap();
+    state.providers.apply("cancel", &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  budgets: {{dailyTotalTokens: 1000}}\n")).await.unwrap();
     let task_state = state.clone();
     let task = tokio::spawn(async move {
         let store = task_state.store_for("cancel").await.unwrap();
         op_complete(
-            &task_state,
+            &task_state.provider_calls,
             "cancel",
             store.as_ref(),
             "fixture",
@@ -379,7 +570,7 @@ async fn structured_capability_refusal_precedes_admission_and_preserves_plain_re
     ] {
         let tenant = format!("capability-{}", uuid::Uuid::new_v4());
         let rpm = if permitted { 2 } else { 1 };
-        state.providers.apply(&state, &tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{fast: fixture}}\n  budgets: {{rpm: {rpm}, dailyTokens: {{fast: 10000}}}}\n{policy}")).await.unwrap();
+        state.providers.apply(&tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{fast: fixture}}\n  budgets: {{rpm: {rpm}, dailyTokens: {{fast: 10000}}}}\n{policy}")).await.unwrap();
         let store = state.store_for(&tenant).await.unwrap();
         let req = || {
             serde_json::from_value(
@@ -389,7 +580,7 @@ async fn structured_capability_refusal_precedes_admission_and_preserves_plain_re
         };
         let before = bodies.lock().unwrap().len();
         let result = op_complete_structured(
-            &state,
+            &state.provider_calls,
             &tenant,
             store.as_ref(),
             "fixture",
@@ -406,9 +597,15 @@ async fn structured_capability_refusal_precedes_admission_and_preserves_plain_re
             assert_eq!(bodies.lock().unwrap().len(), before);
             assert!(state.budgets().ledger(&tenant).await.unwrap().is_empty());
         }
-        op_complete(&state, &tenant, store.as_ref(), "fixture", req())
-            .await
-            .unwrap();
+        op_complete(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "fixture",
+            req(),
+        )
+        .await
+        .unwrap();
         assert!(bodies
             .lock()
             .unwrap()
@@ -491,7 +688,7 @@ async fn settlement_case(
         axum::serve(listener, app).await.unwrap()
     }));
     let tenant = format!("usage-{}", uuid::Uuid::new_v4().simple());
-    state.providers.apply(state, &tenant, &format!(
+    state.providers.apply(&tenant, &format!(
         "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: {family}\n  endpoint: {endpoint}\n  credentialRef: {{ env: MUNARIUM_USAGE_FIXTURE_KEY }}\n  models: {{ fast: {model} }}\n  budgets:\n    dailyTokens: {{ fast: {reserved} }}\n"
     )).await.unwrap();
     let store = state.store_for(&tenant).await.unwrap();
@@ -503,7 +700,7 @@ async fn settlement_case(
         .unwrap()
     };
     let answer = complete_with_schema(
-        state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "fixture",
@@ -535,8 +732,15 @@ async fn settlement_case(
         "{family} {model}"
     );
     assert_eq!(ledger[0].held_units, 0);
-    let again =
-        complete_with_schema(state, &tenant, store.as_ref(), "fixture", request(), schema).await;
+    let again = complete_with_schema(
+        &state.provider_calls,
+        &tenant,
+        store.as_ref(),
+        "fixture",
+        request(),
+        schema,
+    )
+    .await;
     if accounted == 0 {
         assert!(again.is_ok(), "observed zero must free capacity");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -670,7 +874,7 @@ async fn dispatch_retries_cancellation_and_uncapped_policy() {
             }));
             let tenant = format!("dispatch-{}", uuid::Uuid::new_v4().simple());
             let reserved = fixture_estimate("fixture", None).total().unwrap();
-            state.providers.apply(&state, &tenant, &format!(
+            state.providers.apply(&tenant, &format!(
                 "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, complete: [fixture] }}\n  budgets:\n    dailyTokens: {{ fast: {reserved} }}\n"
             )).await.unwrap();
             if matches!(scenario, "uncapped" | "retry-success") {
@@ -700,8 +904,14 @@ async fn dispatch_retries_cancellation_and_uncapped_policy() {
                     .await
                     .unwrap();
             }
-            let future =
-                complete_with_schema(&state, &tenant, store.as_ref(), "fixture", request, None);
+            let future = complete_with_schema(
+                &state.provider_calls,
+                &tenant,
+                store.as_ref(),
+                "fixture",
+                request,
+                None,
+            );
             if scenario == "unpolled" {
                 drop(future);
             } else if scenario == "cancel" {
@@ -812,14 +1022,20 @@ async fn monetary_embeddings_capture_only_cache_misses() {
         axum::serve(listener, app).await.unwrap()
     }));
     let tenant = format!("embed-money-{}", uuid::Uuid::new_v4());
-    state.providers.apply(&state,&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{embed: [fixture]}}\n")).await.unwrap();
+    state.providers.apply(&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{embed: [fixture]}}\n")).await.unwrap();
     let ledger = state.store_for(&tenant).await.unwrap();
     for _ in 0..2 {
         let req = serde_json::from_value(json!({"inputs":["fictional input"],"model":"fixture"}))
             .unwrap();
-        op_embed(&state, &tenant, ledger.as_ref(), "fixture", req)
-            .await
-            .unwrap();
+        op_embed(
+            &state.provider_calls,
+            &tenant,
+            ledger.as_ref(),
+            "fixture",
+            req,
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let report = munarium_store_pg::money::MoneyStore(state.pg_pool().unwrap().clone())

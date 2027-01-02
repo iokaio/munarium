@@ -9,7 +9,7 @@ The maintainer approved returning the sealed NULL value on the existing route on
    This rule is independent of the quoting of the rest of the file. Every other
    cell is a JSON string in its sealed canon@1 text form, including decimals,
    booleans and quoted line breaks. Every row has every manifest column key.
-   [CSV reader](../../src/munarium-server/src/evidence_csv.rs)
+   [CSV reader](../../src/munarium-core/src/evidence_csv.rs)
 2. **Transports.** REST `GET /v1/evidence/{id}/rows` and the
    gRPC bridge `ServerApiService/GetRows` use the same handler and JSON page.
    MCP `get_evidence` projects that page, keeping its cell values and adding
@@ -37,7 +37,7 @@ The maintainer approved returning the sealed NULL value on the existing route on
    It contributes to `total`, which counts the data records in the sealed file.
    The final record may end with the file. A line break inside quotes is part
    of the field, and a terminator following the last record adds no row.
-   [CSV reader](../../src/munarium-server/src/evidence_csv.rs)
+   [CSV reader](../../src/munarium-core/src/evidence_csv.rs)
 6. **Names.** Duplicate manifest names are refused at page read with
    `evidence-malformed`, because a JSON row object needs a distinct key for each
    cell. Seal and commit still accept the same manifests. A well-formed CSV

@@ -26,7 +26,8 @@ const BASE: &str = "https://munarium.ioka.io/problems";
 ///
 /// - `repeat` (`retryable: true`): the server rejected the request before
 ///   any handler ran, so the identical request may be repeated after any
-///   `Retry-After`. Only load shedding proves that.
+///   `Retry-After`. Load shedding and an explicit minute quota refusal
+///   provide that guarantee. The quota slug by itself never does.
 /// - `retry_later`: the condition is transient, but this response does not
 ///   prove the request had no effect. Repeat only a safe read or a request
 ///   under a documented idempotency key; otherwise decide again later.
@@ -40,12 +41,18 @@ const BASE: &str = "https://munarium.ioka.io/problems";
 pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
     match slug {
         "overloaded" => Some((true, "repeat")),
-        "rate-limited"
+        "quota-exceeded"
+        | "rate-limited"
         | "extraction-deferred"
         | "daily-cap-reached"
         | "run-locked"
+        | "issuer-keys-unavailable"
+        | "originals-paused"
+        | "database-busy"
         | "datastore-unavailable"
         | "inference-stage-unavailable"
+        | "compute-unavailable"
+        | "compute-timeout"
         | "mcp-audit-unavailable"
         | "mcp-allowance-exhausted"
         | "mcp-accounting-unavailable" => Some((false, "retry_later")),
@@ -55,9 +62,18 @@ pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
     }
 }
 
+/// A search Server without a free place refuses inside an operation that may
+/// have paid for something before. Only at admission is a repeat free.
+fn kernel_retry_hint(e: &KernelError) -> Option<(bool, &'static str)> {
+    match e {
+        KernelError::Overloaded(_) => Some((false, "retry_later")),
+        _ => retry_hint(slug(e)),
+    }
+}
+
 /// Add the R11 members to a REST problem.
-fn with_retry_hint(slug: &str, mut problem: Problem) -> Problem {
-    if let Some((retryable, action)) = retry_hint(slug) {
+fn with_retry_hint(hint: Option<(bool, &'static str)>, mut problem: Problem) -> Problem {
+    if let Some((retryable, action)) = hint {
         problem.retryable = Some(retryable);
         problem.retry_action = Some(action.to_string());
     }
@@ -65,8 +81,11 @@ fn with_retry_hint(slug: &str, mut problem: Problem) -> Problem {
 }
 
 /// Add the R11 keys to gRPC `ErrorInfo` metadata.
-fn insert_retry_hint(slug: &str, metadata: &mut std::collections::HashMap<String, String>) {
-    if let Some((retryable, action)) = retry_hint(slug) {
+fn insert_retry_hint(
+    hint: Option<(bool, &'static str)>,
+    metadata: &mut std::collections::HashMap<String, String>,
+) {
+    if let Some((retryable, action)) = hint {
         metadata.insert("retryable".into(), retryable.to_string());
         metadata.insert("retry_action".into(), action.to_string());
     }
@@ -74,7 +93,7 @@ fn insert_retry_hint(slug: &str, metadata: &mut std::collections::HashMap<String
 /// The ErrorInfo domain for every munarium-emitted gRPC error detail.
 const ERROR_DOMAIN: &str = "mmp.ioka.io";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ApiError {
     Mesh(KernelError),
     /// platform: server-emitted problems that are not kernel errors (uid contract,
@@ -244,6 +263,16 @@ impl CustomError {
         }
     }
 
+    pub fn evidence_delete_retry() -> Self {
+        Self{
+            slug:"evidence-delete-retry",
+            status:StatusCode::CONFLICT,
+            code:tonic::Code::FailedPrecondition,
+            title:"evidence deletion requires a retry",
+            detail:"The bytes are still present. Repeat DELETE after the operator retires the old copies.".into(),
+        }
+    }
+
     /// 409: the artifact is under legal hold and cannot be deleted.
     ///
     /// The refusal that makes a hold mean something. Distinct from
@@ -328,7 +357,7 @@ impl CustomError {
             code: tonic::Code::ResourceExhausted,
             title: "result too large",
             detail: format!(
-                "{}; seal it through the grant flow (POST /v1/evidence without bytes, then PUT .../bytes)",
+                "{}; direct Server callers can use the grant flow (POST /v1/evidence without bytes, PUT .../bytes, then POST .../commit)",
                 munarium_limits::Limit::SealBytes.refusal(cap as u64, Some(bytes as u64))
             ),
         }
@@ -488,6 +517,16 @@ impl CustomError {
         }
     }
 
+    /// 413: the largest reply of this read does not fit into the request
+    /// memory of one Server, so waiting does not help.
+    pub fn reply_above_memory(pool: u64, size: usize, smaller: &str) -> Self {
+        Self::mcp_result_too_large(format!(
+            "the reply may need {size} bytes of memory: {}. {smaller} {}",
+            munarium_limits::Limit::RequestMemory.refusal(pool, Some(size as u64)),
+            crate::settings::REQUEST_MEMORY_BYTES.name,
+        ))
+    }
+
     /// MCP: a tool result over `MUNARIUM_MCP_RESULT_MAX_BYTES`.
     pub fn mcp_result_too_large(detail: String) -> Self {
         Self {
@@ -525,7 +564,7 @@ impl CustomError {
         (
             self.status,
             with_retry_hint(
-                self.slug,
+                retry_hint(self.slug),
                 Problem {
                     problem_type: format!("{BASE}/{}", self.slug),
                     title: self.title.to_string(),
@@ -548,20 +587,25 @@ impl CustomError {
     pub fn to_status(&self) -> tonic::Status {
         let mut details = ErrorDetails::new();
         let mut metadata = std::collections::HashMap::<String, String>::new();
-        insert_retry_hint(self.slug, &mut metadata);
+        tracing::info!(target: "munarium_refusals",
+            {event.name = crate::logging::PROBLEM,
+            error.code = self.slug},
+            "RPC refused"
+        );
+        insert_retry_hint(retry_hint(self.slug), &mut metadata);
         details.set_error_info(self.slug, ERROR_DOMAIN, metadata);
         set_retry_info(&mut details, retry_after(self.slug));
         tonic::Status::with_error_details(self.code, self.detail.clone(), details)
     }
 }
 
-/// Sentinel prefix for the runbook execution lock (2026-08-17): op-layer
-/// code speaks KernelError only, so a lost `pg_try_advisory_lock` race
-/// surfaces as InvalidInput carrying this prefix, and the two transport
-/// converters below promote it to the `run-locked` slug at 409/ABORTED —
-/// the same promote-at-the-boundary pattern the token-lifecycle sentinels
-/// use (state.rs).
-pub const RUN_LOCKED_PREFIX: &str = "run-locked: ";
+/// Sentinel prefix for the lease of a run (2026-08-17): op-layer code speaks
+/// KernelError only, so a run that another Server executes surfaces as
+/// InvalidInput carrying this prefix, and the two transport converters below
+/// promote it to the `run-locked` slug at 409/ABORTED — the same
+/// promote-at-the-boundary pattern the token-lifecycle sentinels use
+/// (state.rs).
+pub const RUN_LOCKED_PREFIX: &str = munarium_store_pg::run_leases::LOCKED_PREFIX;
 
 pub const COMMAND_UNRESOLVED_PREFIX: &str = "command-unresolved: ";
 
@@ -610,6 +654,25 @@ fn mcp_generation_error(e: &KernelError) -> Option<CustomError> {
     }
 }
 
+/// No connection became free in time. The Server and the database work, they
+/// only have more to do than the pool allows.
+fn database_busy(e: &KernelError) -> Option<CustomError> {
+    let KernelError::Storage(message) = e else {
+        return None;
+    };
+    message
+        .contains("pool timed out while waiting for an open connection")
+        .then(|| CustomError {
+            slug: "database-busy",
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: tonic::Code::Unavailable,
+            title: "no database connection became free in time",
+            detail: "every database connection of this Server was in use for too long; \
+                     repeat later, or raise MUNARIUM_DB_MAX_CONNS or add Servers"
+                .into(),
+        })
+}
+
 fn source_denied(e: &KernelError) -> Option<CustomError> {
     let KernelError::InvalidInput(message) = e else {
         return None;
@@ -621,6 +684,22 @@ fn source_denied(e: &KernelError) -> Option<CustomError> {
         title: "source content is unavailable",
         detail: message
             .strip_prefix(munarium_store_pg::source_retention::DENIED_PREFIX)?
+            .into(),
+    })
+}
+
+/// Turns that the retention has removed are not shown as an empty session.
+fn turns_removed(e: &KernelError) -> Option<CustomError> {
+    let KernelError::InvalidInput(message) = e else {
+        return None;
+    };
+    Some(CustomError {
+        slug: "session-turns-removed",
+        status: StatusCode::GONE,
+        code: tonic::Code::FailedPrecondition,
+        title: "the turns of the session are removed",
+        detail: message
+            .strip_prefix(munarium_store_pg::session_removal::REMOVED_PREFIX)?
             .into(),
     })
 }
@@ -680,6 +759,7 @@ fn daily_cap_detail(e: &KernelError) -> Option<&str> {
 fn retry_after(slug: &str) -> Option<u64> {
     match slug {
         "overloaded" => Some(1),
+        "database-busy" | "originals-paused" => Some(5),
         "daily-cap-reached" => Some(seconds_to_next_utc_midnight(chrono::Utc::now())),
         "rate-limited" | "extraction-deferred" | "mcp-allowance-exhausted" => Some(60),
         _ => None,
@@ -735,7 +815,13 @@ pub fn slug(e: &KernelError) -> &'static str {
         KernelError::RateLimited(_) => "rate-limited",
         KernelError::ExtractionDeferred(_) => "extraction-deferred",
         KernelError::Storage(_) => "storage-error",
+        KernelError::DatastoreUnavailable(reason)
+            if reason == munarium_store_pg::original_writers::PAUSED =>
+        {
+            "originals-paused"
+        }
         KernelError::DatastoreUnavailable(_) => "datastore-unavailable",
+        KernelError::Overloaded(_) => "overloaded",
         KernelError::ArtifactBlocked(_) => "artifact-blocked",
         KernelError::Provider(_) => "provider-error",
     }
@@ -750,6 +836,8 @@ pub(crate) fn problem_slug(e: &KernelError) -> &'static str {
         .or_else(|| inference_refusal(e))
         .or_else(|| inference_not_qualified(e))
         .or_else(|| source_denied(e))
+        .or_else(|| turns_removed(e))
+        .or_else(|| database_busy(e))
         .map(|c| c.slug)
         .or_else(|| run_locked_detail(e).map(|_| "run-locked"))
         .or_else(|| daily_cap_detail(e).map(|_| "daily-cap-reached"))
@@ -766,7 +854,10 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
     if let Some(error) = inference_refusal(e).or_else(|| inference_not_qualified(e)) {
         return error.to_problem();
     }
-    if let Some(error) = source_denied(e) {
+    if let Some(error) = source_denied(e)
+        .or_else(|| turns_removed(e))
+        .or_else(|| database_busy(e))
+    {
         return error.to_problem();
     }
     if let Some(detail) = run_locked_detail(e) {
@@ -812,9 +903,18 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         // help (a warming replica, a re-verified artifact) -- and rollback to
         // PostgreSQL is an operator action, deliberately not a request-path
         // one.
+        KernelError::DatastoreUnavailable(reason)
+            if reason == munarium_store_pg::original_writers::PAUSED =>
+        {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "original and evidence writes paused",
+            )
+        }
         KernelError::DatastoreUnavailable(_) => {
             (StatusCode::SERVICE_UNAVAILABLE, "datastore unavailable")
         }
+        KernelError::Overloaded(_) => (StatusCode::SERVICE_UNAVAILABLE, "server overloaded"),
         // 409, not 503: the artifact's state, a fleet block, refuses the
         // operation, and waiting does not change it. Only a verified ART2
         // repair clears the block, so the slug carries no R11 retry hint.
@@ -864,7 +964,7 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         }
         _ => {}
     }
-    (status, with_retry_hint(slug(e), problem))
+    (status, with_retry_hint(kernel_retry_hint(e), problem))
 }
 
 impl IntoResponse for ApiError {
@@ -873,6 +973,13 @@ impl IntoResponse for ApiError {
             ApiError::Mesh(e) => to_problem(e),
             ApiError::Custom(c) => c.to_problem(),
         };
+        if let Some(code) = problem.problem_type.rsplit('/').next() {
+            tracing::info!(target: "munarium_refusals",
+                {event.name = crate::logging::PROBLEM,
+                error.code = code},
+                "request refused"
+            );
+        }
         let retry_after = problem
             .problem_type
             .rsplit('/')
@@ -917,7 +1024,10 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
     if let Some(error) = mcp_generation_error(e) {
         return error.to_status();
     }
-    if let Some(error) = source_denied(e) {
+    if let Some(error) = source_denied(e)
+        .or_else(|| turns_removed(e))
+        .or_else(|| database_busy(e))
+    {
         return error.to_status();
     }
     use tonic::Code;
@@ -955,7 +1065,9 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
         KernelError::IdempotencyMismatch | KernelError::InvalidInput(_) => Code::InvalidArgument,
         KernelError::Unauthenticated(_) => Code::Unauthenticated,
         KernelError::Forbidden(_) => Code::PermissionDenied,
-        KernelError::RateLimited(_) | KernelError::ExtractionDeferred(_) => Code::ResourceExhausted,
+        KernelError::RateLimited(_)
+        | KernelError::ExtractionDeferred(_)
+        | KernelError::Overloaded(_) => Code::ResourceExhausted,
         KernelError::NotFound { .. } => Code::NotFound,
         KernelError::Storage(_) => Code::Internal,
         KernelError::DatastoreUnavailable(_) => Code::Unavailable,
@@ -1008,7 +1120,12 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
         _ => {}
     }
 
-    insert_retry_hint(slug(e), &mut metadata);
+    tracing::info!(target: "munarium_refusals",
+        {event.name = crate::logging::PROBLEM,
+        error.code = slug(e)},
+        "RPC refused"
+    );
+    insert_retry_hint(kernel_retry_hint(e), &mut metadata);
     let mut details = ErrorDetails::new();
     details.set_error_info(slug(e), ERROR_DOMAIN, metadata);
     set_retry_info(&mut details, retry_after(slug(e)));
@@ -1018,6 +1135,24 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The store passes the text of sqlx on, so this also finds a new text.
+    #[test]
+    fn a_pool_without_a_free_connection_is_busy_and_not_broken() {
+        let busy = KernelError::Storage(sqlx::Error::PoolTimedOut.to_string());
+        let (status, problem) = to_problem(&busy);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            problem.problem_type.ends_with("database-busy"),
+            "{}",
+            problem.problem_type
+        );
+        assert_eq!(to_status(&busy).code(), tonic::Code::Unavailable);
+        assert_eq!(
+            problem_slug(&KernelError::Storage("other".into())),
+            "storage-error"
+        );
+    }
 
     /// A value whose serialization fails, standing in for a future DTO whose
     /// Serialize impl can refuse (a map with non-string keys, say).

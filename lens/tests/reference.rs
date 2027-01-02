@@ -75,6 +75,41 @@ fn small_limits() -> Limits {
     }
 }
 
+#[tokio::test]
+async fn metrics_count_backend_batches_by_stage_and_exclude_refused_work() {
+    let lens = Running::start(reference(small_limits())).await;
+    assert_eq!(lens.get("/readyz").await.status, 200);
+    let embed = json!({"model": EMBED_MODEL, "input": ["one two", "three"]});
+    let rank = json!({"model": RERANK_MODEL, "query":"one", "documents":["two","three four"]});
+    assert_eq!(lens.post("/v1/embeddings", &embed).await.0, 200);
+    assert_eq!(lens.post("/v1/rerank", &rank).await.0, 200);
+    let rejected = json!({"model": EMBED_MODEL, "input": ["one two three four five"]});
+    assert_eq!(lens.post("/v1/embeddings", &rejected).await.0, 413);
+    let reply = lens.get("/metrics").await;
+    assert_eq!(reply.status, 200);
+    for (stage, tokens) in [("embedding", 3), ("reranking", 5)] {
+        let read = |name: &str| -> f64 {
+            let key = format!("munarium_lens_{name}{{stage=\"{stage}\"}} ");
+            reply
+                .body
+                .lines()
+                .find_map(|line| line.strip_prefix(&key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(read("admission_requests_total"), 1.0);
+        assert_eq!(read("admission_waits_total"), 0.0);
+        assert_eq!(read("admission_wait_seconds_total"), 0.0);
+        assert_eq!(read("admission_expired_total"), 0.0);
+        assert_eq!(read("execution_batches_total"), 1.0);
+        assert_eq!(read("execution_items_total"), 2.0);
+        assert_eq!(read("execution_tokens_total"), tokens as f64);
+        assert!(read("execution_seconds_total") > 0.0);
+    }
+    lens.stop().await;
+}
+
 fn problem(code: &str, stage: &str) -> Value {
     json!({ "code": code, "stage": stage })
 }

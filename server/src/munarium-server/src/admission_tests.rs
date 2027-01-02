@@ -152,13 +152,20 @@ const REST_RESERVE: &str =
 // ---------------------------------------------------------------------------
 
 #[test]
-fn defaults_are_v1_4_and_an_infeasible_reserve_is_rejected() {
+fn defaults_bound_heavy_work_and_an_infeasible_reserve_is_rejected() {
     let none = |_: &str| None;
-    // No settings: the v1.4 shape, including the one-slot ceiling.
-    assert_eq!(
-        AdmissionConfig::from_lookup(512, none).unwrap(),
-        AdmissionConfig::legacy(512)
-    );
+    // No settings: heavy work gets three quarters. A plane of one slot and
+    // any setting for slots keep the v1.4 shape.
+    let open = AdmissionConfig::from_lookup(512, none).unwrap();
+    assert_eq!((open.ordinary(), open.heavy_limit), (512, 384));
+    for key in ["MUNARIUM_MAX_CONCURRENCY", "MUNARIUM_HEAVY_CONCURRENCY"] {
+        let value = if key.contains("MAX") { "512" } else { "0" };
+        let set = |k: &str| (k == key).then(|| value.to_string());
+        assert_eq!(
+            AdmissionConfig::from_lookup(512, set).unwrap(),
+            AdmissionConfig::legacy(512)
+        );
+    }
     assert_eq!(
         AdmissionConfig::from_lookup(1, none).unwrap(),
         AdmissionConfig::legacy(1)
@@ -801,6 +808,19 @@ struct MethodDesc {
 /// classified by its REST route, never here).
 #[test]
 fn every_classified_grpc_method_exists() {
+    let paths = served_rpcs();
+    assert!(paths.contains("/mmp.v1.QueryService/GetHead"), "{paths:?}");
+    for path in GRPC_CONTROL
+        .iter()
+        .map(|(p, _)| *p)
+        .chain(GRPC_HEAVY.iter().copied())
+    {
+        assert!(paths.contains(path), "{path} is not a served gRPC method");
+        assert!(!path.starts_with("/mmp.v1.ServerApiService/"));
+    }
+}
+
+pub(crate) fn served_rpcs() -> std::collections::BTreeSet<String> {
     use prost::Message;
     let set = FileSet::decode(munarium_proto::FILE_DESCRIPTOR_SET).unwrap();
     let mut paths = std::collections::BTreeSet::new();
@@ -816,15 +836,7 @@ fn every_classified_grpc_method_exists() {
             }
         }
     }
-    assert!(paths.contains("/mmp.v1.QueryService/GetHead"), "{paths:?}");
-    for path in GRPC_CONTROL
-        .iter()
-        .map(|(p, _)| *p)
-        .chain(GRPC_HEAVY.iter().copied())
-    {
-        assert!(paths.contains(path), "{path} is not a served gRPC method");
-        assert!(!path.starts_with("/mmp.v1.ServerApiService/"));
-    }
+    paths
 }
 
 #[path = "body_budget_tests.rs"]

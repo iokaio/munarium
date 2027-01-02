@@ -80,6 +80,14 @@ pub mod budget_evidence {
 
     #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
     pub struct BudgetUsageReport {
+        /// Continue with cursor and the same filters. Absent on the last page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub next_cursor: Option<String>,
+
+        /// "page" when counts and totals cover only this requested page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub totals_scope: Option<String>,
+
         pub scope: String,
         pub day: String,
         pub reservations: Vec<BudgetEvidence>,
@@ -195,6 +203,14 @@ pub mod monetary {
 
     #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
     pub struct MonetaryReport {
+        /// Continue with cursor and the same filters. Absent on the last page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub next_cursor: Option<String>,
+
+        /// "page" when counts and totals cover only this requested page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub totals_scope: Option<String>,
+
         pub scope: String,
         pub entire_tenant_bill: bool,
         pub unrecorded_attempts: Option<u64>,
@@ -836,6 +852,9 @@ pub struct StoredFindingDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct FindingsResponse {
     pub findings: Vec<StoredFindingDto>,
+    /// True if more findings match than `limit`, or than 1,000 without a `limit`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// `POST /v1/versions/{id}/findings`: file findings a service
@@ -936,9 +955,17 @@ pub struct PutSourceResponse {
     /// hex sha-256 — integrity of the stored bytes.
     pub content_hash: String,
     pub bytes_len: u64,
-    /// True only when this path already held these exact bytes. Re-uploading
-    /// a path with NEW content is an update, and reports false.
+    /// True only when this path already held these exact bytes with the same
+    /// document date. Re-uploading a path with NEW content or another date is
+    /// an update, and reports false.
     pub already_existed: bool,
+    /// The calendar date stored with the source. Absent = none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+    /// `true` when the path had a document date and this upload stated none,
+    /// so that the date is gone. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_date_removed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -982,7 +1009,8 @@ pub struct SearchRequest {
     pub index_version: Option<String>,
     /// `{"collections": ["<name-or-id>"]}` routes the search to that
     /// collection's partitioned index (exactly one). Optional source_path_prefixes
-    /// and media_types restrict both search legs before ranking.
+    /// and media_types and an inclusive document_date range restrict both
+    /// search legs before ranking.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     #[serde(deserialize_with = "json::optional")]
@@ -1473,6 +1501,9 @@ pub struct CollectionsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UsageRow {
+    /// Reused questions, including standalone collection queries. Absent at zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certified_answers: Option<i64>,
     /// The grouping key value (a uid, session id, runbook ref, or collection id).
     pub key: String,
     /// API interactions attributed to the key in the window.
@@ -1495,6 +1526,13 @@ pub struct UsageRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UsageResponse {
+    /// The report begins before this time, and earlier turns can be missing:
+    /// the session retention has removed some. Absent if all turns are there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns_complete_from: Option<String>,
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// uid | session | runbook | collection
     pub group_by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1535,10 +1573,14 @@ pub struct AuditEntryDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AuditResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub entries: Vec<AuditEntryDto>,
-    /// Keyset cursor for the next (older) page: pass it back as `before`.
-    /// Present only when this page was full — absence means the trail is
-    /// exhausted.
+    /// Timestamp of the last entry sent, for the legacy before filter.
+    /// Present when more rows remain, even on a short page, and on an
+    /// exactly full final page. Follow next_cursor until absent to keep
+    /// entries with equal timestamps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_before: Option<String>,
 }
@@ -1566,6 +1608,9 @@ pub struct CostRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CostResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1613,6 +1658,10 @@ pub struct BudgetRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BudgetReportResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     pub rows: Vec<BudgetRow>,
 }
 
@@ -1660,6 +1709,9 @@ pub struct EndpointRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EndpointsResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub window: String,
     pub rows: Vec<EndpointRow>,
 }
@@ -1728,6 +1780,14 @@ pub struct EvidenceLayerStatsDto {
 /// returns 200.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EvidenceReportResponse {
+    /// The report begins before this time, and earlier turns can be missing:
+    /// the session retention has removed some. Absent if all turns are there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns_complete_from: Option<String>,
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     pub window: String,
     /// Turns that ran a research profile.
     pub hierarchy_turns: i64,
@@ -1743,6 +1803,10 @@ pub struct EvidenceReportResponse {
 /// (`GET /v1/reports/matrix`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MatrixReportResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     /// False when MUNARIUM_MATRIX_BASE_URL is unset — the plane is not wired,
     /// which is different from wired-and-failing and must not read the same.
     pub configured: bool,
@@ -1789,6 +1853,9 @@ pub struct TokenInfoDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TokensResponse {
     pub tokens: Vec<TokenInfoDto>,
+    /// True if more tokens match than the newest 500 in this list. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1806,13 +1873,18 @@ pub struct RevokeTokenResponse {
 /// One file for the ingest plane. Content is base64 (JSON-safe); the
 /// declared sha256, when present, is verified before commit. As with
 /// PUT /v1/sources, re-uploading a logical path replaces its current bytes.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct IngestFileRequest {
     pub filename: String,
     pub media_type: String,
     pub content_base64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Calendar date of the document, `YYYY-MM-DD`, as the caller knows it.
+    /// Nothing else supplies it. Every upload states all metadata of its path:
+    /// without this field an earlier date is removed, and the result says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     /// Explicit collection names to bind into. Absent = auto-bind via the
     /// declarative `sources:` matchers of every active runbook the token may
     /// reach. Either way the token's level/compartments must permit each
@@ -1842,6 +1914,9 @@ pub struct SourceInfoDto {
     /// text | docx | pdf-text | ocr — OCR'd text is not equivalent evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extraction_method: Option<String>,
+    /// The calendar date stated at upload. Absent = none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     pub created_at: String,
 }
 
@@ -1854,10 +1929,17 @@ pub struct IngestResultDto {
     pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    /// True only when this path already held these exact bytes — a genuine
-    /// idempotent replay. Re-uploading a path with NEW content reports false,
-    /// because a rebuild is now owed.
+    /// True only when this path already held these exact bytes with the same
+    /// document date — a genuine idempotent replay. Re-uploading a path with
+    /// NEW content or another date reports false, because a rebuild is now owed.
     pub existed: bool,
+    /// The calendar date stored with the source. Absent = none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+    /// `true` when the path had a document date and this upload stated none,
+    /// so that the date is gone. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_date_removed: bool,
     /// Collections this file is now bound to (from this call).
     pub bound_to: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1881,13 +1963,49 @@ pub struct IngestBatchResponse {
 /// One manifest entry: what the client intends to upload. `sha256` is the
 /// declared content hash (hex) verified against every received chunk file;
 /// the diff against already-stored sources also compares it, so an identical
-/// re-run needs no bytes at all.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+/// re-run needs no bytes at all. An entry with another document date, or with
+/// none where the source has one, owes its file again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct BulkManifestEntry {
     pub filename: String,
     pub sha256: String,
     pub bytes_len: u64,
     pub media_type: String,
+    /// Calendar date of the document, `YYYY-MM-DD`. The chunk file must state
+    /// the same date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+}
+
+/// Start a session before sending any filenames.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BulkManifestRequest {
+    pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Consecutive parts start at one. Replay the same entries in the same order.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BulkPartRequest {
+    pub part: u32,
+    pub files: Vec<BulkManifestEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BulkManifestProgress {
+    pub bulk_id: String,
+    pub status: String,
+    pub total: u64,
+    pub received: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BulkNeededPage {
+    pub needed: Vec<String>,
+    /// Pass this filename as `after` to continue. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
 }
 
 /// Open a bulk upload session with the full manifest.
@@ -1910,7 +2028,7 @@ pub struct BulkOpenResponse {
 }
 
 /// One chunk of files for an open session. The envelope and limits match
-/// `POST /v1/ingest/batch` (at most 500 files, base64 content).
+/// `POST /v1/ingest/batch` (at most 5,000 files, base64 content).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BulkChunkRequest {
     pub files: Vec<IngestFileRequest>,
@@ -1938,8 +2056,18 @@ pub struct BulkStatusResponse {
     pub bulk_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// open | completed | expired
+    /// collecting | open | completed | cancelled | expired
     pub status: String,
+    /// Multipart only. Collecting sessions also report the next part and
+    /// the number of entries in each accepted part, in pages of 1,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_part: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_sizes: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_parts_after: Option<u32>,
     pub total: u64,
     pub stored: u64,
     pub skipped_existing: u64,
@@ -2017,7 +2145,10 @@ pub struct CreateSessionResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct TurnRequest {
-    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    /// Always take the ordinary path, including for evaluation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decline_certified: bool,
+    /// Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
     pub filter: Option<serde_json::Value>,
@@ -2141,6 +2272,9 @@ pub struct LayerOutcomeDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_code: Option<String>,
     pub elapsed_ms: u64,
+    /// True if a facts layer left out older facts because of `newestFacts`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// Why the model saw what it saw. Deliberately about the DECISION,
@@ -2189,7 +2323,16 @@ pub struct CollectionEnvelopeDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CertificationDto {
+    pub id: i64,
+    pub reviewed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TurnCompletionDto {
+    /// Present only when a reviewer-certified answer was reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certification: Option<CertificationDto>,
     pub provider: String,
     pub model: String,
     /// Whether an API model override decided the provider/model.
@@ -2223,7 +2366,8 @@ pub struct CollectionCitationDto {
     pub index_version: String,
 }
 
-/// Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+/// Half-open UTF-8 byte range in completion.text of a turn or content.answer
+/// of a single question. Only verified labels appear.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AttributedStatementDto {
     pub start: u32,
@@ -2288,7 +2432,8 @@ pub struct StatementLimitsDto {
 pub struct StatementResultDto {
     pub start: u32,
     pub end: u32,
-    /// supported, weak, unsupported, not_checked or not_statement.
+    /// supported, weak, unsupported, not_checked or not_statement. A score of
+    /// the configured model against its limits, not a check of the statement.
     pub result: String,
     pub passages: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2300,6 +2445,7 @@ pub struct StatementResultDto {
 }
 
 /// Counts and results for one completing turn, including unscored spans.
+/// `supported` is a score of the configured model, not a check of the statement.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StatementSupportDto {
     pub mode: String,
@@ -2564,6 +2710,9 @@ pub enum TurnProgressEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refusal_code: Option<String>,
         elapsed_ms: u64,
+        /// True if a facts layer left out older facts because of `newestFacts`. Absent otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
     },
     /// Whether ANY layer can support a completeness claim, and how many
     /// cross-layer conflicts were preserved for disclosure.
@@ -2666,6 +2815,37 @@ pub struct SourceRetentionList {
     pub next: Option<String>,
 }
 
+/// Keeps the turns of a session beyond the retention, or ends that.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionHoldRequest {
+    pub session_id: String,
+    /// set | end
+    pub action: String,
+    /// Recorded with the hold.
+    pub reason: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionHoldRecord {
+    pub session_id: String,
+    pub reason: String,
+    pub set_by: String,
+    pub set_at: String,
+    /// This and the next two are absent while the hold is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionHoldList {
+    pub holds: Vec<SessionHoldRecord>,
+    /// The value of `after` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
 /// A permitted collection a turn did not search, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SkippedCollectionDto {
@@ -2737,7 +2917,8 @@ pub struct IssueTokenRequest {
     /// At most 16 entries with no duplicates. Absent, null, or empty means `research` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_sets: Option<Vec<String>>,
-    /// Optional TTL override; clamped to the server's 24 h ceiling.
+    /// Optional TTL override in seconds, 1 to 86400. Server 1.7 uses the
+    /// nearest permitted value with a notice. Server 1.8 refuses others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_secs: Option<u64>,
 }
@@ -3047,7 +3228,7 @@ pub struct ApplyDraftResponse {
 ///
 /// Two forms in one route, distinguished by whether `bytes_base64` is present:
 ///
-/// - **inline** (bytes present, at or under the 1 MiB cap): manifest and bytes
+/// - **inline** (bytes present, at or under the 8 MiB decoded cap): manifest and bytes
 ///   arrive together and commit atomically in one round-trip. This is the
 ///   common case — a query result backing one answer — and keeping it to a
 ///   single call is why the mode-B seal path does not cost a turn two
@@ -3155,6 +3336,9 @@ pub struct EvidenceAccessesResponse {
     pub evidence_id: String,
     /// Newest first.
     pub accesses: Vec<EvidenceAccessDto>,
+    /// True if older accesses exist beyond `limit`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// `POST /v1/evidence/{id}/legal-hold` — place or lift a hold.
@@ -3281,6 +3465,9 @@ pub struct IndexBuildJobDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IndexBuildJobListResponse {
     pub jobs: Vec<IndexBuildJobDto>,
+    /// True if older jobs exist beyond the newest 50. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// What one build job did to one index version, from its durable records
@@ -3341,9 +3528,9 @@ pub struct IndexBuildJobProgressDto {
     /// The claim generation the progress belongs to (`attempts`). A new
     /// claim starts with no progress.
     pub generation: i32,
-    /// `extracting` | `versions` | `sealing` | `publishing` | `uploading`.
-    /// Absent before the holder reaches its first boundary, and for a job
-    /// run by a builder that records no progress.
+    /// `waiting_memory` while pending, then `extracting`, `versions`,
+    /// `sealing`, `publishing` or `uploading` during a claim. Absent if
+    /// no phase has been recorded since the last claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// Sources for a direct build, versions for a backfill; never decreases
@@ -3471,8 +3658,12 @@ pub struct CollectionIndexActivateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CollectionIndexActivateResponse {
     /// False = the CAS found a different active version; the pointer is
-    /// untouched and the built version stays valid.
+    /// untouched and the built version stays valid. Also false while `waits`.
     pub activated: bool,
+    /// The version becomes active by itself as soon as every live search
+    /// Server has it open. Another activation of the collection ends the wait.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
     /// The collection's active version AFTER this call, whichever way it went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,

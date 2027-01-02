@@ -94,17 +94,39 @@ public interface IQueryPlane
 /// the transport can retry a transient failure with a fresh sequence.</summary>
 public delegate IAsyncEnumerable<ReadOnlyMemory<byte>> ChunkSource();
 
+/// <summary>Everything an upload states about its path. Each upload replaces
+/// all of it.</summary>
+public sealed record SourceMeta
+{
+    /// <summary>Hex sha-256, verified before commit. Empty = not declared.</summary>
+    public string DeclaredSha256 { get; init; } = "";
+    public string? MediaType { get; init; }
+    /// <summary>Identity and storage path. The Server requires it.</summary>
+    public string? Filename { get; init; }
+    public string? ShapeRef { get; init; }
+    /// <summary>Calendar date of the document, YYYY-MM-DD. An upload without
+    /// one removes a date that an earlier upload of this path stated.</summary>
+    public string? DocumentDate { get; init; }
+}
+
 /// <summary>Content-addressed source intake.</summary>
 public interface IIngestPlane
 {
     /// <summary>Upload source bytes. The source is a FACTORY, not a sequence:
     /// uploads are idempotent by content address, so a transient failure is
     /// safe to retry — and retrying needs a fresh sequence. Re-uploading known
-    /// bytes returns AlreadyExisted = true.</summary>
+    /// bytes with the same document date returns AlreadyExisted = true.</summary>
     Task<PutSourceResult> PutSourceAsync(
         ChunkSource chunks, string declaredSha256 = "",
         string? mediaType = null, string? filename = null, string? shapeRef = null,
         CancellationToken ct = default);
+
+    /// <summary>The same upload with a document date.</summary>
+    Task<PutSourceResult> PutSourceAsync(
+        ChunkSource chunks, SourceMeta meta, CancellationToken ct = default) =>
+        meta.DocumentDate is null
+            ? PutSourceAsync(chunks, meta.DeclaredSha256, meta.MediaType, meta.Filename, meta.ShapeRef, ct)
+            : throw new UnsupportedTransportException("this ingest plane does not carry a document date");
 
     Task<RecordIngestResult> RecordIngestAsync(
         string versionId, string contentHash, string? shapeRef = null,
@@ -112,8 +134,8 @@ public interface IIngestPlane
 
     /// <summary>The server's per-chunk file cap on <see cref="BulkChunkAsync"/>
     /// (and batch ingest) — an over-cap list is a typed client-side error,
-    /// not a server round-trip.</summary>
-    const int BulkMaxFilesPerChunk = 500;
+    /// not a server round-trip. Server 1.6 accepts 500 and refuses more.</summary>
+    const int BulkMaxFilesPerChunk = 5_000;
 
     /// <summary>Ingest ONE document through the file plane (base64 body,
     /// declarative collection auto-binding via runbook <c>sources:</c>
@@ -122,7 +144,7 @@ public interface IIngestPlane
     /// IngestFiles with a single entry.</summary>
     Task<IngestResult> IngestAsync(IngestFile file, CancellationToken ct = default);
 
-    /// <summary>Batch ingest (1..=500 files) with per-item outcomes — one
+    /// <summary>Batch ingest (1..=5,000 files) with per-item outcomes — one
     /// failed file does not fail the batch; check each result's
     /// <see cref="IngestResult.Error"/>.</summary>
     Task<IReadOnlyList<IngestResult>> IngestBatchAsync(
@@ -361,7 +383,8 @@ public interface IAccessTokensPlane
     /// <summary>Mint a capability JWT for an authenticated end user. The
     /// token material is returned ONCE and never persisted server-side.
     /// <paramref name="scopes"/> is "query" and/or "ingest";
-    /// <paramref name="ttlSecs"/> is clamped to the server's 24 h ceiling.</summary>
+    /// <paramref name="ttlSecs"/> is 1 to 86,400 seconds. Server 1.7 uses the nearest
+    /// permitted value with a notice. Server 1.8 refuses others.</summary>
     Task<IssuedToken> MintAsync(
         string uid, int accessLevel, IReadOnlyList<string> scopes,
         IReadOnlyList<string>? compartments = null,
@@ -372,6 +395,12 @@ public interface IAccessTokensPlane
     /// <paramref name="active"/> true = unexpired + unrevoked only.</summary>
     Task<IReadOnlyList<TokenInfo>> ListAsync(
         string? uid = null, bool? active = null, CancellationToken ct = default);
+
+    /// <summary>Like <see cref="ListAsync"/>, and says with
+    /// <see cref="TokenList.Truncated"/> whether Server left tokens out.</summary>
+    Task<TokenList> ListResultAsync(
+        string? uid = null, bool? active = null, CancellationToken ct = default) =>
+        throw new NotSupportedException("this transport does not say whether a list was cut");
 
     /// <summary>Deny-list a token by jti. Note
     /// <see cref="TokenRevocation.RevocationCheckEnabled"/> in the response:

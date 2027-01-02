@@ -11,7 +11,7 @@ message ServerApiRequest {
   bytes body = 3;
   // Empty chooses the operation's declared request media type.
   string content_type = 4;
-  // Only x-filename, x-content-sha256 and x-shape-ref are accepted.
+  // Only x-filename, x-content-sha256, x-shape-ref and x-document-date are accepted.
   map<string, string> source_headers = 5;
 }
 message ServerApiParameter { string name = 1; string value = 2; }
@@ -23,6 +23,7 @@ message ServerApiResponse {
   string content_type = 2;
   bytes body = 3;
 }
+// Canonical gRPC surface for all documented REST operations. Add new RPCs here.
 service ServerApiService {
   // GET /healthai
   rpc Healthai(ServerApiRequest) returns (ServerApiResponse);
@@ -34,6 +35,8 @@ service ServerApiService {
   rpc Readyz(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1.2/answers
   rpc ComposeAnswer(ServerApiRequest) returns (ServerApiResponse);
+  // PUT /v1.2/collections/{id}/certified-answers
+  rpc SetCertifiedAnswers(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1.2/collections/{id}/governance
   rpc GetCollectionGovernance(ServerApiRequest) returns (ServerApiResponse);
   // PUT /v1.2/collections/{id}/governance
@@ -70,6 +73,8 @@ service ServerApiService {
   rpc ListAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/answer-feedback
   rpc CreateAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/application-grants
+  rpc ManageApplicationGrants(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/application-tokens
   rpc ExchangeApplicationKey(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/applications
@@ -106,6 +111,14 @@ service ServerApiService {
   rpc BudgetEvidence(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/capabilities
   rpc GetCapabilities(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/certified-answers
+  rpc ListCertifiedAnswers(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/certified-answers
+  rpc CertifyAnswer(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/certified-answers/{id}
+  rpc GetCertifiedAnswer(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/certified-answers/{id}/withdraw
+  rpc WithdrawCertifiedAnswer(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/chronology-rules
   rpc ApplyRules(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/chronology-rules/{name}
@@ -134,6 +147,10 @@ service ServerApiService {
   rpc EnableCommandRecovery(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/command-recovery/receipt
   rpc CommandRecoveryReceipt(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/evaluations
+  rpc ListEvaluations(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/evaluations/{id}
+  rpc GetEvaluation(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/evidence
   rpc Seal(ServerApiRequest) returns (ServerApiResponse);
   // DELETE /v1/evidence/{evidence_id}
@@ -186,12 +203,22 @@ service ServerApiService {
   rpc IngestBatch(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk
   rpc BulkOpen(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/manifest
+  rpc BulkManifest(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/ingest/bulk/{bulk_id}
   rpc BulkStatus(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/{bulk_id}/cancel
+  rpc BulkCancel(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk/{bulk_id}/chunk
   rpc BulkChunk(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk/{bulk_id}/complete
   rpc BulkComplete(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/ingest/bulk/{bulk_id}/needed
+  rpc BulkNeeded(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/{bulk_id}/parts
+  rpc BulkParts(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/{bulk_id}/seal
+  rpc BulkSeal(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/limits
   rpc GetLimits(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/max-tokens
@@ -228,6 +255,10 @@ service ServerApiService {
   rpc ProbeProvider(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/providers/{name}/inference-status
   rpc InferenceStatus(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/quotas
+  rpc GetQuotas(ServerApiRequest) returns (ServerApiResponse);
+  // PUT /v1/quotas
+  rpc SetQuota(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/audit
   rpc Audit(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/budget-usage
@@ -290,6 +321,10 @@ service ServerApiService {
   rpc ApproveStep(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/search
   rpc HybridSearch(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/session-holds
+  rpc ListSessionHolds(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/session-holds
+  rpc ChangeSessionHold(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/sessions/{id}
   rpc GetSession(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/sessions/{id}/close

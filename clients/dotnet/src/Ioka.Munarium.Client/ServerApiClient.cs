@@ -17,6 +17,14 @@ public sealed record ApiRequest
     public string ContentType { get; init; } = "";
     public IReadOnlyDictionary<string, string> SourceHeaders { get; init; } = new Dictionary<string, string>();
     public string? IdempotencyKey { get; init; }
+    /// <summary>Replace only the page, preserving filters and order on either transport.</summary>
+    public ApiRequest WithReportPage(int limit, string? cursor = null)
+    {
+        var query = Query.Where(pair => pair.Key is not ("limit" or "cursor")).ToList();
+        query.Add(new("limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        if (cursor != null) query.Add(new("cursor", cursor));
+        return this with { Query = query };
+    }
     public static ApiRequest Json<T>(T value, IReadOnlyDictionary<string, string>? path = null) =>
         new() { Body = JsonSerializer.SerializeToUtf8Bytes(value), ContentType = "application/json", Path = path ?? new Dictionary<string, string>() };
 }
@@ -24,6 +32,9 @@ public sealed record ApiRequest
 /// <summary>JSON, YAML or binary response; streaming methods return incremental body fragments.</summary>
 public sealed record ApiResponse(int Status, string ContentType, byte[] Body)
 {
+    /// <summary>Null for the last page or an older Server without continuations.</summary>
+    public string? NextReportCursor() =>
+        Json().TryGetProperty("next_cursor", out var value) ? value.GetString() : null;
     public JsonElement Json() { using var doc = JsonDocument.Parse(Body); return doc.RootElement.Clone(); }
 }
 
@@ -73,7 +84,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     public static ServerApiClient Grpc(MunariumClientOptions options, GrpcChannel channel) => new(options, null, channel ?? throw new ArgumentNullException(nameof(channel)));
     public ValueTask DisposeAsync() { if (_ownsTransport) { _http?.Dispose(); _channel?.Dispose(); } return ValueTask.CompletedTask; }
 
-    private static string UriFor(string template, ApiRequest request)
+    internal static string UriFor(string template, ApiRequest request)
     {
         foreach (var (key, value) in request.Path)
         {
@@ -96,7 +107,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
         if (request.IdempotencyKey != null || method != "GET") headers.Add("idempotency-key", request.IdempotencyKey ?? Guid.NewGuid().ToString());
         return new(headers, method == "GET" ? DateTime.UtcNow + _options.RequestTimeout : null, ct);
     }
-    private static Mmp.V1.ServerApiRequest Proto(ApiRequest request)
+    internal static Mmp.V1.ServerApiRequest Proto(ApiRequest request)
     {
         if (request.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
         var result = new Mmp.V1.ServerApiRequest { Body = ByteString.CopyFrom(request.Body), ContentType = request.ContentType };
@@ -111,7 +122,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
         request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(input.ContentType.Length == 0 ? media : input.ContentType);
         foreach (var (key, value) in input.SourceHeaders)
         {
-            if (key is not ("x-filename" or "x-content-sha256" or "x-shape-ref")) throw new InvalidInputException("unsupported source header");
+            if (key is not ("x-filename" or "x-content-sha256" or "x-shape-ref" or "x-document-date")) throw new InvalidInputException("unsupported source header");
             request.Headers.Add(key, value);
         }
         if (_options.Token != null) request.Headers.Authorization = new("Bearer", _options.Token);
@@ -132,7 +143,9 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
         bool records = path is "/v1/answer-feedback" or "/v1/vocabulary-proposals"
-            or "/v1/reviews" or "/v1/reviews/{id}";
+            or "/v1/reviews" or "/v1/reviews/{id}"
+            or "/v1/certified-answers" or "/v1/certified-answers/{id}"
+            or "/v1/certified-answers/{id}/withdraw" or "/v1.2/collections/{id}/certified-answers";
         var refusal = _refusals?.Begin();
         if (_channel != null)
         {

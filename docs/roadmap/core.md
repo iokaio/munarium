@@ -71,10 +71,10 @@ documented in the [MCP operator guide](../../server/docs/ops/mcp.md#tools).
 |---|---|---|---|---|
 | `list` | `query` | Read | Dedicated filtered read of collections or runbooks | 100 per page. Filters before counting and paging. Cursors are bound to the caller's authority. |
 | `search` | `query` | Read, keyed | `POST /v1.2/search` | One collection, `top_k` up to 50. |
-| `ask` | `query` | Generating, keyed | `POST /v1.2/query`, or open a session and `POST /v1/sessions/{id}/turns` | Up to 16 collections or one runbook. Needs `MUNARIUM_MCP_PAID_TOOLS=enabled` and a generation policy. |
+| `ask` | `query` | Generating, keyed | `POST /v1.2/query`, or open a session and `POST /v1/sessions/{id}/turns` | Up to 64 collections or one runbook. Needs `MUNARIUM_MCP_PAID_TOOLS=enabled` and a generation policy. |
 | `get_session` | `query` | Read | Bounded projection of `GET /v1/sessions/{id}` | One turn, or up to 10 turns per call. |
 | `close_session` | `query` | Write, keyed | `POST /v1/sessions/{id}/close` | The caller's own session only. |
-| `get_evidence` | `evidence_read` | Read | `GET /v1/evidence/{id}` and `/rows` | Up to 200 rows per page. Every read is audited. |
+| `get_evidence` | `evidence_read` | Read | `GET /v1/evidence/{id}` and `/rows` | Up to 10,000 rows per page. Every read is audited. |
 
 How the endpoint is authorized and governed, from the
 [operator guide](../../server/docs/ops/mcp.md) and the
@@ -195,8 +195,9 @@ own.
 | `audit` | Read-only governance and audit | 6 | None | Server |
 | `operator` | Read-only operational status | 5 | None | Server |
 
-[Code Mode](codemode.md#who-controls-it) proposes a seventh set, `evidence`,
-and one tool that runs agent-written code. Both are planned for release 1.7.0.
+The default Server 1.7.0 build includes the [Code Mode](codemode.md#who-controls-it)
+tool and the `evidence` set. The set and the tenant switch start off.
+The tool runs agent-written code on a separately configured worker.
 The tool needs a written exception to the rule, at the end of this section, that a tool never
 takes a free-form query language.
 
@@ -270,7 +271,7 @@ applied without change:
 | Deployment | The console's Tool sets page enables or disables each set. A disabled set has no route. A deployment setting can lock the page and load sets from a file instead, for configuration as code. | `research` only, when MCP is enabled |
 | Credential | The broker requests sets when it calls `POST /v1/access-tokens`. The console token form and `/admin/mcp` show them. | No claim, so `research` only |
 | Collection | The [trusted policy](../../server/docs/ops/mcp.md#collection-policy) lists the sets that may read each tenant collection. | Existing access without a file. With a file, only `research` can read unlisted collections. |
-| Lineage | Lineage limits arrive with `memory`. The collection policy rejects lineage rules. | No lineage grants. |
+| Lineage | [Version 2 of the same policy](../../server/docs/ops/mcp.md#rules-for-ledger-lineages) lists the sets that may read each ledger lineage through a runbook. Write limits arrive with `memory`. | Existing access without lineage rules. With them, only `research` can read unlisted lineages. |
 
 The set claim and the new scopes are shared wire semantics. They need a
 shared decision record and a contract export before implementation, as
@@ -469,8 +470,15 @@ exists.
 
 ### Compatibility
 
-- A 1.6 token with `mcp` and no set claim sees the same six tools with the
-  same schemas at the same URL.
+- A 1.6 token with `mcp` and no set claim sees the same six tools at the
+  same URL. A call that was valid in 1.6 stays valid. Three schemas accept
+  more than in 1.6, and the other three are unchanged:
+  - `search` and `ask` take an optional document `filter`, and 32,000
+    instead of 8,000 bytes of question text.
+  - `ask` takes up to 64 instead of 16 collections.
+  - `ask` uses a plain object so clients can forward it to providers that reject top-level alternatives. Server checks which fields go together.
+  - `get_evidence` takes up to 10,000 instead of 200 as `rows.limit`. The
+    default stays 100.
 - Receipts are indexed by tool name, and no existing name changes.
 - Both Server protocol revisions stay. New sets are qualified on both.
 - With the new setting unset, no new route exists.
@@ -486,8 +494,11 @@ A runbook version can now [check each statement](../../server/docs/guides/statem
 against its cited document passages with the enrolled reranker. Checking is
 off by default. A runbook can return the results or refuse the answer if any
 statement is `weak`, `unsupported` or `not_checked`. A `supported` result means
-a relevance match. Accuracy remains unmeasured. The separate Lens stage is
-conditional on a miss against the [frozen criteria](../benchmark/README.md#statement-support).
+a relevance match. The local reranker missed the
+[frozen criteria](../benchmark/README.md#statement-support): it called 9 of 20
+unsupported statements supported. Release 1.7 therefore carries a warning and
+no separate Lens stage. A stage with a model trained for support and
+contradiction is planned for a later release.
 
 **Value.** Compliance and legal users need to know which sentences rest on
 evidence.
@@ -530,16 +541,14 @@ rates and refusals by evidence layer under the caller's scope.
 ### Retrieval filters and scale
 
 **Today.** [Document filters](../../server/docs/api/rest.md#document-filters)
-restrict search and ask by source path prefix and media type. Governed
-questions can select publication IDs. Document dates are still unavailable.
+restrict search and ask by source path prefix, media type and a range of
+document dates stated at upload. Governed questions can select publication IDs.
 The semantic leg is an exact scan, and
 semantic indexes are not served in datastore mode
 ([limitations](../../server/docs/guides/inference-endpoints.md#limitations)).
 
 **Proposal.**
 
-- Complete metadata filters on search and ask by storing and filtering
-  document dates (M, priority 1).
 - An approximate semantic index once the pending measurements allow it
   (L, priority 2).
 - Semantic indexes in datastore mode (L, priority 3).
@@ -557,7 +566,8 @@ semantic indexes are not served in datastore mode
   [model family is configurable](architecture.md#3-the-model-family-is-wired-in)
   (M, priority 2).
 - **Lens support-check stage.** A third stage for the statement check
-  above, if the reranker alone is not accurate enough (M, priority 3).
+  above. The reranker alone is not accurate enough. Not built in 1.7; a later
+  release plans it with new measuring pairs (M, priority 3).
 
 ## Work units
 
@@ -609,4 +619,5 @@ The maintainer decided these on 9 December 2026.
    `curation` set.
 8. **Operator writes.** No operator action is reachable over MCP in this roadmap.
 9. **Statement support check.** Measure the enrolled reranker first on a
-   frozen evaluation set, and add a Lens stage only if it falls short.
+   frozen evaluation set. Measured, and it fell short. The Lens stage is not
+   built in 1.7.

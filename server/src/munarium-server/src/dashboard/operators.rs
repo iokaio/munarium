@@ -33,7 +33,17 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
             r#"<section class="card"><h2>Token sign-in</h2><p>Set <code>MUNARIUM_CONSOLE_AUTH=proxy</code> and configure an identity mapping to enable proxy sign-on.</p></section>{matrix}"#
         ),
         Some(proxy) => {
-            let (modified, failed, rules) = proxy.mapping.summary(&admin.tenant.tenant_id).await;
+            let approved = match state.pg_pool() {
+                Some(pool) => crate::sign_in_settings::approved(&state, pool)
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let (modified, failed, rules) = proxy
+                .mapping
+                .summary(&admin.tenant.tenant_id, approved.as_deref())
+                .await;
             let modified = modified
                 .map(|t| super::states::timestamp(&t.into()))
                 .unwrap_or_else(|| "unavailable".into());

@@ -29,8 +29,54 @@ class RetentionInventoryTests(unittest.TestCase):
             (directory / "9999_retention_negative_control.sql").write_text(sql, encoding="utf-8")
             return checker.schema(directory)
 
+    def test_added_audit_column_reaches_attached_history(self):
+        actual = self.changed_schema("ALTER TABLE interactions ADD COLUMN future_key text;")
+        self.assertEqual("text", actual["interactions_prior"]["columns"]["future_key"])
+
     def test_repository_inventory(self):
         self.assertEqual([], self.errors())
+
+    def conversion(self, old="", new=""):
+        sql = """
+            ALTER TABLE interactions RENAME TO interactions_prior;
+            CREATE UNIQUE INDEX IF NOT EXISTS interactions_range_key ON interactions_prior (tenant_id,id,created_at);
+            ALTER TABLE interactions_prior ADD UNIQUE USING INDEX interactions_range_key;
+            CREATE TABLE interactions (
+                LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE,
+                UNIQUE (tenant_id, id, created_at)
+            ) PARTITION BY RANGE (created_at);
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "0010.sql").write_text(
+                "CREATE TABLE interactions (tenant_id text, id text, created_at timestamptz, request jsonb);",
+                encoding="utf-8",
+            )
+            (root / "0142_interaction_ranges.sql").write_text(sql.replace(old, new), encoding="utf-8")
+            return checker.schema(root)
+
+    def test_audit_conversion_requires_inventory_for_old_range(self):
+        actual = self.conversion()
+        self.assertEqual(actual["interactions"]["columns"], actual["interactions_prior"]["columns"])
+        self.assertEqual("jsonb", actual["interactions"]["columns"]["request"])
+        self.inventory["tables"].pop("interactions_prior", None)
+        with patch.object(checker, "schema", return_value=actual):
+            self.assertIn("table interactions_prior: missing policy", self.errors())
+
+    def test_audit_conversion_rejects_other_forms(self):
+        for old, new in (
+            ("RENAME TO interactions_prior", "RENAME TO unrelated"),
+            (
+                "RENAME TO interactions_prior;",
+                "RENAME TO interactions_prior; ALTER TABLE interactions_prior DROP CONSTRAINT interactions_pkey;",
+            ),
+            ("ADD UNIQUE USING INDEX", "ADD PRIMARY KEY USING INDEX"),
+            ("ON interactions_prior (tenant_id,id,created_at)", "ON interactions_prior (id)"),
+            ("USING INDEX interactions_range_key", "USING INDEX unrelated"),
+            ("LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE", "tenant_id text, id text, created_at timestamptz"),
+        ):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.conversion(old, new)
 
     def test_new_table_requires_policy(self):
         actual = self.changed_schema("CREATE TABLE forgotten_copy (id TEXT, payload JSONB);")

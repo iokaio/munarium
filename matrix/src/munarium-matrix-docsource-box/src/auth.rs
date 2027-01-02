@@ -131,7 +131,7 @@ impl Credentials {
             ("box_subject_type", subject_type),
             ("box_subject_id", subject_id),
         ]);
-        let response = self.http.send(request, deadline).await?;
+        let response = self.http.send(request, deadline, false).await?;
         if response.status() != StatusCode::OK {
             return Err(DocError::Denied);
         }
@@ -186,7 +186,7 @@ impl Credentials {
             )
             .query(&[("fields", "id,enterprise")])
             .header(AUTHORIZATION, header.clone());
-        let response = self.http.send(who, deadline).await?;
+        let response = self.http.send(who, deadline, false).await?;
         if response.status() != StatusCode::OK {
             return Err(DocError::Denied);
         }

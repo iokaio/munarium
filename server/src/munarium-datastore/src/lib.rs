@@ -64,11 +64,14 @@ pub mod audit;
 mod bytes;
 pub mod canonical;
 pub mod diagnostics;
+pub mod documents;
+mod file_vectors;
 pub mod fusion;
 pub mod hydrate;
 #[cfg(feature = "lexical-tantivy")]
 pub mod lexical;
 pub mod model;
+pub mod parts;
 pub mod records;
 pub mod routing;
 pub mod shard;
@@ -184,10 +187,7 @@ impl ArtifactCacheKey {
             if part.is_empty() {
                 return Err(Error::Path(format!("{label} is empty")));
             }
-            if !part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            {
+            if !is_path_element(part) {
                 return Err(Error::Path(format!(
                     "{label} {part:?} may hold only [A-Za-z0-9_-]; it becomes a path element"
                 )));
@@ -198,6 +198,14 @@ impl ArtifactCacheKey {
             self.isolation_domain, self.logical_version_id, self.artifact_id
         ))
     }
+}
+
+/// Whether a part of a cache key may become a directory name.
+pub(crate) fn is_path_element(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl fmt::Display for ArtifactCacheKey {

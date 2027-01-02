@@ -62,8 +62,8 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
     let method = if method == "HEAD" { "GET" } else { method };
     Some(match (method, path) {
         ("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}") => Audit,
-        ("POST", "/v1/applications") => Management,
-        ("POST", "/v1/application-tokens") => Exchange,
+        ("POST", "/v1/applications") | ("GET" | "PUT", "/v1/quotas") => Management,
+        ("POST", "/v1/application-tokens" | "/v1/application-grants") => Exchange,
         ("GET", "/healthai") | ("GET", "/v1/providers/{name}/health") => Health,
         ("POST", "/v1.2/answers")
         | ("GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}")
@@ -74,7 +74,8 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("POST", "/v1/runbooks/{name}/sessions")
         | ("POST", "/v1/sessions/{id}/turns")
         | ("POST", "/v1/sessions/{id}/turns/stream") => Data(SCOPE_QUERY),
-        ("GET", "/v1.2/collections/{id}/governance")
+        ("PUT", "/v1.2/collections/{id}/certified-answers")
+        | ("GET", "/v1.2/collections/{id}/governance")
         | ("PUT", "/v1.2/collections/{id}/governance")
         | ("PUT", "/v1.2/vocabulary-settings")
         | ("POST", "/v1/authoring/drafts")
@@ -166,6 +167,8 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("GET", "/v1/command-recovery")
         | ("POST", "/v1/command-recovery")
         | ("GET", "/v1/command-recovery/receipt")
+        | ("GET", "/v1/evaluations")
+        | ("GET", "/v1/evaluations/{id}")
         | ("DELETE", "/v1/evidence/{evidence_id}")
         | ("GET", "/v1/evidence/{evidence_id}/accesses")
         | ("POST", "/v1/evidence/{evidence_id}/legal-hold")
@@ -190,11 +193,17 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("GET", "/v1/reports/sessions")
         | ("GET", "/v1/reports/timeseries")
         | ("GET", "/v1/reports/usage")
+        | ("GET", "/v1/session-holds")
+        | ("POST", "/v1/session-holds")
         | ("GET", "/v1/source-retention")
         | ("POST", "/v1/source-retention") => Management,
-        ("GET", "/v1/reviews") | ("GET", "/v1/reviews/{id}") | ("POST", "/v1/reviews/{id}") => {
-            Review
-        }
+        ("GET", "/v1/certified-answers")
+        | ("POST", "/v1/certified-answers")
+        | ("GET", "/v1/certified-answers/{id}")
+        | ("POST", "/v1/certified-answers/{id}/withdraw")
+        | ("GET", "/v1/reviews")
+        | ("GET", "/v1/reviews/{id}")
+        | ("POST", "/v1/reviews/{id}") => Review,
         ("GET", "/v1/answer-feedback") | ("POST", "/v1/answer-feedback") => Feedback,
         ("GET", "/v1/capabilities") => Data(munarium_access::SCOPE_CAPABILITIES_READ),
         ("POST", "/v1/evidence")
@@ -206,6 +215,11 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         ("POST", "/v1/ingest")
         | ("POST", "/v1/ingest/batch")
         | ("POST", "/v1/ingest/bulk")
+        | ("POST", "/v1/ingest/bulk/manifest")
+        | ("POST", "/v1/ingest/bulk/{bulk_id}/parts")
+        | ("POST", "/v1/ingest/bulk/{bulk_id}/seal")
+        | ("POST", "/v1/ingest/bulk/{bulk_id}/cancel")
+        | ("GET", "/v1/ingest/bulk/{bulk_id}/needed")
         | ("GET", "/v1/ingest/bulk/{bulk_id}")
         | ("POST", "/v1/ingest/bulk/{bulk_id}/chunk")
         | ("POST", "/v1/ingest/bulk/{bulk_id}/complete") => Data(SCOPE_INGEST),

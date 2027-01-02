@@ -44,14 +44,23 @@ protocol revisions (A3):
 | Revision | How a client uses it |
 |---|---|
 | `2026-07-28` | Stateless. Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name` (the `=?base64?…?=` form is decoded before comparison). Methods: `server/discover`, `tools/list`, `tools/call`, `ping`. A client may start with a tool call. |
-| `2025-11-25` | `initialize` (answered with `protocolVersion: "2025-11-25"`, the `tools` capability and `serverInfo`), `notifications/initialized`, `ping`, then `tools/list` and `tools/call` with `MCP-Protocol-Version: 2025-11-25`. No MCP session id is issued. |
+| `2025-11-25` | Send `initialize` with a string `params.protocolVersion`. Server replies with `2025-11-25`, the `tools` capability and `serverInfo`. No MCP session ID is issued. |
+
+During [legacy negotiation](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#version-negotiation),
+Server offers `2025-11-25` even if the client proposes an older or unknown
+revision. This does not enable the proposed revision. A client that accepts
+the offer sends `notifications/initialized` and uses
+`MCP-Protocol-Version: 2025-11-25` on that notification and subsequent
+`ping`, `tools/list` and `tools/call` requests. A missing or non-string
+`protocolVersion` in `initialize` returns 400/`-32602`.
 
 Transport rules: one JSON-RPC message per request (batches are refused with
 400/`-32600`); notifications get 202 with an empty body; `GET` and `DELETE`
 get 405; a request body over `MUNARIUM_MCP_INPUT_MAX_BYTES` gets 413; a body
 that is not `application/json` gets 415 and an `Accept` that does not allow
 JSON gets 406. A header that disagrees with the body is 400/`-32020`; an
-unsupported version is 400/`-32022` with `data.supported`; an unknown method
+unsupported version outside legacy negotiation is 400/`-32022` with
+`data.supported`; an unknown method
 is 404/`-32601` (including `subscriptions/listen`, resources, prompts and
 tasks, which this profile does not offer); an unknown tool name is `-32602`.
 A request with modern metadata is never served by the legacy path. Every MCP
@@ -89,10 +98,10 @@ audit store (A6).
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` = half the REST ordinary pool, at least 1 | MCP requests in flight per replica. Each MCP request also takes one ordinary REST slot (R7) before its body is read, so MCP can never exceed the REST ceiling or touch the control reserve. **Provisional**: measure against your workload before relying on it. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy below (A2). |
 | `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery. `list`, `get_session` and `get_evidence` remain callable. Use it to drain. |
-| `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection policy](#collection-policy) for MCP tool sets. |
+| `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection and lineage policy](#collection-policy) for MCP tool sets. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | Path to the trusted generation policy file (A2/A8/A9). Unset: no collection may generate over MCP. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | `262144` | Bound on the whole serialized tool response. |
-| `MUNARIUM_MCP_INPUT_MAX_BYTES` | `1048576` | Bound on the request body. |
+| `MUNARIUM_MCP_INPUT_MAX_BYTES` | `4194304` | Entire JSON-RPC body in bytes, from 1024 to 4194304. An explicit smaller setting stays in force. See [upgrade order](../api/rest.md#upgrading-request-limits). |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` | `2000` | How long a tool call waits for its durable admission commit to be acknowledged before refusing. |
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | `300` | Bound on one admitted tool's execution. A keyed outcome still missing after it reads `unknown`. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | `86400` | Longest operation-key lifetime accepted, judged on the database clock. Must exceed the call deadline. |
@@ -129,6 +138,12 @@ granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
 
+In default Server 1.7.0 builds, the built-in `evidence` set
+starts disabled. It serves `get_evidence` and `compute_evidence` at
+`POST /mcp/evidence`. The tenant switch for computation starts off and
+applies to every set that contains the tool. See [Operate Code Mode](code-mode.md)
+for worker settings, scope grants and rollout.
+
 ### Collection policy
 
 Set `MUNARIUM_MCP_SET_POLICY` to the path of a trusted JSON file on every
@@ -158,11 +173,13 @@ Version 1 requires exactly the members shown. Each tenant and collection
 must be nonempty with no surrounding whitespace. Server looks up the
 collection ID first, then the name. Use each tenant and collection pair
 once. List distinct, valid set names. Server checks the file at startup
-even when MCP is disabled. Unknown members, including lineage rules, stop
-startup. A set may be named before it is enabled.
+even when MCP is disabled. Unknown members stop startup. A set may be
+named before it is enabled. Use version 2 to add
+[rules for ledger lineages](#rules-for-ledger-lineages).
 
 The credential preview on **Tool sets** shows the active collections allowed
-by policy and clearance for collection tools. A refused collection looks
+by policy and clearance for collection tools. If the file has lineage rules,
+it also shows the named lineages that the set may read. A refused collection looks
 absent, including in counts, runbooks and search errors. A mixed runbook
 uses only the visible collections. Start a fresh listing after changing
 the policy. Server checks receipts and stored session sources against the
@@ -182,6 +199,51 @@ files stays hidden throughout. A collection hidden only by the new file
 is hidden everywhere once every replica has the new digest.
 
 Remove the setting everywhere and restart to restore the prior behavior.
+
+### Rules for ledger lineages
+
+A runbook can read facts from the memory ledger through a
+[`facts:` source](../guides/evidence-hierarchy.md). Version 2 of the policy
+file decides which sets may read which lineages:
+
+```json
+{
+  "version": 2,
+  "collections": [
+    {"tenant": "library", "collection": "manuals", "sets": ["research", "desk"]}
+  ],
+  "lineages": [
+    {"tenant": "library", "lineage": "memv-orders", "sets": ["desk"]}
+  ]
+}
+```
+
+Version 2 requires both lists. Either may be empty. Lineage rules are checked
+as strictly as collection rules, and `lineage` is the ID of a memory version.
+
+- A rule covers that version and every version branched from it, because a
+  branch repeats the facts of its ancestors.
+- If several rules cover a version, each of them must list the set.
+- To open a lineage to a set other than `research`, name its first version.
+  A rule on a later version can only close a branch. It does not open it.
+- Only `research` may read a version that no rule covers.
+
+A hidden lineage looks like one that does not exist. An optional layer is
+skipped with the code `source-unavailable`, and a required layer refuses the
+question. Server also withholds a stored session or a trace that used facts
+from a hidden lineage. Each answer keeps the version that it read, even if
+the runbook changes later. An answer with facts from Server 1.6 or earlier
+does not name its version. A set can read it only if no lineage rule could
+hide it, so only `research` can, and only while every rule of the tenant
+lists `research`. Ask again to get an answer that other sets can read.
+
+A version 1 file has no lineage rules, and every set reads facts as before.
+When you move to version 2, add a rule for each lineage that a set other
+than `research` needs. Replace all replicas with a Server release that reads
+version 2 before you change the file. An older release does not start with it.
+
+The policy does not change the totals in reports for operators, which cover
+the whole tenant. No MCP tool writes to the ledger.
 
 ### Give an auditor access
 
@@ -211,7 +273,7 @@ require management.
 | Tool | Inputs and output |
 |---|---|
 | `audit_search` | Interaction metadata by optional `uid`, numeric `status`, `from` and `to`. Uses route templates and omits bodies. |
-| `usage_report` | Choose `report` of `usage`, `cost` or `budgets`. Usage groups by `group_by` of `uid` (default), `session`, `runbook` or `collection` and covers up to 500 groups. Cost reports token spend per provider and model. Both accept `from` and `to`. Budgets show today's provider limits and balances. |
+| `usage_report` | Choose `report` of `usage`, `cost` or `budgets`. Usage groups by `group_by` of `uid` (default), `session`, `runbook` or `collection` and covers up to 500 groups. Cost reports token spend per provider and model. Both accept `from` and `to`. Budgets show today's provider limits and balances. Use `group_by` only for usage. For budgets send only `report` and optional `limit` and `cursor`. |
 | `mcp_activity` | Admissions, client names when supplied, sets, outcomes and recovery links. Optional `uid`. |
 | `list_tokens` | Issuance IDs, subjects, scopes, sets and times. Optional `uid`. No token values or hashes. |
 | `trace_answer` | Required `session_id` and positive integer `ordinal`. See [answer trace](../api/rest.md#answer-trace). |
@@ -226,7 +288,8 @@ A memory store cannot confirm admission. Such calls return
 `mcp-audit-unavailable`. The usual 256 KiB reply limit applies.
 
 When a collection policy is active, a trace with any disallowed collection
-returns the same result as an absent turn. The usage report applies the
+returns the same result as an absent turn. With lineage rules, so does a
+trace with facts from a disallowed lineage. The usage report applies the
 policy before it limits and pages results grouped by collection.
 
 ### Give an operations assistant access
@@ -250,11 +313,30 @@ and `"enabled":false` to disable the built-in set for a tenant.
 
 | Tool | Inputs and results |
 |---|---|
-| `status` | No inputs. Server readiness, live and configured replica counts, inference readiness counts and the Matrix circuit state. A closed circuit does not prove that Matrix is ready. |
+| `status` | No inputs. Server readiness, live and configured replica counts, inference readiness counts and [Matrix readiness](#matrix-readiness-in-status). |
 | `attention` | No inputs. Nonzero and unreadable tenant checks from **Needs attention** for run approvals, blocking findings, provider credentials, failed builds, lapsed attempts and unresolved commands. |
 | `list_work` | Set `kind` to `runs`, `builds` or `unknown`. Rows group equal times and states. Runs use creation time and builds use update time. The last choice includes unknown MCP outcomes, overdue pending operations and unresolved commands, which may still be running. |
 | `report` | Choose `traffic`, `endpoints`, `inference` or `evidence` as `kind`. The optional `window` is `1h`, `24h` (default), `7d` or `30d`. The endpoint report covers the 100 busiest routes. Inference rows group by endpoint and evidence rows by profile and layer. Labels are withheld. |
 | `explain_problem` | Supply `slug`, for example `storage-error`. Returns the public [error registry](../api/errors.md) entry. An unrecognized slug returns `unknown`. |
+
+#### Matrix readiness in `status`
+
+Each call asks Matrix for `GET /readyz` and waits at most two seconds. `query`
+is the address in `MUNARIUM_MATRIX_BASE_URL`, which answers session questions.
+`control` is `MUNARIUM_MATRIX_CONTROL_URL`, or the same address if that is unset.
+Each one, and `state` for both together, has one of these values.
+
+| Value | Meaning |
+|---|---|
+| `ready` | Matrix answered that it is ready. |
+| `not_ready` | Matrix answered that it is draining or cannot use its store. |
+| `unknown` | No answer in time, or an answer that is not a Matrix readiness reply. |
+| `not_configured` | Server has no such address. |
+
+`circuit` is `open` while this replica holds back session reads after repeated
+failures, and `consecutive_failures` counts them. Readiness and circuit can
+differ: a closed circuit does not prove that Matrix is ready, and after a
+recovery the circuit stays open until its waiting time ends.
 
 Operator totals cover the whole tenant, including collections that the
 policy file hides from this set, and name no collection.
@@ -300,7 +382,11 @@ scale report for mismatched files before routing agents to named sets.
 
 Unknown fields and repeated names within a tenant are refused. A built-in
 entry carries only `tenant`, `name` and `enabled`. A missing entry for
-`research`, `audit` or `operator` keeps that built-in enabled. A custom set carries a positive integer `version` and one
+`research`, `audit` or `operator` keeps that built-in enabled. In default Server 1.7
+builds, missing `evidence` and `compute_evidence` entries leave the set and
+switch off. The [file switch](code-mode.md#file-managed-tenants) is read
+again at each call. Other set configuration and the digest reflect startup.
+A custom set carries a positive integer `version` and one
 to seven distinct catalog tools. Increase the version whenever you change the
 list. Listings use catalog order. The names `research`, `memory`, `analyst`,
 `curation`, `audit`, `operator` and `evidence`, and the `munarium-` prefix,
@@ -354,13 +440,15 @@ authority. A missing, invalid or expired token gets 401 with
 `X-Munarium-Uid` header, when sent, must equal the token subject.
 
 `mcp` admits only discovery and a scope-filtered `tools/list`. Every tool also
-needs its operation scope, on the listing and on a direct call:
+needs every required operation scope for both listing and direct calls.
+The following grants apply within enabled sets the token may enter.
 
 | Scopes | Listed and callable |
 |---|---|
 | `mcp` only | nothing (discovery works, the list is empty) |
 | `mcp`, `query` | `list`, `search`, `ask`, `get_session`, `close_session` |
 | `mcp`, `evidence_read` | `get_evidence` |
+| `mcp`, `evidence_read`, `evidence_code` | `compute_evidence` when [Code Mode](code-mode.md) is enabled and the set contains it |
 | `query` only | no MCP entry; native routes as before |
 
 The native handler then applies its own tenant, clearance, compartment,
@@ -400,24 +488,29 @@ renewal never replays an interrupted tool call.
 `/admin/mcp`, review then typed confirmation) or through
 `POST /v1/access-tokens/{jti}/revoke`. Revocation stops the next MCP request
 by default. Only HS256 tokens can remain valid until expiry when
-`MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
+`MUNARIUM_TOKEN_REVOCATION_CHECK=false`. Code Mode checks revocation
+independently on entry and before release. Use a Server-issued token for
+`compute_evidence`. A missing issuance record returns `forbidden` in both
+modes.
 
 ## Tools
 
 `search` and both forms of `ask` take an optional
 [document filter](../api/rest.md#document-filters). For example,
 `"filter": {"source_path_prefixes": ["notes/"]}` restricts retrieval
-to that directory. Only collection `ask` accepts `publication_ids`.
+to that directory and `"document_date": {"from": "2026-01-01"}` to documents
+with a stated date from that day on. Only collection `ask` accepts `publication_ids`.
 Use a new operation key when changing the filter.
 
 | Tool | Scope | Arguments and result |
 |---|---|---|
 | `list` | `query` | Set `kind` to `collections` or `runbooks`. Collections must be active and visible. Runbooks must be allowed by the token and have a visible collection. Runbook results show the latest available version and only visible collection names. Both kinds filter before ordering, counting and paging. Use `limit` up to 100 and reuse `next_cursor` with the same kind and authority. |
 | `search` | `query` | Keyed. Searches one collection through `POST /v1.2/search`. |
-| `ask` | `query` | Keyed, generating. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
+| `ask` | `query` | Keyed, generating. Send `operation_key` alone to recover. For a new call include `operation_key` and optionally `filter`. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on` and `multi_collection`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
 | `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
+| `compute_evidence` | `evidence_read`, `evidence_code` | Optional [Code Mode](code-mode.md). In `describe` mode supply `evidence_id` for declarations and a hash. For each later page, send `next_column_offset` as `column_offset` together with the same `evidence_id` and `artifact_hash`. In `run` mode also supply `artifact_hash` and `program`. The result is marked `derived`. |
 
 `ask` accepts up to 32,000 UTF-8 bytes of question text and, for collection
 queries, up to 64 collections. The broker still limits the names in each
@@ -433,6 +526,10 @@ A runbook `ask` with completion can return
 [`completion.multi_collection`](../guides/multi-collection.md). Read the
 same report by ordinal with `get_session`. Access to every named collection
 is checked again before returning the stored report.
+
+An `ask` with `collections` takes an optional boolean `multi_collection` and returns
+[the same report](../guides/multi-collection.md#ask-a-single-question) in
+`multi_collection`. With `runbook` the argument is refused.
 
 Before an MCP turn, transcript read or close, the endpoint checks that the
 session belongs to the caller's uid, that the token's runbook allowlist still
@@ -457,7 +554,11 @@ native problem (type URI, status, R11 `retryable`/`retry_action` when present)
 and whose `_meta["io.munarium/problem"]` is the slug. A result larger than
 `MUNARIUM_MCP_RESULT_MAX_BYTES` becomes a `result-too-large` tool error that
 names a smaller limit or cursor for a read, or, for a keyed operation that ran,
-the recovery read.
+the recovery read. If you set it above 2 MiB, every tool call reserves that much
+[request memory](admission.md#memory-for-large-requests-and-replies) before the
+tool runs, and gets 503 `overloaded` if it does not fit. A value above
+`MUNARIUM_REQUEST_MEMORY_BYTES` never fits, so every tool call then gets 413
+`result-too-large`.
 
 ### Migrate MCP callers to 1.5
 
@@ -495,12 +596,14 @@ After a possibly committed but unacknowledged claim, the server marks the key
 `withheld` when the store returns, so its receipt says the work never ran.
 
 Discovery, `initialize` and `tools/list` are protocol operations and execute no
-tool. Each admitted call also writes one content-free interaction row on the
-`mcp` plane (`method = "tools/call <tool>"` and a bounded action in the request
-metadata), best effort like native capture.
-The durable record is `mcp_invocations`. The native `rest` and `grpc` capture
-is unchanged, and the in-process dispatch behind a tool is neither admitted nor
-recorded a second time.
+tool. If audit admission itself fails, the call stops without an interaction.
+Once audit admission succeeds, each tool call writes one content-free
+interaction on the `mcp` plane with `method = "tools/call <tool>"` and a bounded action in the
+request metadata. If the server refuses the call before admission commits,
+the interaction records status 503 and there is no invocation. Admitted
+calls also have a durable record in `mcp_invocations`. Native `rest` and
+`grpc` capture stays unchanged. The server records the tool call once,
+including when it dispatches the work in process.
 
 Migration `0105_evidence_read_measurement.sql` adds two nullable columns for
 whole-table evidence read measurement: `evidence_access.mcp_invocation_id`
@@ -536,8 +639,8 @@ console Health page warn when digests differ. All replicas sharing the fleet
 must use the same PostgreSQL database and `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`.
 During a mixed policy rollout,
 generation waits for agreement across the observed fleet and a current
-heartbeat from the answering replica. Allow up to 45 seconds for a stopped
-replica's heartbeat to expire.
+heartbeat from the answering replica. Allow up to 45 seconds for the heartbeat
+of an interrupted replica to expire.
 
 ```json
 {

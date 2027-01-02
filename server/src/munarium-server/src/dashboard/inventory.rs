@@ -12,7 +12,9 @@ use super::{
     stale_form, store_note, window_of, CsrfOnlyForm, Tone,
 };
 use crate::charts::{self, esc};
+use crate::collections_api::{op_collection_indexes, INDEX_VERSIONS_SHOWN};
 use crate::console_audit::{self, Completion, ServerAction};
+use crate::error::ApiError;
 use crate::reports_api;
 use crate::state::AppState;
 use axum::extract::{Form, Path, Query, State};
@@ -20,7 +22,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use munarium_api_types as dto;
-use munarium_core::KernelError;
+use munarium_core::{types::Severity, KernelError};
+use munarium_limits::Limit;
+use munarium_store_pg::reports;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -51,8 +55,14 @@ fn list_href(path: &str, params: &[(&str, Option<&str>)]) -> String {
 
 /// The bound under every paginated list (ClearView U8): how many rows this
 /// page shows of how many match, a link back to the newest page when this
-/// is not it, and an "older" link when more rows exist.
+/// is not it, and an "older" link when more rows exist. The lists count up to
+/// [`reports::COUNTED`] only.
 fn pager(shown: usize, total: i64, newest: Option<String>, older: Option<String>) -> String {
+    let total = if total > reports::COUNTED {
+        "more than 10,000".to_string()
+    } else {
+        total.to_string()
+    };
     let newest = newest
         .map(|h| format!(r#" · <a href="{}">← newest</a>"#, esc(&h)))
         .unwrap_or_default();
@@ -92,7 +102,7 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
     let tenant = admin.tenant.tenant_id.as_str();
     // Applied configs + env-backed defaults: free introspection, zero
     // provider calls, credentialRef never echoed — only whether it resolves.
-    let configs = match crate::providers_api::op_list_providers(&state, tenant).await {
+    let configs = match crate::providers_api::op_list_providers(&state.providers, tenant).await {
         Ok(list) => html_table(
             &[
                 "config",
@@ -475,8 +485,8 @@ pub(super) async fn collection(
         Err(e) => return error_panel(&admin, "collections", "Collection", &e),
     };
     let collection_path = collection_path(&c.id);
-    let indexes = match crate::collections_api::op_collection_indexes(&state, tenant, &c.id).await {
-        Ok(rows) => states::stacked_table(
+    let indexes = match op_collection_indexes(&state, tenant, &c.id, None).await {
+        Ok(rows) => newest(rows.len(), INDEX_VERSIONS_SHOWN, "index versions") + &states::stacked_table(
             &[
                 "index version",
                 "active",
@@ -707,7 +717,11 @@ async fn collection_inference_panel(
     if state.pg_pool().is_none() {
         return r#"<div class="card" data-state="not-configured">Inference bindings require the PostgreSQL store.</div>"#.into();
     }
-    match crate::inference::describe(state, &admin.tenant.tenant_id, id).await {
+    let binding = match state.inference_for(&admin.tenant.tenant_id) {
+        Ok(scope) => crate::inference::describe(&scope, id).await,
+        Err(e) => Err(e),
+    };
+    match binding {
         Ok(binding) if binding.state == "unbound" => format!(
             r#"<div class="card" data-state="empty">Not bound to an inference endpoint. Use <code>PUT /v1/collections/{id}/inference</code> or <code>mmctl inference bind {id} binding.json</code>.</div>"#,
             id = super::path_segment(id),
@@ -784,7 +798,7 @@ async fn collection_action_plan(
         });
     }
     if matches!(operation, CollectionAction::ActivateIndex) {
-        let versions = crate::collections_api::op_collection_indexes(state, tenant, id).await?;
+        let versions = op_collection_indexes(state, tenant, id, Some(version)).await?;
         let selected = versions
             .iter()
             .find(|row| row.id == version)
@@ -801,16 +815,9 @@ async fn collection_action_plan(
                 "This index is already active.".into(),
             ));
         }
-        let documents: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT source_id) FROM collection_chunks
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
-        )
-        .bind(tenant)
-        .bind(id)
-        .bind(version)
-        .fetch_one(crate::runbooks_api::pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let pool = crate::runbooks_api::pool(state)?;
+        let documents =
+            munarium_store_pg::collections::indexed_documents(pool, tenant, id, version).await?;
         let details = kv(&[
             ("collection", esc(id)),
             (
@@ -831,7 +838,7 @@ async fn collection_action_plan(
             details,
         ));
     }
-    let binding = crate::inference::describe(state, tenant, id).await?;
+    let binding = crate::inference::describe(&state.inference_for(tenant)?, id).await?;
     let Some(provider) = &binding.provider_config else {
         return Err(KernelError::InvalidInput(
             "This collection has no inference binding.".into(),
@@ -842,7 +849,7 @@ async fn collection_action_plan(
             "The binding is no longer in the state required for this action.".into(),
         ));
     }
-    let probe = crate::inference::current_probe_summary(state, tenant, provider).await?;
+    let probe = crate::inference::current_probe_summary(&state.inference, tenant, provider).await?;
     let probe = match probe {
         Some((at, true)) => format!("passed at {}", states::timestamp(&at)),
         Some((at, false)) => format!("failed at {}", states::timestamp(&at)),
@@ -1070,15 +1077,19 @@ pub(super) async fn collection_action_confirm(
                 match crate::datastore_builds::op_activate_collection_index(&state, &rw, &id, req)
                     .await
                 {
-                    Ok(result) if !result.activated => return refuse(FormRefusal::StalePlan),
+                    Ok(result) if !result.activated && !result.waits => {
+                        return refuse(FormRefusal::StalePlan)
+                    }
                     result => result.map(|result| serde_json::json!(result)),
                 }
             }
             (CollectionRequest::Inference(revision), _) => {
-                let change = if matches!(operation, CollectionAction::Enroll) {
-                    crate::inference::op_enroll(&state, tenant, actor, &id, *revision).await
-                } else {
-                    crate::inference::op_rollback(&state, tenant, actor, &id, *revision).await
+                let change = match state.inference_for(tenant) {
+                    Ok(scope) if matches!(operation, CollectionAction::Enroll) => {
+                        crate::inference::op_enroll(&scope, actor, &id, *revision).await
+                    }
+                    Ok(scope) => crate::inference::op_rollback(&scope, actor, &id, *revision).await,
+                    Err(e) => Err(e),
                 };
                 change.map(|result| serde_json::json!(result))
             }
@@ -1233,7 +1244,7 @@ pub(super) async fn sessions(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let (limit, adjusted) = page_size(Limit::ConsoleBrowse, q.limit.as_deref());
     let limit_s = limit.to_string();
     let href = |before: Option<&str>| {
         list_href(
@@ -1300,7 +1311,7 @@ pub(super) async fn sessions(
     };
     let body = format!(
         r#"<h2>session activity</h2>{chart}
-<h2>recent sessions</h2><div class="legend">state: {picker}</div><div class="card">{table}</div>"#
+<h2>recent sessions</h2>{adjusted}<div class="legend">state: {picker}</div><div class="card">{table}</div>"#
     );
     render(&admin, "sessions", "Sessions", &body)
 }
@@ -1501,7 +1512,7 @@ pub(super) fn issue_form_for_test() -> String {
 
 pub(super) fn render_token_list(admin: &super::AdminCtx, tokens: &[dto::TokenInfoDto]) -> String {
     let rows = tokens.iter().map(|t| {
-        let revoke = if t.revoked_at.is_none() {
+        let revoke = if t.revoked_at.is_none() && admin.custom_action_allowed("token.revoke") {
             action(
                 admin,
                 format!(
@@ -1559,7 +1570,7 @@ pub(super) async fn tokens(
     let tenant = admin.tenant.tenant_id.as_str();
     let uid = q.uid.as_deref().filter(|u| !u.is_empty());
     let active_only = q.all.is_none();
-    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let (limit, adjusted) = page_size(Limit::ConsoleBrowse, q.limit.as_deref());
     let limit_s = limit.to_string();
     let href = |before: Option<&str>| {
         list_href(
@@ -1604,12 +1615,16 @@ pub(super) async fn tokens(
         "Revocation is recorded but NOT enforced at verify time (MUNARIUM_TOKEN_REVOCATION_CHECK is off): a revoked token keeps working until it expires."
     };
     // One task per view (U8): the list is the page; issuing is its own page.
-    let issue = action(
-        &admin,
-        r#"<a class="button" href="/admin/tokens/issue">issue a token</a>"#.into(),
-    );
+    let issue = if admin.custom_action_allowed("token.issue") {
+        action(
+            &admin,
+            r#"<a class="button" href="/admin/tokens/issue">issue a token</a>"#.into(),
+        )
+    } else {
+        String::new()
+    };
     let body = format!(
-        r#"<h2>issued tokens</h2><div class="legend">{filter}</div><div class="card">{list}</div>
+        r#"<h2>issued tokens</h2>{adjusted}<div class="legend">{filter}</div><div class="card">{list}</div>
 <div class="notice">{enforcement}</div>"#
     );
     render_with_actions(&admin, "tokens", "Tokens", &issue, &body)
@@ -1685,7 +1700,7 @@ pub(super) async fn token_issue_page(
 
 const TOKEN_ISSUE_ACTION: &str = "token.issue";
 
-fn private_token_page(mut response: Response) -> Response {
+pub(super) fn private_token_page(mut response: Response) -> Response {
     response.headers_mut().insert(
         axum::http::header::REFERRER_POLICY,
         axum::http::HeaderValue::from_static("no-referrer"),
@@ -1731,8 +1746,8 @@ fn token_review_request(
         value => value
             .parse()
             .map_err(|_| "Enter a valid token lifetime in seconds.".to_string())?,
-    }
-    .clamp(1, munarium_access::MAX_TTL_SECS);
+    };
+    Limit::TokenTtl.check(ttl_secs)?;
     let scopes = munarium_access::KNOWN_SCOPES
         .iter()
         .filter(|scope| query.contains_key(&format!("scope_{scope}")))
@@ -1766,6 +1781,24 @@ fn csv(s: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect()
+}
+
+/// Says that a list is at its length, so older rows may be missing.
+pub(super) fn newest(shown: usize, most: i64, what: &str) -> String {
+    if (shown as i64) < most {
+        return String::new();
+    }
+    format!(r#"<p class="muted">The newest {most} {what} are shown.</p>"#)
+}
+
+/// The rows that a list page shows, and a message if the address asked for a
+/// number outside the limit.
+fn page_size(limit: Limit, asked: Option<&str>) -> (i64, String) {
+    let (rows, message) = reports_api::console_page_limit(limit, asked);
+    let message = message.map_or_else(String::new, |text| {
+        format!(r#"<div class="notice">{}</div>"#, esc(&text))
+    });
+    (rows, message)
 }
 
 pub(super) async fn token_issue(
@@ -1854,7 +1887,11 @@ async fn issue_token(
         .operator
         .as_ref()
         .map_or("admin-console", |operator| operator.subject.as_str());
-    match crate::tokens_api::op_issue_token(state, issued_by, &admin.tenant.tenant_id, req).await {
+    match state
+        .tokens
+        .issue(issued_by, &admin.tenant.tenant_id, req)
+        .await
+    {
         Ok(resp) => {
             let body = format!(
                 r#"<div class="notice">token minted — copy it now; it is shown once and never stored (the audit keeps only the jti and claims).</div>
@@ -2202,12 +2239,7 @@ pub(super) async fn audit(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let limit = q
-        .limit
-        .as_deref()
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .unwrap_or(100)
-        .clamp(1, 500);
+    let (limit, adjusted) = page_size(Limit::ConsoleAudit, q.limit.as_deref());
     let filter = reports_api::AuditFilter {
         uid: non_empty(&q.uid),
         session_id: non_empty(&q.session),
@@ -2226,9 +2258,36 @@ pub(super) async fn audit(
         esc(filter.session_id.as_deref().unwrap_or_default()),
         esc(filter.runbook.as_deref().unwrap_or_default()),
     );
+    let mut coverage = String::new();
     let (table, older) = match reports_api::op_audit(&state, &admin.tenant.tenant_id, &filter).await
     {
         Ok(page) => {
+            if let (Some(pool), Some(oldest), Some(newest)) =
+                (state.pg_pool(), page.entries.last(), page.entries.first())
+            {
+                match munarium_store_pg::audit_refusals::uncertainty(
+                    pool,
+                    &oldest.created_at,
+                    &newest.created_at,
+                )
+                .await
+                {
+                    Ok(report) => {
+                        for (start, end) in report.gaps {
+                            coverage.push_str(&format!(r#"<p class="notice">Audit refusal counts may be incomplete from {} to {}.</p>"#, start.to_rfc3339(),end.to_rfc3339()));
+                        }
+                        if report.remaining > 0 {
+                            coverage.push_str(&format!(
+                                "<p>Additional intervals on this page: {}.</p>",
+                                report.remaining
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        coverage.push_str("<p>Audit refusal count coverage is unavailable.</p>")
+                    }
+                }
+            }
             let table = html_table(
                 &[
                     "created",
@@ -2254,7 +2313,7 @@ pub(super) async fn audit(
                                 r#"<span class="swatch" style="background:var(--serious)"></span> {s}"#
                             ),
                             Some(s) => s.to_string(),
-                            None => "—".into(),
+                            None => "outcome unknown".into(),
                         };
                         vec![
                             esc(&e.created_at),
@@ -2305,10 +2364,14 @@ pub(super) async fn audit(
                 .unwrap_or_default();
             (table, older)
         }
-        Err(e) => (store_note(&e), String::new()),
+        Err(ApiError::Mesh(e)) => (store_note(&e), String::new()),
+        Err(ApiError::Custom(e)) => {
+            let note = format!(r#"<div class="notice">{}</div>"#, esc(&e.detail));
+            (note, String::new())
+        }
     };
     let body = format!(
-        r#"<div class="legend">{form}</div><div class="card">{table}{older}</div>
+        r#"{adjusted}{coverage}<div class="legend">{form}</div><div class="card">{table}{older}</div>
 <div class="notice">Every /v1 request is one row (uid-attributed; bodies capped and never shown here — <code>GET /v1/reports/audit?bodies=true</code> has them). Dashboard reads are not captured. One <code>x-munarium-request-id</code> ties a failing response, its log span, and its row together.</div>"#
     );
     render(&admin, "audit", "Audit trail", &body)
@@ -2366,16 +2429,21 @@ pub(super) async fn findings(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let severity = q
-        .severity
-        .as_deref()
-        .filter(|s| matches!(*s, "info" | "warn" | "block"));
     // Closed vocabulary on purpose: the picker links are the only values this
-    // page ever queries with, so a crafted `?rule=` cannot reach the SQL.
-    let rule = q
-        .rule
-        .as_deref()
-        .filter(|r| matches!(*r, "gate." | "matrix."));
+    // page ever queries with, so a crafted value cannot reach the SQL.
+    let kind = match q.severity.as_deref() {
+        Some("info") => Some(Severity::Info),
+        Some("warn") => Some(Severity::Warn),
+        Some("block") => Some(Severity::Block),
+        _ => None,
+    };
+    let severity = q.severity.as_deref().filter(|_| kind.is_some());
+    let family = match q.rule.as_deref() {
+        Some("gate.") => Some(reports::RuleFamily::Gate),
+        Some("matrix.") => Some(reports::RuleFamily::Matrix),
+        _ => None,
+    };
+    let rule = q.rule.as_deref().filter(|_| family.is_some());
     let rule_qs = rule.map(|r| format!("&rule={r}")).unwrap_or_default();
     let picker: String = ["all", "block", "warn", "info"]
         .iter()
@@ -2404,7 +2472,7 @@ pub(super) async fn findings(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let (limit, adjusted) = page_size(Limit::ConsoleBrowse, q.limit.as_deref());
     let limit_s = limit.to_string();
     let href = |before: Option<&str>| {
         list_href(
@@ -2420,8 +2488,8 @@ pub(super) async fn findings(
     let table = match reports_api::op_findings_page(
         &state,
         &admin.tenant.tenant_id,
-        severity,
-        rule,
+        kind,
+        family,
         q.before.as_deref(),
         limit,
     )
@@ -2458,7 +2526,7 @@ pub(super) async fn findings(
         Err(e) => store_note(&e),
     };
     let body = format!(
-        r#"<div class="legend">severity: {picker} &nbsp;·&nbsp; rule: {rule_picker}</div><div class="card">{table}</div>
+        r#"{adjusted}<div class="legend">severity: {picker} &nbsp;·&nbsp; rule: {rule_picker}</div><div class="card">{table}</div>
 <div class="notice">Persisted findings across every lineage, newest first, one bounded page at a time. A <strong>block</strong> is a refused write; a <strong>warn</strong> disputed a claim without refusing it. <code>gate.</code> findings come from the kernel gates at write time; <code>matrix.</code> findings are filed by Munarium Matrix's reconciliation (warn/info only — they never block). Per-version detail: <code>GET /v1/versions/{{id}}/findings?rule_prefix=</code>.</div>"#
     );
     render(&admin, "findings", "Gate findings", &body)
@@ -2467,6 +2535,13 @@ pub(super) async fn findings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_beyond_the_counted_rows_says_more_than() {
+        let shown = |total| pager(50, total, None, None);
+        assert!(shown(reports::COUNTED).contains("showing 50 of 10000,"));
+        assert!(shown(reports::COUNTED + 1).contains("showing 50 of more than 10,000,"));
+    }
 
     fn collection(status: &str, active: Option<&str>) -> dto::CollectionDto {
         dto::CollectionDto {

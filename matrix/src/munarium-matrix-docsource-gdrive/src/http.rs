@@ -130,6 +130,13 @@ impl Http {
                 Err(error) if metadata && error.is_connect() => return Err(Failure::Connect),
                 Err(_) => (DocError::Unavailable, backoff(attempt)),
             };
+            // Drive reads use GET. Token exchange and metadata have separate paths.
+            if !metadata
+                && request.method() == reqwest::Method::GET
+                && matches!(error, DocError::Throttled { .. })
+            {
+                munarium_matrix_docsource::record_throttle();
+            }
             if attempt == MAX_RETRIES || delay >= deadline.saturating_duration_since(Instant::now())
             {
                 return Err(error.into());

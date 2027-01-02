@@ -1,16 +1,16 @@
 # Third-party notices — Munarium Server
 
-Generated 2026-12-31 by `tools/third_party_notices.py` from: `./Cargo.lock` via `cargo metadata` (x86_64-unknown-linux-musl).
+Generated 2027-01-01 by `tools/third_party_notices.py` from: `./Cargo.lock` via `cargo metadata` (x86_64-unknown-linux-musl).
 Runtime dependencies only. Each component is governed by its own license, which takes
 precedence for that component; the texts and copyright statements below are reproduced
 from the components' own license files. Reviewed by: _(name, date)_.
 
-## Summary — 411 components
+## Summary — 413 components
 
 | License | Components |
 |---|---|
 | MIT OR Apache-2.0 | 192 |
-| MIT | 91 |
+| MIT | 92 |
 | Apache-2.0 OR MIT | 36 |
 | Unicode-3.0 | 18 |
 | MIT/Apache-2.0 | 15 |
@@ -21,6 +21,7 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | Apache-2.0/MIT | 4 |
 | Unlicense/MIT | 4 |
 | Unlicense OR MIT | 3 |
+| Apache-2.0 OR BSL-1.0 | 2 |
 | CDLA-Permissive-2.0 | 2 |
 | ISC | 2 |
 | MIT AND BSD-3-Clause | 2 |
@@ -33,7 +34,6 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | Apache-2.0 / MIT | 1 |
 | Apache-2.0 / MIT / MPL-2.0 | 1 |
 | Apache-2.0 AND ISC | 1 |
-| Apache-2.0 OR BSL-1.0 | 1 |
 | Apache-2.0 OR BSL-1.0 OR MIT | 1 |
 | BSD-2-Clause OR Apache-2.0 OR MIT | 1 |
 | BSD-3-Clause AND BSD-2-Clause | 1 |
@@ -90,6 +90,7 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | byteorder | 1.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder |
 | bytes | 1.12.1 | MIT | https://github.com/tokio-rs/bytes |
 | calamine | 0.39.0 | MIT | https://github.com/tafia/calamine |
+| caseless | 0.2.2 | MIT | https://github.com/unicode-rs/rust-caseless |
 | cbc | 0.1.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
 | census | 0.4.2 | MIT | https://github.com/quickwit-inc/census |
 | cfb | 0.16.0 | MIT | https://github.com/mdsteele/rust-cfb |
@@ -332,6 +333,7 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | rustls-webpki | 0.103.17 | ISC | https://github.com/rustls/webpki |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | https://github.com/dtolnay/rustversion |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | https://github.com/dtolnay/ryu |
+| ryu-js | 1.0.4 | Apache-2.0 OR BSL-1.0 | https://github.com/boa-dev/ryu-js |
 | same-file | 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
 | serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
@@ -501,6 +503,7 @@ From each component's own license file, where one carries them.
 - **byteorder 1.5.0**: Copyright (c) 2015 Andrew Gallant
 - **bytes 1.12.1**: Copyright (c) 2018 Carl Lerche
 - **calamine 0.39.0**: Copyright (c) 2016 Johann Tuffe
+- **caseless 0.2.2**: Copyright (c) 2017 Simon Sapin
 - **cbc 0.1.2**: Copyright (c) 2018-2022 RustCrypto Developers · Copyright (c) 2018 Artyom Pavlov
 - **census 0.4.2**: Copyright (c) 2018 by Quickwit, Inc.
 - **cfb 0.16.0**: Copyright (c) 2017 Matthew D. Steele
@@ -1047,9 +1050,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 95cef6332b35 — 40 component(s)
+### Text 95cef6332b35 — 41 component(s)
 
-Used by: allocator-api2 0.2.21 (LICENSE-APACHE), anyhow 1.0.104 (LICENSE-APACHE), async-trait 0.1.92 (LICENSE-APACHE), constant_time_eq 0.6.1 (LICENSE-APACHE), itoa 1.0.18 (LICENSE-APACHE), libc 0.2.189 (LICENSE-APACHE), miniz_oxide 0.8.9 (LICENSE-APACHE.md), num-conv 0.2.2 (LICENSE-Apache), oneshot 0.1.13 (LICENSE-APACHE), pin-project 1.1.13 (LICENSE-APACHE), pin-project-internal 1.1.13 (LICENSE-APACHE), pin-project-lite 0.2.19 (LICENSE-APACHE), portable-atomic 1.15.0 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), ref-cast 1.0.26 (LICENSE-APACHE), ref-cast-impl 1.0.26 (LICENSE-APACHE), rustc-hash 2.1.3 (LICENSE-APACHE), rustversion 1.0.23 (LICENSE-APACHE), ryu 1.0.23 (LICENSE-APACHE), serde 1.0.230 (LICENSE-APACHE), serde-saphyr 2.0.0 (LICENSE-APACHE), serde_core 1.0.230 (LICENSE-APACHE), serde_derive 1.0.230 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), serde_path_to_error 0.1.20 (LICENSE-APACHE), serde_urlencoded 0.7.1 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.3 (LICENSE-APACHE), sync_wrapper 1.0.2 (LICENSE), thiserror 1.0.69 (LICENSE-APACHE), thiserror 2.0.20 (LICENSE-APACHE), thiserror-impl 1.0.69 (LICENSE-APACHE), thiserror-impl 2.0.20 (LICENSE-APACHE), time 0.3.55 (LICENSE-Apache), time-core 0.1.9 (LICENSE-Apache), time-macros 0.2.32 (LICENSE-Apache), typed-path 0.13.0 (LICENSE-APACHE), unicode-ident 1.0.24 (LICENSE-APACHE), whoami 1.6.1 (LICENSE_APACHE)
+Used by: allocator-api2 0.2.21 (LICENSE-APACHE), anyhow 1.0.104 (LICENSE-APACHE), async-trait 0.1.92 (LICENSE-APACHE), constant_time_eq 0.6.1 (LICENSE-APACHE), itoa 1.0.18 (LICENSE-APACHE), libc 0.2.189 (LICENSE-APACHE), miniz_oxide 0.8.9 (LICENSE-APACHE.md), num-conv 0.2.2 (LICENSE-Apache), oneshot 0.1.13 (LICENSE-APACHE), pin-project 1.1.13 (LICENSE-APACHE), pin-project-internal 1.1.13 (LICENSE-APACHE), pin-project-lite 0.2.19 (LICENSE-APACHE), portable-atomic 1.15.0 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), ref-cast 1.0.26 (LICENSE-APACHE), ref-cast-impl 1.0.26 (LICENSE-APACHE), rustc-hash 2.1.3 (LICENSE-APACHE), rustversion 1.0.23 (LICENSE-APACHE), ryu 1.0.23 (LICENSE-APACHE), ryu-js 1.0.4 (LICENSE-APACHE), serde 1.0.230 (LICENSE-APACHE), serde-saphyr 2.0.0 (LICENSE-APACHE), serde_core 1.0.230 (LICENSE-APACHE), serde_derive 1.0.230 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), serde_path_to_error 0.1.20 (LICENSE-APACHE), serde_urlencoded 0.7.1 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.3 (LICENSE-APACHE), sync_wrapper 1.0.2 (LICENSE), thiserror 1.0.69 (LICENSE-APACHE), thiserror 2.0.20 (LICENSE-APACHE), thiserror-impl 1.0.69 (LICENSE-APACHE), thiserror-impl 2.0.20 (LICENSE-APACHE), time 0.3.55 (LICENSE-Apache), time-core 0.1.9 (LICENSE-Apache), time-macros 0.2.32 (LICENSE-Apache), typed-path 0.13.0 (LICENSE-APACHE), unicode-ident 1.0.24 (LICENSE-APACHE), whoami 1.6.1 (LICENSE_APACHE)
 
 ```text
 Apache License
@@ -1466,9 +1469,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 69539425723b — 30 component(s)
+### Text 69539425723b — 31 component(s)
 
-Used by: array-const-fn-init 0.1.1 (LICENSE-MIT), atoi 2.0.0 (LICENSE), axum-core 0.5.6 (LICENSE), cfb 0.16.0 (LICENSE), crc 3.4.0 (LICENSE-MIT), crc32fast 1.5.0 (LICENSE-MIT), ecb 0.1.2 (LICENSE), email_address 0.2.9 (LICENSE), fluent-uri 0.3.2 (LICENSE), lopdf 0.42.0 (LICENSE), lru 0.12.5 (LICENSE), matchit 0.7.3 (LICENSE), matchit 0.8.4 (LICENSE), miniz_oxide 0.8.9 (LICENSE), miniz_oxide 0.8.9 (LICENSE-MIT.md), moka 0.12.16 (LICENSE-MIT), outref 0.5.2 (LICENSE), pom 1.1.0 (LICENSE), rlimit 0.11.0 (LICENSE), rust-stemmers 1.2.0 (LICENSE), rustls-platform-verifier 0.7.0 (LICENSE-MIT), simd-adler32 0.3.10 (LICENSE.md), tagptr 0.2.0 (LICENSE-MIT), tinyvec_macros 0.1.1 (LICENSE-MIT.md), tokio 1.54.1 (LICENSE), tokio-macros 2.7.2 (LICENSE), tokio-stream 0.1.19 (LICENSE), tokio-util 0.7.19 (LICENSE), web-time 1.1.0 (LICENSE-MIT), whoami 1.6.1 (LICENSE_MIT)
+Used by: array-const-fn-init 0.1.1 (LICENSE-MIT), atoi 2.0.0 (LICENSE), axum-core 0.5.6 (LICENSE), caseless 0.2.2 (LICENSE), cfb 0.16.0 (LICENSE), crc 3.4.0 (LICENSE-MIT), crc32fast 1.5.0 (LICENSE-MIT), ecb 0.1.2 (LICENSE), email_address 0.2.9 (LICENSE), fluent-uri 0.3.2 (LICENSE), lopdf 0.42.0 (LICENSE), lru 0.12.5 (LICENSE), matchit 0.7.3 (LICENSE), matchit 0.8.4 (LICENSE), miniz_oxide 0.8.9 (LICENSE), miniz_oxide 0.8.9 (LICENSE-MIT.md), moka 0.12.16 (LICENSE-MIT), outref 0.5.2 (LICENSE), pom 1.1.0 (LICENSE), rlimit 0.11.0 (LICENSE), rust-stemmers 1.2.0 (LICENSE), rustls-platform-verifier 0.7.0 (LICENSE-MIT), simd-adler32 0.3.10 (LICENSE.md), tagptr 0.2.0 (LICENSE-MIT), tinyvec_macros 0.1.1 (LICENSE-MIT.md), tokio 1.54.1 (LICENSE), tokio-macros 2.7.2 (LICENSE), tokio-stream 0.1.19 (LICENSE), tokio-util 0.7.19 (LICENSE), web-time 1.1.0 (LICENSE-MIT), whoami 1.6.1 (LICENSE_MIT)
 
 ```text
 MIT License
@@ -2748,6 +2751,36 @@ Apache License
    limitations under the License.
 ```
 
+### Text 1038fefb4162 — 3 component(s)
+
+Used by: ryu 1.0.23 (LICENSE-BOOST), ryu-js 1.0.4 (LICENSE-BOOST), whoami 1.6.1 (LICENSE_BOOST)
+
+```text
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 ### Text 29150bda3b3a — 3 component(s)
 
 Used by: zstd 0.13.5 (LICENSE), zstd-safe 7.4.1 (LICENSE), zstd-sys 2.1.3+zstd.1.5.7 (LICENSE)
@@ -3474,36 +3507,6 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 END OF TERMS AND CONDITIONS
-```
-
-### Text 1038fefb4162 — 2 component(s)
-
-Used by: ryu 1.0.23 (LICENSE-BOOST), whoami 1.6.1 (LICENSE_BOOST)
-
-```text
-Boost Software License - Version 1.0 - August 17th, 2003
-
-Permission is hereby granted, free of charge, to any person or organization
-obtaining a copy of the software and accompanying documentation covered by
-this license (the "Software") to use, reproduce, display, distribute,
-execute, and transmit the Software, and to prepare derivative works of the
-Software, and to permit third-parties to whom the Software is furnished to
-do so, all subject to the following:
-
-The copyright notices in the Software and this entire statement, including
-the above license grant, this restriction and the following disclaimer,
-must be included in all copies of the Software, in whole or in part, and
-all derivative works of the Software, unless such copies or derivative
-works are solely in the form of machine-executable object code generated by
-a source language processor.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
-SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
-FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 ```
 
 ### Text 16a473ba1204 — 2 component(s)

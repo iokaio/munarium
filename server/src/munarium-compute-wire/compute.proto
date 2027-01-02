@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+package munarium.compute.v2;
+
+message Column {
+  string name = 1;
+  bool nullable = 2;
+}
+message Open {
+  uint32 protocol_version = 1;
+  string run_id = 2;
+  string profile = 3;
+  bytes artifact_sha256 = 4;
+  bytes program_sha256 = 5;
+  uint64 table_bytes = 6;
+  uint64 program_bytes = 7;
+  optional uint64 expected_rows = 8;
+  repeated Column columns = 9;
+  uint64 output_bytes = 10;
+  uint64 deadline_ms = 11; // Remaining from call entry, capped by the profile.
+  repeated uint32 date_columns = 12; // Optional sorted zero-based ordinals.
+}
+
+message Admitted {
+  // Identifies this replica even during rolling replacement.
+  bytes worker_sha256 = 1;
+}
+message Refused { Failure failure = 1; }
+message Failure {
+  FailureKind kind = 1;
+  string limit = 2;
+  string message = 3; // At most 1024 UTF-8 bytes.
+  optional uint32 line = 4; // One-based, relative to the submitted function.
+  optional uint32 column = 5;
+  string reason = 6;
+}
+// Observations from the validated CSV, independent of the guest result.
+message CalendarYear {
+  uint32 year = 1;
+  uint32 months = 2; // January is the least significant bit.
+}
+message DateCoverage {
+  uint32 column = 1;
+  uint64 missing = 2;
+  uint64 invalid = 3;
+  repeated CalendarYear years = 4;
+  bool overflow = 5;
+}
+message Done {
+  oneof outcome {
+    bytes canonical_json = 1;
+    Failure failure = 2;
+  }
+  uint64 fuel_used = 3;
+  uint64 peak_memory_bytes = 4; // Observed child process VmHWM, in bytes.
+  uint64 rows_read = 5; // All parsed records, excluding the CSV header.
+  uint64 run_micros = 6;
+  uint64 total_micros = 7;
+  bytes worker_sha256 = 8;
+  repeated DateCoverage dates = 9;
+}
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  INVALID_INPUT = 1;
+  OVERLOADED = 2;
+  COMPUTE_UNAVAILABLE = 3;
+  COMPUTE_TIMEOUT = 4;
+  EVIDENCE_NOT_COMPUTABLE = 5;
+  EVIDENCE_INCOMPLETE = 6;
+  EVIDENCE_HASH_MISMATCH = 7;
+  PROGRAM_INVALID = 8;
+  PROGRAM_FAILED = 9;
+  PROGRAM_LIMIT = 10;
+}

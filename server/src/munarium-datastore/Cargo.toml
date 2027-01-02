@@ -54,5 +54,9 @@ rust-stemmers = { version = "1.2", optional = true }
 # mmaps them, so build and open both need somewhere real to put them.
 tempfile = { version = "3", optional = true }
 
+# Open files of the local store; the version that Tantivy already brings.
+[target.'cfg(unix)'.dependencies]
+memmap2 = "0.9"
+
 [dev-dependencies]
 tempfile = "3"

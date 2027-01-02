@@ -57,8 +57,9 @@ CREATE UNIQUE INDEX application_audit_refused_tokens
     ON application_audit (tenant_id, jti, event, refusal_window)
     WHERE jti IS NOT NULL AND refusal_window IS NOT NULL;
 
-ALTER TABLE access_tokens ADD COLUMN application_id TEXT;
-ALTER TABLE access_tokens ADD COLUMN application_revision BIGINT;
-ALTER TABLE access_tokens ADD COLUMN application_key_id TEXT;
-ALTER TABLE access_tokens ADD COLUMN signing_id TEXT;
-ALTER TABLE access_tokens ADD COLUMN application_ttl BIGINT;
+-- `munarium-server migrate --prepare` can have made parts of this before.
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS application_id TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS application_revision BIGINT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS application_key_id TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS signing_id TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS application_ttl BIGINT;

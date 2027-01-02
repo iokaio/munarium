@@ -34,6 +34,20 @@ class StatementSupportTest {
     }
 
     @Test
+    void certifiedCompletionMatchesRest() throws Exception {
+        var turn = Session.TurnResponse.newBuilder()
+                .setCompletion(Session.TurnCompletion.getDefaultInstance());
+        assertNull(GrpcTransport.turnResult(turn.build()).completion().certification());
+        turn.getCompletionBuilder().setCertification(Session.Certification.newBuilder()
+                .setId(42).setReviewedAt("2027-01-05T14:02:00Z"));
+        var rest = Json.MAPPER.readValue("""
+                {"certification":{"id":42,"reviewed_at":"2027-01-05T14:02:00Z"}}
+                """, SessionsApi.TurnCompletion.class);
+        assertEquals(42, rest.certification().id());
+        assertEquals(rest.certification(), GrpcTransport.turnResult(turn.build()).completion().certification());
+    }
+
+    @Test
     void modelContextMatchesRest() throws Exception {
         var turn = Session.TurnResponse.newBuilder()
                 .setCompletion(Session.TurnCompletion.getDefaultInstance());

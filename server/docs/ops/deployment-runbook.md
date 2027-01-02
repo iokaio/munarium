@@ -17,8 +17,9 @@ For an upgrade to Server 1.3, follow the
 
 - A cluster you can `helm install` into, with the **CNPG operator** present
   (the chart declares a `postgresql.cnpg.io/v1 Cluster`; nothing installs
-  the operator for you), and **Gateway API CRDs + Envoy Gateway** if you keep
-  `gateway.enabled=true`.
+  the operator for you), and **Gateway API CRDs + Envoy Gateway 1.8 or later**
+  if you keep `gateway.enabled=true`
+  ([tested version](../../deploy/helm/munarium/README.md#gateway)).
 - A registry the cluster can pull from; publishing your own build also needs push credentials.
 - Docker (BuildKit), the pinned Rust toolchain and PowerShell 7 on the build machine — or
   a released image, pinned by digest, in which case skip §2.
@@ -73,10 +74,10 @@ kubectl -n munarium rollout status deployment/munarium-server
 ```
 
 For production, also pass `-f deploy/helm/munarium/values-production.yaml` on
-install and on every upgrade. It sets `providerReplicaCount: auto`, so each pod
-divides provider RPM/TPM limits by the replica count and refuses per-process
-storage. Without it the chart renders no `MUNARIUM_REPLICA_COUNT`, as v1.4 did.
-Before adding the profile to an existing release, read the
+install and on every upgrade. It sets resources, a disruption budget and a
+spread over nodes for the serving pods. The chart states the number of Server
+processes in `MUNARIUM_REPLICA_COUNT`, and above 1 Server refuses per-process
+storage. Before upgrading a release from before 1.7.0, read the
 [chart's replica-count section](../../deploy/helm/munarium/README.md#replica-count-and-provider-limits).
 
 The private values file must set `staticTokens` to your comma-separated
@@ -89,7 +90,7 @@ explicitly when rehearsing an upgrade.
 Then add what the chart does not wire — the token secret and provider keys —
 as a Kubernetes Secret patched into the deployment's environment (or a
 post-render patch, which survives `helm upgrade` better); the chart README
-has the exact commands. Migrations run at server startup and are
+has the exact commands. Migrations are
 additive-only, but this does not guarantee mixed-version policy enforcement.
 Drain and upgrade every reader, writer and worker before activating 1.3 governance,
 guarded commands, source denial or provider controls; consult
@@ -100,6 +101,91 @@ it, then `terraform init`, `plan` and `apply`. An upgrade is the image tag
 changed in your tfvars and another `plan` → `apply`; read the plan, and treat
 any proposed destroy as a stop — infrastructure deletion belongs in an
 explicit teardown, never in a deploy.
+
+### Update the database first
+
+From 1.7.0 on, this command of the new image updates the database while the old
+Servers still run:
+
+```bash
+docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
+  iokaio/munarium:<new-tag> migrate
+```
+
+It needs no other setting, except `MUNARIUM_DATABASE_DIRECT_URL` behind PgBouncer
+or where the role of the first address does not own the database.
+The Helm chart [runs it in every upgrade](../../deploy/helm/munarium/README.md#the-database-in-an-upgrade).
+A Server that finds an older database still updates it at its start, so a small
+installation does not need the command. If the `interactions` heap exceeds
+PostgreSQL's `effective_cache_size`, [prepare the history](clustering.md#postgresql-interaction-history)
+first. Otherwise both the command and Server startup refuse before applying
+any pending migration when 0142 is pending.
+
+Back up the database before. After the first migration, a Server of the earlier
+release can no longer start on it, and only the backup leads back.
+
+| Argument | Effect |
+|---|---|
+| `--check` | changes nothing and prints JSON: `pending` has the missing migrations, and `tables` the tables that these read as a whole, with their size in bytes. `refusal` gives the reason the upgrade would stop for unprepared history, or `null`. `larger_than_cache` marks a table above `effective_cache_size`, which can take long. `prepared` is true if the long work on it is already done, by `--prepare` or for 0142 [by hand](clustering.md#postgresql-interaction-history) |
+| `--prepare` | does the long work [before the update](#prepare-large-tables) and applies no migration |
+| `--unprepared` | allow the index build and validation under an exclusive lock during a maintenance window. Only the command accepts this option. It cannot be combined with `--check` or `--prepare` |
+| `--lock-wait-ms <n>` | how long a migration waits for a table in use before it is undone and starts again. The default is 2000, or the `lock_timeout` of the role, the database or the connection string. 0 waits without limit. Migration 0142 always uses 2000 |
+
+- While a migration waits for a table, new requests for that table wait behind it.
+  Therefore the wait is short, and the requests pass in a pause of 5 seconds before
+  the next attempt. Attempts go on until one succeeds. A migration that has worked for
+  minutes before it must wait also starts again, so end long transactions first, such
+  as reports and `pg_dump`. The log names the migration, the attempt and the age of
+  the oldest transaction.
+- The command can run several times and beside starting Servers. One of them
+  migrates, and the others wait.
+- Exit status 0 means that the schema is complete, 1 that it is not and 2 that an
+  argument or setting is wrong. Migrations that were finished before a failure stay.
+  With `--check` or `--prepare`, 0 means that the command succeeded, also if migrations are missing.
+  In the JSON from `--check`, read `refusal` before upgrading. A non-null message says why the next
+  migration run would stop and how to prepare the table. The command checks
+  again under the migration lock because the size or cutoff can change.
+- `artifact-damage`, `console-fleet`, `platform-enroll` and `sign-in-settings` no longer
+  update an older database. They stop and name `migrate`.
+
+### Prepare large tables
+
+A migration keeps its tables locked until it ends, and with large tables that can
+take long. From 1.6.0 on, do this work before the update, while the old Servers go
+on working:
+
+```bash
+docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
+  iokaio/munarium:<new-tag> migrate --prepare
+```
+
+It adds the columns, checks and indexes of the migrations 0104, 0109, 0114, 0116,
+0118, 0121, 0138, 0145, 0162, 0175 and 0184 to the tables that 1.6 fills. It changes rows in small
+parts and builds indexes beside the writers. A table is locked only for a moment, and
+if it is in use, the command tries again after a pause of 5 seconds. Then `migrate`
+finds the work done.
+
+- Back up the database before. Servers of 1.6 can run and start on a prepared
+  database. The additions stay, and there is no command that removes them.
+- It needs free disk space. Every row of `gate_findings` is written again, so allow
+  for that table once more and for the same amount of WAL, and in addition for the new
+  indexes. Replicas receive the same amount.
+- An index build waits for every older transaction of the database. End long ones,
+  such as reports and `pg_dump`.
+- If it is interrupted, start it again. It goes on with what is missing.
+- While it runs, `migrate` and a Server of the new release refuse to update the
+  database. So start neither before it has ended.
+- It does not prepare 0125, 0127, 0157 and 0161. `migrate --check` shows how large their
+  tables are. 0142 has [its own preparation](clustering.md#postgresql-interaction-history).
+
+### A database from a build of `main`
+
+The migrations 0104, 0109, 0114, 0116 and 0118 changed before 1.7.0, after they had
+been on the public branch `main`. The former and the present files make the same
+schema. If a Server that you built from `main` has applied a former file, 1.7.0
+recognizes its checksum, records the present one and goes on. It refuses every other
+difference, as before. The older build can then no longer start on the database. The
+release 1.6.0 has none of these migrations.
 
 ## 4. Verify the rollout, not the hostname
 
@@ -139,9 +225,8 @@ kubectl -n munarium rollout status deployment/munarium-server
 
 or set `image.tag` back to the previous value and upgrade. Restore the prior
 values and any post-render or `kubectl set env` overrides with the chart
-revision: a rollback to a chart without `providerReplicaCount` removes the
-rendered `MUNARIUM_REPLICA_COUNT`, which returns each pod to the full provider
-limit. Migrations are
+revision: a rollback to a chart from before 1.7.0 can remove the rendered `MUNARIUM_REPLICA_COUNT`. Before 1.7.0 each pod then uses the full
+provider limit. Migrations are
 additive-only, but read the candidate release's compatibility and rollback
 instructions before reusing its database with an older binary. Server 1.1.1
 adds no migration; rollback to 1.1.0 restores the earlier query-expansion

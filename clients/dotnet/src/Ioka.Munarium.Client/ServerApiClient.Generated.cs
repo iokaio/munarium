@@ -13,6 +13,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ReadyzAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Readyz", "GET", "/readyz", "application/json", request ?? new(), ct);
     /// <summary>POST /v1.2/answers</summary>
     public Task<ApiResponse> ComposeAnswerAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ComposeAnswer", "POST", "/v1.2/answers", "application/json", request ?? new(), ct);
+    /// <summary>PUT /v1.2/collections/{id}/certified-answers</summary>
+    public Task<ApiResponse> SetCertifiedAnswersAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("SetCertifiedAnswers", "PUT", "/v1.2/collections/{id}/certified-answers", "application/json", request ?? new(), ct);
     /// <summary>GET /v1.2/collections/{id}/governance</summary>
     public Task<ApiResponse> GetCollectionGovernanceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetCollectionGovernance", "GET", "/v1.2/collections/{id}/governance", "application/json", request ?? new(), ct);
     /// <summary>PUT /v1.2/collections/{id}/governance</summary>
@@ -49,6 +51,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ListAnswerFeedbackAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListAnswerFeedback", "GET", "/v1/answer-feedback", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/answer-feedback</summary>
     public Task<ApiResponse> CreateAnswerFeedbackAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/application-grants</summary>
+    public Task<ApiResponse> ManageApplicationGrantsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ManageApplicationGrants", "POST", "/v1/application-grants", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/application-tokens</summary>
     public Task<ApiResponse> ExchangeApplicationKeyAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/applications</summary>
@@ -85,6 +89,14 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> BudgetEvidenceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BudgetEvidence", "GET", "/v1/budgets/{id}/evidence", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/capabilities</summary>
     public Task<ApiResponse> GetCapabilitiesAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetCapabilities", "GET", "/v1/capabilities", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/certified-answers</summary>
+    public Task<ApiResponse> ListCertifiedAnswersAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListCertifiedAnswers", "GET", "/v1/certified-answers", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/certified-answers</summary>
+    public Task<ApiResponse> CertifyAnswerAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("CertifyAnswer", "POST", "/v1/certified-answers", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/certified-answers/{id}</summary>
+    public Task<ApiResponse> GetCertifiedAnswerAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetCertifiedAnswer", "GET", "/v1/certified-answers/{id}", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/certified-answers/{id}/withdraw</summary>
+    public Task<ApiResponse> WithdrawCertifiedAnswerAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("WithdrawCertifiedAnswer", "POST", "/v1/certified-answers/{id}/withdraw", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/chronology-rules</summary>
     public Task<ApiResponse> ApplyRulesAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request ?? new(), ct);
     /// <summary>GET /v1/chronology-rules/{name}</summary>
@@ -113,6 +125,10 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> EnableCommandRecoveryAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("EnableCommandRecovery", "POST", "/v1/command-recovery", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/command-recovery/receipt</summary>
     public Task<ApiResponse> CommandRecoveryReceiptAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("CommandRecoveryReceipt", "GET", "/v1/command-recovery/receipt", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/evaluations</summary>
+    public Task<ApiResponse> ListEvaluationsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListEvaluations", "GET", "/v1/evaluations", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/evaluations/{id}</summary>
+    public Task<ApiResponse> GetEvaluationAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetEvaluation", "GET", "/v1/evaluations/{id}", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/evidence</summary>
     public Task<ApiResponse> SealAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Seal", "POST", "/v1/evidence", "application/json", request ?? new(), ct);
     /// <summary>DELETE /v1/evidence/{evidence_id}</summary>
@@ -165,12 +181,22 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> IngestBatchAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("IngestBatch", "POST", "/v1/ingest/batch", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/ingest/bulk</summary>
     public Task<ApiResponse> BulkOpenAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkOpen", "POST", "/v1/ingest/bulk", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/manifest</summary>
+    public Task<ApiResponse> BulkManifestAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/ingest/bulk/{bulk_id}</summary>
     public Task<ApiResponse> BulkStatusAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/{bulk_id}/cancel</summary>
+    public Task<ApiResponse> BulkCancelAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/ingest/bulk/{bulk_id}/chunk</summary>
     public Task<ApiResponse> BulkChunkAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkChunk", "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/ingest/bulk/{bulk_id}/complete</summary>
     public Task<ApiResponse> BulkCompleteAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/ingest/bulk/{bulk_id}/needed</summary>
+    public Task<ApiResponse> BulkNeededAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/{bulk_id}/parts</summary>
+    public Task<ApiResponse> BulkPartsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/{bulk_id}/seal</summary>
+    public Task<ApiResponse> BulkSealAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/limits</summary>
     public Task<ApiResponse> GetLimitsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetLimits", "GET", "/v1/limits", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/max-tokens</summary>
@@ -207,6 +233,10 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ProbeProviderAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/providers/{name}/inference-status</summary>
     public Task<ApiResponse> InferenceStatusAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/quotas</summary>
+    public Task<ApiResponse> GetQuotasAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetQuotas", "GET", "/v1/quotas", "application/json", request ?? new(), ct);
+    /// <summary>PUT /v1/quotas</summary>
+    public Task<ApiResponse> SetQuotaAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("SetQuota", "PUT", "/v1/quotas", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/audit</summary>
     public Task<ApiResponse> AuditAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Audit", "GET", "/v1/reports/audit", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/budget-usage</summary>
@@ -269,6 +299,10 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ApproveStepAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ApproveStep", "POST", "/v1/runs/{run_id}/steps/{ordinal}/approve", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/search</summary>
     public Task<ApiResponse> HybridSearchAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("HybridSearch", "POST", "/v1/search", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/session-holds</summary>
+    public Task<ApiResponse> ListSessionHoldsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListSessionHolds", "GET", "/v1/session-holds", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/session-holds</summary>
+    public Task<ApiResponse> ChangeSessionHoldAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ChangeSessionHold", "POST", "/v1/session-holds", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/sessions/{id}</summary>
     public Task<ApiResponse> GetSessionAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetSession", "GET", "/v1/sessions/{id}", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/sessions/{id}/close</summary>

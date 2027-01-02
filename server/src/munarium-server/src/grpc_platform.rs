@@ -182,6 +182,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             ),
         };
         let dto_req = munarium_api_types::TurnRequest {
+            decline_certified: inner.decline_certified,
             filter: crate::metadata_filter::wire(&inner.filter_json).map_err(|e| to_status(&e))?,
             collection_availability,
             // gRPC carries the profile too; None on an older client,
@@ -198,10 +199,15 @@ impl pb::session_service_server::SessionService for SessionSvc {
                     tier: crate::grpc::none_if_empty(&o.tier),
                 }),
         };
+        crate::limit_notice::turn_top_k(dto_req.top_k);
+        let decided = crate::request_decisions::turn(&self.state, &access, &inner.session_id)
+            .await
+            .map_err(|e| e.into_status())?;
         let (covered, meta) = crate::sessions_api::op_turn_covered(
             &self.state,
             &access,
             &inner.session_id,
+            decided,
             dto_req,
             None,
         )
@@ -252,6 +258,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
                         supports_completeness: l.supports_completeness,
                         refusal_code: l.refusal_code.unwrap_or_default(),
                         elapsed_ms: l.elapsed_ms,
+                        truncated: l.truncated,
                     })
                     .collect(),
                 completeness_available: h.completeness_available,
@@ -289,6 +296,10 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 })
                 .collect(),
             completion: resp.completion.map(|c| pb::TurnCompletion {
+                certification: c.certification.map(|m| pb::Certification {
+                    id: m.id,
+                    reviewed_at: m.reviewed_at,
+                }),
                 provider: c.provider,
                 model: c.model,
                 was_override: c.was_override,
@@ -408,6 +419,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             &self.state,
             &tenant,
             &inner_id,
+            Default::default(),
             access.as_ref(),
         )
         .await
@@ -419,7 +431,8 @@ impl pb::session_service_server::SessionService for SessionSvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(session_to_pb(resp)))
+        let reply = session_to_pb(resp);
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn close_session(
@@ -442,14 +455,9 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 let access =
                     data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
                         .await?;
-                crate::sessions_api::authorized_history(
-                    &self.state,
-                    &tenant,
-                    &inner_id,
-                    Some(&access),
-                )
-                .await
-                .map_err(|e| to_status(&e))?;
+                crate::sessions_api::authorize_close(&self.state, &access, &inner_id)
+                    .await
+                    .map_err(|e| to_status(&e))?;
             }
             _ => {}
         }
@@ -504,6 +512,8 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         req: Request<pb::IssueAccessTokenRequest>,
     ) -> Result<Response<pb::IssueAccessTokenResponse>, Status> {
         let ctx = mgmt_principal(&self.state, req.metadata())?;
+        crate::dashboard::approvals::guard(&self.state, "token.issue")
+            .map_err(|e| e.to_status())?;
         let issued_by = uid_or_anonymous_md(req.metadata());
         let inner = req.into_inner();
         let dto_req = munarium_api_types::IssueTokenRequest {
@@ -518,10 +528,12 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         // The response carries the signed JWT. The gRPC capture layer stores
         // no bodies (request/response are None on this plane), so the
         // "token material is never stored" contract holds by construction.
-        let resp =
-            crate::tokens_api::op_issue_token(&self.state, &issued_by, &ctx.tenant_id, dto_req)
-                .await
-                .map_err(|e| to_status(&e))?;
+        let resp = self
+            .state
+            .tokens
+            .issue(&issued_by, &ctx.tenant_id, dto_req)
+            .await
+            .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::IssueAccessTokenResponse {
             token: resp.token,
             jti: resp.jti,
@@ -536,7 +548,7 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         let ctx = mgmt_principal(&self.state, req.metadata())?;
         let inner = req.into_inner();
         let uid = crate::grpc::none_if_empty(&inner.uid);
-        let tokens = crate::reports_api::op_list_tokens(
+        let list = crate::reports_api::op_list_tokens(
             &self.state,
             &ctx.tenant_id,
             uid.as_deref(),
@@ -544,8 +556,10 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListAccessTokensResponse {
-            tokens: tokens
+        let reply = pb::ListAccessTokensResponse {
+            truncated: list.truncated,
+            tokens: list
+                .tokens
                 .into_iter()
                 .map(|t| pb::AccessTokenInfo {
                     jti: t.jti,
@@ -561,7 +575,8 @@ impl pb::admin_service_server::AdminService for AdminSvc {
                     mcp_sets: t.mcp_sets.unwrap_or_default(),
                 })
                 .collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn revoke_access_token(
@@ -569,6 +584,8 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         req: Request<pb::RevokeAccessTokenRequest>,
     ) -> Result<Response<pb::RevokeAccessTokenResponse>, Status> {
         let ctx = mgmt_principal(&self.state, req.metadata())?;
+        crate::dashboard::approvals::guard(&self.state, "token.revoke")
+            .map_err(|e| e.to_status())?;
         let inner = req.into_inner();
         let resp = crate::reports_api::op_revoke_token(&self.state, &ctx.tenant_id, inner.jti)
             .await

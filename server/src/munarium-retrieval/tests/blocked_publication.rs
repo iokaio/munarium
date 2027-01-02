@@ -147,6 +147,7 @@ async fn fixture(tag: &str) -> Fixture {
 impl Fixture {
     fn ctx(&self, mode: DamageMode, gate_pool: Option<&sqlx::PgPool>) -> MirrorContext {
         MirrorContext {
+            part_passages: None,
             catalog: ArtifactCatalog::new(self.pool.clone(), &self.tenant),
             attempts: BuildAttempts::new(self.pool.clone(), &self.tenant),
             stores: Arc::new(LocalStoreFactory::new(self.artifacts.path())),
@@ -158,6 +159,7 @@ impl Fixture {
             observer: Some(self.reports.clone()),
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: None,
             job_signal: None,

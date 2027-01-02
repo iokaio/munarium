@@ -45,6 +45,10 @@ calamine = { version = "=0.39.0", default-features = false }
 # Existing Calamine dependency, also used to preflight the XLS workbook
 # stream before Calamine materializes its ranges.
 cfb = "=0.16.0"
+# Decode pre-Unicode BIFF labels using the workbook code page. Both
+# packages are already in Calamine's dependency graph.
+codepage = "=0.1.3"
+encoding_rs = "=0.8.35"
 
 # --- OCR (feature `ocr`) -----------------------------------------------------
 # ocrs is pure-Rust OCR (text detection + recognition) on the rten runtime.
@@ -70,7 +74,7 @@ sha2 = { workspace = true, optional = true }
 
 [features]
 default = []
-# OCR for scanned PDFs and TIFFs. Off by default: it adds ~10 MB of model
+# OCR for TIFF, PNG and JPEG images. Off by default: it adds ~10 MB of model
 # runtime to the image and is CPU-expensive, so it is an explicit choice.
 ocr = ["dep:ocrs", "dep:rten", "dep:image", "dep:tiff", "dep:lopdf", "dep:sha2"]
 

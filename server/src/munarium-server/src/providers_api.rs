@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
+use munarium_core::byte_lru::ByteLru;
 use munarium_core::provider::{CompletionRequest, EmbeddingRequest, ModelProvider};
 use munarium_core::{KernelError, Result};
 use munarium_proto::mmp::v1 as pb;
@@ -18,6 +19,7 @@ use munarium_providers::{
     resolve_complete_model, resolve_config_credential, ModelTier, ProviderConfigDoc, RateBudget,
     DEFAULT_PROVIDER_PRIORITY,
 };
+use munarium_store_pg::provider_configs::PgProviderConfigs;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -147,26 +149,137 @@ mod outbound_tests {
     }
 }
 
+/// The registry works without a Server.
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_change_reaches_another_replica_within_the_refresh_time() {
+        let Some((_db, config)) = crate::datastore_jobs::drain_tests::isolated_postgres().await
+        else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(config.database_url.as_deref().unwrap())
+            .await
+            .unwrap();
+        drop(AppState::new(config).await.unwrap());
+        let [here, there] = [1, 1].map(|refresh_secs| {
+            ProviderRegistry::new(RegistrySettings {
+                pool: Some(pool.clone()),
+                refresh_secs,
+                outbound: munarium_providers::outbound::OutboundPolicy::required(),
+                cache_bytes: 0,
+            })
+        });
+        let yaml = |rpm| {
+            format!(
+                "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: p}}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  models: {{fast: fixture}}\n  budgets: {{rpm: {rpm}}}\n"
+            )
+        };
+        let permitted = |entry: &ProviderEntry| {
+            (0..20)
+                .take_while(|_| entry.budget.check(1).is_ok())
+                .count()
+        };
+        here.apply("t", &yaml(4)).await.unwrap();
+        let first = there.get("t", "p").await.unwrap();
+        assert_eq!(permitted(&first), 4);
+
+        let refresh = std::time::Duration::from_millis(1100);
+        tokio::time::sleep(refresh).await;
+        let same = there.get("t", "p").await.unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &same),
+            "unchanged text keeps its window"
+        );
+
+        here.apply("t", &yaml(8)).await.unwrap();
+        tokio::time::sleep(refresh).await;
+        let changed = there.get("t", "p").await.unwrap();
+        assert_eq!(permitted(&changed), 8);
+    }
+}
+
 /// Reserved config name engaging the default-provider rule.
 pub const DEFAULT_SELECTOR: &str = "default";
 
 pub struct ProviderEntry {
     pub doc: ProviderConfigDoc,
     pub provider: Box<dyn ModelProvider>,
-    pub budget: RateBudget,
+    /// The rpm and tpm window on the memory store. PostgreSQL has its own.
+    budget: RateBudget,
 }
 
-#[derive(Default)]
+impl ProviderEntry {
+    /// Counts a call against the rpm and tpm limits. On PostgreSQL all
+    /// replicas count together, however many there are.
+    async fn admit(
+        &self,
+        pool: Option<&sqlx::PgPool>,
+        tenant: &str,
+        estimated_tokens: u64,
+    ) -> Result<()> {
+        let limits = &self.doc.spec.budgets;
+        let Some(pool) = pool else {
+            return self.budget.check(estimated_tokens);
+        };
+        if limits.rpm.is_none() && limits.tpm.is_none() {
+            return Ok(());
+        }
+        let mut db = crate::waits::DATABASE
+            .checkout(pool)
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        munarium_store_pg::provider_rate::admit(
+            &mut db,
+            tenant,
+            &self.doc.metadata.name,
+            limits.rpm.map(|n| n.max(1)),
+            limits.tpm.map(|n| n.max(1)),
+            estimated_tokens,
+        )
+        .await
+    }
+}
+
+/// What a model call needs: the configurations, the limits it is checked
+/// against, the record of its cost and the metrics.
+pub struct ProviderCalls {
+    /// Absent with the memory store, which counts calls in this process.
+    pub(crate) pool: Option<sqlx::PgPool>,
+    pub(crate) providers: Arc<ProviderRegistry>,
+    pub(crate) max_tokens: Arc<crate::max_tokens_api::MaxTokensRegistry>,
+    pub(crate) daily_spend: crate::daily_spend::DailySpend,
+    pub(crate) metrics: Arc<crate::metrics::Metrics>,
+    pub(crate) fleet: Arc<crate::replica_fleet::FleetIdentity>,
+    /// Limits the calls that an MCP tool makes.
+    pub(crate) mcp_policy: crate::mcp_generation::GenerationPolicy,
+}
+
+/// What the registry needs from the configuration of the process.
+pub struct RegistrySettings {
+    /// None on the memory store, where a configuration lives in this process.
+    pub pool: Option<sqlx::PgPool>,
+    /// `MUNARIUM_REGISTRY_TTL_SECS`. 0 reads each tenant once.
+    pub refresh_secs: u64,
+    /// The rule for endpoints, applied when a configuration is stored.
+    pub outbound: munarium_providers::outbound::OutboundPolicy,
+    /// The bytes kept are `embedding.cache_bytes`.
+    pub cache_bytes: usize,
+}
+
 pub struct ProviderRegistry {
+    pool: Option<sqlx::PgPool>,
+    refresh_secs: u64,
+    outbound: munarium_providers::outbound::OutboundPolicy,
     entries: RwLock<HashMap<(String, String), Arc<ProviderEntry>>>,
     /// tenant -> last table load. Entries older than MUNARIUM_REGISTRY_TTL_SECS
     /// are re-read so a config applied on ANOTHER instance converges here
     /// within the TTL (the N-replica staleness fix, 2026-08-17).
     loaded: Mutex<HashMap<String, std::time::Instant>>,
     /// (tenant, name) -> hash of the yaml the current entry was built from.
-    /// A TTL reload rebuilds only changed entries — a rebuild resets the
-    /// entry's in-memory RateBudget window, so unchanged configs must keep
-    /// their entry.
+    /// A TTL reload rebuilds only changed entries.
     yaml_hashes: Mutex<HashMap<(String, String), String>>,
     /// Synthesized env-backed default configs, keyed by provider family.
     defaults: RwLock<HashMap<String, Arc<ProviderEntry>>>,
@@ -174,15 +287,26 @@ pub struct ProviderRegistry {
     /// the chunker changed. In-memory demo posture (table-backed documented);
     /// per-process on purpose: it is a pure cache, so N replicas just mean N
     /// cold caches.
-    embed_cache: Mutex<HashMap<(String, String), munarium_core::provider::EmbeddingResponse>>,
+    embed_cache: std::sync::Mutex<EmbeddingCache>,
 }
 
-/// Ceiling on `embed_cache` entries before it is reset. At ~1536 floats per
-/// vector this is on the order of 60 MiB, which is a cache and not a leak.
-const EMBED_CACHE_MAX_ENTRIES: usize = munarium_limits::Limit::EmbeddingCache.max() as usize;
+type EmbeddingCache = ByteLru<(String, String), Arc<munarium_core::provider::EmbeddingResponse>>;
 
 impl ProviderRegistry {
-    pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
+    pub fn new(settings: RegistrySettings) -> Self {
+        Self {
+            pool: settings.pool,
+            refresh_secs: settings.refresh_secs,
+            outbound: settings.outbound,
+            entries: Default::default(),
+            loaded: Default::default(),
+            yaml_hashes: Default::default(),
+            defaults: Default::default(),
+            embed_cache: std::sync::Mutex::new(ByteLru::new(settings.cache_bytes)),
+        }
+    }
+
+    pub async fn apply(&self, tenant: &str, yaml: &str) -> Result<String> {
         let doc = parse_provider_config(yaml).map_err(KernelError::InvalidInput)?;
         doc.spec
             .budgets
@@ -190,11 +314,8 @@ impl ProviderRegistry {
             .map_err(KernelError::InvalidInput)?;
         // The outbound rule (1.6.0, S-22): a plain http:// openai-compatible
         // endpoint is refused under MUNARIUM_OUTBOUND_TLS=required.
-        munarium_providers::openai_compatible::check_endpoint_policy(
-            &doc.spec,
-            &state.config.outbound,
-        )
-        .map_err(KernelError::InvalidInput)?;
+        munarium_providers::openai_compatible::check_endpoint_policy(&doc.spec, &self.outbound)
+            .map_err(KernelError::InvalidInput)?;
         if doc.metadata.name == DEFAULT_SELECTOR {
             return Err(KernelError::InvalidInput(
                 "config name 'default' is reserved for the default-provider rule".into(),
@@ -202,7 +323,7 @@ impl ProviderRegistry {
         }
         let name = doc.metadata.name.clone();
         let entry = Arc::new(ProviderEntry {
-            budget: RateBudget::new_shared(&doc.spec.budgets, state.config.replica_count),
+            budget: RateBudget::new(&doc.spec.budgets),
             provider: build_provider(&doc)?,
             doc,
         });
@@ -211,36 +332,21 @@ impl ProviderRegistry {
             .await
             .insert((tenant.to_string(), name.clone()), entry);
         // Record the applied yaml's hash so the next TTL reload sees this
-        // entry as current instead of rebuilding it (and its budget window).
+        // entry as current instead of rebuilding it.
         self.yaml_hashes.lock().await.insert(
             (tenant.to_string(), name.clone()),
             crate::state::request_hash(yaml.as_bytes()),
         );
-        if let Some(pool) = state.pg_pool() {
-            sqlx::query(
-                "INSERT INTO provider_configs (tenant_id, name, yaml) VALUES ($1, $2, $3)
-                 ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml,
-                     text_changed_at = CASE WHEN provider_configs.yaml = EXCLUDED.yaml
-                                            THEN provider_configs.text_changed_at
-                                            ELSE now() END",
-            )
-            .bind(tenant)
-            .bind(&name)
-            .bind(yaml)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        if let Some(pool) = &self.pool {
+            PgProviderConfigs::new(pool, tenant)
+                .put(&name, yaml)
+                .await?;
         }
         Ok(name)
     }
 
-    pub async fn get(
-        &self,
-        state: &AppState,
-        tenant: &str,
-        name: &str,
-    ) -> Result<Arc<ProviderEntry>> {
-        self.ensure_loaded(state, tenant).await?;
+    pub async fn get(&self, tenant: &str, name: &str) -> Result<Arc<ProviderEntry>> {
+        self.ensure_loaded(tenant).await?;
         self.entries
             .read()
             .await
@@ -259,7 +365,6 @@ impl ProviderRegistry {
     /// precedence over the synthesized env-backed default.
     pub async fn resolve(
         &self,
-        state: &AppState,
         tenant: &str,
         name: &str,
         provider_hint: Option<&str>,
@@ -270,11 +375,11 @@ impl ProviderRegistry {
                     "the provider field requires the reserved 'default' config name".into(),
                 ));
             }
-            return self.get(state, tenant, name).await;
+            return self.get(tenant, name).await;
         }
         if let Some(family) = provider_hint {
             return self
-                .family_entry(state, tenant, family)
+                .family_entry(tenant, family)
                 .await?
                 .ok_or_else(|| {
                     if family == "ollama" {
@@ -287,7 +392,7 @@ impl ProviderRegistry {
                 });
         }
         for family in DEFAULT_PROVIDER_PRIORITY {
-            if let Some(entry) = self.family_entry(state, tenant, family).await? {
+            if let Some(entry) = self.family_entry(tenant, family).await? {
                 return Ok(entry);
             }
         }
@@ -301,18 +406,13 @@ impl ProviderRegistry {
     /// The best usable entry for one provider family, or None when no
     /// credential resolves. Deterministic: applied configs sorted by name,
     /// then the env-backed default.
-    async fn family_entry(
-        &self,
-        state: &AppState,
-        tenant: &str,
-        family: &str,
-    ) -> Result<Option<Arc<ProviderEntry>>> {
+    async fn family_entry(&self, tenant: &str, family: &str) -> Result<Option<Arc<ProviderEntry>>> {
         if family != "ollama" && default_env_var(family).is_none() {
             return Err(KernelError::InvalidInput(format!(
                 "unsupported provider '{family}' (anthropic|openai|openrouter|ollama)"
             )));
         }
-        self.ensure_loaded(state, tenant).await?;
+        self.ensure_loaded(tenant).await?;
         let mut candidates: Vec<Arc<ProviderEntry>> = self
             .entries
             .read()
@@ -327,7 +427,7 @@ impl ProviderRegistry {
                 return Ok(Some(c));
             }
         }
-        if let Some(entry) = self.default_entry(state, family).await {
+        if let Some(entry) = self.default_entry(family).await {
             if resolve_config_credential(&entry.doc.spec).is_ok() {
                 return Ok(Some(entry));
             }
@@ -335,13 +435,13 @@ impl ProviderRegistry {
         Ok(None)
     }
 
-    async fn default_entry(&self, state: &AppState, family: &str) -> Option<Arc<ProviderEntry>> {
+    async fn default_entry(&self, family: &str) -> Option<Arc<ProviderEntry>> {
         if let Some(e) = self.defaults.read().await.get(family) {
             return Some(e.clone());
         }
         let doc = default_config_doc(family)?;
         let entry = Arc::new(ProviderEntry {
-            budget: RateBudget::new_shared(&doc.spec.budgets, state.config.replica_count),
+            budget: RateBudget::new(&doc.spec.budgets),
             provider: build_provider(&doc).ok()?,
             doc,
         });
@@ -352,8 +452,8 @@ impl ProviderRegistry {
         Some(entry)
     }
 
-    async fn ensure_loaded(&self, state: &AppState, tenant: &str) -> Result<()> {
-        let ttl = state.config.registry_ttl_secs;
+    async fn ensure_loaded(&self, tenant: &str) -> Result<()> {
+        let ttl = self.refresh_secs;
         {
             let loaded = self.loaded.lock().await;
             if let Some(at) = loaded.get(tenant) {
@@ -362,14 +462,9 @@ impl ProviderRegistry {
                 }
             }
         }
-        if let Some(pool) = state.pg_pool() {
-            let rows: Vec<(String,)> =
-                sqlx::query_as("SELECT yaml FROM provider_configs WHERE tenant_id = $1")
-                    .bind(tenant)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| KernelError::Storage(e.to_string()))?;
-            for (yaml,) in rows {
+        if let Some(pool) = &self.pool {
+            for config in PgProviderConfigs::new(pool, tenant).list().await? {
+                let yaml = config.yaml;
                 let hash = crate::state::request_hash(yaml.as_bytes());
                 let parsed = parse_provider_config(&yaml);
                 if let Err(e) = &parsed {
@@ -378,7 +473,7 @@ impl ProviderRegistry {
                 if let Ok(doc) = parsed {
                     let key = (tenant.to_string(), doc.metadata.name.clone());
                     if self.yaml_hashes.lock().await.get(&key) == Some(&hash) {
-                        continue; // unchanged — keep the entry and its budget window
+                        continue; // unchanged, keep the entry
                     }
                     if let Err(e) = doc.spec.budgets.check_tier_ceilings() {
                         tracing::warn!(
@@ -388,10 +483,7 @@ impl ProviderRegistry {
                         );
                     }
                     let entry = Arc::new(ProviderEntry {
-                        budget: RateBudget::new_shared(
-                            &doc.spec.budgets,
-                            state.config.replica_count,
-                        ),
+                        budget: RateBudget::new(&doc.spec.budgets),
                         provider: build_provider(&doc)?,
                         doc,
                     });
@@ -409,8 +501,8 @@ impl ProviderRegistry {
 
     /// All applied configs for a tenant, name-sorted. Free — no provider
     /// calls; used by the read-only introspection plane.
-    pub async fn list(&self, state: &AppState, tenant: &str) -> Result<Vec<Arc<ProviderEntry>>> {
-        self.ensure_loaded(state, tenant).await?;
+    pub async fn list(&self, tenant: &str) -> Result<Vec<Arc<ProviderEntry>>> {
+        self.ensure_loaded(tenant).await?;
         let mut entries: Vec<Arc<ProviderEntry>> = self
             .entries
             .read()
@@ -423,34 +515,46 @@ impl ProviderRegistry {
         Ok(entries)
     }
 
-    pub async fn cached_embedding(
+    // One map operation at a time, so a recovered lock is never half updated.
+    fn embeddings(&self) -> std::sync::MutexGuard<'_, EmbeddingCache> {
+        self.embed_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Embedding responses kept now, and the bytes charged for them.
+    pub(crate) fn cached_embeddings(&self) -> (usize, usize) {
+        let cache = self.embeddings();
+        (cache.len(), cache.bytes())
+    }
+
+    pub fn cached_embedding(
         &self,
         tenant: &str,
         hash: &str,
     ) -> Option<munarium_core::provider::EmbeddingResponse> {
-        self.embed_cache
-            .lock()
-            .await
-            .get(&(tenant.to_string(), hash.to_string()))
-            .cloned()
+        let key = (tenant.to_string(), hash.to_string());
+        let found = self.embeddings().get(&key).cloned();
+        found.map(|response| (*response).clone())
     }
 
-    pub async fn cache_embedding(
+    pub fn cache_embedding(
         &self,
         tenant: &str,
         hash: &str,
         resp: &munarium_core::provider::EmbeddingResponse,
     ) {
-        let mut cache = self.embed_cache.lock().await;
-        // Bounded. Each entry holds full float vectors, nothing evicted, and
-        // the server is deployed: distinct embed requests moved process RSS
-        // monotonically until a restart. A whole-cache reset at the ceiling
-        // is crude but honest for a pure cache — N cold caches were already
-        // the documented posture across replicas.
-        if cache.len() >= EMBED_CACHE_MAX_ENTRIES {
-            cache.clear();
-        }
-        cache.insert((tenant.to_string(), hash.to_string()), resp.clone());
+        let key = (tenant.to_string(), hash.to_string());
+        let size = tenant.len()
+            + hash.len()
+            + resp.request_hash.len()
+            + resp
+                .vectors
+                .iter()
+                .map(|v| std::mem::size_of_val(v) + std::mem::size_of_val(v.as_slice()))
+                .sum::<usize>();
+        let response = Arc::new(resp.clone());
+        self.embeddings().insert(key, response, size);
     }
 }
 
@@ -489,39 +593,39 @@ async fn record_invocation(
 /// implementation behind REST `/v1/providers/{name}/complete` and gRPC
 /// `ProviderService/Complete` — provenance can never exist on one plane only.
 pub async fn op_complete(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::CompleteRequest,
 ) -> Result<dto::CompleteResponse> {
-    complete_with_schema(state, tenant, store, name, req, None).await
+    complete_with_schema(calls, tenant, store, name, req, None).await
 }
 
 pub(crate) async fn op_complete_structured(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::CompleteRequest,
     schema: serde_json::Value,
 ) -> Result<dto::CompleteResponse> {
-    complete_with_schema(state, tenant, store, name, req, Some(schema)).await
+    complete_with_schema(calls, tenant, store, name, req, Some(schema)).await
 }
 
 async fn complete_with_schema(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::CompleteRequest,
     schema: Option<serde_json::Value>,
 ) -> Result<dto::CompleteResponse> {
-    complete_guarded(state, tenant, store, name, req, schema, false).await
+    complete_guarded(calls, tenant, store, name, req, schema, false).await
 }
 
 async fn complete_guarded(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
@@ -535,9 +639,9 @@ async fn complete_guarded(
         .map(ModelTier::parse)
         .transpose()
         .map_err(KernelError::InvalidInput)?;
-    let entry = state
+    let entry = calls
         .providers
-        .resolve(state, tenant, name, req.provider.as_deref())
+        .resolve(tenant, name, req.provider.as_deref())
         .await?;
     crate::inference::refuse_ungoverned(&entry.doc)?;
     // Bind managed-probe policy to the exact resolved entry that will dispatch,
@@ -557,13 +661,7 @@ async fn complete_guarded(
     // (`/v1/max-tokens`; built-in 1,024 since 2026-09-02, 512 before).
     let max_tokens = match req.max_tokens {
         Some(t) => t,
-        None => {
-            state
-                .max_tokens
-                .effective(state, tenant)
-                .await?
-                .complete_default
-        }
+        None => calls.max_tokens.effective(tenant).await?.complete_default,
     };
     let model = resolve_complete_model(&entry.doc.spec, req.model, tier)?;
     if schema.is_some() {
@@ -573,7 +671,10 @@ async fn complete_guarded(
         model: model.clone(),
         system: req.system,
         prompt,
-        max_tokens: max_tokens.max(1),
+        max_tokens: crate::limit_notice::adjust(
+            munarium_limits::Limit::CompleteRequestTokens,
+            max_tokens.into(),
+        ) as u32,
         temperature: req.temperature,
         tools: None,
     };
@@ -596,61 +697,33 @@ async fn complete_guarded(
     let estimate =
         munarium_core::provider::CompletionEstimate::for_request(&input, schema.as_ref())?;
     let estimated_units = estimate.total()?;
-    entry.budget.check(estimated_units)?;
-    // Daily token cap (spending caps, 2026-09-01): reserve BEFORE the
-    // provider call at the same estimate the rpm/tpm bucket consumes, settle
-    // to the provider's actual counts after. Keyed per tier — an
-    // explicit-model request names no tier and passes uncapped (this surface
-    // is bearer-authenticated; the demo always sends a tier). The reserve
-    // runs after the rpm/tpm check so a rate-limit refusal never burns cap.
-    let mut cap_reservation = None;
-    if let Some(t) = tier {
-        let limit = entry.doc.spec.budgets.daily_tokens.for_tier(t);
-        match state
-            .budgets()
-            .reserve_estimated(
-                tenant,
-                &entry.doc.metadata.name,
-                t.as_str(),
-                munarium_core::budget::BudgetEstimate {
-                    units: estimated_units,
-                    revision: Some(munarium_core::provider::CompletionEstimate::REVISION),
-                },
-                limit,
-            )
-            .await?
-        {
-            munarium_core::budget::BudgetOutcome::Unlimited => {}
-            munarium_core::budget::BudgetOutcome::Granted(r) => cap_reservation = Some(r),
-            munarium_core::budget::BudgetOutcome::Exhausted {
-                requested,
-                remaining,
-                limit,
-            } => {
-                return Err(KernelError::RateLimited(format!(
-                    "{}provider config '{}' tier '{}' has {remaining} of {limit} daily tokens \
-                     left and this call needs {requested}; the window resets at midnight UTC",
-                    crate::error::DAILY_CAP_PREFIX,
-                    entry.doc.metadata.name,
-                    t.as_str(),
-                )));
-            }
-        }
-    }
+    entry
+        .admit(calls.pool.as_ref(), tenant, estimated_units)
+        .await?;
     // ClearView A8/A9: under an MCP tool dispatch, every physical attempt of
     // this completion is reserved against the MCP allowances by the attempt
     // observer, sized by this bound. Native traffic computes nothing here.
+    // An error here comes before the reservation, which would stay held.
     let mcp_bound = match crate::mcp_generation::current() {
         Some(_) => Some(crate::mcp_generation::bound_for(
-            &state.mcp.settings.generation,
+            &calls.mcp_policy,
             &input,
             schema.as_ref(),
         )?),
         None => None,
     };
+    // Daily token cap (spending caps, 2026-09-01): reserve BEFORE the
+    // provider call at the same estimate the rpm/tpm bucket consumes, settle
+    // to the provider's actual counts after (`crate::daily_spend`). The
+    // reserve runs after the rpm/tpm check so a rate-limit refusal never
+    // burns cap.
+    let reserved = calls
+        .daily_spend
+        .reserve(tenant, &entry.doc, tier, estimate)
+        .await?;
     let started = std::time::Instant::now();
     let (result, admitted) = crate::money_api::capture(
-        state,
+        calls,
         tenant,
         &entry,
         &model,
@@ -669,39 +742,13 @@ async fn complete_guarded(
         },
     )
     .await;
-    if !admitted {
-        if let Some(r) = cap_reservation.take() {
-            if state.budgets().release(&r).await.is_err() {
-                tracing::warn!("pre-dispatch tier release failed; estimate retained");
-            }
-        }
-    }
-    // Settle complete observed counts; incomplete/unverified usage retains at
-    // least the estimate and its available subtotal. Failure retains the estimate
-    // (the provider may have been reached — spent, never free). A settle
-    // failure must not fail a completion that already happened; the stale
-    // sweep stamps the row later, in the same spent direction.
-    if let Some(r) = &cap_reservation {
-        let accounted = match result.as_ref() {
-            Ok(out) => match estimate.account(out.usage) {
-                Ok(units) => Some(units),
-                Err(e) => {
-                    tracing::warn!(error = %e, "invalid usage total; retaining budget estimate");
-                    None
-                }
-            },
-            Err(_) => None,
-        };
-        if let Err(e) = state
-            .budgets()
-            .settle_with_evidence(r, accounted, result.as_ref().ok().map(|out| out.usage))
-            .await
-        {
-            tracing::warn!(error = %e, "budget settle failed; reservation stands at its estimate");
-        }
+    if admitted {
+        reserved.settle(&result).await;
+    } else {
+        reserved.release().await;
     }
     let family = entry.doc.spec.provider.as_str();
-    state.metrics.inc(
+    calls.metrics.inc(
         "munarium_provider_calls_total",
         crate::metrics::labels(&[
             ("provider", family),
@@ -710,13 +757,13 @@ async fn complete_guarded(
             ("outcome", if result.is_ok() { "ok" } else { "error" }),
         ]),
     );
-    state.metrics.observe(
+    calls.metrics.observe(
         "munarium_provider_call_duration_seconds",
         crate::metrics::labels(&[("provider", family), ("kind", "complete")]),
         started.elapsed().as_secs_f64(),
     );
     let out = result?.response;
-    state.metrics.inc_by(
+    calls.metrics.inc_by(
         "munarium_provider_tokens_total",
         crate::metrics::labels(&[
             ("provider", family),
@@ -725,7 +772,7 @@ async fn complete_guarded(
         ]),
         out.input_tokens,
     );
-    state.metrics.inc_by(
+    calls.metrics.inc_by(
         "munarium_provider_tokens_total",
         crate::metrics::labels(&[
             ("provider", family),
@@ -763,15 +810,15 @@ async fn complete_guarded(
 /// Embed (request-hash cached) + optional invocation provenance. Shared by
 /// both planes.
 pub async fn op_embed(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::EmbedRequest,
 ) -> Result<dto::EmbedResponse> {
-    let entry = state
+    let entry = calls
         .providers
-        .resolve(state, tenant, name, req.provider.as_deref())
+        .resolve(tenant, name, req.provider.as_deref())
         .await?;
     // Before the cache too: an inference endpoint's vectors are never served
     // or produced here.
@@ -802,18 +849,18 @@ pub async fn op_embed(
     let rate_est = inputs
         .iter()
         .fold(0u64, |n, i| n.saturating_add((i.len() / 4) as u64));
-    entry.budget.check(rate_est)?;
+    entry.admit(calls.pool.as_ref(), tenant, rate_est).await?;
 
     let pre_hash = munarium_providers::request_hash(&serde_json::json!({
         "embed": entry.doc.spec.endpoint, "provider": entry.doc.spec.provider,
         "model": model, "inputs": inputs,
     }));
     let started = std::time::Instant::now();
-    let (out, cache_hit) = match state.providers.cached_embedding(tenant, &pre_hash).await {
+    let (out, cache_hit) = match calls.providers.cached_embedding(tenant, &pre_hash) {
         Some(hit) => (hit, true),
         None => {
             let result = crate::money_api::capture(
-                state,
+                calls,
                 tenant,
                 &entry,
                 &model,
@@ -829,7 +876,7 @@ pub async fn op_embed(
             // Cache hits are free and never counted; only real provider
             // calls reach the metrics.
             let family = entry.doc.spec.provider.as_str();
-            state.metrics.inc(
+            calls.metrics.inc(
                 "munarium_provider_calls_total",
                 crate::metrics::labels(&[
                     ("provider", family),
@@ -838,16 +885,13 @@ pub async fn op_embed(
                     ("outcome", if result.is_ok() { "ok" } else { "error" }),
                 ]),
             );
-            state.metrics.observe(
+            calls.metrics.observe(
                 "munarium_provider_call_duration_seconds",
                 crate::metrics::labels(&[("provider", family), ("kind", "embed")]),
                 started.elapsed().as_secs_f64(),
             );
             let fresh = result?;
-            state
-                .providers
-                .cache_embedding(tenant, &pre_hash, &fresh)
-                .await;
+            calls.providers.cache_embedding(tenant, &pre_hash, &fresh);
             (fresh, false)
         }
     };
@@ -980,11 +1024,11 @@ pub async fn op_healthai(probe_max_tokens: u32) -> dto::HealthAiResponse {
 
 /// Provider health, shared by both planes.
 pub async fn op_provider_health(
-    state: &AppState,
+    providers: &ProviderRegistry,
     tenant: &str,
     name: &str,
 ) -> Result<dto::ProviderHealthResponse> {
-    let entry = state.providers.get(state, tenant, name).await?;
+    let entry = providers.get(tenant, name).await?;
     crate::inference::refuse_ungoverned(&entry.doc)?;
     let health = entry.provider.health().await?;
     Ok(dto::ProviderHealthResponse {
@@ -998,13 +1042,13 @@ pub async fn op_provider_health(
 /// Paid diagnostics under the opted-in operator policy use the same gateway
 /// and caps as tenant work. No synthesized environment default can bypass it.
 async fn managed_healthai(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
+    store: &dyn munarium_core::storage::StorageBackend,
     probe: u32,
 ) -> Result<dto::HealthAiResponse> {
-    let store = state.store_for(tenant).await?;
     let mut checks = Vec::new();
-    for entry in state.providers.list(state, tenant).await? {
+    for entry in calls.providers.list(tenant).await? {
         for tier in ModelTier::ALL {
             let Ok(model) = resolve_complete_model(&entry.doc.spec, None, Some(tier)) else {
                 continue;
@@ -1031,9 +1075,9 @@ async fn managed_healthai(
                 let result = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     complete_guarded(
-                        state,
+                        calls,
                         tenant,
-                        store.as_ref(),
+                        store,
                         name,
                         dto::CompleteRequest {
                             model: None,
@@ -1111,11 +1155,12 @@ fn tier_models(
 pub async fn list_providers(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::ProviderListResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (ctx, _store) = rest_auth(&state, &headers).await?;
-    Ok(Json(dto::ProviderListResponse {
-        providers: op_list_providers(&state, &ctx.tenant_id).await?,
-    }))
+    let reply = dto::ProviderListResponse {
+        providers: op_list_providers(&state.providers, &ctx.tenant_id).await?,
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 /// Free operator disclosure. Aliases are explicitly configured labels, never
@@ -1130,7 +1175,7 @@ pub async fn provider_diagnostics(
 ) -> ApiResult<Json<dto::ProviderDiagnosticsResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let entry = state.providers.get(&state, &ctx.tenant_id, &name).await?;
+    let entry = state.providers.get(&ctx.tenant_id, &name).await?;
     Ok(Json(dto::ProviderDiagnosticsResponse {
         config_name: entry.doc.metadata.name.clone(),
         provider: entry.doc.spec.provider.clone(),
@@ -1149,11 +1194,11 @@ pub async fn provider_diagnostics(
 /// /admin providers page (2026-08-27): applied configs first, then the
 /// env-backed family defaults; no provider call, no key material.
 pub async fn op_list_providers(
-    state: &AppState,
+    registry: &ProviderRegistry,
     tenant: &str,
 ) -> Result<Vec<dto::ProviderModelsDto>> {
     let mut providers = Vec::new();
-    for entry in state.providers.list(state, tenant).await? {
+    for entry in registry.list(tenant).await? {
         let (fast, capable, frontier) = tier_models(&entry.doc.spec);
         providers.push(dto::ProviderModelsDto {
             name: entry.doc.metadata.name.clone(),
@@ -1193,7 +1238,7 @@ pub async fn apply_provider(
 ) -> ApiResult<Json<dto::ApplyProviderConfigResponse>> {
     let (ctx, _store) = rest_auth(&state, &headers).await?;
     ctx.require_rw()?;
-    let name = state.providers.apply(&state, &ctx.tenant_id, &yaml).await?;
+    let name = state.providers.apply(&ctx.tenant_id, &yaml).await?;
     Ok(Json(dto::ApplyProviderConfigResponse { config_name: name }))
 }
 
@@ -1210,7 +1255,7 @@ pub async fn provider_health(
         ctx.require_mgmt()?;
     }
     Ok(Json(
-        op_provider_health(&state, &ctx.tenant_id, &name).await?,
+        op_provider_health(&state.providers, &ctx.tenant_id, &name).await?,
     ))
 }
 
@@ -1227,7 +1272,14 @@ pub async fn provider_complete(
     let (ctx, store) = rest_auth(&state, &headers).await?;
     ctx.require_rw()?;
     Ok(Json(
-        op_complete(&state, &ctx.tenant_id, store.as_ref(), &name, req).await?,
+        op_complete(
+            &state.provider_calls,
+            &ctx.tenant_id,
+            store.as_ref(),
+            &name,
+            req,
+        )
+        .await?,
     ))
 }
 
@@ -1244,7 +1296,14 @@ pub async fn provider_embed(
     let (ctx, store) = rest_auth(&state, &headers).await?;
     ctx.require_rw()?;
     Ok(Json(
-        op_embed(&state, &ctx.tenant_id, store.as_ref(), &name, req).await?,
+        op_embed(
+            &state.provider_calls,
+            &ctx.tenant_id,
+            store.as_ref(),
+            &name,
+            req,
+        )
+        .await?,
     ))
 }
 
@@ -1257,17 +1316,17 @@ pub async fn healthai(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::HealthAiResponse>> {
-    let (ctx, _store) = rest_auth(&state, &headers).await?;
+    let (ctx, store) = rest_auth(&state, &headers).await?;
     if state.config.managed_provider_diagnostics {
         ctx.require_mgmt()?;
     }
     let probe = state
         .max_tokens
-        .effective(&state, &ctx.tenant_id)
+        .effective(&ctx.tenant_id)
         .await?
         .healthai_probe;
     Ok(Json(if state.config.managed_provider_diagnostics {
-        managed_healthai(&state, &ctx.tenant_id, probe).await?
+        managed_healthai(&state.provider_calls, &ctx.tenant_id, store.as_ref(), probe).await?
     } else {
         op_healthai(probe).await
     }))
@@ -1293,7 +1352,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
         let name = self
             .state
             .providers
-            .apply(&self.state, &ctx.tenant_id, &inner.yaml)
+            .apply(&ctx.tenant_id, &inner.yaml)
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::ApplyProviderConfigResponse {
@@ -1310,7 +1369,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
             crate::grpc_platform::mgmt_principal(&self.state, req.metadata())?;
         }
         let inner = req.into_inner();
-        let health = op_provider_health(&self.state, &ctx.tenant_id, &inner.config_name)
+        let health = op_provider_health(&self.state.providers, &ctx.tenant_id, &inner.config_name)
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::ProviderHealthResponse {
@@ -1333,12 +1392,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
             let entry = self
                 .state
                 .providers
-                .resolve(
-                    &self.state,
-                    &ctx.tenant_id,
-                    &inner.config_name,
-                    hint.as_deref(),
-                )
+                .resolve(&ctx.tenant_id, &inner.config_name, hint.as_deref())
                 .await
                 .map_err(|e| to_status(&e))?;
             if entry.doc.spec.provider == "ollama" {
@@ -1348,7 +1402,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
             }
         }
         let out = op_complete(
-            &self.state,
+            &self.state.provider_calls,
             &ctx.tenant_id,
             ctx.store.as_ref(),
             &inner.config_name,
@@ -1392,7 +1446,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
         ctx.require_rw_pub()?;
         let inner = req.into_inner();
         let out = op_embed(
-            &self.state,
+            &self.state.provider_calls,
             &ctx.tenant_id,
             ctx.store.as_ref(),
             &inner.config_name,

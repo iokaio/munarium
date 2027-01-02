@@ -36,12 +36,12 @@
 //! allowance the policy accepts, so the call is refused as exhausted. A sum that
 //! cannot be read is unavailable accounting.
 
-use munarium_core::budget::{tokens_fit, tokens_left, MAX_TOKEN_ALLOWANCE};
+use munarium_core::budget::{tokens_left, MAX_TOKEN_ALLOWANCE};
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::budget::token_total;
+use munarium_store_pg::mcp_token_attempts::{self, Reservation, Reserved};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -396,10 +396,6 @@ pub fn bound_for(
         .ok_or_else(|| KernelError::InvalidInput("completion bound overflow".into()))
 }
 
-fn lock_key(tenant: &str, what: &str) -> String {
-    format!("mcp-alloc/{tenant}\u{1f}{what}")
-}
-
 /// Reserve one physical attempt (A8/A9) for an MCP call. Every refusal
 /// happens before the HTTP submission and leaves nothing reserved. Called by
 /// the provider attempt observer (`money_api`) at the actual retry boundary,
@@ -427,101 +423,37 @@ pub async fn admit_attempt(
     let Some(pool) = pool else {
         return Err(accounting_unavailable());
     };
-    let attempt_id = format!("mga-{}", uuid::Uuid::now_v7().simple());
-    let mut tx = pool.begin().await.map_err(accounting)?;
-    // Lock order: the invocation, then every daily scope in sorted order, so
-    // two replicas reserving overlapping scopes cannot deadlock.
-    let mut locks: BTreeSet<String> = BTreeSet::new();
-    locks.insert(lock_key(&ctx.tenant, &format!("inv/{}", ctx.invocation_id)));
-    let mut scope_locks: Vec<String> = policy
-        .daily
-        .keys()
-        .map(|(k, id)| lock_key(&ctx.tenant, &format!("{k}/{id}")))
-        .collect();
-    scope_locks.sort();
-    for key in locks.iter().chain(scope_locks.iter()) {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(key)
-            .execute(&mut *tx)
-            .await
-            .map_err(accounting)?;
-    }
-    let used: String = sqlx::query_scalar(
-        "SELECT COALESCE(sum(COALESCE(settled_units, bound_units)), 0)::text
-           FROM mcp_token_attempts WHERE tenant_id = $1 AND invocation_id = $2",
-    )
-    .bind(&ctx.tenant)
-    .bind(&ctx.invocation_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(accounting)?;
-    let used = token_total(&used).map_err(|_| accounting_unavailable())?;
     // `parse` refuses a larger allowance; the stored ceiling must equal the enforced one.
     let ceiling = policy.request_ceiling.min(MAX_TOKEN_ALLOWANCE);
-    if !tokens_fit(used, bound, ceiling) {
-        return Err(exhausted(&format!(
+    let reservation = Reservation {
+        invocation_id: &ctx.invocation_id,
+        payer: &policy.payer,
+        provider_config,
+        model,
+        request_ceiling: ceiling,
+        daily: &policy.daily,
+        units: bound,
+    };
+    let reserved = mcp_token_attempts::reserve(pool, &ctx.tenant, reservation)
+        .await
+        .map_err(accounting)?;
+    match reserved {
+        Reserved::Yes(attempt_id) => {
+            ctx.admitted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Attempt { attempt_id })
+        }
+        Reserved::CallSpent(used) => Err(exhausted(&format!(
             "this request has {} of {ceiling} tokens left and the next model call reserves {bound}",
             tokens_left(used, ceiling),
-        )));
+        ))),
+        // Scoped to the caller's authority: contributors are collections
+        // this caller is authorized to use, but the detail stays generic.
+        Reserved::DaySpent(kind) => Err(exhausted(&format!(
+            "a contributing {kind}'s daily allowance cannot cover the next model call \
+            ({bound} reserved tokens); the window resets at midnight UTC"
+        ))),
     }
-    for ((kind, id), allowance) in &policy.daily {
-        let day_used: String = sqlx::query_scalar(
-            "SELECT COALESCE(sum(COALESCE(a.settled_units, a.bound_units)), 0)::text
-               FROM mcp_token_attempt_scopes s
-               JOIN mcp_token_attempts a ON a.attempt_id = s.attempt_id
-              WHERE s.tenant_id = $1 AND s.scope_kind = $2 AND s.scope_id = $3
-                AND s.day = (now() AT TIME ZONE 'UTC')::date",
-        )
-        .bind(&ctx.tenant)
-        .bind(kind)
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(accounting)?;
-        let day_used = token_total(&day_used).map_err(|_| accounting_unavailable())?;
-        if !tokens_fit(day_used, bound, (*allowance).min(MAX_TOKEN_ALLOWANCE)) {
-            // Scoped to the caller's authority: contributors are collections
-            // this caller is authorized to use, but the detail stays generic.
-            return Err(exhausted(&format!(
-                "a contributing {kind}'s daily allowance cannot cover the next model call \
-                ({bound} reserved tokens); the window resets at midnight UTC"
-            )));
-        }
-    }
-    sqlx::query(
-        "INSERT INTO mcp_token_attempts
-            (attempt_id, invocation_id, tenant_id, payer, day, provider_config, model,
-             request_ceiling, bound_units, state)
-         VALUES ($1, $2, $3, $4, (now() AT TIME ZONE 'UTC')::date, $5, $6, $7, $8, 'reserved')",
-    )
-    .bind(&attempt_id)
-    .bind(&ctx.invocation_id)
-    .bind(&ctx.tenant)
-    .bind(&policy.payer)
-    .bind(provider_config)
-    .bind(model)
-    .bind(ceiling as i64)
-    .bind(bound as i64)
-    .execute(&mut *tx)
-    .await
-    .map_err(accounting)?;
-    for (kind, id) in policy.daily.keys() {
-        sqlx::query(
-            "INSERT INTO mcp_token_attempt_scopes (attempt_id, tenant_id, scope_kind, scope_id, day)
-             VALUES ($1, $2, $3, $4, (now() AT TIME ZONE 'UTC')::date)",
-        )
-        .bind(&attempt_id)
-        .bind(&ctx.tenant)
-        .bind(kind)
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(accounting)?;
-    }
-    tx.commit().await.map_err(accounting)?;
-    ctx.admitted
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    Ok(Attempt { attempt_id })
 }
 
 /// A reservation that was never dispatched (a later native check refused it
@@ -529,13 +461,7 @@ pub async fn admit_attempt(
 /// conservative direction.
 pub async fn release(pool: Option<&sqlx::PgPool>, attempt: &Attempt) {
     let Some(pool) = pool else { return };
-    let _ = sqlx::query(
-        "UPDATE mcp_token_attempts SET state = 'released', settled_units = 0, settled_at = now()
-          WHERE attempt_id = $1 AND state = 'reserved'",
-    )
-    .bind(&attempt.attempt_id)
-    .execute(pool)
-    .await;
+    let _ = mcp_token_attempts::release(pool, &attempt.attempt_id).await;
 }
 
 /// Settle once by attempt id and return the recorded excess, if any.
@@ -548,51 +474,19 @@ pub async fn settle(
     let Some(pool) = pool else {
         return Ok((false, 0));
     };
-    match observed {
-        Some(units) => {
-            let excess: Option<i64> = sqlx::query_scalar(
-                "WITH settled AS (
-                    UPDATE mcp_token_attempts SET state = 'settled', settled_units = $2,
-                        settled_at = now()
-                     WHERE attempt_id = $1 AND state IN ('reserved', 'uncertain')
-                    RETURNING attempt_id, tenant_id, provider_config, model, bound_units, settled_units
-                 ), overage AS (
-                    INSERT INTO mcp_bound_violations
-                        (attempt_id, tenant_id, provider_config, model, bound_units, observed_units)
-                    SELECT attempt_id, tenant_id, provider_config, model, bound_units, settled_units
-                      FROM settled WHERE settled_units > bound_units
-                    RETURNING observed_units - bound_units AS excess
-                 )
-                 SELECT COALESCE((SELECT excess FROM overage), 0) FROM settled",
-            )
-            .bind(&attempt.attempt_id)
-            .bind(units.min(i64::MAX as u64) as i64)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-            if let Some(excess) = excess.filter(|n| *n > 0) {
-                tracing::warn!(
-                    attempt = %attempt.attempt_id,
-                    excess,
-                    "MCP generation usage exceeded its reservation estimate"
-                );
-            }
-            Ok((excess.is_some(), excess.unwrap_or(0) as u64))
-        }
-        None => {
-            let changed = sqlx::query(
-                "UPDATE mcp_token_attempts SET state = 'uncertain', settled_at = now()
-                  WHERE attempt_id = $1 AND state = 'reserved'",
-            )
-            .bind(&attempt.attempt_id)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?
-            .rows_affected()
-                > 0;
-            Ok((changed, 0))
-        }
+    let Some(units) = observed else {
+        let changed = mcp_token_attempts::mark_uncertain(pool, &attempt.attempt_id).await?;
+        return Ok((changed, 0));
+    };
+    let excess = mcp_token_attempts::settle(pool, &attempt.attempt_id, units).await?;
+    if let Some(excess) = excess.filter(|n| *n > 0) {
+        tracing::warn!(
+            attempt = %attempt.attempt_id,
+            excess,
+            "MCP generation usage exceeded its reservation estimate"
+        );
     }
+    Ok((excess.is_some(), excess.unwrap_or(0)))
 }
 
 #[cfg(test)]

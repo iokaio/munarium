@@ -486,6 +486,7 @@ impl CommandsPlane for RestTransport {
             idem,
         )
         .await
+        .map(|crate::response::Ledger(body)| body)
     }
 
     async fn append_events(
@@ -501,6 +502,7 @@ impl CommandsPlane for RestTransport {
             idem,
         )
         .await
+        .map(|crate::response::Ledger(body)| body)
     }
 
     async fn open_promise(
@@ -600,6 +602,7 @@ impl QueryPlane for RestTransport {
     async fn get_claim(&self, claim_id: &str) -> Result<dto::GetClaimResponse> {
         self.get_json(&format!("/v1/claims/{}", seg(claim_id)), &[])
             .await
+            .map(|crate::response::Ledger(body)| body)
     }
 
     async fn facts(&self, version_id: &str, q: FactsQuery) -> Result<dto::FactsResponse> {
@@ -627,6 +630,7 @@ impl QueryPlane for RestTransport {
         }
         self.get_json(&format!("/v1/versions/{}/facts", seg(version_id)), &params)
             .await
+            .map(|crate::response::Ledger(body)| body)
     }
 
     async fn lineage(&self, version_id: &str) -> Result<dto::LineageResponse> {
@@ -662,6 +666,7 @@ impl QueryPlane for RestTransport {
             &params,
         )
         .await
+        .map(|crate::response::Ledger(body)| body)
     }
 
     async fn counters(
@@ -696,6 +701,7 @@ impl QueryPlane for RestTransport {
             &params,
         )
         .await
+        .map(|crate::response::Ledger(body)| body)
     }
 
     async fn compose_context(
@@ -757,6 +763,9 @@ impl IngestPlane for RestTransport {
             }
             if let Some(s) = &meta.shape_ref {
                 req = req.header("x-shape-ref", s);
+            }
+            if let Some(date) = &meta.document_date {
+                req = req.header("x-document-date", date);
             }
             let outcome = match req.body(body).send().await {
                 Ok(resp) => Self::decode_attempt(resp).await,
@@ -1656,6 +1665,7 @@ mod hierarchy_wire_tests {
     #[test]
     fn a_turn_request_without_a_profile_gains_no_key() {
         let req = dto::TurnRequest {
+            decline_certified: false,
             query: "vacation".into(),
             ..Default::default()
         };
@@ -1669,6 +1679,7 @@ mod hierarchy_wire_tests {
     #[test]
     fn a_named_profile_rides_the_documented_key() {
         let req = dto::TurnRequest {
+            decline_certified: false,
             query: "holdings".into(),
             research_profile: Some("register-first".into()),
             ..Default::default()
@@ -2216,6 +2227,7 @@ mod clearview_wire_tests {
 
     fn turn_request(policy: Option<dto::CollectionAvailabilityDto>) -> dto::TurnRequest {
         dto::TurnRequest {
+            decline_certified: false,
             query: "q".into(),
             collection_availability: policy,
             ..Default::default()
@@ -2544,5 +2556,162 @@ data: {}
             .await
             .expect_err("refused");
         assert!(matches!(err, MunariumError::InvalidInput { .. }), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod future_response_tests {
+    use super::max_tokens_tests::{canned_responder, transport};
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn unknown_claim_labels_use_grpc_fallbacks_and_leave_evidence_alone() {
+        let evidence = json!({"status": "future", "claim_type": "future", "provenance": "future"});
+        let mut response = json!({
+            "claim": {
+                "id": "c", "version_id": "v", "seq": u64::MAX, "claim_type": "future",
+                "subject": "s", "key": "k", "value": "v", "normalized_text": "s.k=v",
+                "status": "future", "provenance": "future", "evidence": evidence, "new": 1
+            },
+            "superseded": false, "new": true
+        });
+        let (base, done) = canned_responder(200, "application/json", response.to_string()).await;
+        let claim = transport(&base).get_claim("c").await.unwrap().claim;
+        done.await.unwrap();
+        assert_eq!(claim.seq, u64::MAX);
+        assert_eq!(claim.claim_type, dto::ClaimTypeDto::Fact);
+        assert_eq!(claim.status, dto::ClaimStatusDto::Disputed);
+        assert_eq!(claim.provenance, dto::ProvenanceDto::Emergent);
+        assert_eq!(claim.evidence, Some(evidence));
+
+        response["claim"]["status"] = json!(false);
+        let (base, done) = canned_responder(200, "application/json", response.to_string()).await;
+        assert!(matches!(
+            transport(&base).get_claim("c").await,
+            Err(MunariumError::Unexpected {
+                status: Some(200),
+                ..
+            })
+        ));
+        done.await.unwrap();
+    }
+
+    #[test]
+    fn unknown_finding_severity_keeps_the_rejection_and_finding() {
+        let body = json!({
+            "type": "https://munarium.ioka.io/problems/policy-rejection",
+            "gate_findings": [{"rule_id": "rule", "severity": "future", "message": "m"}]
+        });
+        let MunariumError::PolicyRejection { findings, .. } =
+            MunariumError::from_problem(422, None, &body)
+        else {
+            panic!("expected policy rejection")
+        };
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, dto::SeverityDto::Block);
+    }
+
+    #[test]
+    fn future_labels_are_not_request_values() {
+        for unknown in ["other", ""] {
+            assert!(serde_json::from_value::<dto::ClaimTypeDto>(json!(unknown)).is_err());
+            assert!(serde_json::from_value::<dto::ProvenanceDto>(json!(unknown)).is_err());
+            assert!(
+                serde_json::from_value::<dto::CollectionAvailabilityDto>(json!(unknown)).is_err()
+            );
+            assert!(dto::CollectionAvailabilityDto::parse(unknown).is_none());
+            for field in ["claim_type", "provenance"] {
+                let mut request = json!({"subject":"s","key":"k","value":"v","claim_type":"fact"});
+                request[field] = json!(unknown);
+                assert!(serde_json::from_value::<dto::ProposeClaimRequest>(request).is_err());
+            }
+            let finding = json!({"rule_id":"r","severity":unknown,"message":"m"});
+            assert!(serde_json::from_value::<dto::GateFindingDto>(finding.clone()).is_err());
+            assert!(serde_json::from_value::<dto::RecordFindingsRequest>(
+                json!({"findings":[finding]})
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn future_labels_in_created_claims_and_stored_findings_are_conservative() {
+        let claim = json!({
+            "id":"c","version_id":"v","seq":9007199254740993_u64,"claim_type":"other",
+            "subject":"s","key":"k","value":"v","normalized_text":"s.k=v",
+            "status":"other","provenance":"other","extra":true
+        });
+        let finding = json!({"rule_id":"r","severity":"other","message":"m"});
+        assert!(serde_json::from_value::<dto::ClaimDto>(claim.clone()).is_err());
+        let body = json!({"claim":claim,"findings":[finding],"head_seq":1});
+        let (base, done) = canned_responder(200, "application/json", body.to_string()).await;
+        let request = serde_json::from_value(
+            json!({"subject":"s","key":"k","value":"v","claim_type":"fact"}),
+        )
+        .unwrap();
+        let response = transport(&base)
+            .propose_claim("v", request, None)
+            .await
+            .unwrap();
+        done.await.unwrap();
+        assert!(response.is_disputed());
+        assert_eq!(response.claim.seq, 9007199254740993);
+        assert_eq!(response.findings[0].severity, dto::SeverityDto::Block);
+        assert!(serde_json::to_value(response.claim)
+            .unwrap()
+            .get("extra")
+            .is_none());
+
+        let stored = json!({"findings":[{"seq":4,"finding":finding}]});
+        let (base, done) = canned_responder(200, "application/json", stored.to_string()).await;
+        let result = transport(&base)
+            .findings("v", FindingsQuery::default())
+            .await
+            .unwrap();
+        done.await.unwrap();
+        assert_eq!(result.findings[0].finding.severity, dto::SeverityDto::Block);
+    }
+
+    #[test]
+    fn known_labels_and_invalid_pins_keep_their_meaning() {
+        use crate::response::Ledger;
+        let mut value = json!({"claim":{
+            "id":"c","version_id":"v","seq":7,"claim_type":"fact","subject":"s",
+            "key":"k","value":"v","normalized_text":"s.k=v","status":"accepted",
+            "provenance":"witnessed"
+        },"findings":[{"rule_id":"r","message":"m","severity":"info"}],"head_seq":7});
+        for (pointer, labels) in [
+            ("/claim/claim_type", &["fact", "update", "correction"][..]),
+            ("/claim/status", &["accepted", "disputed"]),
+            (
+                "/claim/provenance",
+                &[
+                    "witnessed",
+                    "backfilled",
+                    "repaired",
+                    "emergent",
+                    "coverage_repair",
+                ],
+            ),
+            ("/findings/0/severity", &["info", "warn", "block"]),
+        ] {
+            for label in labels {
+                *value.pointer_mut(pointer).unwrap() = json!(label);
+                let Ledger(response): Ledger<dto::ProposeClaimResponse> =
+                    serde_json::from_value(value.clone()).unwrap();
+                assert_eq!(serde_json::to_value(response).unwrap(), value);
+            }
+        }
+        let duplicate = value
+            .to_string()
+            .replace("\"seq\":7", "\"seq\":2,\"seq\":7");
+        assert!(serde_json::from_str::<Ledger<dto::ProposeClaimResponse>>(&duplicate).is_err());
+        for pin in ["true", "1.0", "-1", "18446744073709551616"] {
+            let body = value
+                .to_string()
+                .replace("\"seq\":7", &format!("\"seq\":{pin}"));
+            assert!(serde_json::from_str::<Ledger<dto::ProposeClaimResponse>>(&body).is_err());
+        }
     }
 }

@@ -1,21 +1,32 @@
-server/body_budget.rs RequestMemory SmallBody
-server/rest.rs UploadBytes RequestBytes FindingRead
+server/capability_tokens.rs TokenTtl
+server/quotas/minute.rs QuotaRequests QuotaDay QuotaStored
+server/body_budget.rs DownloadDisk RequestMemory SmallBody WorkingBytes RequestIdle
+server/evidence_api/upload.rs UploadBytes UploadIdle UploadTime
+server/evidence_api/upload/document.rs DocumentBytes
+server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
+server/limit_notice.rs SearchTopK TopK
+server/evidence_api.rs EvidenceRows
+server/evidence_routes.rs EvidenceAccess
+server/evidence_providers.rs LayerDeadline
+runbooks/lib.rs VerificationRetries
+core/sources.rs UploadBytes
 server/ingest_api.rs BatchFiles BulkDocuments
+server/ingest_api/manifest.rs BulkSessionDocuments
 extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers
 extract/ocr.rs OcrPages
 extract/workbook.rs WorkbookCells XlsBytes WorkbookArchive
-extract/located.rs WorkbookCells
+extract/located.rs WorkbookCells WorkbookText
 extract/docx.rs DocxXml
 retrieval-pg/extraction_cache.rs CacheText CacheCoordinates
 docintel-az/lib.rs DocIntel
 retrieval-pg/direct.rs BuildMemory BuildSources BuildDisk
 server/vocabulary_api/index.rs VocabularyAdditions
 server/vocabulary_api.rs VocabularyGroups VocabularyPhrases VocabularyBytes GeneratedGroups SampleDocuments SampleDocumentChars SampleCharacters
-server/providers_api.rs EmbeddingCache
+server/providers_api.rs CompleteRequestTokens
 server/query_api.rs QuestionBytes QueryCollections
 server/answers_api.rs QuestionBytes AnswerSources AnswerSourceBytes AnswerCitations AnswerBytes
 server/search_v12.rs QuestionBytes
-runbooks/validate.rs ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency SelectedCollections TurnTokens ExpansionTokens
+runbooks/validate.rs VerificationRetries ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency LayerDeadline SelectedCollections TurnTokens ExpansionTokens
 server/governance_api.rs QueryPassages QueryChars QueryCandidates QueryParallel QueryTokens
 server/max_tokens_api.rs TurnTokens ExpansionTokens CompleteTokens HealthTokens ClassifierTokens IntentTokens AdvisoryTokens AuthoringTokens
 server/inference.rs RerankCandidates RerankBytes InferenceCalls
@@ -24,11 +35,16 @@ server/mcp.rs McpOutput McpInput McpRequests WholeTableTimeout
 server/evidence_reads.rs WholeTableQueries
 server/metadata_filter.rs FilterValues FilterValueBytes
 server/curation.rs CurationRecords CurationText CurationRecord
+server/evaluations.rs EvaluationQuestions
+server/evaluations/api.rs EvaluationPage
 server/curation/review.rs ReviewPage ReviewReason
 server/mcp_tools.rs McpCollections McpList McpTurns QuestionBytes
-server/reports_api.rs ReportRows ReportList ConsoleList
+server/reports_api.rs UsageRows AuditBytes ReportRows ReportList EndpointRows
+server/dashboard/inventory.rs ConsoleBrowse ConsoleAudit
+server/console_audit.rs ConsoleList
 server/config.rs PlaneRequests DatabaseConnections
 server/service.rs RegateAttempts
-server/sessions_api.rs RegateAttempts ContextChars
+server/sessions_api.rs ContextChars
 server/multi_collection.rs ComparisonBytes ComparisonPairs ComparisonQuote
 server/admission.rs OrdinaryRequests ControlReserve HeavyRequests
+server/memory_plan.rs AuditMemory EmbeddingCache EvidenceCache ValidationCache IndexMemory

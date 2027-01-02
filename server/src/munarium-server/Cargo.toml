@@ -4,13 +4,17 @@ name = "munarium-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The munarium-server binary: REST :8080 + direct gRPC :50051 + ops :9090, one shared service layer, governance in the command path."
+publish = false
+description = "The munarium-server process and internal library: REST :8080 + direct gRPC :50051 + ops :9090, one shared service layer, governance in the command path."
 
 [[bin]]
 name = "munarium-server"
 path = "src/main.rs"
 
 [features]
+# The worker and the tenant switch are configured separately.
+default = ["code-mode"]
+code-mode = ["dep:munarium-compute-wire", "dep:h2", "dep:futures-util"]
 # Qualification only: tests must establish compatibility before production use.
 json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 # The approximate vector engine, forwarded down to munarium-datastore. Off by
@@ -19,7 +23,16 @@ json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 vector-diskann = ["munarium-retrieval/vector-diskann"]
 
 [dependencies]
+# Catch a panic in the owned run future before replying to the caller.
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+munarium-compute-wire = { path = "../munarium-compute-wire", optional = true }
+# Inspect the HTTP/2 shutdown reason behind a tonic status before Run.
+h2 = { version = "0.4", optional = true }
+caseless = "=0.2.2"
+unicode-normalization = "=0.1.25"
+munarium-search-wire = { path = "../munarium-search-wire" }
 munarium-limits = { path = "../munarium-limits" }
+munarium-evaluation = { path = "../munarium-evaluation" }
 munarium-platform-identity = { path = "../munarium-platform-identity" }
 munarium-core = { path = "../munarium-core" }
 munarium-store-mem = { path = "../munarium-store-mem" }
@@ -82,6 +95,7 @@ tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 tokio-rustls = { workspace = true }
 rustls-pemfile = "=2.2.0"
+webpki-roots = "1"
 # `munarium-server tls-init` (1.6.0), the listener tests and the page
 # harness's per-run stub-service certificates (S-18): certificate
 # generation on the ring backend; the version and features (default
@@ -91,7 +105,10 @@ rcgen = { workspace = true }
 
 tempfile = "=3.27.0"
 
-[dev-dependencies]
 ring = { workspace = true }
+
+[dev-dependencies]
+object_store = { workspace = true }
+munarium-compute-wire = { path = "../munarium-compute-wire", features = ["test-worker"] }
 ed25519-dalek = { workspace = true }
 syn = { version = "2", features = ["full", "visit"] }

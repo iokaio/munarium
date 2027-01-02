@@ -1,6 +1,9 @@
 {{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
+{{- $search := include "munarium.searchEnabled" . -}}
+{{- $q := include "munarium.queue" . | fromJson -}}
+{{- $compute := include "munarium.computeEnabled" . -}}
 {{- $console := .Values.console | default dict -}}
 {{- $auth := $console.auth | default "token" -}}
 {{- $direct := eq $auth "oidc" -}}
@@ -21,10 +24,22 @@ metadata:
   name: munarium-server
   labels: { app: munarium-server }
 spec:
+  {{- if include "munarium.autoscaling" . }}
+  {{- /* The autoscaler owns the number. Removing the field would make
+  Kubernetes set it to 1, so an upgrade repeats what runs now. */}}
+  {{- with (lookup "apps/v1" "Deployment" .Release.Namespace "munarium-server").spec }}
+  replicas: {{ .replicas }}
+  {{- end }}
+  {{- else }}
   replicas: {{ .Values.replicas }}
+  {{- end }}
+  {{- if and $q (empty .Values.strategy) }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  {{- end }}
   {{- with .Values.strategy }}
-  # Rendered only when set. Empty keeps the Kubernetes default (RollingUpdate,
-  # 25% surge, 25% unavailable) that v1.4 used. A platform-v1 deployment
+  # Explicit strategies apply in either mode. A platform-v1 deployment
   # needs `type: Recreate` so its single process is never overlapped.
   strategy:
     {{- toYaml . | nindent 4 }}
@@ -54,12 +69,22 @@ spec:
       {{- end }}
       labels:
         app: munarium-server
+        {{- if include "munarium.scaleWorkers" . }}
+        munarium.io/compute-queue: {{ $q.name | quote }}
+        {{- end }}
         {{- if .Values.workloadIdentity.clientId }}
         # The webhook keys off this label to project the token the UAMI
         # federation expects; without it the pod gets no credential.
         azure.workload.identity/use: "true"
         {{- end }}
     spec:
+      {{- /* The delay comes before the drain, so both fit into the grace. */}}
+      {{- $delay := include "munarium.shutdownDelaySecs" . | int64 }}
+      {{- if $q }}
+      terminationGracePeriodSeconds: {{ add $q.grace 15 $delay }}
+      {{- else }}
+      terminationGracePeriodSeconds: {{ add 30 $delay }}
+      {{- end }}
       {{- if .Values.workloadIdentity.clientId }}
       serviceAccountName: munarium
       {{- end }}
@@ -71,23 +96,74 @@ spec:
         # distroless nonroot uid/gid.
         runAsUser: 65532
         runAsGroup: 65532
-        {{- if $tls }}
+        {{- if or $tls $compute $search }}
         # The certificate Secret is mounted group-readable for this group.
         fsGroup: 65532
         {{- end }}
         seccompProfile: { type: RuntimeDefault }
+      {{- if include "munarium.zones" . }}
+      {{- if include "munarium.autoscaling" . }}
+      {{- include "munarium.zoneFloor" (list "autoscaling.minReplicas" (dig "minReplicas" 2 .Values.autoscaling)) }}
+      {{- else }}
+      {{- include "munarium.zoneFloor" (list "replicas" .Values.replicas) }}
+      {{- end }}
+      {{- if eq (dig "type" "" (.Values.strategy | default dict)) "Recreate" }}
+      {{- fail "zones.enabled requires a rolling strategy, remove strategy.type=Recreate" }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- $rule := include "munarium.zoneRule" "munarium-server" }}
+        {{- $selector := dict "labelSelector" (dict "matchLabels" (dict "app" "munarium-server")) }}
+        {{- range .Values.topologySpreadConstraints }}
+        {{- $entry := merge (deepCopy .) $selector }}
+        {{- if eq .topologyKey "topology.kubernetes.io/zone" }}
+        {{- if ne (toJson $entry) (toJson (first (fromYamlArray $rule))) }}
+        {{- fail "zones.enabled conflicts with the zone rule in topologySpreadConstraints. Remove that entry to use the chart rule" }}
+        {{- end }}
+        {{- else }}
+        {{- toYaml (list $entry) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- $rule | nindent 8 }}
+      {{- else }}
+      {{- with .Values.topologySpreadConstraints }}
+      {{- /* Existing constraints without zone mode. */}}
+      topologySpreadConstraints:
+        {{- range . }}
+        {{- toYaml (list (merge (deepCopy .) (dict "labelSelector" (dict "matchLabels" (dict "app" "munarium-server"))))) | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      {{- end }}
+      enableServiceLinks: false
       containers:
         - name: munarium-server
-          image: "{{ required "image.repository is required: set it to a registry you can pull munarium-server from (there is no official public image for the open edition)" .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           ports:
             - { name: rest, containerPort: 8080 }
             - { name: grpc, containerPort: 50051 }
             - { name: ops, containerPort: 9090 }
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
+            - { name: MUNARIUM_SHUTDOWN_DELAY_SECS, value: {{ include "munarium.shutdownDelaySecs" . | quote }} }
+            {{- $database := .Values.database | default dict }}
+            {{- with $database.replicaSecretName }}
+            - name: MUNARIUM_REPLICA_URL
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: {{ $database.replicaSecretKey | default "uri" | quote }} }
+            - { name: MUNARIUM_REPLICA_RECEIVER, value: {{ $database.replicaReceiver | default "replica_ops.receiver" | quote }} }
+            {{- if and (hasKey $database "replicaMaxConns") (ne (toString $database.replicaMaxConns) "") }}
+            {{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $database.replicaMaxConns))) (gt (len (toString $database.replicaMaxConns)) 10) (gt (int64 $database.replicaMaxConns) 4294967295) }}
+            {{- fail "database.replicaMaxConns must be a positive 32-bit integer" }}
+            {{- end }}
+            - { name: MUNARIUM_REPLICA_MAX_CONNS, value: {{ $database.replicaMaxConns | quote }} }
+            {{- end }}
+            {{- end }}
+            {{- with include "munarium.searchClientEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if $federated }}
             - { name: MUNARIUM_CONSOLE_AUTH, value: {{ $auth }} }
             - { name: MUNARIUM_CONSOLE_OIDC_ISSUER, value: {{ required (printf "console.%s.issuer is required" $auth) $identity.issuer | quote }} }
@@ -111,12 +187,41 @@ spec:
             - { name: MUNARIUM_CA_BUNDLE_FILE, value: /etc/munarium/outbound-ca/ca.crt }
             {{- end }}
             {{- end }}
+            {{- if $compute }}
+            - { name: MUNARIUM_COMPUTE_QUEUE, value: {{ $q.name | quote }} }
+            - { name: MUNARIUM_COMPUTE_CONNECTIONS, value: {{ $q.connections | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_POLICY_REVISION, value: {{ $q.policyRevision | quote }} }
+            - { name: MUNARIUM_COMPUTE_QUEUE_LENGTH, value: {{ $q.length | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_QUEUE_TENANT, value: {{ $q.tenant | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_TOKEN_RUNS, value: {{ $q.tokenRuns | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_WAIT_MS, value: {{ $q.waitMs | int64 | quote }} }
+            - { name: MUNARIUM_MCP_CALL_DEADLINE_SECS, value: {{ $q.callDeadlineSecs | int64 | quote }} }
+            - { name: MUNARIUM_SHUTDOWN_GRACE_SECS, value: {{ $q.grace | int64 | quote }} }
+            # The compute worker for Code Mode, over mutual TLS (compute.enabled).
+            - { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }
+            - { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }
+            - { name: MUNARIUM_COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }
+            - { name: MUNARIUM_COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }
+            {{- if include "munarium.computeLarge" . }}
+            - { name: MUNARIUM_COMPUTE_LARGE, value: enabled }
+            {{- end }}
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
+            {{- include "munarium.startupProbe" . | nindent 12 }}
           livenessProbe:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $hasSetPolicy $mcpPolicy $tls $federated }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
+            {{- include "munarium.scratchMount" . | nindent 12 }}
+            {{- if $search }}
+            - { name: search-tls, mountPath: /etc/munarium/search, readOnly: true }
+            {{- end }}
             {{- if $hasSetPolicy }}
             - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
             {{- end }}
@@ -132,7 +237,14 @@ spec:
             - { name: outbound-ca, mountPath: /etc/munarium/outbound-ca, readOnly: true }
             {{- end }}
             {{- end }}
+            {{- if $compute }}
+            - { name: compute-client, mountPath: /etc/munarium/compute, readOnly: true }
+            {{- end }}
       volumes:
+        {{- include "munarium.scratchVolume" (list . nil) | nindent 8 }}
+        {{- if $search }}
+        {{- include "munarium.searchTlsVolume" (list . (include "munarium.searchClientSecret" .)) | nindent 8 }}
+        {{- end }}
         {{- if $hasSetPolicy }}
         - name: mcp-set-policy
           configMap:
@@ -154,7 +266,12 @@ spec:
             name: {{ . | quote }}
         {{- end }}
         {{- end }}
-          {{- end }}
+        {{- if $compute }}
+        - name: compute-client
+          secret:
+            secretName: {{ dig "tls" "clientSecretName" "munarium-compute-client-tls" .Values.compute | quote }}
+            defaultMode: 0440
+        {{- end }}
 {{- if .Values.workloadIdentity.clientId }}
 ---
 # The subject Terraform's federated credential is pinned to:
@@ -177,7 +294,13 @@ spec:
   selector: { app: munarium-server }
   ports:
     - { name: rest, port: 8080, targetPort: 8080 }
+{{- if include "munarium.tlsEnabled" . }}
     - { name: grpc, port: 50051, targetPort: 50051 }
+{{- else }}
+{{- /* Without TLS nothing negotiates HTTP/2, so the port says it. The gateway
+would otherwise call the gRPC port with HTTP/1.1. */}}
+    - { name: grpc, port: 50051, targetPort: 50051, appProtocol: kubernetes.io/h2c }
+{{- end }}
 {{- if .Values.directGrpc.enabled }}
 ---
 # Plane 3: the direct raw-gRPC TCP port, publicly reachable via LoadBalancer.

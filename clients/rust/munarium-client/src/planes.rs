@@ -64,6 +64,9 @@ pub struct SourceMeta {
     /// bound. The server rejects an absent or empty filename.
     pub filename: Option<String>,
     pub shape_ref: Option<String>,
+    /// Calendar date of the document, `YYYY-MM-DD`. An upload without one
+    /// removes a date that an earlier upload of this path stated.
+    pub document_date: Option<String>,
 }
 
 /// Writes through the deterministic gates. Idempotency-Key required — the
@@ -170,7 +173,7 @@ pub trait IngestPlane: Send + Sync {
     /// Upload source bytes. The source is a FACTORY, not a stream: uploads
     /// are idempotent by content address, so a transient failure is safe to
     /// retry — and retrying needs a fresh stream. Re-uploading known bytes
-    /// returns `already_existed: true`.
+    /// with the same document date returns `already_existed: true`.
     async fn put_source(
         &self,
         meta: SourceMeta,
@@ -191,7 +194,7 @@ pub trait IngestPlane: Send + Sync {
     /// with a single entry.
     async fn ingest(&self, file: dto::IngestFileRequest) -> Result<dto::IngestResultDto>;
 
-    /// Batch ingest (1..=500 files) with per-item outcomes — one failed file
+    /// Batch ingest (1..=5,000 files) with per-item outcomes — one failed file
     /// does not fail the batch; check each result's `error`.
     async fn ingest_batch(&self, req: dto::IngestBatchRequest) -> Result<dto::IngestBatchResponse>;
 
@@ -225,8 +228,9 @@ pub trait IngestPlane: Send + Sync {
     async fn get_source(&self, source_id: &str) -> Result<dto::SourceInfoDto>;
 }
 
-/// The server's per-chunk file cap on `bulk_chunk` (and batch ingest).
-pub const BULK_MAX_FILES_PER_CHUNK: usize = 500;
+/// The server's per-chunk file cap on `bulk_chunk` (and batch ingest). Server
+/// 1.6 accepts 500 and refuses more with `invalid-input`.
+pub const BULK_MAX_FILES_PER_CHUNK: usize = 5_000;
 
 /// Reject an over-cap file list before it ships 256 MiB the server will
 /// refuse. `what` names the calling surface ("batch" / "bulk chunk") so the

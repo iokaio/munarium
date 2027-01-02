@@ -246,6 +246,7 @@ has a complete PostgreSQL example.
 | `MUNARIUM_MATRIX_SECRET_<NAME>` | Source credentials | A source's or a class's `credentialRef: <name>` reads this variable. Prefer your orchestrator's secret mounts. |
 | `MUNARIUM_MATRIX_FILE_ROOT` | `landing` exports | The mounted directory holding each export's `manifest.json` and data. |
 | `MUNARIUM_MATRIX_FOLDER_ROOT` | `folder` document sources | The absolute path of the read-only mount. Each folder asset names a relative directory inside it. |
+| `MUNARIUM_MATRIX_AUDIT_EXPORT_FILE` | Optional on control and all | Path to the operator JSON file for journal metadata export over HTTPS, OTLP or syslog over TLS. Off by default. Mount the file and its referenced credentials read-only. |
 | `MUNARIUM_MATRIX_LOG`, `MUNARIUM_MATRIX_LOG_FORMAT` | Optional | Log level and format. |
 
 **HTTPS is the default.** REST and gRPC serve

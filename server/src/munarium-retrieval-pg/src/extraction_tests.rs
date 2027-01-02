@@ -180,6 +180,7 @@ async fn parser_failures_keep_the_v14_escalation_rule() {
             status: ExtractionStatus::Ok,
             method: m,
             pages: Vec::new(),
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         },
@@ -309,4 +310,74 @@ async fn the_default_registry_keeps_the_v14_identity() {
         .expect("lazy pool");
     let r = PgRetrieval::new(pool, "t-extraction");
     assert_eq!(r.extractor_version(), "extract@1[docx@1,pdf-text@1]");
+}
+
+#[tokio::test]
+async fn spreadsheet_wait_stops_on_cancellation_and_retries_on_release() {
+    use std::time::Duration;
+    let free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pg = retrieval(Extracted::empty(ExtractionMethod::Text, ""), None)
+        .with_exact_spans(64)
+        .with_extraction_budget({
+            let free = free.clone();
+            move |_| {
+                if free.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("busy".into())
+                }
+            }
+        });
+    for cancelled in [true, false] {
+        let stop = Cancellation::new();
+        let work = pg.extract_build_source(
+            "text/csv",
+            "lake.csv",
+            Arc::new(b"Lake,Open".to_vec()),
+            Some(&stop),
+            None,
+        );
+        tokio::pin!(work);
+        assert!(tokio::time::timeout(Duration::from_millis(80), &mut work)
+            .await
+            .is_err());
+        if cancelled {
+            stop.cancel()
+        } else {
+            free.store(true, Ordering::SeqCst)
+        };
+        let output = tokio::time::timeout(Duration::from_secs(2), work)
+            .await
+            .unwrap()
+            .unwrap();
+        if cancelled {
+            assert_eq!(output.extracted.failure, Some(FailureClass::Cancelled));
+        } else {
+            assert_eq!(output.extracted.text, "Lake\nOpen");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_large_document_needs_room_before_it_is_loaded() {
+    let limit = munarium_core::sources::POSTGRES_SOURCE_LIMIT as i64;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pg = retrieval(Extracted::empty(ExtractionMethod::Text, ""), None).with_extraction_pool(
+        munarium_extract::ExtractionMemory::new(2 * limit as usize, {
+            let asked = asked.clone();
+            move |size, _| {
+                asked.lock().unwrap().push(size as i64);
+                Ok(())
+            }
+        }),
+    );
+    assert!(matches!(pg.room_for(limit, None).await, Ok(None)));
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(matches!(pg.room_for(limit + 1, None).await, Ok(Some(_))));
+    assert_eq!(*asked.lock().unwrap(), [limit + 1]);
+    let Err(refused) = pg.room_for(2 * limit + 1, None).await else {
+        panic!("loaded a document larger than the whole pool")
+    };
+    assert_eq!(refused.failure, Some(FailureClass::Deferred));
+    assert!(refused.note.unwrap().contains("request.memory_bytes"));
 }

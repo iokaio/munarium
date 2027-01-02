@@ -30,7 +30,8 @@ certificate, key and outbound CA as needed. [Transport settings](../../server/do
 |---|---|---|
 | `MUNARIUM_STORE` | `memory` | `postgres` or `memory`. The in-memory store is per-process and temporary |
 | `MUNARIUM_DATABASE_URL` | none | PostgreSQL connection URI. Required with `postgres` |
-| `MUNARIUM_DB_MAX_CONNS` | `10` | Connection pool size per instance |
+| `MUNARIUM_DATABASE_DIRECT_URL` | none | Address of PostgreSQL itself. Needed if the URI above names [PgBouncer in transaction mode](../../server/docs/ops/connection-pooler.md) |
+| `MUNARIUM_DB_MAX_CONNS` | `10`; four per processor, within what the database permits, if `MUNARIUM_REPLICA_COUNT` is set | Connection pool size per instance |
 | `MUNARIUM_SOURCE_STORE` | `az` with the PostgreSQL store, `mem` with the memory store | Where document bytes live: `az`, `pg`, `mem`, `s3`, `gcs` or `file`. Set `pg` for a self-contained deployment |
 | `MUNARIUM_FILE_ROOT` | none | Required with `file`. The directory for document bytes |
 | `MUNARIUM_AZURE_STORAGE_ACCOUNT` | none | Required with `az` |
@@ -70,6 +71,7 @@ Named provider configurations, including a local Ollama endpoint, are applied th
 |---|---|---|
 | `MUNARIUM_INFERENCE` | `disabled` | `enabled` lets the Server call an inference endpoint for enrolled collections. See [integrations.md](integrations.md) |
 | `MUNARIUM_MCP` | `disabled` | `enabled` registers `POST /mcp`. Requires authentication and `MUNARIUM_TOKEN_SECRET` |
+| `MUNARIUM_MCP_TOOL_SETS` | `disabled` | In Server 1.7 source, enable named sets alongside MCP. To use `compute_evidence` on a default build, supply [worker settings](../../server/docs/ops/code-mode.md#worker-settings) and enable the tool for the tenant. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions over MCP |
 | `MUNARIUM_MATRIX_BASE_URL` | unset | The service-to-service address of a Matrix deployment. Needed only by runbooks that declare data views |
 | `MUNARIUM_MATRIX_ADMIN_URL` | unset | Legacy Matrix console address. Ignored because the former console link has been retired; use the Matrix pages in the Server console |
@@ -86,8 +88,8 @@ in the [evidence hierarchy guide](../../server/docs/guides/evidence-hierarchy.md
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MUNARIUM_MAX_CONCURRENCY` | `512` | In-flight request ceiling per plane per instance. At the limit, requests get 503 `overloaded` with `Retry-After: 1` |
-| `MUNARIUM_REPLICA_COUNT` | `1` | Instances sharing the database. Above 1 it enables cluster-mode validation and divides provider rate budgets |
+| `MUNARIUM_MAX_CONCURRENCY` | 128 per processor, at least `512` | In-flight request ceiling per plane per instance. At the limit, requests get 503 `overloaded` with `Retry-After: 1` |
+| `MUNARIUM_REPLICA_COUNT` | `1` | Instances sharing the database. Above 1 it enables cluster-mode validation |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | `86400` | How long idempotency keys are remembered |
 | `MUNARIUM_SESSION_IDLE_TTL_SECS` | `0` (off) | Idle session expiry |
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | `20` | Drain time on shutdown. `/readyz` returns 503 as soon as the signal arrives |

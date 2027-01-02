@@ -110,35 +110,27 @@ pub fn resolve_slice(mut claims: Vec<Claim>, q: &FactQuery) -> Vec<Claim> {
     }
 
     // 2. superseded-set from the PINNED view (any status may supersede)
-    let superseded: HashSet<&str> = claims
+    let superseded: HashSet<String> = claims
         .iter()
-        .filter_map(|c| c.supersedes_id.as_deref())
+        .filter_map(|c| c.supersedes_id.clone())
         .collect();
 
     // 3. visible = status-filtered, scope-filtered, not superseded at the pin
-    let mut visible: Vec<Claim> = claims
-        .iter()
-        .filter(|c| statuses.contains(&c.status))
-        .filter(|c| !superseded.contains(c.id.as_str()))
-        .filter(|c| match (&q.scope_prefix, &c.scope_path) {
-            (None, _) => true,
-            (Some(prefix), Some(scope)) => {
-                scope == prefix || scope.starts_with(&format!("{prefix}."))
-            }
-            (Some(_), None) => false,
-        })
-        .cloned()
-        .collect();
-
-    visible.sort_by_key(|c| c.seq);
+    let in_scope = |c: &Claim| match (&q.scope_prefix, &c.scope_path) {
+        (None, _) => true,
+        (Some(prefix), Some(scope)) => scope == prefix || scope.starts_with(&format!("{prefix}.")),
+        (Some(_), None) => false,
+    };
+    claims.retain(|c| statuses.contains(&c.status) && !superseded.contains(&c.id) && in_scope(c));
+    claims.sort_by_key(|c| c.seq);
 
     // 4. limit keeps the NEWEST n (order stays seq-ascending)
     if let Some(limit) = q.limit {
-        if visible.len() > limit {
-            visible.drain(..visible.len() - limit);
+        if claims.len() > limit {
+            claims.drain(..claims.len() - limit);
         }
     }
-    visible
+    claims
 }
 
 #[cfg(test)]

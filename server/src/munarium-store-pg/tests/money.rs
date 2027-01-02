@@ -280,24 +280,31 @@ async fn money_upgrade_preserves_legacy_records_and_report_boundaries() {
         return;
     };
     let admin = sqlx::PgPool::connect(&url).await.unwrap();
-    // Unique test-owned schema; never reset the supplied database's schema.
-    let schema = format!("money_upgrade_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    // A database of its own: never reset the supplied one. In a schema beside
+    // its installation, the migrations would find the installation's indexes.
+    let name = format!("money_upgrade_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
         .execute(&admin)
         .await
         .unwrap();
-    let search = format!("SET search_path TO {schema},public");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .after_connect(move |c, _| {
-            let sql = search.clone();
-            Box::pin(async move {
-                sqlx::query(&sql).execute(c).await?;
-                Ok(())
-            })
-        })
-        .connect(&url)
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .database(&name);
+    let tasks = tokio::task::LocalSet::new();
+    let result = tasks
+        .run_until(async { tokio::task::spawn_local(upgrade_money(options)).await })
+        .await;
+    // Only the database created above belongs to this test.
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
         .await
         .unwrap();
+    result.unwrap();
+}
+
+async fn upgrade_money(options: sqlx::postgres::PgConnectOptions) {
+    let pool = sqlx::PgPool::connect_with(options).await.unwrap();
     let migrations = sqlx::migrate!("./migrations");
     let old = sqlx::migrate::Migrator {
         migrations: std::borrow::Cow::Owned(
@@ -357,9 +364,45 @@ async fn money_upgrade_preserves_legacy_records_and_report_boundaries() {
         .unwrap();
     assert!(store.report("legacy", from, to).await.is_err());
     pool.close().await;
-    // Only the schema created above belongs to this test.
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
+}
+
+/// Many calls of one tenant start at once. None of them waits for another or
+/// for a change of the price list, and a committed price applies to the next.
+#[tokio::test]
+async fn money_attempts_do_not_wait_for_each_other() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("unavailable: isolated PostgreSQL not configured");
+        return;
+    };
+    let tenant = format!("money-{}", uuid::Uuid::new_v4());
+    let pg = PgStore::connect(&url, &tenant).await.unwrap();
+    let store = MoneyStore(pg.pool().clone());
+    let route = "d".repeat(64);
+    let begin = || store.begin(&tenant, "invocation", "fictional", &route, "fixture", 1);
+
+    // The lock that a change of the price list holds until it commits.
+    let mut change = pg.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 14))")
+        .bind(&tenant)
+        .execute(&mut *change)
         .await
         .unwrap();
+    let waiting = std::time::Duration::from_secs(5);
+    let before = tokio::time::timeout(waiting, begin()).await;
+    let before = before.expect("an attempt waited").unwrap();
+    change.rollback().await.unwrap();
+
+    let usd = price("fictional-usd", &route, "USD");
+    store.add_price(&tenant, &usd).await.unwrap();
+    let after = begin().await.unwrap();
+    let pinned = |id: String| {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT price_id FROM monetary_attempts WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(&tenant)
+        .bind(id)
+        .fetch_one(pg.pool())
+    };
+    assert_eq!(pinned(before).await.unwrap(), None);
+    assert_eq!(pinned(after).await.unwrap(), Some(usd.id));
 }

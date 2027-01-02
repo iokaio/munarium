@@ -20,7 +20,7 @@ change" lines and the sizes (S, M, L) are judgments.
 | Problem | Server | Matrix | Lens |
 |---|---|---|---|
 | Contracts between products are prose, not tests | Parses Lens replies by hand; holds hand-written Matrix management types | Console headers and journal vocabulary are outside its versioned contract | Wire profile is a proposed document only |
-| One module holds most of the feature | `munarium-server` binary crate | `server/src/rest.rs` | `src/lib.rs` |
+| One module holds most of the feature | `munarium-server` library crate | `server/src/rest.rs` | `src/lib.rs` |
 | Settings are strings read anywhere | 188 setting names, 78 in `config.rs` | 36 setting names, read in about 20 modules | Acceptable |
 | The release version is copied by hand | `1.6.0` in 94 files under `server/` (142 across the repository) | Same pattern | `1.6.0` 91 times in 19 files |
 | Database tests are chosen by name in CI | 37 ignored tests selected by flags | 89 ignored tests in `src/` (plus 56 in `conformance/`), selected by 10 CI commands | Not applicable |
@@ -43,46 +43,73 @@ Server has about 128,500 production lines and 92,400 test lines of Rust in
 21 crates under `server/src/` (plus `conformance`). The `munarium-server` crate holds about 51% of the production
 code.
 
-### 1. The product lives in one binary crate
+<a id="1-the-product-lives-in-one-binary-crate"></a>
 
-**Evidence.** `munarium-server` has no `lib.rs`. `main.rs` declares 82
-modules in a flat namespace. The largest files are `dashboard/mod.rs`
-(8,865 lines), `inference.rs` (2,997), `sessions_api.rs` (2,677) and
-`runbooks_api.rs` (2,242). The longest functions are `munarium-cli`
-`main` (1,037 lines), `validate_runbook` (701), `op_turn_covered` (599)
-and `AppState::build` (495). The [architecture
-document](../../server/docs/concepts/architecture.md) says "the server is a
-thin shell; the library is the product", which the code no longer matches.
+### 1. Server features share one library crate
 
-**Why it slows change.** Every edit recompiles the crate and its tests.
-No other tool, such as `mmctl` or the conformance suite, can reuse its
-code. Feature boundaries exist only as file names.
+**Evidence.** The [binary](../../server/src/munarium-server/src/main.rs)
+handles the isolated PDF child first and calls `munarium_server::run` for
+other invocations. The [internal library](../../server/src/munarium-server/src/lib.rs)
+owns startup and declares the feature modules. Only the process entry point
+is public.
 
-**Proposal.** Add a `lib.rs` so `main.rs` only wires the process together
-(S). Then move features into their own crates in this order: console, MCP,
-inference, evidence, sessions and runbooks (L). Each feature crate depends
-on a narrow context for what it needs, not on the whole `AppState`.
+**Why it slows change.** A feature edit still recompiles the same library
+and its unit tests. Other tools cannot reuse an individual feature through
+the process entry point.
+
+**Proposal.** Move features into their own crates in this order (L). Start
+with the console, then MCP, inference, evidence, sessions and runbooks.
+Give each feature a narrow context instead of the whole `AppState`.
 
 ### 2. SQL lives in the HTTP crate, and memory and PostgreSQL modes fork everywhere
 
-**Evidence.** Production code in `munarium-server` makes 230 `sqlx::query`
-calls in 33 files, about as many as `munarium-store-pg` itself (228). There are 239 places across 49
-files that branch on memory or PostgreSQL storage, typically
-`let Some(pool) = state.pg_pool() else { return; };`. The migrations are in
-`munarium-store-pg`, but the server crate queries those tables directly.
-Each query writes its own `WHERE tenant_id = $1`.
+**Current state.** The queries of the HTTP crate are in `munarium-store-pg`,
+beside the migrations of their tables and with the tenant as a parameter.
+The HTTP crate has none left. The
+[SQL inventory](../../server/src/munarium-server/src/test_support/sql_inventory.txt)
+records the allowed number of production SQLx query sites in each file.
+The [Server test](../../server/src/munarium-server/src/test_support/sql_inventory.rs)
+rejects new sites and requires the list to shrink when sites disappear.
+It counts direct query paths and builder constructors. It cannot resolve
+aliases, expand macros or verify the SQL inside a call.
+
+In `munarium-store-pg`, [`tenant_query`](../../server/src/munarium-store-pg/src/lib.rs)
+starts a single-table statement with a bound tenant condition.
+[`PgSourceStore`](../../server/src/munarium-store-pg/src/sources.rs)
+uses it to read, check and delete blobs by tenant and name.
+
+The [tenant inventory](../../server/src/munarium-server/src/test_support/tenant_inventory.rs)
+reads the SQL of the three crates that hold queries. Each query on a table
+with a tenant column must compare that column with a bound value, for every
+such table in it. Otherwise it needs a row with a reason in the
+[list](../../server/src/munarium-server/src/test_support/tenant_inventory.txt),
+for example a cleanup job over all tenants. The test cannot tell whether the
+bound value is the caller's tenant.
+
+The audit of console actions is the first feature behind a store trait.
+[`ConsoleAuditStore`](../../server/src/munarium-core/src/console_audit.rs)
+has one implementation for each mode, and
+[one set of checks](../../server/src/munarium-store-pg/tests/console_audit.rs)
+runs against both.
+
+The features that still need PostgreSQL stand in
+[one list](../../server/src/munarium-server/src/postgres_only.rs). Their
+errors and a field of the
+[capability report](../../server/docs/api/capabilities.md#features-that-need-postgresql)
+come from it. A test calls every documented route on the memory store and
+fails if the list and the answers differ. Its
+[header](../../server/src/munarium-server/src/postgres_only_tests.rs) names
+what it cannot see. A feature leaves the list with its memory store.
 
 **Why it slows change.** A feature's schema, SQL and handler sit in two
 crates with no interface between them. Memory mode loses features one at a
-time, often without saying so. Each new query must get tenant scoping right
+time. Most features still supply tenant conditions
 by hand.
 
-**Proposal.** First, a CI ratchet that counts `sqlx::` uses in
-`munarium-server` against a shrinking allowlist (S). Then give each feature
-a store trait in a store crate, with a memory implementation or an explicit
-"unsupported in memory mode" capability (M to L). Add one tenant-scoped
-query helper, and evaluate PostgreSQL row-level security as a second layer
-of tenant isolation.
+**Proposal.** Give each feature a store trait in a store crate, with a
+memory implementation or an explicit "unsupported in memory mode"
+capability (M to L). Evaluate PostgreSQL row-level security as a second
+layer of tenant isolation.
 
 ### 3. `AppState` holds everything, and startup is two very long functions
 
@@ -108,20 +135,28 @@ This is a prerequisite for item 1's crate split and for item 9.
 `openapi.json`, and 49 older typed gRPC methods in 8 proto files with their
 own idempotency handling. Each of the four SDKs has a generated layer plus
 hand-written typed models (Python `models.py` alone is 1,375 lines).
-`mmctl` builds 16 `/v1` paths by hand. The inference reporting commit
+`mmctl` uses the blocking Rust client generated from the same operations as
+the SDKs. The inference reporting commit
 `c3c945a5` touched 24 files: about 8 generated, the rest hand-edited. The
 generated files depend on a fixed order.
 
 **Regeneration.** From `server/`, run `python tools/gate_catalog.py regenerate`
 to update the API documents, generated proto, Server bridge, client catalog,
-four SDK method layers and Python stubs. Add `--check` to list drift without
-writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+four SDK method layers, OpenAPI models and Python stubs. Add `--check` to list
+drift without writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
 explains which changes still require manual review.
 
-**Remaining proposals.** Generate the SDKs' typed models from the OpenAPI schemas (M).
-Declare `ServerApiService` the canonical gRPC surface and freeze the older
-typed gRPC methods (S, needs a compatibility decision). Point `mmctl` at the
-generated Rust client (S).
+**gRPC compatibility.** [`ServerApiService`](../../server/docs/api/grpc.md#services)
+is the canonical surface. The older typed services keep their methods and
+fields and receive corrections. New methods go on `ServerApiService`.
+
+**Typed models.** Regeneration produces OpenAPI models alongside the released
+facades in [Python](../../clients/python/README.md#openapi-models-in-this-checkout),
+[Rust](../../clients/rust/README.md#openapi-models-in-this-checkout),
+[.NET](../../clients/dotnet/README.md#openapi-models-in-this-checkout) and
+[Java](../../clients/java/README.md#openapi-models-in-this-checkout).
+The client guides list the retained types and explain how each handles new
+fields and enum labels.
 
 ### 5. Settings are strings read anywhere
 
@@ -154,7 +189,7 @@ is. The `RetrievalBackend` trait had one implementation and covered only the
 older search by shape, so it is gone. `munarium-retrieval` coordinates the
 PostgreSQL and datastore engines by name. [Metadata
 filters](core.md#work-units) extend the collection search there and do not
-need a trait. The server still names `munarium-store-pg` in 24 files;
+need a trait. Most features of the server name `munarium-store-pg`;
 [item 2](#2-sql-lives-in-the-http-crate-and-memory-and-postgresql-modes-fork-everywhere)
 covers that.
 
@@ -170,9 +205,11 @@ was a new Matrix revision. The baseline changed in 10 commits.
 unchanged. Move the audit notes to an append-only log, and hash each job
 separately (S to M; maintainer-controlled files under CONTRIBUTING.md).
 
-### 8. Tests are compiled into the binary and named after tickets
+<a id="8-tests-are-compiled-into-the-binary-and-named-after-tickets"></a>
 
-**Evidence.** About 51,000 test lines compile inside the binary crate.
+### 8. Feature tests share a library target and use ticket names
+
+**Evidence.** The Server module tests run together in the library target.
 `dashboard/mod.rs` holds about 6,400 lines of tests and 46 raw SQL seeding
 queries. Test files include `clearview_c1_tests.rs`, `clearview_r11_tests.rs`
 and `v12_tests.rs`.

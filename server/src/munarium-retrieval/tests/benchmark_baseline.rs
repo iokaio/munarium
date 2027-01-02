@@ -100,6 +100,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
     let staging = tempfile::tempdir().unwrap();
     let cache_dir = tempfile::tempdir().unwrap();
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
         attempts: BuildAttempts::new(store.pool().clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -111,6 +112,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
         observer: None,
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -167,6 +169,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
         limits: Limits::default(),
         isolation_domain: "t0000".into(),
         damage: None,
+        holders: None,
     };
 
     let queries = [

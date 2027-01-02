@@ -14,6 +14,20 @@ Official Rust client for munarium-server: the full ten-plane surface
 for the invariants, the transport-gap ledger, and guides. (Links in this file
 are absolute because it is also the crate's README on crates.io.)
 
+## OpenAPI models in this checkout
+
+`munarium_client::models_generated` supplies separate Serde views with
+open string labels and an `additional_fields` map. The [released types](https://github.com/iokaio/munarium/blob/main/clients/rust/models_kept.txt)
+stay available under `dto` and `planes`. Typed ledger responses use the same
+fallbacks as gRPC. Unknown statuses count as disputed, and an unknown severity
+counts as blocking. Unknown claim types and provenance become `Fact` and
+`Emergent`. Use the generated views to keep the original labels. The shared
+request DTOs and their enum parsers still reject unknown labels.
+
+Run `python tools/gate_catalog.py regenerate --only models` from `server/` to
+refresh the views. The [drift check](https://github.com/iokaio/munarium/blob/main/server/docs/guides/validation.md#regenerate-the-server-api-files)
+covers them.
+
 ## Install
 
 The registry example below selects the published **1.6.0** client release, which

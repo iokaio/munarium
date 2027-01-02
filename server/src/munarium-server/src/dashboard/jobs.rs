@@ -56,10 +56,8 @@ fn api_path(job_id: &str, read: &str) -> String {
 }
 
 fn jobs_of(state: &AppState) -> Result<BuildJobs, KernelError> {
-    state
-        .pg_pool()
-        .map(|p| BuildJobs::new(p.clone()))
-        .ok_or_else(|| KernelError::InvalidInput("build jobs require the postgres store".into()))
+    let pool = crate::postgres_only::BUILD_JOBS.pool(state)?;
+    Ok(BuildJobs::new(pool.clone()))
 }
 
 fn muted(text: &str) -> String {
@@ -413,7 +411,9 @@ pub(super) fn progress_section(p: &JobProgress) -> String {
         Some(t) => esc(t),
         None => muted("no advance recorded"),
     };
-    let note = if job.attempts > 0 && p.phase.is_none() && p.last_advance_at.is_none() {
+    let note = if job.state == "pending" && p.phase.as_deref() == Some("waiting_memory") {
+        "<p>Waiting for direct build preparation memory. No claim has been taken.</p>"
+    } else if job.attempts > 0 && p.phase.is_none() && p.last_advance_at.is_none() {
         r#"<p class="muted">No progress is recorded for this claim. A claim starts with none; a v1.4 builder never records any.</p>"#
     } else {
         ""
@@ -545,6 +545,7 @@ pub(super) fn versions_section(job_id: &str, read: &Result<JobVersionHistory, St
                 "index version",
                 "selected",
                 "logical version",
+                "documents omitted",
                 "disposition",
                 "attempts",
                 "newest attempt",
@@ -575,6 +576,11 @@ pub(super) fn versions_section(job_id: &str, read: &Result<JobVersionHistory, St
                             Some(g) => format!("committed by generation {g}"),
                             None => "not committed".into(),
                         },
+                        match v.deferred_documents {
+                            Some(1) => "1 deferred document".to_owned(),
+                            Some(count) => format!("{count} deferred documents"),
+                            None => muted("deferred count unavailable"),
+                        },
                         v.disposition
                             .as_deref()
                             .map(esc)
@@ -594,6 +600,15 @@ pub(super) fn versions_section(job_id: &str, read: &Result<JobVersionHistory, St
                 .collect::<Vec<_>>(),
         )
     };
+    let recovery = if h
+        .versions
+        .iter()
+        .any(|v| v.deferred_documents.is_some_and(|n| n > 0))
+    {
+        r#"<div class="notice">Search omits deferred documents. Ask the operator to check extraction limits and available memory. Once the same inputs fit, rebuild, verify and activate the new version.</div>"#
+    } else {
+        ""
+    };
     let more = match &h.next_after {
         Some(next) => format!(
             r#"<p class="muted">The first {} versions are shown; continue with <code class="cmd">{}?cursor={}</code>.</p>"#,
@@ -604,7 +619,7 @@ pub(super) fn versions_section(job_id: &str, read: &Result<JobVersionHistory, St
         None => String::new(),
     };
     format!(
-        r#"{status}<div class="card">{table}</div>{more}<div class="legend">manifest: none = no publication intent; unknown = an intent not yet resolved by the worker or the reconciler; published, converged or failed = its recorded outcome. A selected version with no attempt, intent or disposition was never reached.</div>{api}"#
+        r#"{status}{recovery}<div class="card">{table}</div>{more}<div class="legend">manifest: none = no publication intent; unknown = an intent not yet resolved by the worker or the reconciler; published, converged or failed = its recorded outcome. A selected version with no attempt, intent or disposition was never reached.</div>{api}"#
     )
 }
 

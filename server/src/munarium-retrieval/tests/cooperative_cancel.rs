@@ -136,6 +136,7 @@ impl Fixture {
         faults: Option<FaultHook>,
     ) -> MirrorContext {
         MirrorContext {
+            part_passages: None,
             catalog: ArtifactCatalog::new(self.pool.clone(), &self.tenant),
             attempts: BuildAttempts::new(self.pool.clone(), &self.tenant),
             stores: Arc::new(LocalStoreFactory::new(self.artifacts.path())),
@@ -147,6 +148,7 @@ impl Fixture {
             observer: None,
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: fence.cloned(),
             job_signal: signal.cloned(),
@@ -890,6 +892,7 @@ async fn bounded_direct_seal_publishes_verified_records_without_activation() {
     .await
     .unwrap();
     for record in shard.records() {
+        let record = record.unwrap();
         let row = pg_records.remove(&record.chunk_id).unwrap();
         assert_eq!(record.text, row.text);
         assert_eq!(record.source_id, row.source_id);

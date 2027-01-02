@@ -25,7 +25,7 @@ covers the additional build, verification, promotion and rollout commands.
 
 ```text
 mmctl eval run|resume SET BOOK@VERSION DIR --max-calls N --extra-calls-per-turn N [--passages]
-mmctl eval report SET DIR
+mmctl eval report SET DIR [--html]
 mmctl eval grade KEY RAW
 mmctl eval export RESULT SHEET
 mmctl eval import RESULT SHEET GRADES
@@ -169,7 +169,7 @@ the active index differed from the expectation.
 The generations `bind` and `promote` expect are the ones `status` printed:
 every change is a compare-and-swap against what you read. `rollout set
 … datastore` is gated on the scope's serving-required completeness;
-`… postgres` — the rollback — never is. A whole corpus moves by running `rollout set … datastore` (or `… postgres`
+`… postgres` — the rollback — is refused only while the active version has its passages only in the parts of its index. A whole corpus moves by running `rollout set … datastore` (or `… postgres`
 to roll back) over each of its scopes — a loop worth scripting in your own
 deployment tooling, driving these same routes. The per-call token budgets (`/v1/max-tokens`,
 [../tokenbudgets.md](../tokenbudgets.md)) have no `mmctl` verb yet; use the
@@ -182,7 +182,11 @@ local set, externally bounded call allowance, resume rules and expert sheet.
 `eval grade` grades saved [QA1](../../../docs/benchmark/README.md)
 key and raw files offline. It uses the public scorecard, including latency
 over passing rows. A live evaluation reports latency over completed work.
-Evaluation commands create new files exclusively.
+Evaluation commands create new records exclusively. `eval report --html`
+writes a single offline HTML page to standard output with the same exit code
+as the JSON report. It includes the answer key. Save it only to a new
+private file outside the corpus and Server mounts. Shell redirection can
+overwrite an existing file.
 
 ## Exit codes
 

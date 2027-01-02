@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use munarium_api_conv::{convert, Convert};
 use munarium_api_types as dto;
+use munarium_core::sources::SourceContent;
 use munarium_core::storage::StorageBackend;
 use munarium_core::types::ClaimStatus;
 use munarium_core::KernelError;
@@ -23,8 +24,7 @@ type ApiResult<T> = Result<T, ApiError>;
 /// Upload ceiling for `PUT /v1/sources` (the handler buffers the body).
 pub const MAX_SOURCE_BYTES: usize = munarium_limits::Limit::UploadBytes.max() as usize;
 
-/// axum's own default body limit (2 MiB), restated so the capture
-/// middleware's buffering ceiling and the extractors' agree by construction.
+/// Ordinary JSON cap shared by capture and the native Axum extractors.
 pub const DEFAULT_BODY_LIMIT: usize = munarium_limits::Limit::RequestBytes.max() as usize;
 
 /// The route TEMPLATES that carry whole documents and therefore declare the
@@ -42,10 +42,14 @@ pub const LARGE_BODY_ROUTES: &[&str] = &[
 /// The body ceiling the capture middleware buffers a request under, by
 /// matched route template. Unmatched paths get the small ceiling.
 pub fn body_limit_for_route(route: &str) -> munarium_limits::Limit {
-    if route == "/v1/application-tokens" {
+    if matches!(route, "/v1/application-tokens" | "/v1/application-grants") {
         munarium_limits::Limit::SmallBody
+    } else if route == "/v1/evidence" {
+        munarium_limits::Limit::SealRequest
     } else if LARGE_BODY_ROUTES.contains(&route) {
         munarium_limits::Limit::UploadBytes
+    } else if route == "(unmatched)" {
+        munarium_limits::Limit::WorkingBytes
     } else {
         munarium_limits::Limit::RequestBytes
     }
@@ -132,6 +136,24 @@ pub(crate) async fn data_plane_access(
     uid: &str,
     required_scope: &str,
 ) -> ApiResult<munarium_access::AccessCtx> {
+    let access = data_plane_caller(state, headers, uid, required_scope)?;
+    if !access.jti.is_empty() {
+        state
+            .check_revocation(&access)
+            .await
+            .map_err(promote_auth_error)?;
+    }
+    Ok(access)
+}
+
+/// [`data_plane_access`] without the look-up of the token, for a handler
+/// whose decision statement includes it (`request_decisions`).
+pub(crate) fn data_plane_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    uid: &str,
+    required_scope: &str,
+) -> ApiResult<munarium_access::AccessCtx> {
     let principal = state
         .authenticate_principal(bearer(headers))
         .map_err(promote_auth_error)?;
@@ -140,12 +162,6 @@ pub(crate) async fn data_plane_access(
         return Err(ApiError::Custom(crate::error::CustomError::scope_missing(
             required_scope,
         )));
-    }
-    if !access.jti.is_empty() {
-        state
-            .check_revocation(&access)
-            .await
-            .map_err(promote_auth_error)?;
     }
     Ok(access)
 }
@@ -231,9 +247,10 @@ where
     let admission =
         crate::command_recovery::begin(state, tenant, &key, &operation, &body_hash).await?;
     let (guarded, replay) = match admission {
-        crate::command_recovery::Admission::Legacy => {
-            (false, state.idem_check(tenant, &key, &body_hash).await?)
-        }
+        crate::command_recovery::Admission::Legacy => (
+            false,
+            state.idempotency.check(tenant, &key, &body_hash).await?,
+        ),
         crate::command_recovery::Admission::Claimed => (true, None),
         crate::command_recovery::Admission::Replay(body) => (true, Some(body)),
     };
@@ -258,7 +275,8 @@ where
         .await?;
     } else {
         state
-            .idem_store(tenant, &key, &body_hash, &value.to_string())
+            .idempotency
+            .store(tenant, &key, &body_hash, &value.to_string())
             .await;
     }
     Ok(Json(value).into_response())
@@ -528,8 +546,10 @@ async fn get_facts(
     Path(version_id): Path<String>,
     Query(q): Query<FactsQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::FactsResponse>> {
-    let (_ctx, store) = auth(&state, &headers).await?;
+) -> ApiResult<axum::response::Response> {
+    let ctx = auth_ctx(&state, &headers)?;
+    let reading = state.memory.reading(crate::body_budget::FEWER_ROWS);
+    let store = state.metered_store(&ctx.tenant_id, reading.clone()).await?;
     let statuses = q
         .statuses
         .map(|s| {
@@ -542,17 +562,16 @@ async fn get_facts(
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Json(
-        service::slice_facts(
-            store.as_ref(),
-            &version_id,
-            q.scope_prefix,
-            q.as_of_seq,
-            statuses,
-            q.limit,
-        )
-        .await?,
-    ))
+    let reply = service::slice_facts(
+        store.as_ref(),
+        &version_id,
+        q.scope_prefix,
+        q.as_of_seq,
+        statuses,
+        q.limit,
+    )
+    .await;
+    reading.json(reply)
 }
 
 #[utoipa::path(get, path = "/v1/versions/{version_id}/head",
@@ -585,11 +604,12 @@ async fn get_lineage(
     State(state): State<Arc<AppState>>,
     Path(version_id): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::LineageResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
-    Ok(Json(dto::LineageResponse {
+    let reply = dto::LineageResponse {
         version_ids: store.lineage(&version_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -613,12 +633,13 @@ async fn get_anchors(
     Path(version_id): Path<String>,
     Query(q): Query<PinQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::AnchorsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let anchors = store.anchors(&version_id, q.as_of_seq).await?;
-    Ok(Json(dto::AnchorsResponse {
+    let reply = dto::AnchorsResponse {
         anchors: anchors.into_values().map(convert).collect(),
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[utoipa::path(get, path = "/v1/versions/{version_id}/promises",
@@ -631,7 +652,7 @@ async fn get_promises(
     Path(version_id): Path<String>,
     Query(q): Query<PinQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::PromisesResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let mut promises = store.promises(&version_id, q.as_of_seq).await?;
     // The overdue view (2026-08-17, §13 entry 14): the kernel's ported
@@ -658,10 +679,11 @@ async fn get_promises(
             )
         });
     }
-    Ok(Json(dto::PromisesResponse {
+    let reply = dto::PromisesResponse {
         promises: promises.into_iter().map(convert).collect(),
         overdue_findings,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -688,8 +710,10 @@ pub(crate) async fn get_findings(
     Path(version_id): Path<String>,
     Query(q): Query<FindingsParams>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::FindingsResponse>> {
-    let (_ctx, store) = auth(&state, &headers).await?;
+) -> ApiResult<axum::response::Response> {
+    let ctx = auth_ctx(&state, &headers)?;
+    let reading = state.memory.reading(crate::body_budget::FEWER_ROWS);
+    let store = state.metered_store(&ctx.tenant_id, reading.clone()).await?;
     let severity = match q.severity.as_deref() {
         None => None,
         Some("info") => Some(munarium_core::types::Severity::Info),
@@ -701,20 +725,19 @@ pub(crate) async fn get_findings(
             ))))
         }
     };
-    Ok(Json(
-        service::get_findings(
-            store.as_ref(),
-            &version_id,
-            &munarium_core::storage::FindingsQuery {
-                as_of_seq: q.as_of_seq,
-                severity,
-                rule_id: q.rule_id,
-                rule_prefix: q.rule_prefix,
-                limit: q.limit,
-            },
-        )
-        .await?,
-    ))
+    let reply = service::get_findings(
+        store.as_ref(),
+        &version_id,
+        &munarium_core::storage::FindingsQuery {
+            as_of_seq: q.as_of_seq,
+            severity,
+            rule_id: q.rule_id,
+            rule_prefix: q.rule_prefix,
+            limit: q.limit,
+        },
+    )
+    .await;
+    reading.json(reply)
 }
 
 /// POST /v1/versions/{version_id}/findings — file findings computed OUTSIDE
@@ -909,20 +932,22 @@ async fn get_context(
     Path(version_id): Path<String>,
     Query(q): Query<ContextQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::ComposedContextDto>> {
-    let (_ctx, store) = auth(&state, &headers).await?;
-    Ok(Json(
-        service::compose_context(
-            store.as_ref(),
-            &version_id,
-            q.scope.as_deref(),
-            q.budget_tokens,
-            q.fact_limit,
-            q.as_of_seq,
-            q.as_of_date.as_deref().filter(|s| !s.is_empty()),
-        )
-        .await?,
-    ))
+) -> ApiResult<axum::response::Response> {
+    let ctx = auth_ctx(&state, &headers)?;
+    let reading = state.memory.reading(crate::body_budget::FEWER_FACTS);
+    let store = state.metered_store(&ctx.tenant_id, reading.clone()).await?;
+    let reply = service::compose_context(
+        store.as_ref(),
+        &version_id,
+        q.scope.as_deref(),
+        q.budget_tokens,
+        q.fact_limit,
+        q.as_of_seq,
+        q.as_of_date.as_deref().filter(|s| !s.is_empty()),
+    )
+    .await;
+    reading.without_rows();
+    reading.json(reply)
 }
 
 #[utoipa::path(post, path = "/v1/versions/{version_id}/counters",
@@ -965,12 +990,13 @@ async fn get_counters(
     Path(version_id): Path<String>,
     Query(q): Query<PinQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::CountersResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let counters = store.counter_totals(&version_id, q.as_of_seq).await?;
-    Ok(Json(dto::CountersResponse {
+    let reply = dto::CountersResponse {
         counters: counters.into_iter().map(convert).collect(),
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[utoipa::path(put, path = "/v1/versions/{version_id}/digests",
@@ -1004,12 +1030,13 @@ async fn get_digests(
     State(state): State<Arc<AppState>>,
     Path(version_id): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::DigestsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let digests = store.digests(&version_id).await?;
-    Ok(Json(dto::DigestsResponse {
+    let reply = dto::DigestsResponse {
         digests: digests.into_iter().map(convert).collect(),
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,17 +1075,20 @@ struct ShapeApplyQuery {
 }
 
 /// Upload current source bytes by tenant and logical path. The server verifies
-/// X-Content-Sha256 (when present) before commit; re-upload replaces the bytes.
+/// X-Content-Sha256 (when present) before commit; re-upload replaces the bytes
+/// and all metadata. An upload without X-Document-Date removes an earlier date.
 #[utoipa::path(put, path = "/v1/sources",
     params(("X-Content-Sha256" = Option<String>, Header, description = "declared hex sha-256, verified before commit"),
            ("X-Filename" = Option<String>, Header, description = "original filename"),
-           ("X-Shape-Ref" = Option<String>, Header, description = "shape binding for later chunking")),
+           ("X-Shape-Ref" = Option<String>, Header, description = "shape binding for later chunking"),
+           ("X-Document-Date" = Option<String>, Header, description = "calendar date of the document, YYYY-MM-DD; omit it when none is known")),
     request_body(content = Vec<u8>, content_type = "application/octet-stream",
         description = "raw source bytes"),
     responses((status = 200, body = dto::PutSourceResponse)), tag = "ingest")]
 async fn put_source(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    staged: Option<axum::Extension<crate::evidence_api::upload::FromFile>>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<dto::PutSourceResponse>> {
     let ctx = auth_ctx(&state, &headers)?;
@@ -1087,15 +1117,34 @@ async fn put_source(
             )
         })?;
     let shape_ref = headers.get("x-shape-ref").and_then(|v| v.to_str().ok());
+    // A date that cannot be read is refused. It is never taken as absent.
+    let document_date = headers
+        .get("x-document-date")
+        .map(|v| v.to_str().unwrap_or("unreadable"));
+    // A document in a file reaches the store without a copy in memory.
+    let content = match staged.and_then(|staged| staged.take()) {
+        Some(file) => SourceContent::Staged(Box::new(file)),
+        None => SourceContent::Bytes(&body),
+    };
+    let bytes_len = content.size() as u64;
     let _store = state.memory.reserve(body.len())?;
-    let (source_id, content_hash, already_existed) = retrieval
-        .put_source(declared, media_type, filename, shape_ref, &body)
+    let stored = retrieval
+        .put_source_content(
+            declared,
+            media_type,
+            filename,
+            shape_ref,
+            document_date,
+            content,
+        )
         .await?;
     Ok(Json(dto::PutSourceResponse {
-        source_id,
-        content_hash,
-        bytes_len: body.len() as u64,
-        already_existed,
+        source_id: stored.source_id,
+        content_hash: stored.content_hash,
+        bytes_len,
+        already_existed: stored.existed,
+        document_date: document_date.map(String::from),
+        document_date_removed: stored.date_removed,
     }))
 }
 
@@ -1125,6 +1174,7 @@ async fn get_source(
         blob_uri: i.blob_uri,
         extraction_status: i.extraction_status,
         extraction_method: i.extraction_method,
+        document_date: i.document_date,
         created_at: i.created_at,
     }))
 }
@@ -1163,10 +1213,13 @@ async fn record_ingest(
 }
 
 /// Build (or re-activate) the index for a shape — side-by-side + atomic flip.
+/// With `activate=false` the serving version stays as it is.
 #[utoipa::path(post, path = "/v1/indexes/{shape_ref}/build",
     params(("shape_ref" = String, Path, description = "name@version"),
-           ("version_id" = Option<String>, Query, description = "lineage whose head becomes the envelope watermark")),
-    responses((status = 200, body = dto::IndexStatusResponse)), tag = "retrieval")]
+           ("version_id" = Option<String>, Query, description = "lineage whose head becomes the envelope watermark"),
+           ("activate" = Option<bool>, Query, description = "false builds the version without activating it (default true)")),
+    responses((status = 200, body = dto::IndexStatusResponse),
+        (status = 403, description = "rw required, or activation needs two-person approval")), tag = "retrieval")]
 async fn build_index(
     State(state): State<Arc<AppState>>,
     Path(shape_ref): Path<String>,
@@ -1174,6 +1227,10 @@ async fn build_index(
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::IndexStatusResponse>> {
     let (ctx, store) = auth(&state, &headers).await?;
+    let activate = q.activate.unwrap_or(true);
+    if activate {
+        crate::dashboard::approvals::guard(&state, "shape.index.activate")?;
+    }
     ctx.require_rw()?;
     state.ensure_shapes_loaded(&ctx.tenant_id).await?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
@@ -1184,15 +1241,22 @@ async fn build_index(
         Some(v) => store.head(v).await?,
         None => 0,
     };
-    let iv = retrieval
-        .build_index(&shape_ref, max_chars, watermark, true)
-        .await?;
+    let iv = if activate {
+        retrieval
+            .build_index(&shape_ref, max_chars, watermark, true)
+            .await?
+    } else {
+        retrieval
+            .build_index_version(&shape_ref, max_chars, watermark)
+            .await?
+    };
     Ok(Json(iv.convert()))
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct BuildIndexQuery {
     version_id: Option<String>,
+    activate: Option<bool>,
 }
 
 #[utoipa::path(get, path = "/v1/indexes/{shape_ref}",
@@ -1264,6 +1328,7 @@ pub(crate) fn stage_dto(s: &munarium_retrieval::inference::StageReceipt) -> dto:
 }
 
 /// Both transports authorize collection reads before resolving index metadata.
+/// The token is decided here too, so a caller need not look it up first.
 pub(crate) async fn collection_search(
     state: &AppState,
     access: &munarium_access::AccessCtx,
@@ -1276,26 +1341,15 @@ pub(crate) async fn collection_search(
     munarium_core::retrieval::SearchResult,
     munarium_retrieval::SearchExecution,
 )> {
+    let references = [name];
+    let decided = crate::request_decisions::search(state, access, &references, pin).await?;
     let retrieval = state
         .retrieval_for(&access.tenant_id)?
         .with_caller(&access.uid);
-    let info = match retrieval.collection_by_id(name).await {
-        Ok(info) => info,
-        Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
-        Err(e) => return Err(e.into()),
-    };
-    if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
-        // Same shape as a real miss: never reveal that a collection the
-        // caller cannot clear exists.
-        return Err(ApiError::Mesh(KernelError::NotFound {
-            kind: "collection",
-            id: name.to_owned(),
-        }));
-    }
     let params = munarium_core::retrieval::SearchParams {
         top_k,
         query_expansions: crate::vocabulary_api::Expansion::new(query)
-            .rules(state, &access.tenant_id, &info.id)
+            .decided_rules(state, &access.tenant_id, decided.collection(0)?)
             .await?
             .1,
         ..Default::default()
@@ -1303,10 +1357,7 @@ pub(crate) async fn collection_search(
     // The same prepared query and dispatch `search_collection` uses; the
     // disclosed variant only keeps the observations.
     let prepared = retrieval.prepare_query(query, &params);
-    let (result, execution) = retrieval
-        .search_documents(&info.id, &prepared, pin, None, filter)
-        .await?;
-    Ok((result, execution))
+    decided.run(retrieval, &prepared, filter).await
 }
 
 #[utoipa::path(post, path = "/v1/search",
@@ -1324,14 +1375,13 @@ async fn hybrid_search(
         let uid = uid
             .map(|axum::Extension(u)| u.0)
             .unwrap_or_else(|| "anonymous".to_string());
-        let access =
-            data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY).await?;
+        let access = data_plane_caller(&state, &headers, &uid, munarium_access::SCOPE_QUERY)?;
         let (result, execution) = collection_search(
             &state,
             &access,
             parsed.collection.as_deref().unwrap_or_default(),
             req.query.as_deref().unwrap_or_default(),
-            req.top_k.unwrap_or(10) as usize,
+            crate::limit_notice::search_top_k(req.top_k),
             req.index_version.as_deref(),
             parsed.documents.as_ref(),
         )
@@ -1349,7 +1399,7 @@ async fn hybrid_search(
         .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
             query: req.query.unwrap_or_default(),
             shape_ref: req.shape_ref.unwrap_or_default(),
-            top_k: req.top_k.map(|k| k as usize).unwrap_or(10),
+            top_k: crate::limit_notice::search_top_k(req.top_k),
             filter: None,
             index_version: req.index_version,
         })
@@ -1497,6 +1547,11 @@ pub(crate) fn native_routes() -> NativeRoutes {
             "/v1/source-retention",
             get(crate::source_retention_api::list_source_retention)
                 .post(crate::source_retention_api::change_source_retention),
+        )
+        .route(
+            "/v1/session-holds",
+            get(crate::session_holds_api::list_session_holds)
+                .post(crate::session_holds_api::change_session_hold),
         )
         .route("/version", get(version_info))
         .route(
@@ -1678,6 +1733,22 @@ pub(crate) fn native_routes() -> NativeRoutes {
             "/v1/runbooks/{name}/sessions",
             post(crate::sessions_api::create_session),
         )
+        .route(
+            "/v1/certified-answers",
+            get(crate::certified::list_certified_answers).post(crate::certified::certify_answer),
+        )
+        .route(
+            "/v1/certified-answers/{id}",
+            get(crate::certified::get_certified_answer),
+        )
+        .route(
+            "/v1/certified-answers/{id}/withdraw",
+            post(crate::certified::withdraw_certified_answer),
+        )
+        .route(
+            "/v1.2/collections/{id}/certified-answers",
+            axum::routing::put(crate::certified::set_certified_answers),
+        )
         .route("/v1/reviews", get(crate::curation::review::list_reviews))
         .route(
             "/v1/reviews/{id}",
@@ -1722,6 +1793,26 @@ pub(crate) fn native_routes() -> NativeRoutes {
             post(crate::ingest_api::bulk_open).layer(DefaultBodyLimit::max(MAX_SOURCE_BYTES)),
         )
         .route(
+            "/v1/ingest/bulk/manifest",
+            post(crate::ingest_api::manifest::bulk_manifest),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            post(crate::ingest_api::manifest::bulk_parts),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/seal",
+            post(crate::ingest_api::manifest::bulk_seal),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/cancel",
+            post(crate::ingest_api::manifest::bulk_cancel),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            get(crate::ingest_api::manifest::bulk_needed),
+        )
+        .route(
             "/v1/ingest/bulk/{bulk_id}",
             get(crate::ingest_api::bulk_status),
         )
@@ -1734,8 +1825,13 @@ pub(crate) fn native_routes() -> NativeRoutes {
             post(crate::ingest_api::bulk_complete),
         )
         .route("/v1/sources/{source_id}", get(get_source))
-        // The sealed evidence plane. REST-only in v1.
-        .route("/v1/evidence", post(crate::evidence_routes::seal))
+        // The seal envelope includes the base64 expansion and manifest.
+        .route(
+            "/v1/evidence",
+            post(crate::evidence_routes::seal).layer(DefaultBodyLimit::max(
+                munarium_limits::Limit::SealRequest.max() as usize,
+            )),
+        )
         .route(
             "/v1/evidence/{evidence_id}",
             get(crate::evidence_routes::get_manifest).delete(crate::evidence_routes::purge),
@@ -1775,6 +1871,10 @@ pub(crate) fn native_routes() -> NativeRoutes {
         .route(
             "/v1/runs/{run_id}/steps/{ordinal}/approve",
             post(crate::runbooks_api::approve_step),
+        )
+        .route(
+            "/v1/application-grants",
+            post(crate::applications::management::manage_application_grants),
         )
         .route(
             "/v1/application-tokens",
@@ -1820,6 +1920,18 @@ pub(crate) fn native_routes() -> NativeRoutes {
         .route(
             "/v1/reports/budget-usage",
             get(crate::budget_api::budget_usage_report),
+        )
+        .route(
+            "/v1/quotas",
+            get(crate::quotas::get_quotas).put(crate::quotas::set_quota),
+        )
+        .route(
+            "/v1/evaluations",
+            get(crate::evaluations::api::list_evaluations),
+        )
+        .route(
+            "/v1/evaluations/{id}",
+            get(crate::evaluations::api::get_evaluation),
         )
         .route("/v1/limits", get(crate::settings::limits::get_limits))
         .route(
@@ -1954,6 +2066,7 @@ pub(crate) fn native_routes() -> NativeRoutes {
 fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
     let routes = native_routes()
         .router
+        .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
         // /admin operator console — dashboards + control-plane viewers and
         // actions (mgmt-auth HTML; outside /v1 and outside the OpenAPI
         // contract, like /docs).
@@ -1975,6 +2088,7 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             state.clone(),
             crate::platform_tls::admit,
         ))
+        .layer(axum::middleware::from_fn(crate::correlation::http))
         .with_state(state)
 }
 

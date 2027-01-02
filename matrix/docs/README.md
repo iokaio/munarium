@@ -1,6 +1,7 @@
 # Munarium Matrix documentation
 
 See the [telemetry profile](../../docs/reference/telemetry-profile.md) for current log, metric and request ID coverage.
+The [log event catalog](log-events.md) lists alert codes and operator actions.
 
 Start with the [Matrix README](../README.md) to run Matrix. Paths and commands
 in these guides start in `matrix/` unless stated otherwise. See the
@@ -115,6 +116,7 @@ Running, upgrading and recovering a deployment.
 | Document | What it covers |
 |---|---|
 | [Helm chart](../deploy/helm/munarium-matrix/README.md) | Deploy the roles beside Munarium Server; lockstep, credential references and egress. |
+| [Export journal metadata](ops/audit-export.md) | Configure delivery, verify batches and recover after an outage. |
 | [Runbooks](ops/runbooks.md) | Direct Matrix commands, resnapshotting, retention and legal holds, and the circuit breaker. |
 | [Upgrade from 1.5 to 1.6](ops/upgrade-1.6.md) | TLS by default, Server lockstep, database migrations, and the move to Server's console. |
 | [Upgrade from 1.0 to 1.5](ops/upgrade-1.5.md) | Migrations, pool sizing, Server lockstep, Confluence key rotation and operational changes. |

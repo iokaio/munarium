@@ -2,6 +2,7 @@
 """Independent failure controls for the shared gate execution contract."""
 
 import copy
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
+import check_code_mode_tests
 import test_validation
 from check_matrix_contract import VENDORED, check as check_matrix_contract
 from matrix_pin import PIN_RS, pin_matrix_root, tracked_values
@@ -26,6 +28,7 @@ from gate_catalog import (
     check_crate_table,
     crate_table,
     dependency_names,
+    destructive_ddl,
     execute,
     load,
 )
@@ -42,6 +45,42 @@ COMPAT_COMMANDS = [
         "-s", "tools/compat", "-p", "test_compat.py",
     ],
 ]
+CODE_MODE_TESTS = [
+    "cargo", "test", "--locked", "-p", "munarium-server", "--lib",
+    "--features", "code-mode",
+]
+
+WITHOUT_CODE_MODE = [
+    "cargo", "test", "--locked", "-p", "munarium-server", "--no-default-features",
+]
+CLIPPY_WITHOUT = [
+    "cargo", "clippy", "--locked", "-p", "munarium-server",
+    "--no-default-features", "--all-targets", "--", "-D", "warnings",
+]
+
+
+def git_fixture(root):
+    """Commit `root/contract` in a new repository there. Returns the environment used.
+
+    It leaves out every GIT_ variable of the caller: GIT_DIR would send these
+    commands, which write, to the caller's repository instead.
+    """
+    env = {
+        **{name: value for name, value in os.environ.items() if not name.upper().startswith("GIT_")},
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    }
+    for argv in (
+        ["git", "init", "-q"],
+        ["git", "add", "contract"],
+        ["git", "commit", "-q", "--no-gpg-sign", "-m", "fixture"],
+    ):
+        subprocess.run(argv, cwd=root, env=env, check=True, capture_output=True)
+    return env
 
 
 def catalog_step(catalog, step_id):
@@ -318,6 +357,125 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(step["cwd"], "server")
                 self.assertEqual(step["prerequisites"], ["py"])
 
+    def test_regeneration_gate_runs_the_whole_module(self):
+        step = catalog_step(load(), "regenerate.regression")
+        self.assertEqual(
+            step["commands"], [["{python}", "-m", "unittest", "tools.test_regenerate"]]
+        )
+        self.assertTrue(step["required"])
+        self.assertEqual(step["cwd"], "server")
+        self.assertEqual(step["prerequisites"], ["py", "git"])
+        local = (ROOT / "server/gates.ps1").read_text(encoding="utf-8")
+        self.assertRegex(local, r"(?m)^ +Add-CatalogSteps @\([^)]*'regenerate\.regression'")
+
+    def test_workspace_gate_runs_every_test_program(self):
+        step = catalog_step(load(), "tests.workspace")
+        self.assertEqual(
+            step["commands"], [["cargo", "test", "--workspace", "--no-fail-fast"]]
+        )
+        self.assertTrue(step["required"])
+        self.assertEqual(step["cwd"], "server")
+
+    def test_code_mode_gate_lists_its_tests_and_then_runs_them(self):
+        catalog = load()
+        for step_id, command, before in (
+            ("inventory.code-mode", ["{python}", "tools/check_code_mode_tests.py"], []),
+            ("tests.code-mode", CODE_MODE_TESTS, ["inventory.code-mode"]),
+            ("tests.without-code-mode", WITHOUT_CODE_MODE, ["inventory.code-mode"]),
+        ):
+            with self.subTest(step=step_id):
+                step = catalog_step(catalog, step_id)
+                self.assertEqual(step["commands"], [command])
+                self.assertEqual(step["depends_on"], before)
+                self.assertTrue(step["required"])
+                self.assertEqual(step["cwd"], "server")
+        local = (ROOT / "server/tools/validation-tiers.ps1").read_text(encoding="utf-8")
+        lint = catalog_step(catalog, "clippy.without-code-mode")
+        self.assertTrue(lint["required"])
+        self.assertEqual(lint["commands"], [
+            CLIPPY_WITHOUT,
+            CLIPPY_WITHOUT[:6] + ["--features", "vector-diskann"] + CLIPPY_WITHOUT[6:],
+        ])
+        gates = (ROOT / "server/gates.ps1").read_text(encoding="utf-8")
+        self.assertRegex(gates, r"(?m)^ +Add-CatalogSteps @\([^)]*'clippy\.without-code-mode'")
+        for step_id in ("inventory.code-mode", "tests.code-mode", "tests.without-code-mode"):
+            self.assertEqual(local.count(f"Invoke-CatalogCommand '{step_id}'"), 1)
+            self.assertEqual(local.count(f"Add-ValidationStep '{step_id}'"), 1)
+            block = local.split(f"Add-ValidationStep '{step_id}'", 1)[1].split(
+                "Add-ValidationStep", 1
+            )[0]
+            self.assertIn("MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl", block)
+            if step_id.startswith("tests."):
+                self.assertIn(f"Invoke-CatalogCommand '{step_id}' -Tests", block)
+                self.assertIn("-DependsOn @('postgres.setup','inventory.code-mode')", block)
+
+    def test_code_mode_tests_must_exist_and_run(self):
+        def run(feature, ignored, *, default=None, without=("legacy::only",), skipped=()):
+            """Model the three builds and both ignored lists."""
+
+            def cargo(command, **_):
+                listed = ["api::old", "db::old"]
+                if "--no-default-features" in command:
+                    listed = skipped if "--ignored" in command else listed + list(without)
+                elif "--features" in command:
+                    self.assertIn("code-mode", command)
+                    listed = ignored if "--ignored" in command else listed + feature
+                else:
+                    listed += feature if default is None else default
+                text = "".join(f"{name}: test\n" for name in listed)
+                text += f"\n{len(listed)} tests, 0 benchmarks\n"
+                return subprocess.CompletedProcess(command, 0, stdout=text)
+
+            return cargo
+
+        database = {"MUNARIUM_TEST_DATABASE_URL": "postgres://test"}
+        new = ["compute::new", "mcp::pg_new"]
+        for stream in ("stdout", "stderr"):
+            quiet = patch.object(sys, stream, io.StringIO())
+            quiet.start()
+            self.addCleanup(quiet.stop)
+        # Another ignored test is not this check's subject.
+        self.assertEqual(check_code_mode_tests.main(database, run(new, ["db::old"])), 0)
+        for feature, ignored in (([], []), (new, ["mcp::pg_new"])):
+            with self.subTest(feature=feature, ignored=ignored):
+                self.assertEqual(
+                    check_code_mode_tests.main(database, run(feature, ignored)), 1
+                )
+        for overrides in (
+            {"without": []},
+            {"skipped": ["legacy::only"]},
+            {"default": ["legacy::only"]},
+            {"default": new + ["unexpected"]},
+        ):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(check_code_mode_tests.main(database, run(new, [], **overrides)), 1)
+        # Without a database the PostgreSQL tests would return early or be ignored.
+        self.assertEqual(check_code_mode_tests.main({}, run(new, [])), 1)
+        failing = Mock(side_effect=subprocess.CalledProcessError(101, "cargo"))
+        self.assertEqual(check_code_mode_tests.main(database, failing), 1)
+        for output in ("", "a: test\n", "a: test\n\n2 tests, 0 benchmarks\n"):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                check_code_mode_tests.names(output)
+        self.assertEqual(
+            check_code_mode_tests.names("a: test\n\n1 test, 0 benchmarks\n"), {"a"}
+        )
+
+    def test_postgres_readiness_waits_for_tcp(self):
+        # The image starts a temporary socket-only server during initialization.
+        workflow = (ROOT / ".github/workflows/server-ci.yml").read_text(encoding="utf-8")
+        with self.subTest(path="server-ci.yml"):
+            self.assertEqual(
+                re.findall(r'--health-cmd "pg_isready (.+)"', workflow),
+                ["-h 127.0.0.1 -U platform_test", "-h 127.0.0.1 -U munarium"],
+            )
+        for path, command in (
+            ("validation-tiers.ps1", "'pg_isready','-h','127.0.0.1','-U','munarium'"),
+            ("compat/compat_local.py", '"pg_isready", "-h", "127.0.0.1", "-U", "munarium"'),
+        ):
+            with self.subTest(path=path):
+                source = (ROOT / "server/tools" / path).read_text(encoding="utf-8")
+                self.assertEqual(source.count(command), 1)
+
     def test_ci_pin_checkout_matches_the_tracked_pin(self):
         # The second Matrix checkout must be the exact publisher revision the
         # generated pin names, and the audited extraction stays the input of
@@ -493,21 +651,7 @@ class CatalogTests(unittest.TestCase):
         (matrix / "contract/publish.py").write_text(
             "import sys\nsys.exit(0)\n", encoding="utf-8"
         )
-        env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_AUTHOR_NAME": "fixture",
-            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-            "GIT_COMMITTER_NAME": "fixture",
-            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
-        }
-        for argv in (
-            ["git", "init", "-q"],
-            ["git", "add", "contract"],
-            ["git", "commit", "-q", "--no-gpg-sign", "-m", "fixture"],
-        ):
-            subprocess.run(argv, cwd=matrix, env=env, check=True, capture_output=True)
+        env = git_fixture(matrix)
         env["MUNARIUM_MATRIX_PIN_ROOT"] = str(matrix)
         result = subprocess.run(
             [sys.executable, "tools/matrix_pin.py", "--check"],
@@ -517,6 +661,33 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("not the pinned publisher", result.stderr)
         self.assertIn(tracked_values()["publisher_revision"], result.stderr)
         self.assertTrue(PIN_RS.is_file())
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable")
+    def test_a_git_fixture_leaves_the_callers_repository_untouched(self):
+        def repository(name):
+            (self.root / name / "contract").mkdir(parents=True)
+            (self.root / name / "contract/file").write_text(name, encoding="utf-8")
+            return self.root / name
+
+        def contents(root):
+            return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+        caller = repository("caller")
+        git_fixture(caller)
+        before = contents(caller)
+        self.assertIn(Path(".git/config"), before)
+        # As in a linked worktree, the files are not beside the repository.
+        # `git init` then writes their place into the repository's config.
+        settings = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(repository("files"))}
+        with patch.dict(os.environ, settings):
+            fixture = repository("fixture")
+            env = git_fixture(fixture)
+        self.assertEqual(contents(caller), before)
+        self.assertTrue(settings.keys().isdisjoint(env))
+        committed = subprocess.run(
+            ["git", "show", "HEAD:contract/file"], cwd=fixture, env=env, check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(committed.stdout, "fixture")
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 unavailable")
     def test_local_adapter_retains_commands_and_failure(self):
@@ -679,6 +850,65 @@ class CatalogTests(unittest.TestCase):
         )
         boundaries("migrations", self.root)
 
+    def test_migration_allows_multiple_check_replacements_in_one_alter(self):
+        sql = """
+            ALTER TABLE example
+                DROP CONSTRAINT size_check,
+                ADD CONSTRAINT size_check CHECK (octet_length(payload) <= 134217728),
+                DROP CONSTRAINT kind_check,
+                ADD CONSTRAINT kind_check CHECK (kind IN ('a', 'b'));
+        """
+        self.assertFalse(destructive_ddl(sql))
+        self.assertFalse(destructive_ddl("DO $$ BEGIN " + sql + " END $$;"))
+
+    def test_migration_checks_each_drop_and_its_replacement(self):
+        drop = "ALTER TABLE t DROP CONSTRAINT c"
+        check = "ADD CONSTRAINT c CHECK (a IN (1, 2))"
+        for sql in (
+            "ALTER TABLE t ADD COLUMN a TEXT, DROP COLUMN b;",
+            "ALTER TABLE t ADD COLUMN a TEXT, DROP b;",
+            "ALTER TABLE t ADD COLUMN a TEXT, ALTER COLUMN b DROP NOT NULL;",
+            f"{drop}; SELECT 1 AS \"; ALTER TABLE t {check};\";",
+            f"{drop}; /* outer /* inner */ ALTER TABLE t {check}; */",
+            f"{drop}, ADD CONSTRAINT other CHECK (true);",
+            f"{drop}, ADD CONSTRAINT c UNIQUE (a);",
+            f"{drop}, ADD CONSTRAINT c PRIMARY KEY (a);",
+            f"{drop}, ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES t (a);",
+            f"{drop}, ADD CONSTRAINT c EXCLUDE (a WITH =);",
+            f"ALTER TABLE t DROP CONSTRAINT IF EXISTS c, {check};",
+            f"{drop}, DROP CONSTRAINT d, {check}, ADD CONSTRAINT d CHECK (true);",
+            f"{drop}, ADD COLUMN b TEXT, {check};",
+            f"{drop}, {check} NOT VALID;",
+            'ALTER TABLE t DROP CONSTRAINT "c", ADD CONSTRAINT "c" CHECK (true);',
+            f"{drop}, {check}; ALTER TABLE other DROP CONSTRAINT c;",
+            f"{drop}, {check}; DROP TABLE other;",
+            "ALTER TABLE t ADD COLUMN a TEXT, DROP CONSTRAINT c;",
+            f"{drop}; ALTER TABLE other {check};",
+            f"{drop}; ALTER TABLE t ADD CONSTRAINT other CHECK (true);",
+            f"{drop}; ALTER TABLE t ADD CONSTRAINT c UNIQUE (a);",
+            f"{drop}; -- ALTER TABLE t {check};",
+            f"{drop}; /* ALTER TABLE t {check}; */",
+            f"{drop}; SELECT 'ALTER TABLE t {check};';",
+            f"{drop}; SELECT $tag$ALTER TABLE t {check};$tag$;",
+            f"{drop}, {check}, DROP COLUMN b;",
+            f"{drop}, DROP CONSTRAINT d, {check};",
+            f"{drop}; ALTER TABLE t DROP CONSTRAINT d; ALTER TABLE t {check};",
+            "DO LANGUAGE plpgsql $$ BEGIN ALTER TABLE t DROP COLUMN a; END $$;",
+            "DO /* c */ $$ BEGIN ALTER TABLE t DROP COLUMN a; END $$;",
+            "DO 'BEGIN ALTER TABLE t DROP COLUMN a; END';",
+            "DO $$ BEGIN EXECUTE 'ALTER TABLE t DROP COLUMN a'; END $$;",
+            "DO $$ BEGIN EXECUTE format('ALTER TABLE %I DROP COLUMN a', x); END $$;",
+            "CREATE FUNCTION f() RETURNS void AS $$ BEGIN ALTER TABLE t DROP COLUMN a; "
+            "END $$ LANGUAGE plpgsql; SELECT f();",
+            r"SELECT E'it\'s'; ALTER TABLE t DROP COLUMN a; SELECT 'x';",
+            "SELECT $q$DROP TABLE t$q$;",
+            "SELECT 'ALTER TABLE t DROP a';",
+            r"SELECT E'it\'s';",
+            f"DO $$ BEGIN {drop}; END $$;",
+        ):
+            with self.subTest(sql=sql):
+                self.assertTrue(destructive_ddl(sql))
+
     def test_missing_source_is_not_success(self):
         for kind in ("retrieval", "migrations"):
             with self.assertRaises(ValueError):
@@ -724,11 +954,36 @@ class CatalogTests(unittest.TestCase):
             lambda c: catalog_step(c, "compat.regression").update(commands=[["true"]]),
             lambda c: catalog_step(c, "compat.regression")["commands"][0].__setitem__(5, "tools"),
             lambda c: catalog_step(c, "compat.regression")["commands"][0].__setitem__(7, "test_none.py"),
+            lambda c: c["steps"].remove(catalog_step(c, "regenerate.regression")),
+            lambda c: catalog_step(c, "regenerate.regression").update(required=False),
+            lambda c: catalog_step(c, "regenerate.regression").update(commands=[["true"]]),
+            lambda c: catalog_step(c, "regenerate.regression")["commands"][0].extend(["-k", "inventory"]),
+            # A failing test program does not hide the ones after it.
+            lambda c: catalog_step(c, "tests.workspace")["commands"][0].remove("--no-fail-fast"),
+            lambda c: catalog_step(c, "tests.workspace")["commands"][0].append("--lib"),
+            # Code Mode: the feature, the whole library, and the check before it.
+            lambda c: c["steps"].remove(catalog_step(c, "tests.code-mode")),
+            lambda c: catalog_step(c, "tests.code-mode").update(required=False),
+            lambda c: catalog_step(c, "tests.code-mode").update(depends_on=[]),
+            lambda c: catalog_step(c, "tests.code-mode").update(commands=[CODE_MODE_TESTS[:-2]]),
+            lambda c: catalog_step(c, "tests.code-mode")["commands"][0].append("compute"),
+            lambda c: c["steps"].remove(catalog_step(c, "tests.without-code-mode")),
+            lambda c: catalog_step(c, "tests.without-code-mode").update(required=False),
+            lambda c: catalog_step(c, "tests.without-code-mode").update(depends_on=[]),
+            lambda c: catalog_step(c, "tests.without-code-mode").update(commands=[WITHOUT_CODE_MODE[:-1]]),
+            lambda c: catalog_step(c, "tests.without-code-mode")["commands"][0].append("--lib"),
+            lambda c: catalog_step(c, "tests.without-code-mode")["commands"][0].append("compute"),
+            lambda c: c["steps"].remove(catalog_step(c, "clippy.without-code-mode")),
+            lambda c: catalog_step(c, "clippy.without-code-mode")["commands"][0].remove("--no-default-features"),
+            lambda c: catalog_step(c, "clippy.without-code-mode")["commands"].pop(),
+            lambda c: c["steps"].remove(catalog_step(c, "inventory.code-mode")),
+            lambda c: catalog_step(c, "inventory.code-mode").update(commands=[["true"]]),
         ):
             broken = copy.deepcopy(catalog)
             edit(broken)
             with self.assertRaises(ValueError):
                 check(workflow, broken, baseline)
+        runner = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ steps.worker_runner.outputs.runner }}"
         for old, new in (
             ("mirror.gcr.io/pgvector/pgvector:", "pgvector/pgvector:"),
             ("vars.DOCKERHUB_AUTHENTICATED_PULLS == 'true'", "true"),
@@ -762,8 +1017,75 @@ class CatalogTests(unittest.TestCase):
             ("  terraform:\n    permissions:\n      contents: read\n", "  terraform:\n"),
 
             ("arguments: --all-features", 'arguments: ""'),
+            # Code Mode tests, the worker's own job and its dependency check.
+            (" tests.without-code-mode", ""),
+            (" clippy.without-code-mode", ""),
+            ("gate_catalog.py inventory.code-mode tests.code-mode", "gate_catalog.py tests.code-mode"),
+            ("gate_catalog.py inventory.code-mode tests.code-mode", "gate_catalog.py inventory.code-mode"),
+            ("  compute:\n    permissions:\n      contents: read\n", "  compute:\n"),
+            ("  compute:\n    permissions:\n      contents: read\n", "  compute:\n    permissions:\n      contents: read\n      packages: write\n"),
+            ("  compute:\n", "  compute:\n    if: false\n"),
+            ("    timeout-minutes: 60\n", ""),
+            ("        shell: bash\n        working-directory: server/compute\n", "        working-directory: server/compute\n"),
+            ("cargo clippy --locked --workspace --all-targets -- -D warnings", "true"),
+            ("--features worker/test-engine -- -D warnings", "-- -D warnings"),
+            ("test \"$(id -u)\" -ne 0", "true"),
+            ("sudo -n systemd-run --quiet --wait --pipe", "sudo -n systemd-run"),
+            ("--uid=$(id -u) --gid=$(id -g)", ""),
+            ("--property=NoNewPrivileges=yes", ""),
+            ("--property=MemoryMax=4G", ""),
+            ("--property=CPUQuota=200%", ""),
+            ("--setenv=RUST_TEST_THREADS=1", ""),
+            (f"worker tests with the stand-in\n        env:\n          {runner}", "worker tests with the stand-in"),
+            (f"engine and worker tests with the embedded engine\n        env:\n          {runner}", "engine and worker tests with the embedded engine"),
+            ('grep -Fxq "test $name ... ok" "$RUNNER_TEMP/stand-in.log"', "true"),
+            *((case, "") for case in (
+                "connection_budget_counts_refusals_and_rejects_oversized_membership",
+                "disconnected_transfer_is_reaped_before_returning_room",
+                "one_connection_one_spend_and_one_cleanup",
+                "park_coalesce_expire_and_recover",
+                "reject_invalid_and_mismatched_identities",
+                "root_removal_stops_binds_and_closes_the_old_transport",
+                "rotation_keeps_cleanup_on_original_control",
+                "silent_lookup_changes_ticket_and_silent_owner_cannot_block_progress",
+                "unnamed_worker_registers_on_default_queue",
+                "unused_ready_expires_and_does_not_resurrect_ticket",
+                "volunteer_yields_to_large_only_after_grant",
+            )),
+            ("cargo test --locked -p worker --features test-engine", "cargo test --locked -p worker"),
+            ("^test thousand_runs ", "^test "),
+            ("cargo test --locked --release -p engine -p worker", "cargo test --locked -p engine -p worker"),
+            ("cargo test --locked --release -p engine -p worker", "cargo test --locked --release -p worker"),
+            ("^test two_full_tables ", "^test "),
+            ("-p munarium-compute-wire --features test-worker", "-p munarium-compute-wire"),
+            ("^test service::cancel_releases_slot ", "^test "),
+            ("cargo fmt --all --check", "true"),
+            (" --cargo-target x86_64-unknown-linux-gnu", ""),
+            (" --cargo-target aarch64-unknown-linux-gnu", ""),
+            ("--platform linux/amd64", ""),
+            ("--build-arg BUILDKIT_SYNTAX=mirror.gcr.io/docker/dockerfile:1", ""),
+            ("third_party_notices.py --check --workspace compute", "third_party_notices.py --workspace compute"),
+            ("--build-arg DOCKER_HUB=mirror.gcr.io", ""),
+            ("run: worker/tests/image.sh munarium-compute-worker", "run: true"),
+            ("-f docker-compose.code-mode.yml config --quiet", "config --quiet"),
+            # Large tables: the cases, the one left out, their number, and Compose.
+            ("--test trial -- large ", "--test trial -- "),
+            ('-- large "full reads"', '-- large "full"'),
+            ("-p engine -p worker --test trial", "-p worker --test trial"),
+            ('large.log")" = 30', 'large.log")" != 0'),
+            ("          -f docker-compose.code-mode-large.yml config --quiet\n", "          config --quiet\n"),
+            (
+                "          manifest-path: server/compute/Cargo.toml\n"
+                "          arguments: --all-features --config server/deny.toml\n",
+                "          manifest-path: server/Cargo.toml\n"
+                "          arguments: --all-features\n",
+            ),
+            ("--all-features --config server/deny.toml", "--all-features"),
             ("terraform fmt -check -recursive", "true"),
             ("gate_catalog.py clippy.default", "gate_catalog.py format"),
+            ("regenerate.regression format", "format"),
+            ("pg_isready -h 127.0.0.1 -U platform_test", "pg_isready -U platform_test"),
+            ("pg_isready -h 127.0.0.1 -U munarium", "pg_isready -U munarium"),
             ("repository: iokaio/munarium-matrix", "repository: missing/matrix"),
             # The pinned Matrix checkout, its path and the variable that selects it.
             (

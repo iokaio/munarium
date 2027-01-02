@@ -158,12 +158,20 @@ Since 1.5.0 the Server can expose a Model Context Protocol endpoint. It is off b
 - Enable with `MUNARIUM_MCP=enabled`. It registers `POST /mcp` on the REST listener and
   requires authentication and `MUNARIUM_TOKEN_SECRET`.
 - A caller needs a capability token that carries the `mcp` scope.
-- Six tools: `list`, `search`, `ask`, `get_session`, `close_session` and `get_evidence`.
+- The default route has six tools, `list`, `search`, `ask`, `get_session`, `close_session` and `get_evidence`.
 - `ask` can generate text and spend tokens. New `ask` executions need
   `MUNARIUM_MCP_PAID_TOOLS=enabled`, and generation also needs a policy file named by
   `MUNARIUM_MCP_GENERATION_POLICY`.
-- Nothing else is reachable over MCP. Ingestion, runbook authoring, index builds, token
-  issuance and ledger writes stay on REST and gRPC.
+- Ingestion, runbook authoring, index builds, token issuance and ledger writes stay
+  on REST and gRPC.
+
+Server 1.7 source adds named sets. Default builds include the worker connection
+and can offer `get_evidence` and `compute_evidence` on `POST /mcp/evidence`.
+The set and the tenant switch start off. The credential needs the set grant,
+`mcp`, `evidence_read` and `evidence_code` for computation. Check `tools/list`
+on the specific URL. The `describe` mode returns the manifest projection.
+The `run` mode evaluates a short JavaScript function over one sealed CSV
+table. Treat a `derived` result as unverified. See [Operate Code Mode](../../server/docs/ops/code-mode.md).
 
 Source: [operating the MCP endpoint](../../server/docs/ops/mcp.md).
 

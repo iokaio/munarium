@@ -220,6 +220,7 @@ public class PlatformSmokes
             {
                 Filename = "public/handbook.md", MediaType = "text/markdown",
                 ContentBase64 = B64("The public handbook grants twenty vacation days."),
+                DocumentDate = "2026-03-31",
             },
             new IngestFile
             {
@@ -228,6 +229,9 @@ public class PlatformSmokes
             },
         ]);
         Expect(batch.Count == 2, $"expected 2 results, got {batch.Count}");
+        Expect(
+            batch[0].DocumentDate == "2026-03-31" && batch[1].DocumentDate is null,
+            $"the stated document date must come back: {batch[0].DocumentDate}");
         Expect(
             Nth(batch, 0, "batch").BoundTo.SequenceEqual(["ent-public"])
                 && Nth(batch, 1, "batch").BoundTo.SequenceEqual(["ent-secret"]),
@@ -588,12 +592,12 @@ public class PlatformSmokes
         };
 
         // CLIENT-side guard: an over-cap chunk never leaves the process.
-        var oversized = Enumerable.Range(0, 501)
+        var oversized = Enumerable.Range(0, 5001)
             .Select(i => File($"bulkdocs/f{i}.md", "x"))
             .ToArray();
         var capError = await Assert.ThrowsAsync<InvalidInputException>(() =>
             loader.Ingest.BulkChunkAsync("blk-any", oversized));
-        Expect(capError.Message.Contains("500"), $"cap error must name the cap: {capError.Message}");
+        Expect(capError.Message.Contains("5000"), $"cap error must name the cap: {capError.Message}");
 
         // Manifest validation server-side: duplicates rejected whole.
         await Assert.ThrowsAsync<InvalidInputException>(() =>

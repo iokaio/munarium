@@ -11,8 +11,8 @@ Nothing on this page is decided.
 ## 1.6 today
 
 - **Extraction.** Server extracts DOCX, PDF, spreadsheet and Markdown
-  content locally. OCR is available through a feature-gated local
-  extractor and through paid Azure Document Intelligence escalation
+  content locally. Only library callers can enable local image OCR.
+  Server can use paid Azure Document Intelligence escalation
   ([document intelligence](../../server/docs/guides/document-intelligence.md)).
 - **Citations.** Point to paragraphs, pages, and spreadsheet cells
   ([citation locators](../../server/docs/reference/citation-locators.md)).

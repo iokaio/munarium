@@ -40,15 +40,18 @@ use munarium_core::{KernelError, Result};
 
 use crate::build_metrics::{BuildMetrics, BuildTimer, IndexBuildPhase, IndexBuildTimer, Observer};
 use crate::damage::{PublicationCheck, PublicationGate};
+use crate::parts::Division;
+use munarium_datastore::documents::DocumentFacts;
 use munarium_datastore::model::*;
 use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
 use munarium_datastore::store::{ArtifactStore, LocalFileStore};
 use munarium_datastore::PreparedChunk;
-use munarium_retrieval_pg::direct::SpooledChunks;
+use munarium_retrieval_pg::direct::{BuiltChunk, SpooledChunks};
 use munarium_retrieval_pg::export::ExportedSource;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{
-    ArtifactCatalog, ArtifactState, BindingSlot, FencedBind, InsertOutcome, NewArtifact,
+    ArtifactCatalog, ArtifactRow, ArtifactState, BindingSlot, FencedBind, InsertOutcome,
+    NewArtifact,
 };
 use munarium_store_pg::attempts::{
     reconcile_sealed, AttemptMode, AttemptState, BuildAttempts, ClaimOutcome, IntentState,
@@ -196,11 +199,14 @@ pub struct MirrorContext {
     pub faults: Option<FaultHook>,
     /// Where build cost is reported. `None` records nothing.
     pub observer: Option<Observer>,
-    /// The exact-vs-approximate vector decision for DIRECT builds (§6.3).
+    /// The exact-vs-approximate vector decision for builds (§6.3).
     /// Mirror builds ignore it: the mirror is the reference reconstruction
     /// and stays exact. Lives here rather than in an env read inside the
     /// build, so a test can pin it and the server reads env at its edge.
     pub vector_policy: VectorPolicy,
+    /// Passages that one part of an index holds at most. `None` seals every
+    /// index version into one artifact. See [`crate::parts`].
+    pub part_passages: Option<u64>,
     /// The job claim a QUEUED build runs under (ClearView R4). `None` for a
     /// synchronous build, which keeps its existing artifact-attempt authority
     /// unchanged. With `Some`, the build links its attempt to the claim,
@@ -395,6 +401,44 @@ enum Acquired {
     Finished(MirrorOutcome),
 }
 
+/// The plan for a build of this version, and its hash. If an artifact with
+/// this plan was retired, the plan also says how often it is repeated. The
+/// hash is part of the manifest, so the new artifact has another id than the
+/// retired one, whose files are being removed.
+async fn unspent_plan(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    plan: &ArtifactBuildPlan,
+) -> Result<(ArtifactBuildPlan, String)> {
+    let artifacts = ctx.catalog.artifacts_for_version(index_version_id).await?;
+    let (retired, kept): (Vec<_>, Vec<_>) = artifacts
+        .into_iter()
+        .partition(|a| a.state == ArtifactState::Retired);
+    let spent = |hash: &str| {
+        let has = |a: &ArtifactRow| a.artifact_plan_sha256 == hash;
+        retired.iter().any(has) && !kept.iter().any(has)
+    };
+    let mut repeated = plan.clone();
+    let mut repetition = 0;
+    loop {
+        let hash = repeated
+            .plan_sha256()
+            .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+        if !spent(&hash) {
+            return Ok((repeated, hash));
+        }
+        repetition += 1;
+        repeated.clone_from(plan);
+        repeated.shaper.decisions.push(ShaperDecision {
+            setting: "plan.repetition".into(),
+            chosen: Param::Int(repetition),
+            because: "the earlier artifact with this plan is no longer kept".into(),
+            threshold: None,
+            observed: None,
+        });
+    }
+}
+
 /// Steps 3a and 3b, shared by mirror and direct builds: reuse a verified
 /// artifact, defer to a live attempt on the plan, or claim a new attempt.
 ///
@@ -429,9 +473,22 @@ async fn acquire_attempt(
                 // A reused artifact is this build's result, so a blocked
                 // one is refused before it is bound or reported as built.
                 guard_blocked_publication(ctx, index_version_id, &existing.artifact_id).await?;
-                if let Some(fence) = &ctx.job_fence {
+                let alone = ctx.catalog.only_a_part(&existing).await?;
+                if let Some(fence) = ctx.job_fence.as_ref().filter(|_| !alone) {
                     bind_staged_fenced(ctx, index_version_id, &existing.artifact_id, fence).await?;
                     record_disposition(ctx, fence, index_version_id, "reused").await;
+                } else if !alone
+                    && ctx.catalog.is_given_up(index_version_id).await?
+                    && ctx
+                        .attempts
+                        .sealed_for_plan(index_version_id, plan_hash)
+                        .await?
+                        .is_none()
+                {
+                    // A version that was given up can still have its artifact,
+                    // as a part of a newer index. While an attempt holds the
+                    // plan, as when the version is built again, its owner binds.
+                    bind_staged_if_empty(ctx, index_version_id, &existing.artifact_id).await?;
                 }
                 return Ok(Acquired::Finished(MirrorOutcome::AlreadyBuilt {
                     artifact_id: existing.artifact_id,
@@ -564,12 +621,38 @@ pub enum ChunkFeed<'a> {
         count: u64,
         byte_limit: u64,
     },
+    /// Passages of this build, read on from where the part before this one
+    /// stopped. For a version whose passages are nowhere else.
+    InOrder(InOrder<'a>),
+}
+
+/// See [`ChunkFeed::InOrder`].
+#[derive(Clone)]
+pub struct InOrder<'a> {
+    pub(crate) passages: Arc<tokio::sync::Mutex<PreparedPassages<'a>>>,
+    /// Where a semantic index gets its vectors.
+    pub(crate) learned: Option<Arc<crate::inference::LearnedVectors<'a>>>,
+}
+
+/// The passages of a build in the order of its documents.
+pub enum PreparedPassages<'a> {
+    Memory(std::vec::IntoIter<BuiltChunk>),
+    Spool(SpooledChunks<'a>),
+}
+
+impl PreparedPassages<'_> {
+    async fn next(&mut self) -> Result<Option<BuiltChunk>> {
+        match self {
+            Self::Memory(chunks) => Ok(chunks.next()),
+            Self::Spool(reader) => reader.next_chunk().await,
+        }
+    }
 }
 
 const BOUNDED_STAGE_MARKER: &str = ".bounded-seal";
 
 enum SealWriter {
-    Memory(ShardWriter),
+    Memory(Box<ShardWriter>),
     Bounded(Box<BoundedShardWriter>),
 }
 
@@ -580,6 +663,7 @@ async fn stage_spooled(
     mut reader: SpooledChunks<'_>,
     count: u64,
     byte_limit: u64,
+    documents: Option<Vec<DocumentFacts>>,
 ) -> Result<(BoundedShardWriter, Arc<std::fs::File>)> {
     let seal_dir = seal_dir.to_owned();
     let (send, mut receive) = tokio::sync::mpsc::channel(1);
@@ -601,6 +685,11 @@ async fn stage_spooled(
             .map_err(|e| KernelError::Storage(format!("bounded stage: {e}")))?;
         let mut writer = ShardWriter::bounded(dimensions, staging, byte_limit)
             .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        if let Some(documents) = documents {
+            writer = writer
+                .with_documents(documents)
+                .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        }
         while let Some(chunk) = receive.blocking_recv() {
             writer
                 .add(chunk)
@@ -646,6 +735,19 @@ pub async fn mirror_index(
     spec: &BuildSpec,
     plan: &ArtifactBuildPlan,
 ) -> Result<MirrorOutcome> {
+    mirror_index_in(ctx, pg, target, index_version_id, spec, plan, None).await
+}
+
+/// [`mirror_index`] for the documents that `division` does not keep.
+pub(crate) async fn mirror_index_in(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    target: MirrorTarget<'_>,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    plan: &ArtifactBuildPlan,
+    division: Option<&Division>,
+) -> Result<MirrorOutcome> {
     if !spec.reconstructed {
         return Err(KernelError::InvalidInput(
             "a mirror build's BuildSpec must be marked reconstructed: it is a best reassembly of \
@@ -659,12 +761,10 @@ pub async fn mirror_index(
             spec.scope.id
         )));
     }
-    let plan_hash = plan
-        .plan_sha256()
-        .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+    let (plan, plan_hash) = &unspent_plan(ctx, index_version_id, plan).await?;
 
     let attempt_id =
-        match acquire_attempt(ctx, index_version_id, &plan_hash, AttemptMode::Mirror).await? {
+        match acquire_attempt(ctx, index_version_id, plan_hash, AttemptMode::Mirror).await? {
             Acquired::Claimed(id) => id,
             Acquired::Finished(done) => {
                 let outcome = Ok(done);
@@ -687,6 +787,7 @@ pub async fn mirror_index(
         &attempt_id,
         &mut timer,
         None,
+        division,
     )
     .await;
     report(ctx, "mirror", &timer, &outcome);
@@ -776,6 +877,7 @@ pub async fn direct_index(
         plan,
         ChunkFeed::Prepared(chunks),
         None,
+        None,
     )
     .await
 }
@@ -790,6 +892,7 @@ pub(crate) async fn direct_index_with_feed(
     plan: &ArtifactBuildPlan,
     feed: ChunkFeed<'_>,
     index_timer: Option<&mut IndexBuildTimer<'_>>,
+    division: Option<&Division>,
 ) -> Result<MirrorOutcome> {
     if spec.reconstructed {
         return Err(KernelError::InvalidInput(
@@ -826,12 +929,10 @@ pub(crate) async fn direct_index_with_feed(
                 .into(),
         ));
     }
-    let plan_hash = plan
-        .plan_sha256()
-        .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+    let (plan, plan_hash) = &unspent_plan(ctx, index_version_id, plan).await?;
 
     let attempt_id =
-        match acquire_attempt(ctx, index_version_id, &plan_hash, AttemptMode::Direct).await? {
+        match acquire_attempt(ctx, index_version_id, plan_hash, AttemptMode::Direct).await? {
             Acquired::Claimed(id) => id,
             Acquired::Finished(done) => {
                 let outcome = Ok(done);
@@ -852,6 +953,7 @@ pub(crate) async fn direct_index_with_feed(
         &attempt_id,
         &mut timer,
         index_timer,
+        division,
     )
     .await;
     report(ctx, "direct", &timer, &outcome);
@@ -916,6 +1018,7 @@ async fn mirror_body(
     attempt_id: &str,
     timer: &mut BuildTimer,
     mut index_timer: Option<&mut IndexBuildTimer<'_>>,
+    division: Option<&Division>,
 ) -> Result<MirrorOutcome> {
     ctx.fault(BuildPhase::AfterClaim)?;
 
@@ -943,10 +1046,39 @@ async fn mirror_body(
     // stops it on every path out.
     let _beat = spawn_heartbeat(ctx, attempt_id, Arc::clone(&lease_lost));
 
+    // What a filter compares goes into the artifact, from the same rows that
+    // PostgreSQL filters by. A version without them keeps the older form.
+    let documents = pg
+        .recorded_filter_sources(index_version_id)
+        .await?
+        .map(|sources| -> Vec<_> {
+            let facts = |s: munarium_retrieval_pg::FilterSource| DocumentFacts {
+                source_id: s.source_id,
+                source_path: s.source_path,
+                media_type: s.media_type,
+                content_sha256: s.source_hash,
+                document_date: s.document_date,
+            };
+            sources.into_iter().map(facts).collect()
+        });
+    // The documents that this build seals, if other parts hold the rest.
+    let own = division.map(|division| division.own.as_slice());
+    let memory_writer = |documents: Option<Vec<DocumentFacts>>| {
+        let mut writer = ShardWriter::new(dims);
+        if let Some(division) = division {
+            writer = writer.with_parts(division.parts.clone(), division.passages);
+        }
+        match documents {
+            Some(documents) => writer
+                .with_documents(documents)
+                .map_err(|e| KernelError::Storage(format!("shard writer: {e}"))),
+            None => Ok(writer),
+        }
+    };
     let seal_dir = ctx.staging_dir(attempt_id);
     let (writer, chunks, stage_owner) = match feed {
         ChunkFeed::Export(export_target) => {
-            let mut writer = ShardWriter::new(dims);
+            let mut writer = memory_writer(documents)?;
             let add = |c: munarium_retrieval_pg::export::ExportedChunk| -> Result<()> {
                 writer
                     .add(PreparedChunk {
@@ -970,35 +1102,95 @@ async fn mirror_body(
             };
             let stats = match export_target {
                 MirrorTarget::Collection { collection_id } => {
-                    pg.export_collection_chunks(collection_id, index_version_id, add)
+                    pg.export_documents(collection_id, index_version_id, own, add)
                         .await
                 }
                 MirrorTarget::LegacyShape { .. } => {
                     pg.export_legacy_chunks(index_version_id, add).await
                 }
             }?;
-            (SealWriter::Memory(writer), stats.chunks, None)
+            (SealWriter::Memory(Box::new(writer)), stats.chunks, None)
         }
         ChunkFeed::Prepared(chunks) => {
-            let mut writer = ShardWriter::new(dims);
-            let count = chunks.len() as u64;
+            let mut writer = memory_writer(documents)?;
+            let count = division.map_or(chunks.len() as u64, |d| d.own_passages);
+            let own: Option<std::collections::HashSet<&str>> =
+                own.map(|own| own.iter().map(|d| d.source_id.as_str()).collect());
             for c in chunks {
+                if own.as_ref().is_some_and(|own| !own.contains(&*c.source_id)) {
+                    continue;
+                }
                 writer
                     .add(c)
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
             }
-            (SealWriter::Memory(writer), count, None)
+            (SealWriter::Memory(Box::new(writer)), count, None)
+        }
+        ChunkFeed::InOrder(InOrder { passages, learned }) => {
+            let mut writer = memory_writer(documents)?;
+            let own: Option<std::collections::HashSet<&str>> =
+                own.map(|own| own.iter().map(|d| d.source_id.as_str()).collect());
+            let expected = division.map(|division| division.own_passages);
+            let mut passages = passages.lock().await;
+            let mut count = 0;
+            let batch = learned.as_ref().map_or(1, |learned| learned.batch());
+            let mut waiting = Vec::with_capacity(batch);
+            // Documents of parts that exist already are passed over.
+            loop {
+                ctx.stop_if_signalled()?;
+                let next = match expected.is_none_or(|expected| count < expected) {
+                    true => passages.next().await?,
+                    false => None,
+                };
+                let end = next.is_none();
+                let next = next.filter(|chunk| {
+                    own.as_ref()
+                        .is_none_or(|own| own.contains(&*chunk.source_id))
+                });
+                count += next.is_some() as u64;
+                waiting.extend(next);
+                if waiting.len() < batch && !end {
+                    continue;
+                }
+                if let Some(learned) = &learned {
+                    learned.give(&mut waiting).await?;
+                }
+                for chunk in waiting.drain(..) {
+                    writer
+                        .add(crate::direct::artifact_chunk(chunk))
+                        .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
+                }
+                if end {
+                    break;
+                }
+            }
+            (SealWriter::Memory(Box::new(writer)), count, None)
         }
         ChunkFeed::Spooled {
             reader,
             count,
             byte_limit,
         } => {
+            if division.is_some() {
+                return Err(KernelError::InvalidInput(
+                    "a bounded direct seal holds the whole index version".into(),
+                ));
+            }
             let (writer, owner) =
-                stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit).await?;
+                stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit, documents).await?;
             (SealWriter::Bounded(Box::new(writer)), count, Some(owner))
         }
     };
+    if let (Some(division), SealWriter::Memory(writer)) = (division, &writer) {
+        // Together the parts hold every passage exactly once.
+        if writer.len() as u64 != division.own_passages {
+            return Err(KernelError::Storage(format!(
+                "{} passages were read for this part, {} were expected",
+                writer.len(),
+                division.own_passages
+            )));
+        }
+    }
     timer.finished_export();
     ctx.fault(BuildPhase::AfterExport)?;
     // ClearView R6: a safe boundary before the (long) seal.
@@ -1140,6 +1332,12 @@ async fn mirror_body(
         file_count: sealed.manifest.components.len() as i32,
         built_by: Some(ctx.node_id.clone()),
         attempt_id: Some(attempt_id.to_string()),
+        parts: division.map_or(Vec::new(), |division| {
+            let parts = division.parts.iter();
+            parts
+                .map(|p| (p.index_version_id.clone(), p.artifact_id.clone()))
+                .collect()
+        }),
     };
     match ctx.catalog.insert_sealed(&new).await? {
         InsertOutcome::Converged { .. } => {
@@ -1396,7 +1594,7 @@ async fn publish_and_verify(
 /// [`PublicationGate`]). The refusal is an `artifact-blocked` error that
 /// names only ids, so a build job records `artifact_blocked` (C2). An
 /// unavailable check refuses in `enforce` with `datastore-unavailable`.
-async fn guard_blocked_publication(
+pub(crate) async fn guard_blocked_publication(
     ctx: &MirrorContext,
     index_version_id: &str,
     artifact_id: &str,
@@ -1515,6 +1713,19 @@ fn require_intent_target(
     Ok(())
 }
 
+/// A part that is sealed before its head never answers by itself, so it gets
+/// no binding. The head names it.
+async fn is_only_a_part(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    artifact_id: &str,
+) -> Result<bool> {
+    match ctx.catalog.artifact(index_version_id, artifact_id).await? {
+        Some(artifact) => ctx.catalog.only_a_part(&artifact).await,
+        None => Ok(false),
+    }
+}
+
 /// Step 11 for a queued build: bind `staged` only if the slot is empty AND
 /// the job claim is still current, both under the job row's lock.
 async fn bind_staged_fenced(
@@ -1523,6 +1734,9 @@ async fn bind_staged_fenced(
     artifact_id: &str,
     fence: &JobFence,
 ) -> Result<bool> {
+    if is_only_a_part(ctx, index_version_id, artifact_id).await? {
+        return Ok(false);
+    }
     match ctx
         .catalog
         .bind_new_if_empty_fenced(
@@ -1536,7 +1750,7 @@ async fn bind_staged_fenced(
         .await?
     {
         FencedBind::Bound(_) => Ok(true),
-        FencedBind::Occupied => Ok(false),
+        FencedBind::Occupied => replace_other_space(ctx, index_version_id, artifact_id).await,
         FencedBind::Superseded => {
             tracing::warn!(
                 artifact_id = %artifact_id,
@@ -1545,6 +1759,59 @@ async fn bind_staged_fenced(
             Ok(false)
         }
     }
+}
+
+/// Name the embedding space of learned vectors in the plan. A search with a
+/// learned query vector reads only an artifact that names the same space.
+pub(crate) fn name_space(plan: &mut ArtifactBuildPlan, space: &str) {
+    plan.shaper.decisions.push(ShaperDecision {
+        setting: "vector.space".into(),
+        chosen: Param::Text(space.into()),
+        because: "the version is searched by these learned vectors".into(),
+        threshold: None,
+        observed: None,
+    });
+}
+
+/// Put `artifact_id` into an occupied `staged` slot if the occupant holds
+/// vectors of another space.
+///
+/// A copy of a semantic index that an earlier release built holds hash
+/// vectors. A search of that index can never use it, and the slot would keep
+/// the usable artifact out. Any builder may do this: both artifacts belong to
+/// the same version, and the compare-and-swap lets one of them win.
+async fn replace_other_space(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    artifact_id: &str,
+) -> Result<bool> {
+    let bound = ctx
+        .catalog
+        .binding(index_version_id, BindingSlot::Staged)
+        .await?;
+    let Some(bound) = bound.filter(|b| b.artifact_id != artifact_id) else {
+        return Ok(false);
+    };
+    let old = ctx
+        .catalog
+        .artifact(index_version_id, &bound.artifact_id)
+        .await?;
+    let new = ctx.catalog.artifact(index_version_id, artifact_id).await?;
+    let space = new.and_then(|a| a.vector_space);
+    if space.is_none() || old.and_then(|a| a.vector_space) == space {
+        return Ok(false);
+    }
+    ctx.catalog
+        .rebind(
+            index_version_id,
+            BindingSlot::Staged,
+            artifact_id,
+            bound.generation,
+            &ctx.node_id,
+            Some("the earlier copy holds no vectors of this semantic index"),
+        )
+        .await?;
+    Ok(true)
 }
 
 /// Record a version's disposition for a queued build, best effort: the
@@ -1595,12 +1862,15 @@ async fn bind_staged_if_empty(
     index_version_id: &str,
     artifact_id: &str,
 ) -> Result<bool> {
+    if is_only_a_part(ctx, index_version_id, artifact_id).await? {
+        return Ok(false);
+    }
     match ctx
         .catalog
         .binding(index_version_id, BindingSlot::Staged)
         .await?
     {
-        Some(_) => Ok(false),
+        Some(_) => replace_other_space(ctx, index_version_id, artifact_id).await,
         None => {
             ctx.catalog
                 .bind_new(
@@ -2094,29 +2364,35 @@ pub fn reconstructed_spec(
     }
 }
 
-/// The exact-vs-approximate decision for a direct build's vector leg.
+/// The exact-vs-approximate decision for the vector leg of a build, and the
+/// search list that a new approximate index records.
 ///
-/// One number, deliberately: §6.3's initial deterministic build policy is
+/// One threshold, deliberately: §6.3's initial deterministic build policy is
 /// "exact below a benchmark-derived count threshold, approved approximate
 /// above it", and nothing here may read transient runtime load.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VectorPolicy {
-    /// Chunk count at or above which a direct build uses the approximate
-    /// engine. `None` = never (exact always) — the value when the engine is
-    /// not compiled in, or when the operator sets the env var to `off`.
+    /// Passages of a version at or above which its build uses the
+    /// approximate engine. `None` = never (exact always) — the value when the
+    /// engine is not compiled in, or when the operator sets the env var to
+    /// `off`. A version divided into parts is counted whole.
     pub approx_threshold: Option<u64>,
+    /// `l_search` of the graph that a new approximate index records: how many
+    /// candidates a search keeps while it walks the graph. An artifact keeps
+    /// the value that it was built with.
+    pub search_list: u32,
 }
 
-/// The benchmark-derived default (the recorded baseline,
-/// "The exact/approximate crossover", measured 2026-08-31). NOT the raw
-/// latency crossover — the graph beat the scan at every measured size with
-/// recall 1.000 on clustered (embedding-shaped) data — but the point where
-/// the exact scan stops being ignorable: at the measured ~0.72 ms per 1k
-/// vectors, an exact leg alone crosses the entire measured all-in datastore
-/// query p50 (3.35 ms) at ≈4.6k vectors. Derived there, rounded down to a
-/// power of two. Below it, exactness is free quality; above it, the scan is
-/// the budget.
-pub const DEFAULT_APPROX_THRESHOLD: u64 = 4_096;
+/// Where an exact search becomes too dear. It finds every near passage; the
+/// graph does not, and how many it finds depends on the vectors (measured
+/// 2027-01-02: 0.95 to 0.99 of ten on structured synthetic vectors at a list
+/// of 100, about a tenth on random ones). An exact search of a file-backed
+/// artifact cost about 0.075 µs of processor for each passage, which is
+/// about 0.05 s at this number.
+pub const DEFAULT_APPROX_THRESHOLD: u64 = 500_000;
+
+/// The search list of a new graph.
+pub const DEFAULT_SEARCH_LIST: u32 = 200;
 
 // Not derivable in BOTH configurations: with the feature the default carries
 // the measured threshold, and one impl serving both keeps them side by side.
@@ -2127,12 +2403,14 @@ impl Default for VectorPolicy {
         {
             Self {
                 approx_threshold: Some(DEFAULT_APPROX_THRESHOLD),
+                search_list: DEFAULT_SEARCH_LIST,
             }
         }
         #[cfg(not(feature = "vector-diskann"))]
         {
             Self {
                 approx_threshold: None,
+                search_list: DEFAULT_SEARCH_LIST,
             }
         }
     }
@@ -2150,6 +2428,28 @@ impl VectorPolicy {
                 .ok()
                 .as_deref(),
         )
+        .with_search_list(
+            std::env::var("MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST")
+                .ok()
+                .as_deref(),
+        )
+    }
+
+    /// `MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST`. Unset or anything but a
+    /// positive number keeps the default, and says so if it was set.
+    pub fn with_search_list(mut self, raw: Option<&str>) -> Self {
+        self.search_list = match raw.map(str::trim) {
+            None | Some("") => DEFAULT_SEARCH_LIST,
+            Some(v) => v.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| {
+                tracing::warn!(
+                    value = v,
+                    "MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST is not a positive number; \
+                     using the default"
+                );
+                DEFAULT_SEARCH_LIST
+            }),
+        };
+        self
     }
 
     /// The pure half of `from_env`, so the parsing is testable without
@@ -2159,10 +2459,12 @@ impl VectorPolicy {
             None | Some("") => Self::default(),
             Some("off") => Self {
                 approx_threshold: None,
+                ..Self::default()
             },
             Some(v) => match v.parse::<u64>() {
                 Ok(n) => Self {
                     approx_threshold: Some(n.max(1)),
+                    ..Self::default()
                 },
                 Err(_) => {
                     tracing::warn!(
@@ -2172,13 +2474,14 @@ impl VectorPolicy {
                     );
                     Self {
                         approx_threshold: None,
+                        ..Self::default()
                     }
                 }
             },
         }
     }
 
-    fn wants_approximate(&self, chunk_count: u64) -> bool {
+    pub(crate) fn wants_approximate(&self, chunk_count: u64) -> bool {
         // Without the engine compiled in, the answer is no REGARDLESS of the
         // threshold: a plan naming an engine the binary lacks would refuse to
         // seal, so it must never be produced here.
@@ -2212,7 +2515,13 @@ pub fn direct_plan(
                 engine_revision: vd::ENGINE_REVISION.into(),
                 kind: VectorKind::Approximate,
                 quantization: None, // full precision, and the plan says so
-                graph: Some(vd::GraphParams::default().to_plan_map()),
+                graph: Some(
+                    vd::GraphParams {
+                        l_search: policy.search_list,
+                        ..Default::default()
+                    }
+                    .to_plan_map(),
+                ),
                 rescore_depth: None, // traversal distances are already exact
             });
         }
@@ -2244,12 +2553,11 @@ pub fn direct_plan(
 
 /// The default physical plan for a mirror build.
 ///
-/// Takes no corpus size, and that is not an omission. The plan's hash is the
-/// single-flight key, so the plan must be fixed BEFORE a single chunk is
-/// streamed — which means the chunk count is genuinely unknown here. The shaper
-/// decision below records `observed: None` rather than a number, because an
-/// `observed` value in a hashed, auditable document is a claim about what the
-/// builder actually saw, and a placeholder there would be a false one.
+/// Takes no corpus size, so that every version below the approximate
+/// threshold has the same plan and a repeated backfill finds its artifact by
+/// the plan's hash. The shaper decision below records `observed: None` rather
+/// than a number, because an `observed` value in a hashed, auditable document
+/// is a claim about what the builder actually saw.
 pub fn mirror_plan(has_vectors: bool) -> ArtifactBuildPlan {
     ArtifactBuildPlan {
         plan_version: 1,
@@ -2340,6 +2648,7 @@ mod plan_policy_tests {
     fn below_the_threshold_the_plan_is_exact_with_the_count_recorded() {
         let policy = VectorPolicy {
             approx_threshold: Some(1_000),
+            ..Default::default()
         };
         let plan = direct_plan(true, 999, &policy);
         let v = plan.vector.as_ref().unwrap();
@@ -2350,11 +2659,32 @@ mod plan_policy_tests {
         assert_eq!(d.chosen, Param::Text("exact".into()));
     }
 
+    #[test]
+    fn a_new_graph_records_the_search_list_that_is_set() {
+        let set = |raw| VectorPolicy::default().with_search_list(raw).search_list;
+        assert_eq!(set(None), DEFAULT_SEARCH_LIST);
+        assert_eq!(set(Some(" 400 ")), 400);
+        // A value that says nothing keeps the default.
+        assert_eq!(set(Some("0")), DEFAULT_SEARCH_LIST);
+        assert_eq!(set(Some("long")), DEFAULT_SEARCH_LIST);
+        #[cfg(feature = "vector-diskann")]
+        {
+            let policy = VectorPolicy {
+                approx_threshold: Some(1),
+                search_list: 400,
+            };
+            let plan = direct_plan(true, 10, &policy);
+            let graph = plan.vector.unwrap().graph.unwrap();
+            assert_eq!(graph["l_search"], Param::Int(400));
+        }
+    }
+
     #[cfg(feature = "vector-diskann")]
     #[test]
     fn at_the_threshold_the_plan_names_the_approximate_engine_in_full() {
         let policy = VectorPolicy {
             approx_threshold: Some(1_000),
+            ..Default::default()
         };
         let plan = direct_plan(true, 1_000, &policy);
         let v = plan.vector.as_ref().unwrap();
@@ -2367,7 +2697,7 @@ mod plan_policy_tests {
         assert!(graph.contains_key("max_degree"));
         assert!(graph.contains_key("l_build"));
         assert!(graph.contains_key("alpha"));
-        assert!(graph.contains_key("l_search"));
+        assert_eq!(graph["l_search"], Param::Int(200));
         assert_eq!(v.quantization, None);
         assert_eq!(v.rescore_depth, None);
         // The envelope requires the reader feature bit.
@@ -2388,6 +2718,7 @@ mod plan_policy_tests {
         // not seal — the decision records WHY it stayed exact.
         let policy = VectorPolicy {
             approx_threshold: Some(1),
+            ..Default::default()
         };
         let plan = direct_plan(true, 1_000_000, &policy);
         assert_eq!(plan.vector.as_ref().unwrap().engine_id, "munarium-flat");
@@ -2400,6 +2731,7 @@ mod plan_policy_tests {
     fn a_vectorless_plan_is_untouched_by_the_policy() {
         let policy = VectorPolicy {
             approx_threshold: Some(1),
+            ..Default::default()
         };
         let plan = direct_plan(false, 1_000_000, &policy);
         assert!(plan.vector.is_none());

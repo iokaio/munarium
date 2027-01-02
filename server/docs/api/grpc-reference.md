@@ -245,6 +245,9 @@ are never served under a pin — pinned reads rebuild deterministically.
 
 ### service CommandService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | CreateVersion | CreateVersionRequest | CreateVersionResponse |  |
@@ -389,6 +392,9 @@ _(no fields)_
 
 ### service QueryService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | GetHead | GetHeadRequest | GetHeadResponse |  |
@@ -528,6 +534,9 @@ _(no fields)_
 
 ### service RetrievalService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | HybridSearch | HybridSearchRequest | HybridSearchResponse |  |
@@ -654,6 +663,9 @@ _(no fields)_
 
 ### service IngestService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | PutSource | stream PutSourceRequest | PutSourceResponse |  |
@@ -675,6 +687,7 @@ _(no fields)_
 | 2 | media_type | string |  |
 | 3 | filename | string |  |
 | 4 | shape_ref | string |  |
+| 5 | document_date | string | Calendar date of the document, YYYY-MM-DD. Empty = none was stated. Every upload states all metadata, so an empty value removes an earlier date. |
 
 ### message PutSourceResponse
 
@@ -682,8 +695,10 @@ _(no fields)_
 |---|---|---|---|
 | 1 | content_hash | string | integrity of the stored bytes |
 | 2 | bytes_len | uint64 |  |
-| 3 | already_existed | bool | True only when this path already held these exact bytes; re-putting a path with new content is an update and reports false. |
+| 3 | already_existed | bool | True only when this path already held these exact bytes with the same document date; new content or another date is an update, reported as false. |
 | 4 | source_id | string | stable identity, derived from the logical path |
+| 5 | document_date | string | the date stored with the source; empty = none |
+| 6 | document_date_removed | bool | True when the path had a document date and this upload stated none. |
 
 ### message RecordIngestRequest
 
@@ -710,6 +725,7 @@ _(no fields)_
 | 3 | content | bytes |  |
 | 4 | sha256 | string | optional declared hash, verified before commit |
 | 5 | collections | repeated string | Explicit collection names to bind into; empty = auto-bind via the declarative sources: matchers of every reachable active runbook. |
+| 6 | document_date | string | Calendar date of the document, YYYY-MM-DD. Empty = none was stated, which removes a date that an earlier upload of this path stated. |
 
 ### message IngestFilesRequest
 
@@ -727,6 +743,8 @@ _(no fields)_
 | 4 | existed | bool | true only on a genuine idempotent replay |
 | 5 | bound_to | repeated string |  |
 | 6 | error | string | empty = success |
+| 7 | document_date | string | the date stored with the source; empty = none |
+| 8 | document_date_removed | bool | True when the path had a document date and this upload stated none. |
 
 ### message IngestFilesResponse
 
@@ -737,6 +755,9 @@ _(no fields)_
 ## mmp/v1/runbook.proto
 
 ### service RunbookService
+
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
 
 | RPC | Request | Response | Notes |
 |---|---|---|---|
@@ -962,6 +983,9 @@ visibility-only (same contract as REST).
 
 ### service ProviderService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | ApplyProviderConfig | ApplyProviderConfigRequest | ApplyProviderConfigResponse |  |
@@ -1052,11 +1076,136 @@ visibility-only (same contract as REST).
 
 ## mmp/v1/admin.proto
 
-**Reserved — declared, not served.** No server routes exist for `AdminService`; it is excluded from client libraries and this reference until it ships.
+### service AdminService
+
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
+| RPC | Request | Response | Notes |
+|---|---|---|---|
+| CreateTenant | CreateTenantRequest | CreateTenantResponse | Returns UNIMPLEMENTED. Provision tenants outside the API. |
+| ListTenants | ListTenantsRequest | ListTenantsResponse | Returns UNIMPLEMENTED. |
+| Usage | UsageRequest | UsageResponse | Returns UNIMPLEMENTED. |
+| IssueAccessToken | IssueAccessTokenRequest | IssueAccessTokenResponse | Access tokens: SERVED. |
+| ListAccessTokens | ListAccessTokensRequest | ListAccessTokensResponse |  |
+| RevokeAccessToken | RevokeAccessTokenRequest | RevokeAccessTokenResponse |  |
+
+### message Tenant
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenant_id | string |  |
+| 2 | slug | string |  |
+| 3 | cell | string |  |
+| 4 | created_at | google.protobuf.Timestamp |  |
+
+### message CreateTenantRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | slug | string |  |
+
+### message CreateTenantResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenant | Tenant |  |
+
+### message ListTenantsRequest
+
+_(no fields)_
+
+### message ListTenantsResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenants | repeated Tenant |  |
+
+### message UsageRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenant_id | string |  |
+
+### message UsageResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | ledger_events | uint64 |  |
+| 2 | sources_bytes | uint64 |  |
+| 3 | invocations | uint64 |  |
+| 4 | invocation_cost_usd | double |  |
+
+### message IssueAccessTokenRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | uid | string | end-user id; becomes the JWT sub |
+| 2 | access_level | int32 |  |
+| 3 | compartments | repeated string |  |
+| 4 | scopes | repeated string | "query" and/or "ingest" |
+| 5 | runbook_refs | repeated string | Runbook NAME allowlist; empty = any runbook the level permits. |
+| 6 | ttl_secs | uint64 | 0 = server default; at most 86400. Server 1.7 uses the nearest permitted value with a notice, 1.8 refuses others |
+| 7 | mcp_sets | repeated string | Complete list of MCP tool set names the token may enter. Each name has 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most 16 entries with no duplicates. Absent or empty means "research" only. |
+
+### message IssueAccessTokenResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | token | string | the signed JWT — never persisted server-side |
+| 2 | jti | string |  |
+| 3 | expires_at | string | RFC 3339 |
+
+### message ListAccessTokensRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | uid | string | empty = all uids |
+| 2 | active | bool | true = unexpired + unrevoked only |
+
+### message AccessTokenInfo
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | jti | string |  |
+| 2 | uid | string |  |
+| 3 | access_level | int32 |  |
+| 4 | compartments | repeated string |  |
+| 5 | scopes | repeated string |  |
+| 6 | runbook_refs | repeated string |  |
+| 7 | issued_by | string |  |
+| 8 | issued_at | string |  |
+| 9 | expires_at | string |  |
+| 10 | revoked_at | string | empty = not revoked |
+| 11 | mcp_sets | repeated string | Complete list of MCP tool set names carried by the token. Each name has 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most 16 entries with no duplicates. Empty when the token has no mcp_sets claim (absent or empty means "research" only). |
+
+### message ListAccessTokensResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tokens | repeated AccessTokenInfo |  |
+| 2 | truncated | bool | More tokens match than the newest 500 in this list. |
+
+### message RevokeAccessTokenRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | jti | string |  |
+
+### message RevokeAccessTokenResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | jti | string |  |
+| 2 | revoked | bool |  |
+| 3 | revocation_check_enabled | bool | The deny-list is only consulted when MUNARIUM_TOKEN_REVOCATION_CHECK=true. |
 
 ## mmp/v1/session.proto
 
 ### service SessionService
+
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
 
 | RPC | Request | Response | Notes |
 |---|---|---|---|
@@ -1094,6 +1243,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 
 | # | Field | Type | Notes |
 |---|---|---|---|
+| 9 | decline_certified | bool | Always take the ordinary path. |
 | 1 | session_id | string |  |
 | 2 | query | string |  |
 | 3 | top_k | uint32 | 0 = runbook default |
@@ -1240,10 +1390,18 @@ never provider-measured token usage.
 | 5 | passages_omitted | uint32 |  |
 | 6 | reserved_output_tokens | uint32 |  |
 
+### message Certification
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | id | int64 |  |
+| 2 | reviewed_at | string | UTC time of the review. |
+
 ### message TurnCompletion
 
 | # | Field | Type | Notes |
 |---|---|---|---|
+| 11 | certification | Certification | Present only on reuse. |
 | 1 | provider | string |  |
 | 2 | model | string |  |
 | 3 | was_override | bool |  |
@@ -1311,6 +1469,7 @@ What one evidence layer produced.
 | 6 | supports_completeness | bool | Whether an answer may make a completeness claim on THIS layer. Document hits are always false: retrieval returns what it found, never a proof that nothing else exists. |
 | 7 | refusal_code | string |  |
 | 8 | elapsed_ms | uint64 |  |
+| 9 | truncated | bool | True if a facts layer left out older facts because of newestFacts. |
 
 ### message EvidenceHierarchyDecision
 
@@ -1369,6 +1528,8 @@ no evidence rows appear here.
 
 ### service ServerApiService
 
+Canonical gRPC surface for all documented REST operations. Add new RPCs here.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | Healthai | ServerApiRequest | ServerApiResponse | GET /healthai |
@@ -1376,6 +1537,7 @@ no evidence rows appear here.
 | OpenapiJson | ServerApiRequest | ServerApiResponse | GET /openapi.json |
 | Readyz | ServerApiRequest | ServerApiResponse | GET /readyz |
 | ComposeAnswer | ServerApiRequest | ServerApiResponse | POST /v1.2/answers |
+| SetCertifiedAnswers | ServerApiRequest | ServerApiResponse | PUT /v1.2/collections/{id}/certified-answers |
 | GetCollectionGovernance | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/governance |
 | ReplaceCollectionGovernance | ServerApiRequest | ServerApiResponse | PUT /v1.2/collections/{id}/governance |
 | DownloadOriginal | ServerApiRequest | stream ServerApiResponse | GET /v1.2/collections/{id}/originals/{source_id}/{sha256} |
@@ -1394,6 +1556,7 @@ no evidence rows appear here.
 | RevokeToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens/{jti}/revoke |
 | ListAnswerFeedback | ServerApiRequest | ServerApiResponse | GET /v1/answer-feedback |
 | CreateAnswerFeedback | ServerApiRequest | ServerApiResponse | POST /v1/answer-feedback |
+| ManageApplicationGrants | ServerApiRequest | ServerApiResponse | POST /v1/application-grants |
 | ExchangeApplicationKey | ServerApiRequest | ServerApiResponse | POST /v1/application-tokens |
 | ManageApplication | ServerApiRequest | ServerApiResponse | POST /v1/applications |
 | TraceAnswer | ServerApiRequest | ServerApiResponse | GET /v1/audit/sessions/{session_id}/turns/{ordinal} |
@@ -1412,6 +1575,10 @@ no evidence rows appear here.
 | ReconcileBudget | ServerApiRequest | ServerApiResponse | POST /v1/budgets/{id}/adjustments |
 | BudgetEvidence | ServerApiRequest | ServerApiResponse | GET /v1/budgets/{id}/evidence |
 | GetCapabilities | ServerApiRequest | ServerApiResponse | GET /v1/capabilities |
+| ListCertifiedAnswers | ServerApiRequest | ServerApiResponse | GET /v1/certified-answers |
+| CertifyAnswer | ServerApiRequest | ServerApiResponse | POST /v1/certified-answers |
+| GetCertifiedAnswer | ServerApiRequest | ServerApiResponse | GET /v1/certified-answers/{id} |
+| WithdrawCertifiedAnswer | ServerApiRequest | ServerApiResponse | POST /v1/certified-answers/{id}/withdraw |
 | ApplyRules | ServerApiRequest | ServerApiResponse | POST /v1/chronology-rules |
 | GetRules | ServerApiRequest | ServerApiResponse | GET /v1/chronology-rules/{name} |
 | GetClaim | ServerApiRequest | ServerApiResponse | GET /v1/claims/{claim_id} |
@@ -1426,6 +1593,8 @@ no evidence rows appear here.
 | CommandRecoveryPolicy | ServerApiRequest | ServerApiResponse | GET /v1/command-recovery |
 | EnableCommandRecovery | ServerApiRequest | ServerApiResponse | POST /v1/command-recovery |
 | CommandRecoveryReceipt | ServerApiRequest | ServerApiResponse | GET /v1/command-recovery/receipt |
+| ListEvaluations | ServerApiRequest | ServerApiResponse | GET /v1/evaluations |
+| GetEvaluation | ServerApiRequest | ServerApiResponse | GET /v1/evaluations/{id} |
 | Seal | ServerApiRequest | ServerApiResponse | POST /v1/evidence |
 | Purge | ServerApiRequest | ServerApiResponse | DELETE /v1/evidence/{evidence_id} |
 | GetManifest | ServerApiRequest | ServerApiResponse | GET /v1/evidence/{evidence_id} |
@@ -1452,9 +1621,14 @@ no evidence rows appear here.
 | IngestFile | ServerApiRequest | ServerApiResponse | POST /v1/ingest |
 | IngestBatch | ServerApiRequest | ServerApiResponse | POST /v1/ingest/batch |
 | BulkOpen | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk |
+| BulkManifest | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/manifest |
 | BulkStatus | ServerApiRequest | ServerApiResponse | GET /v1/ingest/bulk/{bulk_id} |
+| BulkCancel | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/cancel |
 | BulkChunk | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/chunk |
 | BulkComplete | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/complete |
+| BulkNeeded | ServerApiRequest | ServerApiResponse | GET /v1/ingest/bulk/{bulk_id}/needed |
+| BulkParts | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/parts |
+| BulkSeal | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/seal |
 | GetLimits | ServerApiRequest | ServerApiResponse | GET /v1/limits |
 | GetMaxTokens | ServerApiRequest | ServerApiResponse | GET /v1/max-tokens |
 | ReplaceMaxTokens | ServerApiRequest | ServerApiResponse | POST /v1/max-tokens |
@@ -1473,6 +1647,8 @@ no evidence rows appear here.
 | ProviderHealth | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/health |
 | ProbeProvider | ServerApiRequest | ServerApiResponse | POST /v1/providers/{name}/inference-probe |
 | InferenceStatus | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/inference-status |
+| GetQuotas | ServerApiRequest | ServerApiResponse | GET /v1/quotas |
+| SetQuota | ServerApiRequest | ServerApiResponse | PUT /v1/quotas |
 | Audit | ServerApiRequest | ServerApiResponse | GET /v1/reports/audit |
 | BudgetUsageReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/budget-usage |
 | Budgets | ServerApiRequest | ServerApiResponse | GET /v1/reports/budgets |
@@ -1504,6 +1680,8 @@ no evidence rows appear here.
 | GetRun | ServerApiRequest | ServerApiResponse | GET /v1/runs/{run_id} |
 | ApproveStep | ServerApiRequest | ServerApiResponse | POST /v1/runs/{run_id}/steps/{ordinal}/approve |
 | HybridSearch | ServerApiRequest | ServerApiResponse | POST /v1/search |
+| ListSessionHolds | ServerApiRequest | ServerApiResponse | GET /v1/session-holds |
+| ChangeSessionHold | ServerApiRequest | ServerApiResponse | POST /v1/session-holds |
 | GetSession | ServerApiRequest | ServerApiResponse | GET /v1/sessions/{id} |
 | CloseSession | ServerApiRequest | ServerApiResponse | POST /v1/sessions/{id}/close |
 | Turn | ServerApiRequest | ServerApiResponse | POST /v1/sessions/{id}/turns |
@@ -1547,7 +1725,7 @@ Authentication, uid and idempotency-key use normal gRPC metadata, never here.
 | 2 | query_parameters | repeated ServerApiParameter |  |
 | 3 | body | bytes |  |
 | 4 | content_type | string | Empty chooses the operation's declared request media type. |
-| 5 | source_headers | repeated ServerApiRequest.SourceHeadersEntry | Only x-filename, x-content-sha256 and x-shape-ref are accepted. |
+| 5 | source_headers | repeated ServerApiRequest.SourceHeadersEntry | Only x-filename, x-content-sha256, x-shape-ref and x-document-date are accepted. |
 
 ### message ServerApiParameter
 

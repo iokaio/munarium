@@ -12,6 +12,27 @@ use munarium_matrix_core::Refusal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+static THROTTLES: AtomicU64 = AtomicU64::new(0);
+
+/// Count a classified source response before making a retry decision.
+pub fn record_throttle() {
+    THROTTLES.fetch_add(1, Relaxed);
+}
+
+/// A Retry-After hint alone does not classify a transient response
+/// as a source throttle. Credential requests are outside the metric.
+pub fn record_http_status(source: bool, status: u16) {
+    if source && status == 429 {
+        record_throttle();
+    }
+}
+
+pub fn source_throttles() -> u64 {
+    THROTTLES.load(Relaxed)
+}
+
 pub mod http;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;

@@ -44,8 +44,8 @@ public class PlatformTests
 
     [Theory]
     [InlineData("batch", 0)]
-    [InlineData("batch", 501)]
-    [InlineData("bulk chunk", 501)]
+    [InlineData("batch", 5001)]
+    [InlineData("bulk chunk", 5001)]
     public void OverCapFileListsAreRejectedLocally(string what, int count)
     {
         // The guard fires before 256 MiB ships to a server that will refuse
@@ -70,6 +70,7 @@ public class PlatformTests
         {
             Filename = "a.md", MediaType = "text/markdown",
             ContentBase64 = Convert.ToBase64String("alpha"u8.ToArray()),
+            DocumentDate = "2026-03-31",
         };
         var bad = good with { Filename = "b.md", ContentBase64 = "%%not-base64%%" };
 
@@ -77,6 +78,7 @@ public class PlatformTests
         Assert.NotNull(sentGood);
         Assert.Null(errGood);
         Assert.Equal("alpha"u8.ToArray(), sentGood.Content.ToByteArray());
+        Assert.Equal("2026-03-31", sentGood.DocumentDate);
 
         var (sentBad, errBad) = GrpcTransport.ToPbIngestFile(bad);
         Assert.Null(sentBad);

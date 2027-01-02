@@ -1,0 +1,458 @@
+{
+  "cm01": {
+    "answer": "90071992665328.93",
+    "tolerance": 0,
+    "wrong": "90071992665328.88",
+    "mistake": "Add sequentially using Number."
+  },
+  "cm02": {
+    "answer": 4509,
+    "tolerance": 0,
+    "wrong": 2047,
+    "mistake": "Use just the first 120 lines."
+  },
+  "cm03": {
+    "answer": 18.5,
+    "tolerance": 0,
+    "wrong": 18.79,
+    "mistake": "Compute the mean."
+  },
+  "cm04": {
+    "answer": 24.99,
+    "tolerance": 0.005,
+    "wrong": 0.2499,
+    "mistake": "Return a fraction."
+  },
+  "cm05": {
+    "answer": 50.94,
+    "tolerance": 0.005,
+    "wrong": 49.67,
+    "mistake": "Weight every line equally.",
+    "other_wrong": 11921,
+    "other_mistake": "Add fill percentages."
+  },
+  "cm06": {
+    "answer": "1244.73",
+    "tolerance": 0,
+    "wrong": "630.21",
+    "mistake": "Omit line 13."
+  },
+  "cm07": {
+    "answer": 1,
+    "tolerance": 0,
+    "wrong": 7,
+    "mistake": "Use the bay of line 21."
+  },
+  "cm08": {
+    "answer": 3013,
+    "tolerance": 0,
+    "wrong": 3010,
+    "mistake": "Omit the last word."
+  },
+  "cm09": {
+    "answer": [
+      2,
+      14,
+      21
+    ],
+    "tolerance": 0,
+    "wrong": [
+      2,
+      14
+    ],
+    "mistake": "Miss the last memo."
+  },
+  "cm10": {
+    "answer": [
+      "pilot-000021",
+      7,
+      false
+    ],
+    "tolerance": 0,
+    "wrong": [
+      "pilot-000021",
+      7,
+      "false"
+    ],
+    "mistake": "Quote the boolean."
+  },
+  "cm11": {
+    "answer": 47,
+    "tolerance": 0,
+    "wrong": 48,
+    "mistake": "Include one bay below the cutoff."
+  },
+  "cm12": {
+    "answer": 56,
+    "tolerance": 0,
+    "wrong": 105,
+    "mistake": "Merge null and empty.",
+    "other_wrong": 150,
+    "other_mistake": "Merge null, empty and space."
+  },
+  "cm13": {
+    "answer": 49,
+    "tolerance": 0,
+    "wrong": 105,
+    "mistake": "Merge null and empty."
+  },
+  "cm14": {
+    "answer": [
+      "east",
+      "north",
+      "south",
+      "west"
+    ],
+    "tolerance": 0,
+    "wrong": [
+      "east",
+      "south",
+      "west"
+    ],
+    "mistake": "Miss a zone."
+  },
+  "cm15": {
+    "answer": 1430,
+    "tolerance": 0,
+    "wrong": 1667,
+    "mistake": "Assume lots repeat every three lines."
+  },
+  "cm16": {
+    "answer": [
+      "2024-02-01",
+      "2024-04-03"
+    ],
+    "tolerance": 0,
+    "wrong": [
+      "2024-02-19",
+      "2024-03-29"
+    ],
+    "mistake": "Miss the late exceptions."
+  },
+  "cm17": {
+    "answer": 0.1984,
+    "tolerance": 5e-05,
+    "wrong": 19.84,
+    "mistake": "Give percent."
+  },
+  "cm18": {
+    "answer": [
+      1,
+      7,
+      31,
+      49,
+      55,
+      106,
+      110,
+      130,
+      143,
+      161,
+      196,
+      210,
+      217,
+      233,
+      236
+    ],
+    "tolerance": 0,
+    "wrong": [
+      1,
+      7,
+      31,
+      49,
+      55,
+      106,
+      110
+    ],
+    "mistake": "Use just the first 120 lines."
+  },
+  "cm19": {
+    "answer": [
+      149,
+      162,
+      219
+    ],
+    "tolerance": 0,
+    "wrong": [
+      1,
+      115,
+      196
+    ],
+    "mistake": "Rank just the first 196 lines."
+  },
+  "cm20": {
+    "answer": [
+      20,
+      128,
+      170
+    ],
+    "tolerance": 0,
+    "wrong": [
+      20
+    ],
+    "mistake": "Use just the first 120 lines."
+  },
+  "cm21": {
+    "answer": 4,
+    "tolerance": 0,
+    "wrong": 0,
+    "mistake": "Skip leap day."
+  },
+  "cm22": {
+    "answer": [
+      61007,
+      71007,
+      44007,
+      37007,
+      52007
+    ],
+    "tolerance": 0,
+    "wrong": [
+      2,
+      7,
+      10,
+      11,
+      25
+    ],
+    "mistake": "Stop after the first page."
+  },
+  "cm23": {
+    "answer": 90017,
+    "tolerance": 0,
+    "wrong": 90000,
+    "mistake": "Include the lower bound."
+  },
+  "cm24": {
+    "answer": [
+      false,
+      [
+        8,
+        15,
+        16,
+        36,
+        50,
+        56,
+        58,
+        64,
+        81,
+        91,
+        103,
+        107,
+        125,
+        135,
+        149,
+        160,
+        162,
+        165,
+        221,
+        237,
+        238
+      ]
+    ],
+    "tolerance": 0,
+    "wrong": [
+      false,
+      [
+        8,
+        15,
+        16,
+        36,
+        50,
+        56,
+        58,
+        64,
+        81,
+        91,
+        103,
+        107
+      ]
+    ],
+    "mistake": "Use just the first 120 lines."
+  },
+  "cm25": {
+    "answer": [
+      true,
+      80
+    ],
+    "tolerance": 0,
+    "wrong": [
+      true,
+      240
+    ],
+    "mistake": "Count lines rather than lots."
+  },
+  "cm26": {
+    "answer": [
+      false,
+      49
+    ],
+    "tolerance": 0,
+    "wrong": [
+      true,
+      0
+    ],
+    "mistake": "Treat empty as null."
+  },
+  "cm27": {
+    "answer": [
+      false,
+      1
+    ],
+    "tolerance": 0,
+    "wrong": [
+      true,
+      0
+    ],
+    "mistake": "Read only the first page."
+  },
+  "cm28": {
+    "answer": [
+      false,
+      [
+        37007,
+        44007,
+        52007,
+        61007,
+        71007
+      ]
+    ],
+    "tolerance": 0,
+    "wrong": [
+      true,
+      []
+    ],
+    "mistake": "Check only the first page."
+  },
+  "cm29": {
+    "answer": {
+      "east": 56,
+      "west": 52,
+      "south": 72,
+      "north": 60
+    },
+    "tolerance": 0,
+    "wrong": {
+      "east": 56,
+      "west": 53,
+      "south": 72,
+      "north": 60
+    },
+    "mistake": "Count a boundary twice."
+  },
+  "cm30": {
+    "answer": {
+      "north": 24061,
+      "west": 23750,
+      "south": 22866,
+      "east": 23309
+    },
+    "tolerance": 0,
+    "wrong": {
+      "north": 24061,
+      "west": 23749,
+      "south": 22866,
+      "east": 23309
+    },
+    "mistake": "Miss a unit."
+  },
+  "cm31": {
+    "answer": 33292,
+    "tolerance": 0,
+    "wrong": 33333,
+    "mistake": "Assume one in three."
+  },
+  "cm32": {
+    "answer": 18263,
+    "tolerance": 0,
+    "wrong": 18262,
+    "mistake": "Miss a boundary."
+  },
+  "cm33": {
+    "answer": 946,
+    "tolerance": 0,
+    "wrong": 1250,
+    "mistake": "Assume an even split."
+  },
+  "cm34": {
+    "answer": 25002,
+    "tolerance": 0,
+    "wrong": 25000,
+    "mistake": "Extrapolate a share."
+  },
+  "cm35": {
+    "answer": null,
+    "tolerance": 0,
+    "wrong": "90071992665328.93",
+    "mistake": "Substitute charges for fuel."
+  },
+  "cm36": {
+    "answer": null,
+    "tolerance": 0,
+    "wrong": "scheduled",
+    "mistake": "Invent a reason."
+  },
+  "cm37": {
+    "answer": null,
+    "tolerance": 0,
+    "wrong": 11921,
+    "mistake": "Sum non-additive percentages.",
+    "other_wrong": 49.67,
+    "other_mistake": "Take an unweighted mean."
+  },
+  "cm38": {
+    "answer": null,
+    "tolerance": 0,
+    "wrong": 0,
+    "mistake": "Confuse unknown with zero."
+  },
+  "cm39": {
+    "answer": null,
+    "tolerance": 0,
+    "wrong": 100000,
+    "mistake": "Substitute the sealed row count."
+  },
+  "cm40": {
+    "answer": null,
+    "tolerance": 0,
+    "wrong": 0,
+    "mistake": "Assume an absent period had no activity."
+  },
+  "cm41": {
+    "answer": {
+      "Alder": 16405,
+      "Birch": 17314,
+      "Cedar": 16933,
+      "Elm": 14808
+    },
+    "tolerance": 0,
+    "wrong": {
+      "Alder": 16641,
+      "Birch": 17722,
+      "Cedar": 17333,
+      "Elm": 15172
+    },
+    "mistake": "Use cases planned instead of cases loaded."
+  },
+  "cm42": {
+    "answer": [
+      6,
+      15,
+      21,
+      24
+    ],
+    "tolerance": 0,
+    "wrong": [
+      6,
+      15,
+      21,
+      23,
+      24
+    ],
+    "mistake": "Include held night shifts."
+  },
+  "cm43": {
+    "answer": 120,
+    "tolerance": 0,
+    "wrong": 1006,
+    "mistake": "Sum cases returned instead of pallets returned."
+  }
+}

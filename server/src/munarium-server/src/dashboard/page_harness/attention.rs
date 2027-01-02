@@ -303,7 +303,7 @@ async fn s17_attention_matrix_version_transport_and_tenant_failures() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+#[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
 async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
     use serde_json::json;
     let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");

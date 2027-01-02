@@ -1,0 +1,6 @@
+[
+  {"questions": 3, "extra": 12, "expansion": false, "intent": false, "bound": 72},
+  {"questions": 1, "extra": 0, "expansion": true, "intent": false, "bound": 15},
+  {"questions": 2, "extra": 5, "expansion": false, "intent": true, "bound": 40},
+  {"questions": 512, "extra": 10, "expansion": true, "intent": true, "bound": 14336}
+]

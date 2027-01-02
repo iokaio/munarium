@@ -791,6 +791,7 @@ def turn_body(
     research_profile: str | None = None,
     collection_availability: m.CollectionAvailability | None = None,
     filter: dict[str, Any] | None = None,
+    decline_certified: bool = False,
 ) -> dict[str, Any]:
     override = (
         m.coerce(m.ModelOverride, model_override).model_dump(exclude_none=True)
@@ -809,6 +810,7 @@ def turn_body(
             "research_profile": research_profile,
             # ClearView C1: omitted unless selected (v1.4 behavior).
             "collection_availability": collection_availability,
+            "decline_certified": decline_certified or None,
             "filter": filter,
         }
     )
@@ -823,6 +825,7 @@ def turn(
     research_profile: str | None = None,
     collection_availability: m.CollectionAvailability | None = None,
     filter: dict[str, Any] | None = None,
+    decline_certified: bool = False,
 ) -> Spec[m.TurnResult]:
     # A turn spends provider tokens — send-once, never auto-retried, and
     # DEADLINE-EXEMPT: a client-side abort does not stop the server's paid
@@ -841,6 +844,7 @@ def turn(
             research_profile,
             collection_availability,
             filter,
+            decline_certified,
         ),
         retry="write",
         timeout="exempt",
@@ -895,11 +899,11 @@ def mint_token(
     )
 
 
-def list_tokens(uid: str | None, active: bool | None) -> Spec[list[m.TokenInfo]]:
+def list_tokens(uid: str | None, active: bool | None) -> Spec[m.TokenList]:
     return Spec(
         "GET",
         "/v1/access-tokens",
-        parse=lambda v: [m.TokenInfo.model_validate(t) for t in v["tokens"]],
+        parse=m.TokenList.model_validate,
         params=_params(uid=uid, active=active),
     )
 

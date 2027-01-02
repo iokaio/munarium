@@ -35,10 +35,10 @@ async fn settle_reply(provider: &str, reply: Value) -> (u64, UsageEvidence) {
     let state = test_state_with_auth(None, crate::config::AuthMode::Disabled).await;
     let tenant = format!("settlement-{}", uuid::Uuid::new_v4());
     let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: {provider}\n  endpoint: {endpoint}\n  credentialRef: {{env: MUNARIUM_TEST_SETTLEMENT_KEY}}\n  models: {{fast: fixture}}\n  budgets: {{dailyTotalTokens: 100000}}\n");
-    state.providers.apply(&state, &tenant, &yaml).await.unwrap();
+    state.providers.apply(&tenant, &yaml).await.unwrap();
     let store = state.store_for(&tenant).await.unwrap();
     op_complete(
-        &state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "fixture",
@@ -704,7 +704,10 @@ async fn mcp_observer(
         mcp: Some((
             context.clone(),
             bound,
-            crate::replica_fleet::McpPolicyIdentity::from_state(&state),
+            crate::replica_fleet::McpPolicyIdentity::new(
+                &state.fleet,
+                &state.mcp.settings.generation,
+            ),
         )),
         mcp_attempts: tokio::sync::Mutex::new([("attempt".to_string(), attempt)].into()),
         pool: Some(pool),

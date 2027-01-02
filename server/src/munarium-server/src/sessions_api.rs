@@ -3,15 +3,15 @@
 //! over a runbook's permitted collections, with optional RAG completion.
 //!
 //! Access model: a session pins the runbook name@version and snapshots the
-//! caller's access level + compartments at creation (a mid-session token or
-//! runbook change never widens an ongoing conversation). An application must
-//! still cover the snapshot on every read, close and turn. Every turn filters
-//! the runbook's collections through the snapshot (`permits`) and merges
-//! per-collection hybrid results by RRF score; each collection keeps its own
-//! ProvenanceEnvelope.
+//! caller's access level and compartments at creation. Each document search
+//! requires both that clearance and the current token's permission. An
+//! application must still cover the snapshot on every read, close and turn.
+//! A turn merges hybrid results by RRF score and keeps a ProvenanceEnvelope
+//! for each collection.
 
 use crate::error::{ApiError, CustomError};
 use crate::interactions::InteractionMeta;
+use crate::request_decisions::Collections;
 use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -23,6 +23,9 @@ use munarium_api_types as dto;
 use munarium_core::retrieval::SearchParams;
 use munarium_core::retrieval::SearchResult;
 use munarium_core::{KernelError, Result};
+use munarium_retrieval::decisions::CollectionDecision;
+use munarium_store_pg::turn_decisions::TurnDecisions;
+use munarium_store_pg::{session_turns, sessions};
 use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -323,17 +326,11 @@ async fn expand_query_with_model(
     // `query_expansion` budget (`/v1/max-tokens`).
     let budget = match spec.max_tokens {
         Some(declared) => declared,
-        None => {
-            state
-                .max_tokens
-                .effective(state, tenant)
-                .await?
-                .query_expansion
-        }
+        None => state.max_tokens.effective(tenant).await?.query_expansion,
     };
     let entry = state
         .providers
-        .resolve(state, tenant, &resolved.provider_name, None)
+        .resolve(tenant, &resolved.provider_name, None)
         .await?;
     let tier = resolved
         .tier
@@ -346,7 +343,7 @@ async fn expand_query_with_model(
     let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, budget);
     let question = expansion_text(&req.query, spec.max_terms, window)?;
     let response = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &resolved.provider_name,
@@ -366,7 +363,7 @@ async fn expand_query_with_model(
     tracing::info!(
         provider = %response.provider,
         model = %response.model,
-        terms = ?terms,
+        term_count = terms.len(),
         "runbook model query expansion completed"
     );
     Ok(ModelExpansion {
@@ -388,6 +385,24 @@ async fn auth_query(state: &AppState, headers: &HeaderMap, uid: &str) -> ApiResu
     crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY).await
 }
 
+/// The caller of a turn, with the token decided, and the first decisions.
+async fn turn_decisions(
+    state: &AppState,
+    headers: &HeaderMap,
+    uid: &str,
+    session_id: &str,
+) -> ApiResult<(AccessCtx, Option<TurnDecisions>)> {
+    let access = crate::rest::data_plane_caller(state, headers, uid, munarium_access::SCOPE_QUERY)?;
+    let decided = crate::request_decisions::turn(state, &access, session_id).await?;
+    Ok((access, decided))
+}
+
+fn no_visible_collections() -> ApiError {
+    ApiError::Mesh(KernelError::Forbidden(
+        "no collections in this runbook are visible at your access level".into(),
+    ))
+}
+
 /// The runbook's collections the given (level, compartments) may search,
 /// resolved to their materialized DB rows.
 async fn permitted_collections(
@@ -397,6 +412,18 @@ async fn permitted_collections(
     level: i32,
     compartments: &[String],
 ) -> Result<Vec<munarium_core::retrieval::CollectionInfo>> {
+    let decided = decided_collections(state, tenant, doc, level, compartments).await?;
+    Ok(decided.into_iter().map(|c| c.info).collect())
+}
+
+/// [`permitted_collections`] with the decisions about each, in one statement.
+async fn decided_collections(
+    state: &AppState,
+    tenant: &str,
+    doc: &munarium_runbooks::RunbookDoc,
+    level: i32,
+    compartments: &[String],
+) -> Result<Vec<CollectionDecision>> {
     let retrieval = state.retrieval_for(tenant)?;
     // The probe carries the SESSION's snapshotted clearance exactly: it
     // clears only the compartments the session recorded (never all).
@@ -411,21 +438,18 @@ async fn permitted_collections(
         mcp_sets: None,
         jti: String::new(),
     };
-    let mut out = Vec::new();
-    for spec in doc.spec.effective_collections() {
-        match retrieval.collection_by_name(&spec.name).await {
-            Ok(info) => {
-                if info.status == "active" && probe.permits(info.access_level, &info.compartments) {
-                    out.push(info);
-                }
-            }
-            // Unapplied collection: judge by the spec, but it cannot be
-            // searched (no partition) — skip.
-            Err(KernelError::NotFound { .. }) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
+    let specs = doc.spec.effective_collections();
+    let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    // Unapplied collection: judge by the spec, but it cannot be searched (no
+    // partition) — skip.
+    Ok(crate::request_decisions::named(&retrieval, &names)
+        .await?
+        .into_iter()
+        .flatten()
+        .filter(|c| {
+            c.info.status == "active" && probe.permits(c.info.access_level, &c.info.compartments)
+        })
+        .collect())
 }
 
 /// Apply runbook-owned query routing after access filtering. Matching is
@@ -505,63 +529,56 @@ pub async fn op_create_session(
     let permitted =
         permitted_collections(state, tenant, &doc, access.level, &access.compartments).await?;
     if permitted.is_empty() {
-        return Err(ApiError::Mesh(KernelError::Forbidden(
-            "no collections in this runbook are visible at your access level".into(),
-        )));
+        return Err(no_visible_collections());
     }
     let session_id = format!("ses-{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(
-        "INSERT INTO sessions
-            (tenant_id, id, uid, runbook_ref, token_jti, access_level, compartments)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
-    )
-    .bind(tenant)
-    .bind(&session_id)
-    .bind(&access.uid)
-    .bind(doc.runbook_ref())
-    .bind((!access.jti.is_empty()).then_some(access.jti.clone()))
-    .bind(access.level)
-    .bind(&access.compartments)
-    .execute(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let runbook_ref = doc.runbook_ref();
+    let new = sessions::NewSession {
+        id: &session_id,
+        uid: &access.uid,
+        runbook_ref: &runbook_ref,
+        token_jti: (!access.jti.is_empty()).then_some(access.jti.as_str()),
+        access_level: access.level,
+        compartments: &access.compartments,
+    };
+    sessions::create(crate::runbooks_api::pool(state)?, tenant, &new).await?;
     Ok(dto::CreateSessionResponse {
         session_id,
-        runbook_ref: doc.runbook_ref(),
+        runbook_ref,
         permitted_collections: permitted.into_iter().map(|c| c.name).collect(),
     })
 }
 
-struct SessionRow {
-    uid: String,
-    runbook_ref: String,
-    access_level: i32,
-    compartments: Vec<String>,
-    state: String,
+/// The runbook of a session from the decision statement, with the refusals of
+/// [`session_runbook`].
+fn decided_runbook(
+    stored: Option<(String, String)>,
+    name_or_ref: &str,
+) -> ApiResult<munarium_runbooks::RunbookDoc> {
+    let (yaml, status) = stored.ok_or_else(|| KernelError::NotFound {
+        kind: "runbook",
+        id: name_or_ref.to_string(),
+    })?;
+    let doc = munarium_runbooks::parse_runbook(&yaml).map_err(KernelError::InvalidInput)?;
+    if status == "removed" {
+        return Err(ApiError::Custom(CustomError::runbook_removed(
+            &doc.runbook_ref(),
+        )));
+    }
+    Ok(doc)
 }
 
-async fn load_session(state: &AppState, tenant: &str, session_id: &str) -> Result<SessionRow> {
-    let row: Option<(String, String, i32, Vec<String>, String)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments, state
-           FROM sessions WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(session_id)
-    .fetch_optional(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments, session_state) =
-        row.ok_or_else(|| KernelError::NotFound {
+async fn load_session(
+    state: &AppState,
+    tenant: &str,
+    session_id: &str,
+) -> Result<sessions::Session> {
+    sessions::find(crate::runbooks_api::pool(state)?, tenant, session_id)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: session_id.to_string(),
-        })?;
-    Ok(SessionRow {
-        uid,
-        runbook_ref,
-        access_level,
-        compartments,
-        state: session_state,
-    })
+        })
 }
 
 /// Best-effort progress sink for the streaming turn plane: op_turn sends a
@@ -622,6 +639,15 @@ fn member_unavailable_reason(error: &KernelError) -> Option<&'static str> {
         KernelError::NotFound { .. } => Some("no_active_index"),
         KernelError::DatastoreUnavailable(_) => Some("engine_unavailable"),
         KernelError::Storage(_) => Some("search_failed"),
+        // A search that ran out of time. Once the caller's own deadline (MCP,
+        // gRPC) is over, the whole read fails. While the caller has time left,
+        // the time that is used up is the `timeout_ms` of this member's
+        // binding, whether PostgreSQL ended a statement or Server sent none:
+        // the member is unavailable, and contributes none of its candidates.
+        e if munarium_store_pg::search_deadline::is_refused(e) => {
+            munarium_store_pg::search_deadline::left_at_least(std::time::Duration::from_nanos(1))
+                .then_some("binding_timeout")
+        }
         // ClearView I1: an enrolled member whose required inference stage
         // could not run is unavailable to an explicit-policy read; it never
         // contributes an unapproved fallback.
@@ -744,6 +770,25 @@ pub(crate) fn coverage_notice(coverage: &dto::TurnCoverageDto) -> Option<String>
     ))
 }
 
+/// A member that ran into its own timeout is a gap only while the caller has
+/// time. Whether a turn with such a gap ends after the caller's own deadline,
+/// for example after it waited to be recorded: it then fails as a whole.
+fn gap_outlived_the_caller(coverage: Option<&dto::TurnCoverageDto>) -> bool {
+    coverage.is_some_and(|c| {
+        c.members
+            .iter()
+            .any(|m| m.reason.as_deref() == Some("binding_timeout"))
+    }) && !munarium_store_pg::search_deadline::left_at_least(std::time::Duration::from_nanos(1))
+}
+
+/// What a fan-out knows about its collections.
+struct Decided<'a> {
+    scope: (&'a AppState, &'a str),
+    /// As read earlier in this request, with no wait for a model or an
+    /// endpoint and no search since. Otherwise the fan-out reads them.
+    before: Option<&'a Collections>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn search_collections_bounded(
     retrieval: &munarium_retrieval::Retrieval,
@@ -753,6 +798,7 @@ async fn search_collections_bounded(
     filter: Option<&munarium_retrieval::inference::DocumentFilter>,
     params_for: &(dyn Fn(&munarium_core::retrieval::CollectionInfo) -> SearchParams + Sync),
     concurrency: usize,
+    decided: Decided<'_>,
     mut on_done: impl FnMut(&munarium_core::retrieval::CollectionInfo, &Result<SearchResult>) + Send,
 ) -> Result<Vec<(Result<SearchResult>, std::time::Duration)>> {
     // IR-3: one query embedding per compatible group of enrolled members,
@@ -766,32 +812,55 @@ async fn search_collections_bounded(
         .zip(&scoped)
         .map(|(info, p)| (info.id.as_str(), None, p))
         .collect();
-    retrieval.prepare_fan_out(read, &members).await;
+    // If a read of the decisions fails, each search reads its own and reports
+    // the failure for its collection.
+    let ids: Vec<&str> = infos.iter().map(|info| info.id.as_str()).collect();
+    let now = || async { Collections::read(retrieval, &ids).await.ok() };
+    let (state, tenant) = decided.scope;
+    let mut fresh = match decided.before {
+        Some(_) => None,
+        None => now().await,
+    };
+    let planned = match decided.before.or(fresh.as_ref()) {
+        Some(decided) => decided.plans(state, tenant, retrieval),
+        None => retrieval.clone(),
+    };
+    let mut before = decided.before;
+    if planned.prepare_fan_out(read, &members).await {
+        before = None;
+        fresh = now().await;
+    }
+    let decided = before.or(fresh.as_ref());
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
     let mut tasks = tokio::task::JoinSet::new();
-    for ((index, info), prepared) in infos.iter().enumerate().zip(scoped) {
-        let retrieval = retrieval.clone();
+    for ((position, info), prepared) in infos.iter().enumerate().zip(scoped) {
+        let retrieval = planned.clone();
         let read = read.clone();
         let filter = filter.cloned();
         let collection_id = info.id.clone();
+        let index = decided.and_then(|d| d.index(&collection_id));
         let semaphore = semaphore.clone();
-        tasks.spawn(async move {
+        let search = munarium_store_pg::search_deadline::inherit(async move {
             let _permit = semaphore.acquire_owned().await;
             // Timed per collection so shadow comparisons can report the
             // reference's real latency rather than a fan-out average.
             let started = std::time::Instant::now();
-            let result = retrieval
-                .search_documents(
-                    &collection_id,
-                    &prepared,
-                    None,
-                    Some(&read),
-                    filter.as_ref(),
-                )
-                .await
-                .map(|(result, _)| result);
-            (index, result, started.elapsed())
+            let (id, filter) = (&collection_id, filter.as_ref());
+            let result = match &index {
+                Some(index) => {
+                    retrieval
+                        .search_decided(id, &prepared, None, Some(&read), index, filter)
+                        .await
+                }
+                None => {
+                    retrieval
+                        .search_documents(id, &prepared, None, Some(&read), filter)
+                        .await
+                }
+            };
+            (position, result.map(|(r, _)| r), started.elapsed())
         });
+        tasks.spawn(munarium_providers::request_context::inherit(search));
     }
     let mut slots: Vec<Option<(Result<SearchResult>, std::time::Duration)>> =
         (0..infos.len()).map(|_| None).collect();
@@ -863,6 +932,7 @@ pub(crate) async fn retrieve_documents(
     req: &dto::TurnRequest,
     progress: &Option<TurnProgressTx>,
     caller: &str,
+    decided: Option<Vec<CollectionDecision>>,
 ) -> ApiResult<DocumentRetrieval> {
     let filter = crate::metadata_filter::parse(
         req.filter.as_ref(),
@@ -876,11 +946,19 @@ pub(crate) async fn retrieve_documents(
     let read_order: Vec<String> = permitted.iter().map(|info| info.name.clone()).collect();
     let mut members: std::collections::HashMap<String, dto::CollectionOutcomeDto> =
         std::collections::HashMap::new();
+    let retrieval = state.retrieval_for(tenant)?.with_caller(caller);
+    let decided = match decided {
+        Some(decided) => Collections::new(decided),
+        None => {
+            let ids: Vec<&str> = permitted.iter().map(|info| info.id.as_str()).collect();
+            Collections::read(&retrieval, &ids).await?
+        }
+    };
     for info in &permitted {
-        state
-            .retrieval_for(tenant)?
-            .assert_scope_readable("collection", &info.id)
-            .await?;
+        // One that is gone is refused below, with its vocabulary.
+        if let Ok(collection) = decided.get(&info.id) {
+            collection.index.assert_scope_readable()?;
+        }
     }
     let mut expansion_shortened = false;
     let mut pairs_shortened = false;
@@ -896,7 +974,6 @@ pub(crate) async fn retrieve_documents(
     // `select_collection_indices`), and run the full expanded search only
     // over the strongest. No collection names or query vocabulary are
     // compiled into this path.
-    let retrieval = state.retrieval_for(tenant)?.with_caller(caller);
     // One multi-collection read: its members' plans, shared query vectors
     // and stage receipts (IR-3). Inert when no member is enrolled.
     let read = munarium_retrieval::inference::FanOutRead::default();
@@ -940,7 +1017,8 @@ pub(crate) async fn retrieve_documents(
     let mut expansion = crate::vocabulary_api::Expansion::new(&effective_query);
     let mut vocabulary_rules = Vec::new();
     for collection in &permitted {
-        vocabulary_rules.extend(expansion.rules(state, tenant, &collection.id).await?.1);
+        let decided = decided.get(&collection.id)?;
+        vocabulary_rules.extend(expansion.decided_rules(state, tenant, decided).await?.1);
     }
     let effective_query = munarium_retrieval::expand_query(&effective_query, &vocabulary_rules);
     let mut skipped = Vec::new();
@@ -987,6 +1065,10 @@ pub(crate) async fn retrieve_documents(
             filter.documents.as_ref(),
             &|info| scoped_params(&probe_params, &retrieval_spec, &info.name),
             retrieval_spec.search_concurrency,
+            Decided {
+                scope: (state, tenant),
+                before: Some(&decided),
+            },
             |info, result| {
                 let (hits, skipped) = match result {
                     Ok(result) => (result.hits.len() as u32, false),
@@ -1135,7 +1217,15 @@ pub(crate) async fn retrieve_documents(
                 }
             }
             Err(error) if !expansion.required => {
-                tracing::warn!(error = %error, "optional model query expansion unavailable; using original query");
+                let code = match &error {
+                    ApiError::Mesh(e) => crate::error::problem_slug(e),
+                    ApiError::Custom(e) => e.slug,
+                };
+                tracing::warn!(
+                    event.name = crate::logging::EXPANSION,
+                    error.code = code,
+                    "optional model query expansion unavailable; using original query"
+                );
             }
             Err(error) => return Err(error),
         }
@@ -1165,6 +1255,12 @@ pub(crate) async fn retrieve_documents(
         filter.documents.as_ref(),
         &|info| scoped_params(&params, &retrieval_spec, &info.name),
         retrieval_spec.search_concurrency,
+        Decided {
+            scope: (state, tenant),
+            before: (retrieval_spec.collection_selection.is_none()
+                && retrieval_spec.model_query_expansion.is_none())
+            .then_some(&decided),
+        },
         |info, result| {
             let (hits, skipped) = match result {
                 Ok(result) => (result.hits.len() as u32, false),
@@ -1337,8 +1433,7 @@ pub(crate) async fn retrieve_documents(
         .collect();
     let searched: Vec<String> = results.iter().map(|r| r.collection_name.clone()).collect();
     // Visible members only, in the read's order. A hidden collection never
-    // reached this function: `permitted` was filtered by the session's
-    // clearance before the fan-out.
+    // reached this function. Both clearances were checked before fan-out.
     let members = read_order
         .iter()
         .filter_map(|name| members.remove(name))
@@ -1391,7 +1486,8 @@ pub async fn op_turn(
     req: dto::TurnRequest,
     progress: Option<TurnProgressTx>,
 ) -> ApiResult<(dto::TurnResponse, InteractionMeta)> {
-    op_turn_covered(state, access, session_id, req, progress)
+    let decided = crate::request_decisions::turn(state, access, session_id).await?;
+    op_turn_covered(state, access, session_id, decided, req, progress)
         .await
         .map(|(response, meta)| (response.turn, meta))
 }
@@ -1405,7 +1501,7 @@ pub(crate) fn require_snapshot(
     compartments: &[String],
     runbook: &str,
 ) -> Result<()> {
-    if access.jti.starts_with("app-")
+    if crate::applications::is_application_token(&access.jti)
         && (!access.permits(level, compartments)
             || !access.permits_runbook(runbook.split('@').next().unwrap_or_default()))
     {
@@ -1422,11 +1518,23 @@ pub async fn op_turn_covered(
     state: &AppState,
     access: &AccessCtx,
     session_id: &str,
+    decided: Option<TurnDecisions>,
     req: dto::TurnRequest,
     progress: Option<TurnProgressTx>,
 ) -> ApiResult<(dto::CoveredTurnResponse, InteractionMeta)> {
     let tenant = &access.tenant_id;
-    let session = load_session(state, tenant, session_id).await?;
+    let decided = match decided {
+        Some(decided) => decided,
+        None => {
+            // Only a Server without PostgreSQL reads nothing. This refuses.
+            crate::runbooks_api::pool(state)?;
+            return Err(KernelError::Storage("the turn was not read".into()).into());
+        }
+    };
+    let session = decided.session.ok_or_else(|| KernelError::NotFound {
+        kind: "session",
+        id: session_id.to_string(),
+    })?;
     if session.uid != access.uid {
         return Err(ApiError::Mesh(KernelError::Forbidden(
             "session belongs to a different uid".into(),
@@ -1450,7 +1558,7 @@ pub async fn op_turn_covered(
             "query is required".into(),
         )));
     }
-    let doc = session_runbook(state, tenant, &session.runbook_ref).await?;
+    let doc = decided_runbook(decided.runbook, &session.runbook_ref)?;
     let multi = doc
         .spec
         .completion
@@ -1462,12 +1570,27 @@ pub async fn op_turn_covered(
     {
         return Err(crate::multi_collection::denied().into());
     }
-    munarium_store_pg::source_retention::assert_session(
-        crate::runbooks_api::pool(state)?,
+    // Apply both clearances before scope checks, certified reuse and routing.
+    // Dropped collections must never reach progress or coverage reporting.
+    let mut collections = decided_collections(
+        state,
         tenant,
-        session_id,
+        &doc,
+        session.access_level,
+        &session.compartments,
     )
     .await?;
+
+    if !collections.is_empty() {
+        collections.retain(|c| access.permits(c.info.access_level, &c.info.compartments));
+        if collections.is_empty() {
+            return Err(no_visible_collections());
+        }
+    }
+    let permitted: Vec<_> = collections.iter().map(|c| c.info.clone()).collect();
+    if decided.session_denied {
+        return Err(munarium_store_pg::source_retention::denied().into());
+    }
 
     // Reject invalid or disallowed selections before retrieval can spend on
     // query expansion, including when expansion is optional.
@@ -1483,24 +1606,11 @@ pub async fn op_turn_covered(
         }
     }
 
-    // Access filtering uses the SESSION's snapshot, not the live token.
-    let permitted = permitted_collections(
-        state,
-        tenant,
-        &doc,
-        session.access_level,
-        &session.compartments,
-    )
-    .await?;
-
     if multi && permitted.is_empty() {
         return Err(crate::multi_collection::denied().into());
     }
-    for info in &permitted {
-        state
-            .retrieval_for(tenant)?
-            .assert_scope_readable("collection", &info.id)
-            .await?;
+    for collection in &collections {
+        collection.index.assert_scope_readable()?;
     }
     let support_mode = doc
         .spec
@@ -1550,6 +1660,39 @@ pub async fn op_turn_covered(
         }
     }
 
+    let certification = if req.complete.unwrap_or(false) {
+        crate::certified::Question::prepare(
+            state,
+            access,
+            &req.query,
+            req.filter.as_ref(),
+            &permitted,
+            Some(crate::certified::Session {
+                id: session_id,
+                runbook: &session.runbook_ref,
+                profile: profile.map(|p| p.name.as_str()),
+                availability: req.collection_availability,
+            }),
+        )
+        .await
+    } else {
+        None
+    };
+    if let Some(q) = certification.as_ref().filter(|_| !req.decline_certified) {
+        if let Some(crate::certified::Reused::Turn(mut reply)) = q.reuse(state, access).await? {
+            let meta = InteractionMeta {
+                filter: req.filter.clone(),
+                session_id: Some(session_id.to_owned()),
+                runbook_ref: Some(session.runbook_ref.clone()),
+                collection_ids: Some(reply.turn.collections_searched.clone()),
+                redact_response: true,
+            };
+            reply.filter = req.filter;
+            return Ok((*reply, meta));
+        }
+    }
+    let mut served_context = None;
+
     // Include the comparison instructions in the same prompt at preflight,
     // when choosing a coverage notice and when fitting whole passages.
     let render = |template: &str, context: &str| {
@@ -1577,17 +1720,11 @@ pub async fn op_turn_covered(
             Some(declared) => declared,
             // The tenant's replacement over the process defaults
             // (`/v1/max-tokens`, max_tokens_api.rs).
-            None => {
-                state
-                    .max_tokens
-                    .effective(state, tenant)
-                    .await?
-                    .turn_completion
-            }
+            None => state.max_tokens.effective(tenant).await?.turn_completion,
         };
         let entry = state
             .providers
-            .resolve(state, tenant, &resolved.provider_name, None)
+            .resolve(tenant, &resolved.provider_name, None)
             .await?;
         let tier = resolved
             .tier
@@ -1651,6 +1788,7 @@ pub async fn op_turn_covered(
                 &req,
                 &progress,
                 &session.uid,
+                Some(collections),
             )
             .await?;
             // C1-T1 under `report`: when no visible member completed, every
@@ -1685,10 +1823,12 @@ pub async fn op_turn_covered(
             let plan = crate::evidence_hierarchy::build_plan(profile, intent);
 
             let store = state.store_for(tenant).await?;
-            let fact_provider = crate::evidence_providers::FactProvider { store };
-            // The session's OWN snapshot, not the live token: a mid-session
-            // clearance change must not alter an ongoing conversation, and
-            // Matrix picks its authorization class from exactly this.
+            let fact_provider = crate::evidence_providers::FactProvider {
+                store,
+                tenant: tenant.to_string(),
+            };
+            // Matrix still selects its authorization class from the opening
+            // snapshot. The document filter applies only to collection layers.
             let matrix_provider = state.matrix_provider(
                 crate::evidence_providers::SessionAuthorization {
                     tenant: tenant.to_string(),
@@ -1727,7 +1867,10 @@ pub async fn op_turn_covered(
                                 .filter(|c| layer.sources.iter().any(|s| s == &c.name))
                                 .collect()
                         };
-                        retrieve_documents(state, tenant, doc, scoped, req, progress, caller).await
+                        // A model may have chosen the plan since, so the
+                        // layer reads the decisions about its collections.
+                        retrieve_documents(state, tenant, doc, scoped, req, progress, caller, None)
+                            .await
                     }
                 },
                 |event| emit(&progress, event),
@@ -1877,7 +2020,7 @@ pub async fn op_turn_covered(
                     return Err(KernelError::Provider("completion exhausted its output budget and the retry would exceed the model window".into()));
                 }
                 crate::providers_api::op_complete(
-                    state,
+                    &state.provider_calls,
                     tenant,
                     store.as_ref(),
                     &provider_name,
@@ -2015,7 +2158,8 @@ pub async fn op_turn_covered(
             );
             let mut violations = first_pass.clone();
             let mut retries = 0u32;
-            while !violations.is_empty() && retries < vspec.max_retries.clamp(0, 2) {
+            let max_retries = vspec.retries_in_use();
+            while !violations.is_empty() && retries < max_retries {
                 let quotes: Vec<String> = violations
                     .iter()
                     .filter_map(|v| v.strip_prefix("quote: ").map(String::from))
@@ -2158,8 +2302,12 @@ pub async fn op_turn_covered(
         if let Some(report) = &multi_collection {
             audit["multi_collection"] = crate::error::to_json(report, "multi-collection report")?;
         }
+        if certification.is_some() && hierarchy_blocks.is_some() {
+            served_context = Some(context);
+        }
         completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
+            certification: None,
             model_context: Some(receipt),
             provider: resp.provider,
             model: resp.model,
@@ -2173,78 +2321,56 @@ pub async fn op_turn_covered(
         });
     }
 
-    // Persist the turn: the ordinal is allocated inside the INSERT itself.
-    // Two concurrent turns can still compute the same MAX and collide on the
-    // PK — that unique violation is retried here instead of surfacing as a
-    // 500 storage-error.
-    // Serialized once, before the retry loop. A failure is a storage error:
+    // Persist the turn. A failure to serialize is a storage error:
     // `unwrap_or_default()` stored `null`, and `.ok()` on the hierarchy stored
     // NULL, which reads as "no profile ran" (P15/R32).
     let hits_json = crate::error::to_json(&hits, "turn hits")?;
     let envelopes_json = crate::error::to_json(&envelopes, "turn envelopes")?;
-    let hierarchy_json = hierarchy_dto
+    let mut hierarchy_json = hierarchy_dto
         .as_ref()
         .map(|h| crate::error::to_json(h, "turn hierarchy"))
         .transpose()?;
+    // Only the stored turn names the memory version behind a fact layer. The
+    // runbook can change later, and MCP lineage rules apply to the stored turn.
+    if let (Some(json), Some(hierarchy)) = (&mut hierarchy_json, &hierarchy_dto) {
+        for (i, layer) in hierarchy.layers.iter().enumerate() {
+            if layer.block == "fact_slice" {
+                json["layers"][i]["memory_version"] =
+                    crate::mcp_set_policy::fact_version(&doc, &hierarchy.profile, &layer.layer)
+                        .into();
+            }
+        }
+    }
     // F3: the recorded turn keeps what it skipped and why, so the transcript
     // explains an empty result after the fact. Every skip today is a member
     // with no active index version (`KernelError::NotFound` above).
     let skipped_json = crate::error::to_json(&skipped_records(&skipped), "turn skipped")?;
-    let mut ordinal: i32 = 0;
-    let attempts = munarium_limits::Limit::RegateAttempts.max();
-    for attempt in 0..attempts {
-        let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
-            "INSERT INTO session_turns
-                (tenant_id, session_id, ordinal, uid, query, collections_searched,
-                 hits, envelope, completion, hierarchy, skipped, mcp_invocation_id)
-             VALUES ($1,$2,
-                     (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM session_turns
-                       WHERE tenant_id = $1 AND session_id = $2),
-                     $3,$4,$5,$6,$7,$8,$9,$10,$11)
-             RETURNING ordinal",
-        )
-        .bind(tenant)
-        .bind(session_id)
-        .bind(&access.uid)
-        .bind(&req.query)
-        .bind(&searched)
-        .bind(&hits_json)
-        .bind(&envelopes_json)
-        .bind(&completion_audit)
-        // NULL when no profile ran — an empty object would claim a
-        // hierarchy ran and decided nothing.
-        .bind(&hierarchy_json)
-        .bind(&skipped_json)
-        .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
-        .fetch_one(crate::runbooks_api::pool(state)?)
-        .await;
-        match inserted {
-            Ok(o) => {
-                ordinal = o;
-                break;
-            }
-            Err(e) => {
-                let unique_violation = e
-                    .as_database_error()
-                    .and_then(|d| d.code())
-                    .map(|c| c == "23505")
-                    .unwrap_or(false);
-                if unique_violation {
-                    if attempt + 1 < attempts {
-                        continue;
-                    }
-                    munarium_limits::Limit::RegateAttempts.record();
-                }
-                return Err(ApiError::Mesh(KernelError::Storage(e.to_string())));
-            }
-        }
-    }
-    sqlx::query("UPDATE sessions SET last_turn_at = now() WHERE tenant_id = $1 AND id = $2")
-        .bind(tenant)
-        .bind(session_id)
-        .execute(crate::runbooks_api::pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let ordinal = session_turns::record(
+        crate::runbooks_api::pool(state)?,
+        &session_turns::NewTurn {
+            tenant,
+            session: session_id,
+            uid: &access.uid,
+            query: &req.query,
+            collections: &searched,
+            hits: hits_json,
+            envelopes: envelopes_json,
+            completion: completion_audit,
+            // NULL when no profile ran — an empty object would claim a
+            // hierarchy ran and decided nothing.
+            hierarchy: hierarchy_json,
+            skipped: skipped_json,
+            mcp_invocation: crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()),
+            application_jti: crate::applications::is_application_token(&access.jti)
+                .then_some(access.jti.as_str()),
+        },
+    )
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?
+    .ok_or_else(|| KernelError::NotFound {
+        kind: "session",
+        id: session_id.to_string(),
+    })?;
 
     if let Some(problem) = support_refusal {
         return Err(ApiError::Custom(problem));
@@ -2264,28 +2390,43 @@ pub async fn op_turn_covered(
         .retrieval_for(tenant)?
         .assert_sources_readable(&hits.iter().map(|h| h.source_id.clone()).collect::<Vec<_>>())
         .await?;
-    Ok((
-        dto::CoveredTurnResponse {
-            documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
-            filter: req.filter,
-            turn: dto::TurnResponse {
-                shortened_stages,
-                session_id: session_id.to_string(),
-                ordinal: ordinal as u32,
-                collections_searched: searched,
-                skipped,
-                hits,
-                envelopes,
-                completion: completion_dto,
-                hierarchy: hierarchy_dto,
-            },
-            coverage,
-            // IR-3: present only when an enrolled member was searched, so a
-            // turn over unenrolled collections is byte-identical to v1.4.
-            execution: (!stages.is_empty()).then_some(dto::ReadExecutionDto { version: 1, stages }),
+    if gap_outlived_the_caller(coverage.as_ref()) {
+        return Err(munarium_store_pg::search_deadline::refused().into());
+    }
+    let response = dto::CoveredTurnResponse {
+        documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
+        filter: req.filter,
+        turn: dto::TurnResponse {
+            shortened_stages,
+            session_id: session_id.to_string(),
+            ordinal: ordinal as u32,
+            collections_searched: searched,
+            skipped,
+            hits,
+            envelopes,
+            completion: completion_dto,
+            hierarchy: hierarchy_dto,
         },
-        meta,
-    ))
+        coverage,
+        // IR-3: present only when an enrolled member was searched, so a
+        // turn over unenrolled collections is byte-identical to v1.4.
+        execution: (!stages.is_empty()).then_some(dto::ReadExecutionDto { version: 1, stages }),
+    };
+    if let Some(q) = certification
+        .filter(|_| ordinal == 1 && response.coverage.as_ref().is_none_or(|c| c.complete))
+    {
+        if let Some(pins) = crate::certified::Pins::turn(
+            &q,
+            &response.turn,
+            hierarchy_blocks.as_deref(),
+            served_context.as_deref(),
+        ) {
+            if let Ok(value) = serde_json::to_value(&response) {
+                let _ = q.save(state, access, value, pins).await;
+            }
+        }
+    }
+    Ok((response, meta))
 }
 
 /// The reason recorded for a member skipped because it has no active index
@@ -2304,14 +2445,44 @@ pub(crate) fn skipped_records(skipped: &[String]) -> Vec<dto::SkippedCollectionD
         .collect()
 }
 
+/// Authorize the close itself without requiring disclosure of stored turns.
+/// The response still needs the history check after the idempotent write.
+pub(crate) async fn authorize_close(state: &AppState, access: &AccessCtx, id: &str) -> Result<()> {
+    let session = load_session(state, &access.tenant_id, id).await?;
+    if access.uid != session.uid {
+        return Err(crate::multi_collection::denied());
+    }
+    require_snapshot(
+        access,
+        session.access_level,
+        &session.compartments,
+        &session.runbook_ref,
+    )
+    .map_err(|_| crate::multi_collection::denied())
+}
+
+/// Which turns of a session a read returns. Without either it returns all.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct TurnPage {
+    /// Only turns after the one with this number.
+    #[param(required = false)]
+    pub after_ordinal: Option<u32>,
+    /// At most this many turns, the earliest first. At least 1. Fewer turns
+    /// than this mean that there are no more.
+    #[param(required = false, minimum = 1)]
+    pub limit: Option<u32>,
+}
+
 /// Only load history after the transport has verified the live grant.
 pub(crate) async fn authorized_history(
     state: &AppState,
     tenant: &str,
     id: &str,
+    page: TurnPage,
     access: Option<&AccessCtx>,
 ) -> Result<dto::SessionResponse> {
-    let response = op_get_session(state, tenant, id).await?;
+    let response = session_page(state, tenant, id, page).await?;
     if let Some(access) = access {
         crate::statement_support::check_history(state, access, &response).await?;
         if access.uid != response.uid {
@@ -2326,79 +2497,87 @@ pub(crate) async fn authorized_history(
             &response.runbook_ref,
         )?;
     }
+    refuse_removed(state, tenant, &response).await?;
     Ok(response)
 }
 
-#[allow(clippy::type_complexity)]
+/// After the access check: a session without turns may have had some.
+async fn refuse_removed(
+    state: &AppState,
+    tenant: &str,
+    session: &dto::SessionResponse,
+) -> Result<()> {
+    if !session.turns.is_empty() {
+        return Ok(());
+    }
+    let pool = crate::runbooks_api::pool(state)?;
+    munarium_store_pg::session_removal::refuse_removed(pool, tenant, &session.session_id).await
+}
+
 pub async fn op_get_session(
     state: &AppState,
     tenant: &str,
     session_id: &str,
 ) -> Result<dto::SessionResponse> {
-    let row: Option<(String, String, i32, Vec<String>, String, String)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments, state, created_at::text
-           FROM sessions WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(session_id)
-    .fetch_optional(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments, session_state, created_at) = row
+    let session = session_page(state, tenant, session_id, TurnPage::default()).await?;
+    refuse_removed(state, tenant, &session).await?;
+    Ok(session)
+}
+
+async fn session_page(
+    state: &AppState,
+    tenant: &str,
+    session_id: &str,
+    page: TurnPage,
+) -> Result<dto::SessionResponse> {
+    if page.limit == Some(0) {
+        return Err(KernelError::InvalidInput("limit must be at least 1".into()));
+    }
+    let pool = crate::runbooks_api::pool(state)?;
+    let sessions::Header {
+        session,
+        state: session_state,
+        created_at,
+    } = sessions::header(pool, tenant, session_id)
+        .await?
         .ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: session_id.to_string(),
         })?;
-    let turns: Vec<(
-        i32,
-        String,
-        Vec<String>,
-        sqlx::types::Json<dto::json::LiteralValue>,
-        sqlx::types::Json<dto::json::LiteralValue>,
-        Option<sqlx::types::Json<dto::json::LiteralValue>>,
-        String,
-        Option<sqlx::types::Json<Vec<dto::SkippedCollectionDto>>>,
-    )> = sqlx::query_as(
-        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
-                skipped
-           FROM session_turns WHERE tenant_id = $1 AND session_id = $2 ORDER BY ordinal",
-    )
-    .bind(tenant)
-    .bind(session_id)
-    .fetch_all(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let after = page.after_ordinal.map_or(-1, i64::from);
+    let turns =
+        session_turns::after(pool, tenant, session_id, after, page.limit.map(i64::from)).await?;
     Ok(dto::SessionResponse {
         session_id: session_id.to_string(),
-        uid,
-        runbook_ref,
-        access_level,
-        compartments,
+        uid: session.uid,
+        runbook_ref: session.runbook_ref,
+        access_level: session.access_level,
+        compartments: session.compartments,
         state: session_state,
         created_at,
-        turns: turns
-            .into_iter()
-            .map(
-                |(ordinal, query, searched, hits, envelope, completion, created_at, skipped)| {
-                    dto::SessionTurnDto {
-                        ordinal: ordinal as u32,
-                        query,
-                        collections_searched: searched,
-                        hits: hits.0 .0,
-                        envelope: envelope.0 .0,
-                        completion: completion.map(|v| v.0 .0),
-                        created_at,
-                        skipped: skipped.map(|v| v.0),
-                    }
-                },
-            )
-            .collect(),
+        turns: turns.into_iter().map(turn_dto).collect(),
     })
 }
 
+pub(crate) fn turn_dto(
+    turn: session_turns::Recorded<dto::json::LiteralValue, Vec<dto::SkippedCollectionDto>>,
+) -> dto::SessionTurnDto {
+    dto::SessionTurnDto {
+        ordinal: turn.ordinal as u32,
+        query: turn.query,
+        collections_searched: turn.collections_searched,
+        hits: turn.hits.0 .0,
+        envelope: turn.envelope.0 .0,
+        completion: turn.completion.map(|v| v.0 .0),
+        created_at: turn.created_at,
+        skipped: turn.skipped.map(|v| v.0),
+    }
+}
+
 /// One session row for the /admin sessions list (2026-08-27), most recent
-/// activity first. `turns` is the persisted turn count; the detail page
-/// reads the turns themselves through `op_get_session`.
+/// activity first. `turns` is the number of the last turn: turns are numbered
+/// from 1 without a gap. The detail page reads the turns themselves through
+/// `op_get_session`.
 pub struct SessionSummary {
     pub id: String,
     pub uid: String,
@@ -2415,7 +2594,6 @@ pub struct SessionSummary {
 /// keyset paginated on `(COALESCE(last_turn_at, created_at), id)`, with the
 /// filter's total. A session that takes a turn while an operator pages
 /// moves to the front, as on any activity-ordered list.
-#[allow(clippy::type_complexity)]
 pub async fn op_sessions_page(
     state: &AppState,
     tenant: &str,
@@ -2423,82 +2601,32 @@ pub async fn op_sessions_page(
     before: Option<&str>,
     limit: i64,
 ) -> Result<crate::reports_api::ListPage<SessionSummary>> {
-    use crate::reports_api::{keyset_page, parse_keyset, CURSOR_TS_SQL};
+    use crate::reports_api::{keyset_page, parse_keyset};
     let cursor = parse_keyset(before)?;
     let pool = crate::runbooks_api::pool(state)?;
-    let rows: Vec<(
-        String,
-        String,
-        String,
-        String,
-        i32,
-        Vec<String>,
-        String,
-        Option<String>,
-        i64,
-        String,
-    )> = sqlx::query_as(&format!(
-        "SELECT s.id, s.uid, s.runbook_ref, s.state, s.access_level, s.compartments,
-                s.created_at::text, s.last_turn_at::text,
-                (SELECT count(*) FROM session_turns t
-                  WHERE t.tenant_id = s.tenant_id AND t.session_id = s.id),
-                to_char(COALESCE(s.last_turn_at, s.created_at) AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
-           FROM sessions s
-          WHERE s.tenant_id = $1 AND ($2::text IS NULL OR s.state = $2)
-            AND ($4::timestamptz IS NULL
-                 OR (COALESCE(s.last_turn_at, s.created_at), s.id) < ($4, $5::text))
-          ORDER BY COALESCE(s.last_turn_at, s.created_at) DESC, s.id DESC LIMIT $3"
-    ))
-    .bind(tenant)
-    .bind(state_filter)
-    .bind(limit + 1)
-    .bind(cursor.as_ref().map(|c| c.0))
-    .bind(cursor.as_ref().map(|c| c.1.clone()))
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM sessions
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR state = $2)",
-    )
-    .bind(tenant)
-    .bind(state_filter)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let before = cursor.as_ref().map(|c| (c.0, c.1.as_str()));
+    let rows = sessions::page(pool, tenant, state_filter, before, limit + 1).await?;
+    let total = sessions::count(pool, tenant, state_filter).await?;
     let rows = rows
         .into_iter()
-        .map(
-            |(
-                id,
-                uid,
-                runbook_ref,
-                session_state,
-                access_level,
-                compartments,
-                created_at,
-                last_turn_at,
-                turns,
-                ts,
-            )| {
-                let key = id.clone();
-                (
-                    SessionSummary {
-                        id,
-                        uid,
-                        runbook_ref,
-                        state: session_state,
-                        access_level,
-                        compartments,
-                        created_at,
-                        last_turn_at,
-                        turns,
-                    },
-                    ts,
-                    key,
-                )
-            },
-        )
+        .map(|s| {
+            let key = s.id.clone();
+            (
+                SessionSummary {
+                    id: s.id,
+                    uid: s.uid,
+                    runbook_ref: s.runbook_ref,
+                    state: s.state,
+                    access_level: s.access_level,
+                    compartments: s.compartments,
+                    created_at: s.created_at,
+                    last_turn_at: s.last_turn_at,
+                    turns: s.turns,
+                },
+                s.cursor,
+                key,
+            )
+        })
         .collect();
     Ok(keyset_page(rows, limit, total))
 }
@@ -2545,7 +2673,7 @@ pub async fn create_session(
     responses(
         (status = 200, description = "access-filtered multi-collection retrieval (+ optional completion)", body = dto::CoveredTurnResponse),
         (status = 424, description = "required evidence unavailable or statement support refused"),
-        (status = 403, description = "uid/session mismatch, scope missing, or override-not-allowed"),
+        (status = 403, description = "Session access or scope missing, no permitted collections, or model override denied"),
         (status = 410, description = "runbook removed")
     ),
     tag = "sessions")]
@@ -2557,8 +2685,9 @@ pub async fn turn(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::TurnRequest>,
 ) -> ApiResult<axum::response::Response> {
     let uid = uid_of(uid.as_ref());
-    let access = auth_query(&state, &headers, &uid).await?;
-    let (resp, meta) = op_turn_covered(&state, &access, &id, req, None).await?;
+    let (access, decided) = turn_decisions(&state, &headers, &uid, &id).await?;
+    crate::limit_notice::turn_top_k(req.top_k);
+    let (resp, meta) = op_turn_covered(&state, &access, &id, decided, req, None).await?;
     let mut response = Json(resp).into_response();
     response.extensions_mut().insert(meta);
     Ok(response)
@@ -2588,7 +2717,7 @@ pub async fn turn(
         (status = 200, description = "text/event-stream: `progress` events \
          (TurnProgressEvent), terminated by `done` (TurnResponse) or `error` \
          (problem+json)", body = dto::TurnProgressEvent),
-        (status = 403, description = "uid/session mismatch, scope missing, or override-not-allowed")
+        (status = 403, description = "Session access or scope missing, no permitted collections, or model override denied")
     ),
     tag = "sessions")]
 pub async fn turn_stream(
@@ -2601,7 +2730,8 @@ pub async fn turn_stream(
     use axum::response::sse::{Event, KeepAlive, Sse};
     use tokio_stream::StreamExt;
     let uid = uid_of(uid.as_ref());
-    let access = auth_query(&state, &headers, &uid).await?;
+    let (access, decided) = turn_decisions(&state, &headers, &uid, &id).await?;
+    crate::limit_notice::turn_top_k(req.top_k);
 
     // End-of-stream attribution for the capture middleware (see the doc
     // comment): filled by the turn task before it sends the terminal event.
@@ -2634,44 +2764,53 @@ pub async fn turn_stream(
     });
 
     let state2 = state.clone();
-    tokio::spawn(async move {
-        let result = op_turn_covered(&state2, &access, &id, req, Some(progress_tx)).await;
-        // progress_tx was moved into op_turn and is dropped by now, so the
-        // forwarder drains and exits — awaiting it keeps the terminal event
-        // strictly AFTER every progress event.
-        let _ = forwarder.await;
-        let event = match result {
-            Ok((resp, meta)) => {
-                let (event, data) = done_event_data(&resp);
-                outcome_w.publish(crate::middleware::StreamOutcome {
-                    meta,
-                    status: Some(if event == "done" { 200 } else { 500 }),
-                });
-                Event::default().event(event).data(data)
-            }
-            Err(e) => {
-                let (status, problem) = match &e {
-                    ApiError::Mesh(m) => crate::error::to_problem(m),
-                    ApiError::Custom(c) => c.to_problem(),
+    tokio::spawn(munarium_providers::request_context::inherit(
+        munarium_store_pg::search_deadline::inherit(crate::interactions::client::inherit(
+            async move {
+                let result =
+                    op_turn_covered(&state2, &access, &id, decided, req, Some(progress_tx)).await;
+                // progress_tx was moved into op_turn and is dropped by now, so the
+                // forwarder drains and exits — awaiting it keeps the terminal event
+                // strictly AFTER every progress event.
+                let _ = forwarder.await;
+                let event = match result {
+                    Ok((resp, meta)) => {
+                        let (event, data) = done_event_data(&resp);
+                        outcome_w.publish(crate::middleware::StreamOutcome {
+                            meta,
+                            status: Some(if event == "done" { 200 } else { 500 }),
+                        });
+                        Event::default().event(event).data(data)
+                    }
+                    Err(e) => {
+                        let (status, problem) = match &e {
+                            ApiError::Mesh(m) => crate::error::to_problem(m),
+                            ApiError::Custom(c) => c.to_problem(),
+                        };
+                        // The session is known even when the turn failed before attribution.
+                        outcome_w.publish(crate::middleware::StreamOutcome {
+                            meta: crate::interactions::InteractionMeta {
+                                session_id: Some(session_for_meta.clone()),
+                                ..Default::default()
+                            },
+                            status: Some(if crate::interactions::client::cancelled() {
+                                499
+                            } else {
+                                status.as_u16()
+                            }),
+                        });
+                        Event::default()
+                            .event("error")
+                            .data(problem_event_data(&problem))
+                    }
                 };
-                // The session is known even when the turn failed before attribution.
-                outcome_w.publish(crate::middleware::StreamOutcome {
-                    meta: crate::interactions::InteractionMeta {
-                        session_id: Some(session_for_meta.clone()),
-                        ..Default::default()
-                    },
-                    status: Some(status.as_u16()),
-                });
-                Event::default()
-                    .event("error")
-                    .data(problem_event_data(&problem))
-            }
-        };
-        // The slot is filled BEFORE the terminal event is sent, so by the
-        // time the body wrapper sees end-of-stream the outcome is there.
-        let _ = tx.send(event);
-        // tx drops here, ending the SSE stream.
-    });
+                // The slot is filled BEFORE the terminal event is sent, so by the
+                // time the body wrapper sees end-of-stream the outcome is there.
+                let _ = tx.send(event);
+                // tx drops here, ending the SSE stream.
+            },
+        )),
+    ));
 
     let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx)
         .map(Ok::<_, std::convert::Infallible>);
@@ -2713,7 +2852,7 @@ pub async fn close_session(
         }
         crate::state::Principal::Access(_) => {
             let access = auth_query(&state, &headers, &uid_of(uid.as_ref())).await?;
-            authorized_history(&state, &tenant, &id, Some(&access)).await?;
+            authorize_close(&state, &access, &id).await?;
         }
         _ => {}
     }
@@ -2732,37 +2871,28 @@ pub async fn op_close_session(
     tenant: &str,
     id: &str,
 ) -> Result<dto::SessionResponse> {
-    sqlx::query(
-        "UPDATE sessions SET state = 'closed'
-          WHERE tenant_id = $1 AND id = $2 AND state = 'open'",
-    )
-    .bind(tenant)
-    .bind(id)
-    .execute(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    munarium_store_pg::source_retention::assert_session(
-        crate::runbooks_api::pool(state)?,
-        tenant,
-        id,
-    )
-    .await?;
+    let pool = crate::runbooks_api::pool(state)?;
+    sessions::close(pool, tenant, id).await?;
+    munarium_store_pg::source_retention::assert_session(pool, tenant, id).await?;
     op_get_session(state, tenant, id).await
 }
 
 /// GET /v1/sessions/{id}
 #[utoipa::path(get, path = "/v1/sessions/{id}",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), TurnPage),
     responses((status = 200, body = dto::SessionResponse),
+              (status = 400, description = "limit 0"),
               (status = 403, description = "not your session"),
-              (status = 404, description = "unknown session")),
+              (status = 404, description = "unknown session"),
+              (status = 410, description = "turns removed by the retention")),
     tag = "sessions")]
 pub async fn get_session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    axum::extract::Query(page): axum::extract::Query<TurnPage>,
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
-) -> ApiResult<Json<dto::SessionResponse>> {
+) -> ApiResult<axum::response::Response> {
     // Reading a transcript is a data-plane read: a capability token must
     // carry the query scope and pass the revocation check exactly like a
     // turn does (a revoked token must not keep reading history). Static
@@ -2776,14 +2906,14 @@ pub async fn get_session(
     } else {
         None
     };
-    let resp = authorized_history(&state, &tenant, &id, access.as_ref()).await?;
+    let reply = authorized_history(&state, &tenant, &id, page, access.as_ref()).await?;
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(&state)?,
         &tenant,
         &id,
     )
     .await?;
-    Ok(Json(resp))
+    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
 }
 
 #[cfg(test)]
@@ -2792,7 +2922,7 @@ mod model_integration_tests;
 
 #[cfg(test)]
 #[path = "clearview_c1_tests.rs"]
-mod clearview_c1_tests;
+pub(crate) mod clearview_c1_tests;
 
 /// The terminal event when a turn's own result or problem cannot be
 /// rendered: a constant, valid storage-error problem. The client sees an

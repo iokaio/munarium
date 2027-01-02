@@ -44,8 +44,9 @@ Every programmatic operation has a named REST/gRPC method in the
    retireOld`) now runs once per collection, with per-collection approval
    gates.
 5. **Sessions** — a multiturn conversation over one runbook. The session pins
-   the runbook version and snapshots the token's clearance at creation; every
-   turn searches only the collections that clearance permits. One runbook
+   the runbook version and records the token's clearance at creation.
+   Each turn searches only collections permitted by both the opening
+   clearance and the current token. One runbook
    serves every clearance level simultaneously — users simply see different
    slices.
 
@@ -164,7 +165,8 @@ Key spec decisions:
   its token budgets (§7): declare it when a reasoning-always-on model
   serves the runbook, since hidden reasoning spends the same ceiling.
   Set [`multiCollection: true`](multi-collection.md) to attribute statements
-  and report model-proposed conflicts with verified quotations.
+  and report model-proposed conflicts with verified quotations. A
+  [single question](multi-collection.md#ask-a-single-question) needs no runbook for that.
 - **`execution:`** (optional, default `{ order: stepMajor }`) decides how the
   plan is flattened across collections, which is really a decision about how
   much work one HTTP request carries. Only `cutover` can pause a run, so
@@ -302,7 +304,7 @@ Rules worth knowing:
 - Upload is keyed by tenant and logical path; replaying the same path and bytes
   reports `existed: true`, while changed bytes replace the current source. An
   optional `sha256` field is verified before commit.
-- Batches (≤ 500 files) report per-item results — one bad file never fails
+- Batches (≤ 5,000 files) report per-item results — one bad file never fails
   the batch, so check each result's `error`, not just the HTTP status.
 - New files become searchable after the next `buildIndex`+`cutover` run
   (re-run the runbook; indexes are immutable versions, never mutated in
@@ -407,10 +409,13 @@ its `exp` — that is the documented "deliberately light" posture.
   collections/bindings re-sync. Ongoing sessions keep their pinned ref and the
   clearance snapshot taken at creation, but each turn re-reads the *current*
   yaml of that ref: changed retrieval knobs, prompt template, model defaults,
-  and collection set take effect mid-conversation, and a newly added collection
-  becomes searchable to any live session whose snapshot clears it (a session
-  can never gain reach beyond its snapshotted level/compartments). Publish a
-  new version instead when a running conversation must not shift under it.
+  and collection set take effect mid-conversation. A new collection must
+  pass both the opening and current clearance checks. For example, if Bob
+  opened at level 2 with `eng` and now presents a level-0 token without
+  `eng`, that session can still search `public-docs`. It omits `internal-eng`
+  until his token permits it again. A session opened at level 0 cannot
+  gain that collection through a wider token. Publish a new version to
+  avoid changing the runbook for ongoing conversations.
 - **Side-by-side version:** apply `metadata.version: 2`. Both versions serve
   simultaneously; give v2 different collection names if it needs separate
   indexes/sources. Bare-name session creation resolves to the **latest

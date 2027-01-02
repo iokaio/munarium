@@ -160,6 +160,30 @@ Declared derivations recompute from the sealed cells, so a total in an answer
 is checkable. A derivation over a **truncated** result is not a total, and is
 refused as one.
 
+### Raising the inline seal limit
+
+1. **Upgrade Server first.** Keep Matrix at 1 MiB until every Server
+   replica reports `evidence.seal_bytes` of 8,388,608 and
+   `evidence.request_bytes` of 13,281,964 in `GET /v1/limits`.
+   Allow the full encoded request through any proxy. An older replica
+   may still refuse it.
+2. Update Matrix. On every role that seals results, set
+   `MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES` to a whole number of bytes
+   from 1,048,576 to 8,388,608. Matrix checks the setting at startup.
+   For example, set `4194304` for 4 MiB. Without the setting, the
+   maximum stays at 1 MiB.
+3. Review the source limits and the contract's `spec.limits.maxBytes`.
+   Raise the query limit only where the source allows it. The default
+   of 500 rows stays in effect unless the contract specifies another
+   value. The deployment setting alone changes no contract.
+
+The inline limit counts canonical CSV bytes before base64 encoding.
+A result may fit the query and still exceed the seal limit. Matrix sends
+one inline request and cannot seal more than 8 MiB. A local refusal gives
+the size and setting. A Server refusal carries the Server's reason.
+Neither size refusal returns a sealed result or triggers a retry. Reduce
+the result or correct the limits before issuing a new query.
+
 ### Structured evidence from a Server runbook
 
 Server sends a typed intent for a declared contract or view. Free-form turn

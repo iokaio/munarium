@@ -110,9 +110,10 @@ where
         .await
         .map_err(|e| to_status(&e))?;
     let (guarded, replay) = match admission {
-        crate::command_recovery::Admission::Legacy => {
-            (false, state.idem_check(&tenant, &key, &req_hash).await)
-        }
+        crate::command_recovery::Admission::Legacy => (
+            false,
+            state.idempotency.check(&tenant, &key, &req_hash).await,
+        ),
         crate::command_recovery::Admission::Claimed => (true, Ok(None)),
         crate::command_recovery::Admission::Replay(body) => (true, Ok(Some(body))),
     };
@@ -141,7 +142,8 @@ where
         .map_err(|e| to_status(&e))?;
     } else {
         state
-            .idem_store(&tenant, &key, &req_hash, &hex::encode(msg.encode_to_vec()))
+            .idempotency
+            .store(&tenant, &key, &req_hash, &hex::encode(msg.encode_to_vec()))
             .await;
     }
     Ok(Response::new(msg))
@@ -541,9 +543,14 @@ impl pb::query_service_server::QueryService for QuerySvc {
         } else {
             None
         };
-        let facts = ctx
-            .store
-            .slice_facts(
+        let reading = self.state.memory.reading(crate::body_budget::FEWER_ROWS);
+        let store = self
+            .state
+            .metered_store(&ctx.tenant_id, reading.clone())
+            .await
+            .map_err(|e| to_status(&e))?;
+        let read = store
+            .facts_and_head(
                 &inner.version_id,
                 &munarium_core::ledger::FactQuery {
                     scope_prefix: none_if_empty(&inner.scope_prefix),
@@ -556,14 +563,8 @@ impl pb::query_service_server::QueryService for QuerySvc {
                     },
                 },
             )
-            .await
-            .map_err(|e| to_status(&e))?;
-        let head = ctx
-            .store
-            .head(&inner.version_id)
-            .await
-            .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::SliceFactsResponse {
+            .await;
+        reading.message(read.map(|(facts, head)| pb::SliceFactsResponse {
             slice: Some(pb::FactSlice {
                 facts: facts.into_iter().map(|c| convert(c).into()).collect(),
                 as_of_seq: inner.as_of_seq,
@@ -583,9 +584,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .lineage(&inner.version_id)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::GetLineageResponse {
+        let reply = pb::GetLineageResponse {
             lineage: Some(pb::Lineage { version_ids: ids }),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn list_anchors(
@@ -604,9 +606,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .anchors(&inner.version_id, as_of)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListAnchorsResponse {
+        let reply = pb::ListAnchorsResponse {
             anchors: anchors.into_values().map(|a| convert(a).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn list_promises(
@@ -636,9 +639,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
                 )
             });
         }
-        Ok(Response::new(pb::ListPromisesResponse {
+        let reply = pb::ListPromisesResponse {
             promises: promises.into_iter().map(|p| convert(p).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn counter_totals(
@@ -657,9 +661,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .counter_totals(&inner.version_id, as_of)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::CounterTotalsResponse {
+        let reply = pb::CounterTotalsResponse {
             counters: counters.into_iter().map(|c| convert(c).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn list_digests(
@@ -673,9 +678,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .digests(&inner.version_id)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListDigestsResponse {
+        let reply = pb::ListDigestsResponse {
             digests: digests.into_iter().map(|d| convert(d).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn compose_context(
@@ -689,8 +695,14 @@ impl pb::query_service_server::QueryService for QuerySvc {
         } else {
             None
         };
-        let d = service::compose_context(
-            ctx.store.as_ref(),
+        let reading = self.state.memory.reading(crate::body_budget::FEWER_FACTS);
+        let store = self
+            .state
+            .metered_store(&ctx.tenant_id, reading.clone())
+            .await
+            .map_err(|e| to_status(&e))?;
+        let read = service::compose_context(
+            store.as_ref(),
             &inner.version_id,
             none_if_empty(&inner.scope).as_deref(),
             if inner.budget_tokens > 0 {
@@ -706,9 +718,9 @@ impl pb::query_service_server::QueryService for QuerySvc {
             as_of,
             none_if_empty(&inner.as_of_date).as_deref(),
         )
-        .await
-        .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ComposeContextResponse {
+        .await;
+        reading.without_rows();
+        reading.message(read.map(|d| pb::ComposeContextResponse {
             context: Some(d.into()),
         }))
     }

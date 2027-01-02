@@ -15,28 +15,34 @@ class PutSourceRequest(_message.Message):
     def __init__(self, header: _Optional[_Union[SourceHeader, _Mapping]] = ..., chunk: _Optional[bytes] = ...) -> None: ...
 
 class SourceHeader(_message.Message):
-    __slots__ = ("declared_sha256", "media_type", "filename", "shape_ref")
+    __slots__ = ("declared_sha256", "media_type", "filename", "shape_ref", "document_date")
     DECLARED_SHA256_FIELD_NUMBER: _ClassVar[int]
     MEDIA_TYPE_FIELD_NUMBER: _ClassVar[int]
     FILENAME_FIELD_NUMBER: _ClassVar[int]
     SHAPE_REF_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_DATE_FIELD_NUMBER: _ClassVar[int]
     declared_sha256: str
     media_type: str
     filename: str
     shape_ref: str
-    def __init__(self, declared_sha256: _Optional[str] = ..., media_type: _Optional[str] = ..., filename: _Optional[str] = ..., shape_ref: _Optional[str] = ...) -> None: ...
+    document_date: str
+    def __init__(self, declared_sha256: _Optional[str] = ..., media_type: _Optional[str] = ..., filename: _Optional[str] = ..., shape_ref: _Optional[str] = ..., document_date: _Optional[str] = ...) -> None: ...
 
 class PutSourceResponse(_message.Message):
-    __slots__ = ("content_hash", "bytes_len", "already_existed", "source_id")
+    __slots__ = ("content_hash", "bytes_len", "already_existed", "source_id", "document_date", "document_date_removed")
     CONTENT_HASH_FIELD_NUMBER: _ClassVar[int]
     BYTES_LEN_FIELD_NUMBER: _ClassVar[int]
     ALREADY_EXISTED_FIELD_NUMBER: _ClassVar[int]
     SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_DATE_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_DATE_REMOVED_FIELD_NUMBER: _ClassVar[int]
     content_hash: str
     bytes_len: int
     already_existed: bool
     source_id: str
-    def __init__(self, content_hash: _Optional[str] = ..., bytes_len: _Optional[int] = ..., already_existed: _Optional[bool] = ..., source_id: _Optional[str] = ...) -> None: ...
+    document_date: str
+    document_date_removed: bool
+    def __init__(self, content_hash: _Optional[str] = ..., bytes_len: _Optional[int] = ..., already_existed: _Optional[bool] = ..., source_id: _Optional[str] = ..., document_date: _Optional[str] = ..., document_date_removed: _Optional[bool] = ...) -> None: ...
 
 class RecordIngestRequest(_message.Message):
     __slots__ = ("version_id", "content_hash", "shape_ref", "metadata_json")
@@ -59,18 +65,20 @@ class RecordIngestResponse(_message.Message):
     def __init__(self, event_id: _Optional[str] = ..., seq: _Optional[int] = ...) -> None: ...
 
 class IngestFile(_message.Message):
-    __slots__ = ("filename", "media_type", "content", "sha256", "collections")
+    __slots__ = ("filename", "media_type", "content", "sha256", "collections", "document_date")
     FILENAME_FIELD_NUMBER: _ClassVar[int]
     MEDIA_TYPE_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     SHA256_FIELD_NUMBER: _ClassVar[int]
     COLLECTIONS_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_DATE_FIELD_NUMBER: _ClassVar[int]
     filename: str
     media_type: str
     content: bytes
     sha256: str
     collections: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, filename: _Optional[str] = ..., media_type: _Optional[str] = ..., content: _Optional[bytes] = ..., sha256: _Optional[str] = ..., collections: _Optional[_Iterable[str]] = ...) -> None: ...
+    document_date: str
+    def __init__(self, filename: _Optional[str] = ..., media_type: _Optional[str] = ..., content: _Optional[bytes] = ..., sha256: _Optional[str] = ..., collections: _Optional[_Iterable[str]] = ..., document_date: _Optional[str] = ...) -> None: ...
 
 class IngestFilesRequest(_message.Message):
     __slots__ = ("files",)
@@ -79,20 +87,24 @@ class IngestFilesRequest(_message.Message):
     def __init__(self, files: _Optional[_Iterable[_Union[IngestFile, _Mapping]]] = ...) -> None: ...
 
 class IngestResult(_message.Message):
-    __slots__ = ("filename", "source_id", "sha256", "existed", "bound_to", "error")
+    __slots__ = ("filename", "source_id", "sha256", "existed", "bound_to", "error", "document_date", "document_date_removed")
     FILENAME_FIELD_NUMBER: _ClassVar[int]
     SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
     SHA256_FIELD_NUMBER: _ClassVar[int]
     EXISTED_FIELD_NUMBER: _ClassVar[int]
     BOUND_TO_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_DATE_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_DATE_REMOVED_FIELD_NUMBER: _ClassVar[int]
     filename: str
     source_id: str
     sha256: str
     existed: bool
     bound_to: _containers.RepeatedScalarFieldContainer[str]
     error: str
-    def __init__(self, filename: _Optional[str] = ..., source_id: _Optional[str] = ..., sha256: _Optional[str] = ..., existed: _Optional[bool] = ..., bound_to: _Optional[_Iterable[str]] = ..., error: _Optional[str] = ...) -> None: ...
+    document_date: str
+    document_date_removed: bool
+    def __init__(self, filename: _Optional[str] = ..., source_id: _Optional[str] = ..., sha256: _Optional[str] = ..., existed: _Optional[bool] = ..., bound_to: _Optional[_Iterable[str]] = ..., error: _Optional[str] = ..., document_date: _Optional[str] = ..., document_date_removed: _Optional[bool] = ...) -> None: ...
 
 class IngestFilesResponse(_message.Message):
     __slots__ = ("results",)

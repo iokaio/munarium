@@ -13,7 +13,7 @@
 //! - **control reserve** (`MUNARIUM_CONTROL_RESERVE`, default 0 = off): taken
 //!   only by an allowlisted control operation, only when no ordinary slot is
 //!   free, and only AFTER the route's own authentication and role check pass.
-//! - **heavy bound** (`MUNARIUM_HEAVY_CONCURRENCY`, default 0 = off): an extra
+//! - **heavy bound** (`MUNARIUM_HEAVY_CONCURRENCY`, 0 = off): an extra
 //!   token a heavy request must hold IN ADDITION to an ordinary slot, so heavy
 //!   work is bounded inside the ordinary capacity. Heavy work never uses the
 //!   reserve.
@@ -21,8 +21,9 @@
 //! The combined count of held slots is therefore at most
 //! `(ceiling - reserve) + reserve = ceiling` by construction.
 //!
-//! With neither setting configured there is one pool per plane of size
-//! `MUNARIUM_MAX_CONCURRENCY`, exactly as in v1.4.
+//! With `MUNARIUM_MAX_CONCURRENCY` alone there is one pool per plane of that
+//! size, exactly as in v1.4. With none of the three settings the ceiling
+//! follows the machine (`crate::sizing`) and heavy work gets three quarters.
 //!
 //! Classification is an explicit allowlist keyed on HTTP method plus the axum
 //! route TEMPLATE (REST) or the full gRPC method path. A route that is not on a
@@ -132,6 +133,10 @@ pub const REST_HEAVY: &[(&str, &str)] = &[
     ("POST", "/v1/ingest"),
     ("POST", "/v1/ingest/batch"),
     ("POST", "/v1/ingest/bulk"),
+    ("POST", "/v1/ingest/bulk/manifest"),
+    ("POST", "/v1/ingest/bulk/{bulk_id}/parts"),
+    ("POST", "/v1/ingest/bulk/{bulk_id}/seal"),
+    ("POST", "/v1/ingest/bulk/{bulk_id}/cancel"),
     ("POST", "/v1/ingest/bulk/{bulk_id}/chunk"),
     ("PUT", "/v1/evidence/{evidence_id}/bytes"),
 ];
@@ -282,7 +287,8 @@ impl AdmissionConfig {
 
     /// Reads `MUNARIUM_CONTROL_RESERVE` and `MUNARIUM_HEAVY_CONCURRENCY`
     /// through `lookup` (the process environment in production). Unset or
-    /// empty means 0, which is off.
+    /// empty means 0, which is off. With `MUNARIUM_MAX_CONCURRENCY` unset as
+    /// well, heavy requests get three quarters of the slots.
     pub fn from_lookup(
         ceiling: usize,
         lookup: impl Fn(&str) -> Option<String>,
@@ -294,6 +300,18 @@ impl AdmissionConfig {
                 Some(v) => v.trim().parse().map_err(|e| format!("{key}: {e}")),
             }
         };
+        // Heavy requests leave a quarter of the slots to others, unless the
+        // deployer decided about slots.
+        let open = [
+            "MUNARIUM_MAX_CONCURRENCY",
+            "MUNARIUM_CONTROL_RESERVE",
+            "MUNARIUM_HEAVY_CONCURRENCY",
+        ]
+        .iter()
+        .all(|key| lookup(key).is_none_or(|value| value.trim().is_empty()));
+        if open {
+            return Self::new(ceiling, 0, ceiling / 4 * 3);
+        }
         Self::new(
             ceiling,
             read("MUNARIUM_CONTROL_RESERVE", Limit::ControlReserve)?,

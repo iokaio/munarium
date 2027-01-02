@@ -17,6 +17,7 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 async fn healthz() -> &'static str {
@@ -25,7 +26,8 @@ async fn healthz() -> &'static str {
 
 async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoResponse {
     if state.draining() {
-        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining");
+        let why = Cow::Borrowed("draining");
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, why);
     }
     // The same three terms as the REST plane's /readyz — store readiness AND
     // datastore admission (§9.2). The two planes must not disagree: an
@@ -33,9 +35,12 @@ async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoRespon
     // replica whose selected scopes are not yet hydrated, which is exactly
     // the wedge the readiness warmer exists to prevent.
     if state.ready().await {
-        (axum::http::StatusCode::OK, "ok")
+        (axum::http::StatusCode::OK, Cow::Borrowed("ok"))
     } else {
-        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "not ready")
+        // Internal port only: the names of search groups may show here.
+        let why = state.search_wait();
+        let why = why.map_or(Cow::Borrowed("not ready"), Cow::Owned);
+        (axum::http::StatusCode::SERVICE_UNAVAILABLE, why)
     }
 }
 
@@ -46,7 +51,21 @@ async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         Some(pool) => Some(crate::scale_diagnostics::read_build_queue(pool, None).await),
         None => None,
     };
-    let extra = crate::scale_diagnostics::queue_exposition(queue.as_ref());
+    let mut extra = crate::scale_diagnostics::queue_exposition(queue.as_ref());
+    if let Some(pool) = state.pg_pool() {
+        if let Ok(Ok(n)) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            munarium_store_pg::original_switch::retry_count(pool),
+        )
+        .await
+        {
+            extra.push((
+                "munarium_evidence_delete_retries",
+                String::new(),
+                n.to_string(),
+            ));
+        }
+    }
     (
         [(
             axum::http::header::CONTENT_TYPE,
@@ -61,6 +80,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
+        .layer(axum::middleware::from_fn(crate::correlation::http))
         .with_state(state)
 }
 
@@ -144,6 +164,7 @@ mod tests {
         );
         let body = body_string(resp).await;
         assert!(body.contains("munarium_build_info{version="), "{body}");
+        assert!(body.contains("munarium_process_info{process="), "{body}");
         assert!(
             body.contains(r#"munarium_http_requests_total{plane="rest",route="/healthz",method="GET",status_class="2xx"} 1"#),
             "healthz request must be counted:\n{body}"

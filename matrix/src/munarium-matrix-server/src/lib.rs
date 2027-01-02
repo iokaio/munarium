@@ -27,14 +27,17 @@
 #![allow(clippy::result_large_err)]
 
 pub mod adapters;
+mod audit_export;
 mod author;
 #[cfg(test)]
 mod bulk_upload_tests;
 pub mod compat;
 pub mod config;
+mod correlation;
 pub mod document_sources;
 pub mod execute;
 pub mod grpc;
+mod logging;
 pub mod management;
 pub mod mcp;
 pub mod metrics;
@@ -131,27 +134,32 @@ pub async fn run() {
     munarium_matrix_adapter::install_crypto_provider();
 
     // Step 4: tracing.
-    let filter = std::env::var("MUNARIUM_MATRIX_LOG").unwrap_or_else(|_| "info".into());
-    let json = std::env::var("MUNARIUM_MATRIX_LOG_FORMAT").as_deref() == Ok("json");
-    let sub = tracing_subscriber::fmt().with_env_filter(filter);
-    if json {
-        sub.json().init();
-    } else {
-        sub.init();
+    if let Err(message) = correlation::configure() {
+        eprintln!("config error: {message}");
+        std::process::exit(2);
     }
+    logging::init();
+    let _drain = logging::output::Drain;
 
     if let Some(warning) =
         retired_admin_warning(std::env::var("MUNARIUM_MATRIX_ADMIN").ok().as_deref())
     {
-        tracing::warn!("{warning}");
+        tracing::warn!(event.name = logging::RETIRED, "{warning}");
     }
 
     // Step 3: configuration. Exit 2 means nothing was touched.
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
-            tracing::error!(error = %e, "config error");
-            std::process::exit(2);
+            tracing::error!(event.name = logging::CONFIG, error = %e, "config error");
+            logging::output::exit(2);
+        }
+    };
+    let export = match audit_export::Export::load(&config).await {
+        Ok(export) => export,
+        Err(reason) => {
+            tracing::error!(reason, "invalid MUNARIUM_MATRIX_AUDIT_EXPORT_FILE");
+            logging::output::exit(2);
         }
     };
     tracing::info!(
@@ -171,13 +179,13 @@ pub async fn run() {
     let store = match munarium_matrix_store::MatrixStore::connect(&url, config.db_max_conns).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!(error = %e, "startup error: database");
-            std::process::exit(1);
+            tracing::error!(event.name = logging::DATABASE, error = %e, "startup error: database");
+            logging::output::exit(1);
         }
     };
     if let Err(e) = store.migrate().await {
         tracing::error!(error = %e, "startup error: migrations");
-        std::process::exit(1);
+        logging::output::exit(1);
     }
     tracing::info!("store ready (schema matrix)");
 
@@ -224,7 +232,7 @@ pub async fn run() {
             verdict = %verdict,
             "startup error: major server version mismatch — the wire contract differs"
         );
-        std::process::exit(1);
+        logging::output::exit(1);
     }
     match verdict {
         compat::Compatibility::MajorMismatch => unreachable!("handled by is_fatal above"),
@@ -277,7 +285,7 @@ pub async fn run() {
         Ok(l) => l,
         Err(e) => {
             tracing::error!(error = %e, addr = %rest_addr, "startup error: REST bind");
-            std::process::exit(1);
+            logging::output::exit(1);
         }
     };
     let rest_tls = match &state.config.transport.listener {
@@ -314,7 +322,7 @@ pub async fn run() {
             Ok(a) => Some(a),
             Err(e) => {
                 tracing::error!(error = %e, addr = %addr, "startup error: MUNARIUM_MATRIX_GRPC_ADDR does not parse");
-                std::process::exit(1);
+                logging::output::exit(1);
             }
         },
     };
@@ -342,7 +350,7 @@ pub async fn run() {
                         .map(|c| c.to_string())
                         .unwrap_or_default();
                     tracing::error!(error = %e, cause = %cause, addr = %addr, "startup error: gRPC plane");
-                    std::process::exit(1);
+                    logging::output::exit(1);
                 }
             });
         } else {
@@ -356,7 +364,8 @@ pub async fn run() {
     // Step 5b: the role loops. Spawned AFTER the listeners bind, so a port
     // clash kills the process before a worker can claim a job it would then
     // abandon.
-    let workers = roles::spawn(state.clone());
+    let mut workers = roles::spawn(state.clone());
+    audit_export::spawn(state.clone(), export, &mut workers);
 
     let shutdown_state = state.clone();
     let shutdown = async move {
@@ -388,7 +397,7 @@ pub async fn run() {
 
     if let Err(e) = served {
         tracing::error!(error = %e, "REST plane stopped");
-        std::process::exit(1);
+        logging::output::exit(1);
     }
 
     // The REST plane has drained. Give the role loops their window to finish

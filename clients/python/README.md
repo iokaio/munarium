@@ -10,10 +10,35 @@ Official Python client for munarium-server: the full ten-plane surface
 (`commands`, `query`, `ingest`, `retrieval`, `runbooks`, `providers`,
 `sessions`, `tokens`, `reports`, `authoring`), sync **and** async, both
 transports, typed exceptions, the head-conflict write loop built in. See the
-[clients front door](../README.md) for the invariants, the transport-gap
+[clients front door](https://github.com/iokaio/munarium/blob/main/clients/README.md) for the invariants, the transport-gap
 ledger, and guides.
 
 Python ≥ 3.11 · fully typed (`py.typed`, mypy --strict clean).
+
+## OpenAPI models in this checkout
+
+The facade continues to return [the released models](https://github.com/iokaio/munarium/blob/main/clients/python/src/munarium_client/models.py).
+[The signature list](https://github.com/iokaio/munarium/blob/main/clients/python/models_kept.txt) records their field types and defaults.
+If a newer Server sends an unknown claim status, the facade treats the claim as
+disputed. It uses the same conservative defaults as gRPC for unknown claim
+types, provenance and finding severity. Request validation stays strict.
+
+For the original wire labels, import `models_generated` from `munarium_client`.
+These separate OpenAPI views keep extra fields and use strings for open enums.
+
+```python
+from munarium_client import models_generated
+
+finding = models_generated.GateFindingDto.model_validate(
+    {"rule_id": "example", "severity": "future", "message": "sample"}
+)
+assert finding.model_dump(by_alias=True, exclude_unset=True)["severity"] == "future"
+```
+
+Use `python tools/gate_catalog.py regenerate --only models` in `server/` to
+refresh these views from the checked-in schema. The full command and
+[drift check](https://github.com/iokaio/munarium/blob/main/server/docs/guides/validation.md#regenerate-the-server-api-files)
+also cover them.
 
 ## Install
 
@@ -36,7 +61,7 @@ python -m pip install -e "./clients/python[dev]"
 ```
 
 Published versions are recorded in the
-[clients front door](../README.md#installation-and-publication).
+[clients front door](https://github.com/iokaio/munarium/blob/main/clients/README.md#installation-and-publication).
 
 ## Use
 
@@ -221,7 +246,7 @@ assert verify_package(path) == []
 ```
 
 The ZIP contains `manifest.json`, `evidence.json`, and `excerpts.txt`.
-The [v0 manifest schema](src/munarium_client/evidence_package/manifest-v0.schema.json)
+The [v0 manifest schema](https://github.com/iokaio/munarium/blob/main/clients/python/src/munarium_client/evidence_package/manifest-v0.schema.json)
 ships with the package. The manifest records the query, parameters, generator
 and Server versions, export time and SHA-256 of every other member. Verification
 detects changes against that manifest. It cannot establish who produced the
@@ -264,7 +289,7 @@ text editor.** They contain raw values, including any formula-like text, and
 Excel's quoting protection does not travel with CSV. Use the XLSX for
 spreadsheet viewing. Server cannot revoke a downloaded copy. Treat the ZIP and
 its contents as sensitive as the underlying sources, and confirm you have
-permission to share them. [Office dependency notices](THIRD_PARTY_NOTICES.md)
+permission to share them. [Office dependency notices](https://github.com/iokaio/munarium/blob/main/clients/python/THIRD_PARTY_NOTICES.md)
 
 ## Regenerating the gRPC stubs
 

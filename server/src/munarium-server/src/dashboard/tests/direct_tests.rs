@@ -3,7 +3,7 @@ use super::*;
 use crate::console_sessions::ProxySignIn;
 use munarium_providers::outbound::OutboundPolicy;
 
-fn settings(
+pub(super) fn settings(
     mapping: &std::path::Path,
     issuer: &str,
     change: (&str, &str),
@@ -245,7 +245,12 @@ impl Provider {
                                 claims["exp"] = json!(chrono::Utc::now().timestamp() - 900)
                             }
                             "unmapped" => claims["sub"] = json!("nobody"),
-                            "view" => claims["sub"] = json!("observer"),
+                            "view" => {
+                                claims["sub"] = json!("observer");
+                                claims["oid"] = json!("staff-1");
+                                claims["roles"] = json!(["desk"]);
+                                claims["groups"] = json!(["audit"]);
+                            }
                             "provider" => return Json(json!({"error":"s18secretmarker"})),
                             _ => {}
                         }
@@ -661,6 +666,56 @@ async fn direct_console_postgres() {
     let write = post_with_cookie(&b, "/admin/tokens/issue", &cookie, "").await;
     assert_eq!(write.status(), StatusCode::FORBIDDEN);
     assert!(body_string(write).await.contains("read-only"));
+    // Direct sign-in retains the verified identity inputs. The map is live
+    // on both replicas even when the browser keeps the original handle.
+    let custom = selector_grants(&tenant);
+    std::fs::write(&path, &custom).unwrap();
+    assert_eq!(
+        visit(&b, "/admin/operators", &cookie).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        visit(&a, "/admin/audit", &cookie).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_with_cookie(&b, "/admin/tokens/issue", &cookie, "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for url in ["/admin/tokens", "/admin/traffic", "/admin/sessions"] {
+        assert_eq!(
+            visit(&a, url, &cookie).await.status(),
+            StatusCode::OK,
+            "{url}"
+        );
+    }
+    // A group outside the sign-in snapshot cannot grant a new page.
+    assert_eq!(
+        visit(&b, "/admin/settings", &cookie).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    for (role, can_write) in [("mgmt", true), ("view", false)] {
+        std::fs::write(
+            &path,
+            map.replace("server: view", &format!("server: {role}")),
+        )
+        .unwrap();
+        let response = visit(&a, "/admin/operators", &cookie).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_string(response).await.contains("view-only"),
+            !can_write
+        );
+        let sessions = crate::console_sessions::list(&b, &tenant).await.unwrap();
+        let active = sessions
+            .iter()
+            .find(|s| s.subject.as_deref() == Some("observer"))
+            .unwrap();
+        assert_eq!(active.role, role);
+    }
+    std::fs::write(&path, &map).unwrap();
     let csrf = page
         .split_once("name=\"_csrf\" value=\"")
         .unwrap()

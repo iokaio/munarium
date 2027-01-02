@@ -8,7 +8,16 @@
 //! collection gets its own ANN graph and a single-collection query prunes to
 //! exactly one partition. The partition is also the unit the DBA detaches in
 //! the manual deletion runbook — no API deletes index data.
+//!
+//! Use `.persistent(session::named())` on reads and deletes with a bound
+//! partition key. PostgreSQL can otherwise plan without its value on the
+//! sixth execution, locking every leaf and its indexes even if it discards
+//! that plan. Behind a pooler the statement needs a name, and the role plans
+//! each execution anew (`plan_cache_mode`).
+//! Inserts route each row directly. The inner ts_stat query uses a literal.
 
+use crate::decisions::SearchedVersion;
+use crate::filter_sources::only_sources;
 use crate::EMBED_DIMS;
 use crate::{local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
 use munarium_core::retrieval::{
@@ -16,8 +25,11 @@ use munarium_core::retrieval::{
     QueryEmbedder, QueryExpansionRule, SearchHit, SearchParams, SearchResult,
 };
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::position::{ATTEMPT as STANDBY_ATTEMPT, STATEMENT_CAP as STANDBY_STATEMENT};
+use munarium_store_pg::run_leases::RunLease;
+use munarium_store_pg::search_deadline::reader;
 use pgvector::Vector;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashSet;
 
 /// PostgreSQL ignores words of 2,047 bytes or more. Preserve subsequent
@@ -542,7 +554,7 @@ pub fn select_collection_indices(
     indices
 }
 
-fn row_to_info(row: &sqlx::postgres::PgRow) -> CollectionInfo {
+pub(crate) fn row_to_info(row: &sqlx::postgres::PgRow) -> CollectionInfo {
     CollectionInfo {
         id: row.get("id"),
         name: row.get("name"),
@@ -555,7 +567,33 @@ fn row_to_info(row: &sqlx::postgres::PgRow) -> CollectionInfo {
     }
 }
 
+/// The setting of pgvector 0.8 that keeps a graph search going until it has
+/// enough rows after the filter.
+const ITERATIVE_SCAN: &str = "hnsw.iterative_scan";
+
 const INFO_COLUMNS: &str = "id, name, shape_ref, access_level, compartments, status, description, created_at::text AS created_at_text";
+
+/// What a list shows of a collection beside its own row.
+const LISTED_COLUMNS: &str = "(SELECT COUNT(*) FROM collection_sources s WHERE s.tenant_id = $1 AND s.collection_id = collections.id) AS source_count, (SELECT v.id FROM index_versions v WHERE v.tenant_id = $1 AND v.collection_id = collections.id AND v.active) AS active_index";
+
+/// A collection as a list shows it.
+pub struct ListedCollection {
+    pub info: CollectionInfo,
+    pub source_count: i64,
+    pub active_index: Option<String>,
+}
+
+fn row_to_listed(row: &sqlx::postgres::PgRow) -> ListedCollection {
+    ListedCollection {
+        info: row_to_info(row),
+        source_count: row.get("source_count"),
+        active_index: row.get("active_index"),
+    }
+}
+
+const NOT_GRANTED: &str = "the role of MUNARIUM_DATABASE_URL may not create collections; as \
+    the owner of the tables, run GRANT EXECUTE ON FUNCTION create_collection_partition(text) TO \
+    that role";
 
 /// Partition ident derived from the server-generated collection id
 /// (`col-<hex>`). Defense in depth: reject anything outside [a-z0-9-].
@@ -670,15 +708,33 @@ impl PgRetrieval {
             }
         };
 
-        // One partition per collection; parent indexes cascade automatically.
-        // DDL identifier is derived from the server-generated id (validated).
+        // One partition per collection. Only the owner of collection_chunks may
+        // attach one, and this role need not be it: the function of migration
+        // 0183 does that one thing. It attaches a prepared table, which does not
+        // block the searches of other collections, and in this transaction, so
+        // that a refusal leaves no half-made collection.
         let partition = partition_name(&id)?;
-        sqlx::query(&format!(
-            "CREATE TABLE IF NOT EXISTS {partition} PARTITION OF collection_chunks FOR VALUES IN ('{id}')"
-        ))
-        .execute(&mut *tx)
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_inherits WHERE inhrelid = to_regclass($1)
+                              AND inhparent = 'collection_chunks'::regclass)",
+        )
+        .bind(&partition)
+        .fetch_one(&mut *tx)
         .await
         .map_err(storage_err)?;
+        if !exists {
+            sqlx::query("SELECT create_collection_partition($1)")
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| {
+                    let code = error.as_database_error().and_then(|e| e.code());
+                    match code.as_deref() {
+                        Some("42501") => KernelError::Storage(NOT_GRANTED.into()),
+                        _ => storage_err(error),
+                    }
+                })?;
+        }
         tx.commit().await.map_err(storage_err)?;
 
         self.collection_by_id(&id).await
@@ -726,6 +782,38 @@ impl PgRetrieval {
         .map_err(storage_err)?
         .iter()
         .map(row_to_info)
+        .collect())
+    }
+
+    /// Every collection as a list shows it, by name, in one statement.
+    pub async fn listed_collections(&self) -> Result<Vec<ListedCollection>> {
+        Ok(sqlx::query(&format!(
+            "SELECT {INFO_COLUMNS}, {LISTED_COLUMNS} FROM collections WHERE tenant_id = $1 ORDER BY name"
+        ))
+        .bind(&self.tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .iter()
+        .map(row_to_listed)
+        .collect())
+    }
+
+    /// The collections with one of these ids or names, in one statement.
+    pub async fn referenced_collections(
+        &self,
+        references: &[&str],
+    ) -> Result<Vec<ListedCollection>> {
+        Ok(sqlx::query(&format!(
+            "SELECT {INFO_COLUMNS}, {LISTED_COLUMNS} FROM collections WHERE tenant_id = $1 AND (id = ANY($2) OR name = ANY($2)) ORDER BY name"
+        ))
+        .bind(&self.tenant_id)
+        .bind(references)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .iter()
+        .map(row_to_listed)
         .collect())
     }
 
@@ -846,6 +934,24 @@ impl PgRetrieval {
         .fetch_optional(&self.pool)
         .await
         .map_err(storage_err)
+    }
+
+    /// The active index of each of these collections that has one.
+    pub async fn active_collection_indexes(
+        &self,
+        collection_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        Ok(sqlx::query_as(
+            "SELECT collection_id, id FROM index_versions
+              WHERE tenant_id = $1 AND collection_id = ANY($2) AND active",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .into_iter()
+        .collect())
     }
 
     /// Side-by-side build over the collection's bound sources. Identity
@@ -971,12 +1077,13 @@ impl PgRetrieval {
         let snapshot: Vec<_> = sources
             .iter()
             .map(|s| {
-                [
-                    s.get::<&str, _>("source_id"),
+                crate::filter_sources::filter_source(
+                    s.get("source_id"),
                     s.get("filename"),
                     s.get("media_type"),
                     s.get("content_hash"),
-                ]
+                    s.get("document_date"),
+                )
             })
             .collect();
         if self.exact_max_chars.is_some() {
@@ -992,8 +1099,18 @@ impl PgRetrieval {
         let (index_id, exists, mut tx) = loop {
             let (id, exists) = self.resolve_recipe_version(&identity).await?;
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            munarium_store_pg::source_retention::build_checks_retention(&mut tx).await?;
             if !exists {
+                if let Some(running) = self.worker_defaults {
+                    munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
+                }
                 timer.phase(IndexBuildPhase::Write);
+                // Reading and extracting a document can take long. Only a
+                // build of this same version waits for the transaction. A
+                // change of the worker defaults is refused meanwhile.
+                munarium_store_pg::session::allow_idle(&mut tx, None)
+                    .await
+                    .map_err(storage_err)?;
                 let inserted = sqlx::query(
                     "INSERT INTO index_versions
                         (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)
@@ -1022,20 +1139,35 @@ impl PgRetrieval {
             identity = format!("{identity}|after-metadata:{id}");
         };
         if exists {
+            self.complete_rows(&mut tx, collection_id, &index_id)
+                .await?;
             self.assert_build_retention(&mut tx, collection_id, &exclusions)
                 .await?;
             tx.commit().await.map_err(storage_err)?;
             timer.reuse_sources();
         } else {
+            let unchanged = self
+                .adopt_base(&mut tx, collection_id, &index_id, &manifest)
+                .await?;
+            if !unchanged.is_empty() {
+                self.keep_source_outcomes(&mut tx, &index_id).await?;
+            }
             let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
             let mut batch = ChunkBatch::default();
+            let mut states = Vec::new();
             for row in &sources {
+                if unchanged.contains(row.get::<&str, _>("source_id")) {
+                    timer.keep_source();
+                    continue;
+                }
                 timer.begin_source();
                 let source = crate::direct::PreparedSource {
                     source_id: row.get("source_id"),
                     filename: row.get("filename"),
                     content_hash: row.get("content_hash"),
                     media_type: row.get("media_type"),
+                    bytes_len: row.get("bytes_len"),
+                    document_date: row.get("document_date"),
                 };
                 let sid = &source.source_id;
                 let path = &source.filename;
@@ -1056,8 +1188,11 @@ impl PgRetrieval {
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
                 timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, sid, &extracted.extracted)
-                    .await?;
+                states.push(self.note_extraction(
+                    row.get("source_id"),
+                    row.get("content_hash"),
+                    &extracted.extracted,
+                ));
                 self.record_chunk_provenance(&mut tx, &index_id, sid, path, chunks.metadata)
                     .await?;
                 if let Some(outcome) = chunks.outcome {
@@ -1093,6 +1228,7 @@ impl PgRetrieval {
                 .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                 .await?;
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            self.write_extraction_states(&mut tx, &states).await?;
             self.assert_build_retention(&mut tx, collection_id, &exclusions)
                 .await?;
             timer.phase(IndexBuildPhase::Commit);
@@ -1149,7 +1285,30 @@ impl PgRetrieval {
         collection_id: &str,
         index_id: &str,
     ) -> Result<()> {
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.activate_collection_index_in(tx, collection_id, index_id)
+            .await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn activate_collection_index_under(
+        &self,
+        lease: &RunLease,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.activate_collection_index_in(tx, collection_id, index_id)
+            .await
+    }
+
+    async fn activate_collection_index_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<()> {
         self.lock_collection_activation(&mut tx, collection_id)
             .await?;
         self.prepare_collection_activation(&mut tx, collection_id, index_id)
@@ -1190,15 +1349,10 @@ impl PgRetrieval {
 
     /// Deterministic verification over the partitioned store.
     pub async fn verify_collection_index(&self, index_id: &str) -> Result<serde_json::Value> {
-        let coverage = self.index_location_coverage(index_id).await?;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2",
-        )
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        let (collection, coverage) = self.coverage_with_collection(index_id).await?;
+        // No version has a collection with the empty name.
+        let passages = self.passages(collection.as_deref().unwrap_or_default(), index_id);
+        let count = passages.count().await?;
         if count == 0 {
             if self
                 .retention_empty_exclusions(index_id, None)
@@ -1213,32 +1367,20 @@ impl PgRetrieval {
                 "index {index_id} has zero chunks"
             )));
         }
-        let first: String = sqlx::query_scalar(
-            "SELECT text FROM collection_chunks
-              WHERE tenant_id = $1 AND index_version_id = $2
-              ORDER BY chunk_id LIMIT 1",
-        )
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        if self.in_parts(index_id).await? {
+            // The build verified the parts before they could serve.
+            return Ok(
+                serde_json::json!({ "chunks": count, "self_probe_hits": null,
+                "location_coverage": coverage }),
+            );
+        }
+        let first = passages.first_text().await?;
         let probe: String = first
             .split_whitespace()
             .take(5)
             .collect::<Vec<_>>()
             .join(" ");
-        let hits: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks
-              WHERE tenant_id = $1 AND index_version_id = $2
-                AND ts @@ plainto_tsquery('english', $3)",
-        )
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .bind(&probe)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        let hits = passages.found_by_words(&probe).await?;
         Ok(
             serde_json::json!({ "chunks": count, "self_probe_hits": hits,
             "location_coverage": coverage }),
@@ -1248,120 +1390,109 @@ impl PgRetrieval {
     /// Drop chunk data for inactive collection versions beyond the newest
     /// `keep` — manifests stay resolvable, storage is reclaimed.
     pub async fn retire_old_collection(&self, collection_id: &str, keep: u32) -> Result<u64> {
-        // The retiring versions' number-form rows go with their chunks.
-        sqlx::query(
-            r#"
-            DELETE FROM index_number_lexemes
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.retire_old_collection_in(tx, collection_id, keep).await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn retire_old_collection_under(
+        &self,
+        lease: &RunLease,
+        collection_id: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.retire_old_collection_in(tx, collection_id, keep).await
+    }
+
+    async fn retire_old_collection_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        collection_id: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        // A build that reads from one of these versions holds its row until it
+        // commits. Such a version waits for the next clean-up.
+        let old: Vec<String> = sqlx::query_scalar(
+            "SELECT v.id FROM index_versions v
+              WHERE v.tenant_id = $1 AND v.collection_id = $2 AND NOT v.active
+                AND v.id IN (
+                    SELECT id FROM index_versions
+                     WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                       AND id NOT IN (
+                           -- ClearView IR-4: the enrolled semantic index and the
+                           -- prior approved index rollback restores are kept.
+                           SELECT p FROM collection_inference_bindings b,
+                                  unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                            WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL
+                           UNION ALL
+                           SELECT index_version_id FROM index_version_waits
+                            WHERE tenant_id = $1 AND ended_because IS NULL)
+                     ORDER BY built_at DESC OFFSET $3)
+              ORDER BY v.id
+                FOR UPDATE SKIP LOCKED",
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(storage_err)?;
-        // The retiring versions' lexeme statistics go with their chunks.
-        sqlx::query(
-            r#"
-            DELETE FROM index_lexeme_frequency
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+        // A base stays while a version that is not retired reads from it.
+        let retiring: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM unnest($2::text[]) AS id
+              WHERE NOT EXISTS (
+                  SELECT FROM index_version_bases b
+                   WHERE b.tenant_id = $1 AND b.base_index_version_id = id
+                     AND b.index_version_id <> ALL($2))",
         )
         .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(keep as i64)
-        .execute(&self.pool)
+        .bind(&old)
+        .fetch_all(&mut *tx)
         .await
         .map_err(storage_err)?;
-        // A retired semantic index's companion vectors go with its chunks.
         sqlx::query(
-            r#"
-            DELETE FROM semantic_chunk_vectors
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+            "DELETE FROM index_version_bases
+              WHERE tenant_id = $1 AND index_version_id = ANY($2)",
         )
         .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(keep as i64)
-        .execute(&self.pool)
+        .bind(&retiring)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
-        // Other semantic dimensions use the companion table from migration 0091.
-        sqlx::query(
-            r#"
-            DELETE FROM semantic_chunk_vectors_any
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(keep as i64)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        // Word statistics, number forms and semantic vectors go with the
+        // passages that they come from.
+        for table in [
+            "index_number_lexemes",
+            "index_lexeme_frequency",
+            "semantic_chunk_vectors",
+            "semantic_chunk_vectors_any",
+        ] {
+            sqlx::query(&format!(
+                "DELETE FROM {table}
+                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = ANY($3)"
+            ))
+            .persistent(munarium_store_pg::session::named())
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(&retiring)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
         let retired = sqlx::query(
-            r#"
-            DELETE FROM collection_chunks
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+            "DELETE FROM collection_chunks
+              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = ANY($3)",
         )
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
-        .bind(keep as i64)
-        .execute(&self.pool)
+        .bind(&retiring)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(retired.rows_affected())
     }
 
@@ -1443,7 +1574,7 @@ impl PgRetrieval {
     ) -> Result<(String, i64)> {
         self.resolve_collection_index(collection_id, index_version)
             .await
-            .map(|(id, watermark, _)| (id, watermark))
+            .map(|version| (version.id, version.watermark))
     }
 
     /// Also resolves whether a hash read must replay an immutable version.
@@ -1451,40 +1582,38 @@ impl PgRetrieval {
         &self,
         collection_id: &str,
         index_version: Option<&str>,
-    ) -> Result<(String, i64, bool)> {
-        let resolved: Option<(String, i64, bool)> = match index_version {
-            Some(id) => {
-                let row = sqlx::query(
-                    "SELECT id, watermark_seq FROM index_versions
-                      WHERE tenant_id = $1 AND id = $2 AND collection_id = $3",
-                )
-                .bind(&self.tenant_id)
-                .bind(id)
-                .bind(collection_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?;
-                row.map(|r| (r.get("id"), r.get("watermark_seq"), true))
-            }
-            None => {
-                let row = sqlx::query(
-                    "SELECT v.id, v.watermark_seq, EXISTS (
-                                SELECT 1 FROM collection_inference_bindings b
-                                 WHERE b.tenant_id = v.tenant_id AND b.collection_id = v.collection_id
-                                   AND b.state = 'rolled_back' AND b.prior_index_id = v.id
-                            ) AS restored
-                       FROM index_versions v
-                      WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
-                )
-                .bind(&self.tenant_id)
-                .bind(collection_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?;
-                row.map(|r| (r.get("id"), r.get("watermark_seq"), r.get("restored")))
-            }
-        };
-        let Some(resolved) = resolved else {
+    ) -> Result<SearchedVersion> {
+        let row = match index_version {
+            Some(id) => sqlx::query(
+                "SELECT id AS version_id, watermark_seq, true AS exact_hash,
+                        passage_base(tenant_id, id) AS base_id,
+                        EXISTS (SELECT FROM index_passage_places p
+                                 WHERE p.tenant_id = $1 AND p.index_version_id = id) AS in_parts
+                   FROM index_versions
+                  WHERE tenant_id = $1 AND id = $2 AND collection_id = $3",
+            )
+            .bind(&self.tenant_id)
+            .bind(id)
+            .bind(collection_id),
+            None => sqlx::query(
+                "SELECT v.id AS version_id, v.watermark_seq, EXISTS (
+                            SELECT 1 FROM collection_inference_bindings b
+                             WHERE b.tenant_id = v.tenant_id AND b.collection_id = v.collection_id
+                               AND b.state = 'rolled_back' AND b.prior_index_id = v.id
+                        ) AS exact_hash,
+                        passage_base(v.tenant_id, v.id) AS base_id,
+                        EXISTS (SELECT FROM index_passage_places p
+                                 WHERE p.tenant_id = $1 AND p.index_version_id = v.id) AS in_parts
+                   FROM index_versions v
+                  WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
+            )
+            .bind(&self.tenant_id)
+            .bind(collection_id),
+        }
+        .fetch_optional(&mut *self.reader().await?)
+        .await
+        .map_err(storage_err)?;
+        let Some(resolved) = row.as_ref().and_then(SearchedVersion::from_row) else {
             if index_version.is_none() {
                 self.assert_scope_readable("collection", collection_id)
                     .await?;
@@ -1494,7 +1623,7 @@ impl PgRetrieval {
                 id: collection_id.to_string(),
             });
         };
-        self.assert_collection_version_readable(collection_id, &resolved.0)
+        self.assert_collection_version_readable(collection_id, &resolved.id)
             .await?;
         Ok(resolved)
     }
@@ -1505,8 +1634,60 @@ impl PgRetrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
     ) -> Result<SearchResult> {
-        self.search_collection_leg(collection_id, prepared, index_version, None, None)
+        self.search_collection_leg(collection_id, prepared, index_version, None, None, None)
             .await
+    }
+
+    /// [`Self::search_collection_prepared`] with the version and the retention
+    /// decisions that [`Self::search_decisions`] read for this request.
+    pub async fn search_collection_decided(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        decided: &crate::decisions::IndexDecision,
+        sources: Option<&crate::SourceFilter>,
+    ) -> Result<SearchResult> {
+        self.search_collection_leg(collection_id, prepared, None, None, sources, Some(decided))
+            .await
+    }
+
+    /// The transaction of a graph search of the vectors, with its settings.
+    /// One statement sets both. An older pgvector rejects it for the name in
+    /// `iterative`, and then the transaction starts again without that one.
+    async fn graph_search(
+        &self,
+        candidates: i64,
+        iterative: &str,
+    ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+        let ef_search = candidates.clamp(40, 1000).to_string();
+        let since = std::time::Instant::now();
+        let mut tx = munarium_store_pg::search_deadline::begin(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        if sqlx::query(
+            "SELECT set_config('hnsw.ef_search', $1, true),
+                    set_config($2, 'relaxed_order', true)",
+        )
+        .bind(&ef_search)
+        .bind(iterative)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            tx.rollback().await.map_err(storage_err)?;
+            tx = munarium_store_pg::search_deadline::begin(&self.pool)
+                .await
+                .map_err(storage_err)?;
+            sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
+                .bind(&ef_search)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_err)?;
+        }
+        munarium_store_pg::search_deadline::again(&mut tx, since)
+            .await
+            .map_err(storage_err)?;
+        Ok(tx)
     }
 
     /// The collection search, with the vector leg drawn either from the
@@ -1520,6 +1701,7 @@ impl PgRetrieval {
         index_version: Option<&str>,
         semantic: Option<&crate::semantic::SemanticQuery>,
         sources: Option<&crate::SourceFilter>,
+        decided: Option<&crate::decisions::IndexDecision>,
     ) -> Result<SearchResult> {
         // A prepared query with no lexical plan still has to name the text it
         // came from; an empty plan is the caller asking for the vector leg
@@ -1542,9 +1724,20 @@ impl PgRetrieval {
             }
         };
         let query: &str = plan.original.as_str();
-        let (index_id, watermark, exact_hash) = self
-            .resolve_collection_index(collection_id, index_version)
-            .await?;
+        let version = match decided {
+            Some(decided) => decided.version()?.clone(),
+            None => {
+                self.resolve_collection_index(collection_id, index_version)
+                    .await?
+            }
+        };
+        let versions = version.with_passages()?;
+        let SearchedVersion {
+            id: index_id,
+            watermark,
+            exact_hash,
+            ..
+        } = version;
 
         let expanded_query: &str = plan.expanded.as_str();
         let expansion_weight = plan.expansion_weight;
@@ -1592,7 +1785,10 @@ impl PgRetrieval {
             candidate_tsquery(&plan.lexemes, &stop, plan.minimum_should_match).unwrap_or_default()
         };
         let lexical_started = std::time::Instant::now();
-        let lexical = sqlx::query(
+        let original = lexical_text(query);
+        let expanded = lexical_text(expanded_query);
+        let only = only_sources(sources, 11);
+        let words = format!(
             "WITH rules AS (
                     SELECT (rule->>'lexical_multiplier')::double precision AS multiplier,
                            CASE WHEN rule->>'match' = 'phrase'
@@ -1624,24 +1820,56 @@ impl PgRetrieval {
                                 OR (rules.marker IS NOT NULL AND strpos(lower(c.text), rules.marker) > 0)
                         ), 1.0::double precision))::real AS rank
                    FROM collection_chunks c, q
-                  WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
-                    AND ($10::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$10)))
+                  WHERE c.tenant_id = $1 AND c.collection_id = $2
+                    AND c.index_version_id = ANY($10)
+                    AND NOT EXISTS (
+                        SELECT FROM index_version_replaced r
+                         WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                           AND c.index_version_id <> $3)
+                    {only}
                     AND c.ts @@ q.candidates
-                  ORDER BY rank DESC, c.chunk_id LIMIT $7",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(&index_id)
-        .bind(lexical_text(query).as_ref())
-        .bind(lexical_text(expanded_query).as_ref())
-        .bind(expansion_weight)
-        .bind(prepared.lexical_candidates)
-        .bind(&demotions_json)
-        .bind(&candidates)
-        .bind(sources.map(|filter| &filter.0))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
+                  ORDER BY rank DESC, c.chunk_id LIMIT $7"
+        );
+        let word_query = || {
+            let statement = sqlx::query(&words)
+                .persistent(munarium_store_pg::session::named())
+                .bind(&self.tenant_id)
+                .bind(collection_id)
+                .bind(&index_id)
+                .bind(original.as_ref())
+                .bind(expanded.as_ref())
+                .bind(expansion_weight)
+                .bind(prepared.lexical_candidates)
+                .bind(&demotions_json)
+                .bind(&candidates)
+                .bind(&versions);
+            match sources {
+                Some(filter) => statement.bind(&filter.0),
+                None => statement,
+            }
+        };
+        let candidate = match (&self.replicas, decided.and_then(|d| d.position.as_ref())) {
+            (Some(reads), Some(position))
+                if prepared.lexical.is_some()
+                    && semantic.is_none()
+                    && sources.is_none()
+                    // The standby limits its statements itself: all of them
+                    // are over within this time.
+                    && munarium_store_pg::search_deadline::left_at_least(
+                        STANDBY_ATTEMPT + STANDBY_STATEMENT,
+                    ) =>
+            {
+                reads.fetch(position, word_query()).await
+            }
+            _ => None,
+        };
+        let lexical = match candidate {
+            Some(rows) => rows,
+            None => word_query()
+                .fetch_all(&mut *self.reader().await?)
+                .await
+                .map_err(storage_err)?,
+        };
 
         // The prepared vector, not a recomputed one. `None` is legitimate --
         // a lexical-only query, or a collection built without vectors -- and
@@ -1668,7 +1896,7 @@ impl PgRetrieval {
         // LIMIT is met after the index_version filter — a partition holds the
         // retiring version's chunks beside the active one's, and without it
         // those rows silently consumed the ef_search budget. Older pgvector
-        // rejects the unknown name; that SET is savepointed and skipped.
+        // rejects the unknown name; the transaction then starts again without it.
         // No embedding means no vector leg at all -- not a leg bound to NULL.
         // `embedding <=> NULL` is NULL, so an ORDER BY over it returns rows in
         // arbitrary order, which would look like a working vector leg while
@@ -1687,38 +1915,22 @@ impl PgRetrieval {
             }
             (None, None) => Vec::new(),
             (None, Some(qvec)) => {
-                let mut tx = self.pool.begin().await.map_err(storage_err)?;
-                let order = if exact_hash || sources.is_some() {
+                let (mut tx, order) = if exact_hash || sources.is_some() {
                     // The expression prevents use of the partition-wide HNSW
                     // graph. Break ties before LIMIT so replay selects the same
                     // candidate set even when adjacent versions change.
-                    "(embedding <=> $4) + 0, chunk_id"
+                    let tx = munarium_store_pg::search_deadline::begin(&self.pool)
+                        .await
+                        .map_err(storage_err)?;
+                    (tx, "(c.embedding <=> $4) + 0, c.chunk_id")
                 } else {
-                    let ef_search = prepared.vector_candidates.clamp(40, 1000);
-                    sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
-                        .bind(ef_search.to_string())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(storage_err)?;
-                    sqlx::query("SAVEPOINT iterative_scan")
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(storage_err)?;
-                    if sqlx::query(
-                        "SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)",
-                    )
-                    .execute(&mut *tx)
-                    .await
-                    .is_err()
-                    {
-                        sqlx::query("ROLLBACK TO SAVEPOINT iterative_scan")
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(storage_err)?;
-                    }
-                    "embedding <=> $4"
+                    let tx = self
+                        .graph_search(prepared.vector_candidates, ITERATIVE_SCAN)
+                        .await?;
+                    (tx, "c.embedding <=> $4")
                 };
                 // Apply runbook content penalties to the selected pool.
+                let only = only_sources(sources, 8);
                 let sql = format!(
                     "WITH rules AS (
                         SELECT (rule->>'vector_distance_penalty')::double precision AS penalty,
@@ -1737,28 +1949,34 @@ impl PgRetrieval {
                                         AND strpos(lower(candidates.text), rules.marker) > 0)
                             ), 0.0::double precision) AS distance
                        FROM (
-                            SELECT chunk_id, source_id, source_hash, text, ts,
-                                   (embedding <=> $4) AS raw_distance
-                              FROM collection_chunks
-                             WHERE tenant_id = $1 AND collection_id = $2
-                               AND index_version_id = $3
-                               AND ($7::jsonb IS NULL OR source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
+                            SELECT c.chunk_id, c.source_id, c.source_hash, c.text, c.ts,
+                                   (c.embedding <=> $4) AS raw_distance
+                              FROM collection_chunks c
+                             WHERE c.tenant_id = $1 AND c.collection_id = $2
+                               AND c.index_version_id = ANY($7)
+                               AND NOT EXISTS (
+                                   SELECT FROM index_version_replaced r
+                                    WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                                      AND c.index_version_id <> $3)
+                               {only}
                              ORDER BY {order}
                              LIMIT $5
                        ) AS candidates
                       ORDER BY distance, candidates.chunk_id",
             );
-                let vector = sqlx::query(&sql)
+                let mut statement = sqlx::query(&sql)
+                    .persistent(munarium_store_pg::session::named())
                     .bind(&self.tenant_id)
                     .bind(collection_id)
                     .bind(&index_id)
                     .bind(&qvec)
                     .bind(prepared.vector_candidates)
                     .bind(&demotions_json)
-                    .bind(sources.map(|filter| &filter.0))
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
+                    .bind(&versions);
+                if let Some(filter) = sources {
+                    statement = statement.bind(&filter.0);
+                }
+                let vector = statement.fetch_all(&mut *tx).await.map_err(storage_err)?;
                 tx.commit().await.map_err(storage_err)?;
                 vector
             }
@@ -1806,7 +2024,7 @@ impl PgRetrieval {
         }
         let printed: String = sqlx::query_scalar("SELECT plainto_tsquery('english', $1)::text")
             .bind(lexical_text(text).as_ref())
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?;
         Ok(tsquery_lexemes(&printed)
@@ -1842,7 +2060,7 @@ impl PgRetrieval {
             .bind(col)
             .bind(idx)
             .bind(fraction)
-            .fetch_all(&pool)
+            .fetch_all(&mut *reader(&pool).await.map_err(storage_err)?)
             .await
             .map_err(storage_err)
         };
@@ -1854,8 +2072,15 @@ impl PgRetrieval {
         )
         .await?;
         if !rows.iter().any(|lexeme| lexeme.is_empty()) {
-            self.record_lexeme_frequency(collection_id, index_id)
-                .await?;
+            let (pg, collection, index) = (
+                self.clone(),
+                collection_id.to_string(),
+                index_id.to_string(),
+            );
+            crate::fill::for_a_search(self.fill_key("words", index_id), async move {
+                pg.record_lexeme_frequency(&collection, &index).await
+            })
+            .await?;
             rows = fetch(
                 self.pool.clone(),
                 self.tenant_id.clone(),
@@ -1865,6 +2090,16 @@ impl PgRetrieval {
             .await?;
         }
         Ok(rows.into_iter().filter(|l| !l.is_empty()).collect())
+    }
+
+    /// Names the fill by its pool, which the fill keeps alive while it runs:
+    /// two databases can have the same name, tenant and versions.
+    fn fill_key(&self, statistic: &str, index_id: &str) -> String {
+        format!(
+            "{:p}/{}/{index_id}/{statistic}",
+            std::sync::Arc::as_ptr(&self.pool.connect_options()),
+            self.tenant_id
+        )
     }
 
     /// The corpus-observed letter-prefixed forms of a query's digit runs,
@@ -1910,7 +2145,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(&ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         if active.iter().any(|(_, _, _, denied)| *denied) {
@@ -1918,7 +2153,12 @@ impl PgRetrieval {
         }
         for (collection_id, index_id, scanned, _) in &active {
             if !scanned {
-                self.record_number_lexemes(collection_id, index_id).await?;
+                let (pg, collection, index) =
+                    (self.clone(), collection_id.clone(), index_id.clone());
+                crate::fill::for_a_search(self.fill_key("numbers", index_id), async move {
+                    pg.record_number_lexemes(&collection, &index).await
+                })
+                .await?;
             }
         }
         let index_ids: Vec<String> = active.into_iter().map(|(_, idx, _, _)| idx).collect();
@@ -1931,7 +2171,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(&index_ids)
         .bind(digits)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         Ok(forms)
@@ -1941,15 +2181,24 @@ impl PgRetrieval {
     /// `ts_stat` — every one, singletons included, which is what the
     /// frequency table's `ndoc` floor exists to exclude and this table
     /// exists to keep. Idempotent (the sentinel marks completion; conflicts
-    /// are no-ops), so builds and lazy callers can race freely.
+    /// are no-ops), so builds and lazy callers can race freely. A version
+    /// without rows got its lexemes from its build.
     pub async fn record_number_lexemes(&self, collection_id: &str, index_id: &str) -> Result<()> {
+        if self.in_parts(index_id).await? {
+            return Ok(());
+        }
         let literal = |value: &str| value.replace('\'', "''");
         let inner = format!(
-            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
-             AND index_version_id = '{}'",
-            literal(&self.tenant_id),
+            "SELECT c.ts FROM collection_chunks c
+              WHERE c.tenant_id = '{tenant}' AND c.collection_id = '{}'
+                AND c.index_version_id = ANY(ARRAY['{version}', (SELECT passage_base('{tenant}', '{version}'))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = '{tenant}' AND r.index_version_id = '{version}' AND r.source_id = c.source_id
+                       AND c.index_version_id <> '{version}')",
             literal(collection_id),
-            literal(index_id)
+            tenant = literal(&self.tenant_id),
+            version = literal(index_id),
         );
         sqlx::query(
             "WITH inserted AS (
@@ -1975,46 +2224,15 @@ impl PgRetrieval {
         Ok(())
     }
 
-    /// Capture an index version's lexeme document frequencies with
-    /// `ts_stat` (every lexeme in at least max(2, 1%) of its chunks, plus the
-    /// '' sentinel carrying the chunk count). Idempotent: existing rows are
-    /// kept. `ts_stat` takes its inner query as text, so the three ids are
-    /// embedded as escaped literals — they are internal identifiers, never
-    /// caller input, and the literal is a bound parameter, not spliced SQL.
+    /// Capture an index version's lexeme document frequencies. Idempotent.
+    /// A version without rows has none, and no search asks for them.
     pub async fn record_lexeme_frequency(&self, collection_id: &str, index_id: &str) -> Result<()> {
-        let literal = |value: &str| value.replace('\'', "''");
-        let inner = format!(
-            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
-             AND index_version_id = '{}'",
-            literal(&self.tenant_id),
-            literal(collection_id),
-            literal(index_id)
-        );
-        sqlx::query(
-            "WITH total AS (
-                    SELECT count(*)::int AS n FROM collection_chunks
-                     WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
-                 ), inserted AS (
-                    INSERT INTO index_lexeme_frequency
-                        (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                    SELECT $1, $2, $3, s.word, s.ndoc, total.n
-                      FROM ts_stat($4::text) AS s, total
-                     WHERE s.ndoc >= GREATEST(2, total.n / 100)
-                    ON CONFLICT DO NOTHING
-                 )
-                 INSERT INTO index_lexeme_frequency
-                     (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                 SELECT $1, $2, $3, '', 0, total.n FROM total
-                 ON CONFLICT DO NOTHING",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(&inner)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        Ok(())
+        if self.in_parts(index_id).await? {
+            return Ok(());
+        }
+        let mut db = self.pool.acquire().await.map_err(storage_err)?;
+        self.record_lexeme_frequency_in(&mut db, collection_id, index_id)
+            .await
     }
 
     /// Multi-collection search: each collection is searched on its own index
@@ -2772,5 +2990,44 @@ mod number_form_tests {
     #[test]
     fn a_nonnumeric_query_short_circuits_to_nothing() {
         assert!(number_query_digits("What did Washington write to Congress?").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod graph_search_tests {
+    use super::*;
+
+    /// pgvector refuses a name of its prefix that it does not know, as an
+    /// older one refuses `hnsw.iterative_scan`.
+    #[tokio::test]
+    async fn a_setting_that_pgvector_rejects_leaves_the_other_one() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("UNAVAILABLE: isolated PostgreSQL required");
+            return;
+        };
+        munarium_store_pg::PgStore::connect(&url, "graph-search")
+            .await
+            .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        // The library is loaded with the first use of its type.
+        let load = "SELECT '[1]'::vector::text";
+        sqlx::query(load).execute(&pool).await.unwrap();
+        let pg = PgRetrieval::new(pool, "graph-search");
+        for (name, accepted) in [(ITERATIVE_SCAN, true), ("hnsw.not_a_setting", false)] {
+            let mut tx = pg.graph_search(70, name).await.unwrap();
+            let (ef, iterative): (String, Option<String>) = sqlx::query_as(
+                "SELECT current_setting('hnsw.ef_search'), current_setting($1, true)",
+            )
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(ef, "70", "{name}");
+            assert_eq!(iterative.as_deref() == Some("relaxed_order"), accepted);
+        }
     }
 }

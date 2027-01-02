@@ -117,6 +117,7 @@ async fn harness_with_binding(tenant: &str, docs: usize, prefix: bool) -> Harnes
     let staging = tempfile::tempdir().unwrap();
     let builds: Arc<Recorder> = Arc::new(Recorder::default());
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), tenant),
         attempts: BuildAttempts::new(store.pool().clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -130,6 +131,7 @@ async fn harness_with_binding(tenant: &str, docs: usize, prefix: bool) -> Harnes
         observer: Some(builds.clone()),
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -242,6 +244,7 @@ async fn a_mirror_build_publishes_an_artifact_that_matches_the_postgres_rows() {
     for want in &expected {
         let got = shard
             .record(&want.chunk_id)
+            .unwrap()
             .unwrap_or_else(|| panic!("artifact is missing chunk {}", want.chunk_id));
         assert_eq!(got.text, want.text, "text drifted for {}", want.chunk_id);
         assert_eq!(
@@ -775,6 +778,7 @@ impl Harness {
             limits: Limits::default(),
             isolation_domain: "t0000".into(),
             damage: None,
+            holders: None,
         }
     }
 }
@@ -948,7 +952,7 @@ async fn a_repeated_candidate_reuses_the_resident_artifact() {
 // ---------------------------------------------------------------------------
 
 use munarium_retrieval::serving::ServingPlane;
-use munarium_retrieval::{Retrieval, RetrievalMode};
+use munarium_retrieval::{Activation, Retrieval, RetrievalMode};
 use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
 
 impl Harness {
@@ -1893,6 +1897,7 @@ async fn a_selected_legacy_shape_serves_from_the_datastore() {
     let artifacts = tempfile::tempdir().unwrap();
     let staging = tempfile::tempdir().unwrap();
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), tenant),
         attempts: BuildAttempts::new(store.pool().clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -1904,6 +1909,7 @@ async fn a_selected_legacy_shape_serves_from_the_datastore() {
         observer: None,
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -1969,6 +1975,7 @@ async fn a_selected_legacy_shape_serves_from_the_datastore() {
             limits: Limits::default(),
             isolation_domain: "t0000".into(),
             damage: None,
+            holders: None,
         }),
     });
     let retrieval = Retrieval::new(pg.clone(), RetrievalMode::Datastore).with_serving(plane);
@@ -2048,6 +2055,7 @@ async fn direct_harness(tenant: &str, docs: usize) -> Harness {
     let staging = tempfile::tempdir().unwrap();
     let builds: Arc<Recorder> = Arc::new(Recorder::default());
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), tenant),
         attempts: BuildAttempts::new(store.pool().clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -2059,6 +2067,7 @@ async fn direct_harness(tenant: &str, docs: usize) -> Harness {
         observer: Some(builds.clone()),
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -2146,14 +2155,17 @@ async fn a_direct_build_lands_both_indexes_under_an_idx2_identity() {
 
     // CAS activation: succeeds against the recorded expectation…
     let retrieval = Retrieval::new(h.pg.clone(), RetrievalMode::Postgres);
-    assert!(retrieval
-        .activate_collection_index_cas(
-            &h.collection_id,
-            &outcome.index_version_id,
-            outcome.expected_active.as_deref(),
-        )
-        .await
-        .unwrap());
+    assert_eq!(
+        retrieval
+            .activate_collection_index_cas(
+                &h.collection_id,
+                &outcome.index_version_id,
+                outcome.expected_active.as_deref(),
+            )
+            .await
+            .unwrap(),
+        Activation::Active
+    );
 
     // …after which the version IS serving-required (it is active, and its
     // pins are now possible).
@@ -2219,18 +2231,23 @@ async fn a_direct_build_lands_both_indexes_under_an_idx2_identity() {
         node_id: ctx.node_id.clone(),
         generation: 1,
     });
-    let limits =
-        munarium_retrieval::direct::DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
-    let spooled = retrieval
-        .build_collection_direct_with_limits(&ctx, &h.collection_id, 400, 7, Some(limits))
-        .await
-        .unwrap();
-    assert_eq!(spooled.index_version_id, outcome.index_version_id);
-    assert!(!spooled.committed);
-    match spooled.artifact {
-        MirrorOutcome::AlreadyBuilt { artifact_id: a }
-        | MirrorOutcome::Converged { artifact_id: a } => assert_eq!(a, artifact_id),
-        other => panic!("spooled rebuild must converge, got {other:?}"),
+    // Hold the fixture's small disk quota constant. Changing the preparation
+    // window and byte reservation must not enter the canonical spec.
+    for (sources, bytes) in [(2, 1024 * 1024), (2, 256 << 20), (8, 1 << 30)] {
+        let limits =
+            munarium_retrieval::direct::DirectSpoolLimits::new(sources, bytes, 1024 * 1024)
+                .unwrap();
+        let spooled = retrieval
+            .build_collection_direct_with_limits(&ctx, &h.collection_id, 400, 7, Some(limits))
+            .await
+            .unwrap();
+        assert_eq!(spooled.index_version_id, outcome.index_version_id);
+        assert!(!spooled.committed);
+        match spooled.artifact {
+            MirrorOutcome::AlreadyBuilt { artifact_id: a }
+            | MirrorOutcome::Converged { artifact_id: a } => assert_eq!(a, artifact_id),
+            other => panic!("spooled rebuild must converge, got {other:?}"),
+        }
     }
     assert!(munarium_store_pg::jobs::BuildJobs::new(h.pg.pool().clone())
         .cancel(&h.tenant, &job_id)
@@ -2248,10 +2265,13 @@ async fn a_superseded_direct_build_fails_its_cas_and_keeps_the_pointer() {
         .await
         .unwrap();
     let retrieval = Retrieval::new(h.pg.clone(), RetrievalMode::Postgres);
-    assert!(retrieval
-        .activate_collection_index_cas(&h.collection_id, &first.index_version_id, None)
-        .await
-        .unwrap());
+    assert_eq!(
+        retrieval
+            .activate_collection_index_cas(&h.collection_id, &first.index_version_id, None)
+            .await
+            .unwrap(),
+        Activation::Active
+    );
 
     // A stale expectation — recorded before the activation above — must not
     // clobber the pointer.
@@ -2259,7 +2279,11 @@ async fn a_superseded_direct_build_fails_its_cas_and_keeps_the_pointer() {
         .activate_collection_index_cas(&h.collection_id, &first.index_version_id, None)
         .await
         .unwrap();
-    assert!(!superseded, "the pointer moved; the CAS says superseded");
+    assert_eq!(
+        superseded,
+        Activation::Changed,
+        "the pointer moved; the CAS says superseded"
+    );
     assert_eq!(
         h.pg.current_active_collection_index(&h.collection_id)
             .await
@@ -2320,10 +2344,13 @@ async fn activation_on_a_datastore_scope_requires_the_serving_binding() {
         .promote_staged(&built.index_version_id, staged.generation, 0, "test", None)
         .await
         .unwrap();
-    assert!(retrieval
-        .activate_collection_index_cas(&h.collection_id, &built.index_version_id, None)
-        .await
-        .unwrap());
+    assert_eq!(
+        retrieval
+            .activate_collection_index_cas(&h.collection_id, &built.index_version_id, None)
+            .await
+            .unwrap(),
+        Activation::Active
+    );
 
     // And the datastore serves the direct-built, now-active version.
     let prepared = PgRetrieval::prepare_query(
@@ -2385,6 +2412,7 @@ async fn an_engine_upgrade_promotes_staged_to_serving_with_pins_intact() {
     //    logical identity converges; the plan differs; a second artifact is
     //    built and bound staged.
     let ctx2 = MirrorContext {
+        part_passages: None,
         catalog: h.ctx.catalog.clone(),
         attempts: BuildAttempts::new(h.store.pool().clone(), &h.tenant),
         stores: h.ctx.stores.clone(),
@@ -2396,6 +2424,7 @@ async fn an_engine_upgrade_promotes_staged_to_serving_with_pins_intact() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: Some(1),
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -2552,7 +2581,7 @@ async fn check_metadata_rebuild(mode: &str, change: bool) {
         media: &[String],
     ) -> munarium_core::Result<Vec<String>> {
         let filter = pg
-            .source_filter(col, pin, &["notes/é/%_".into()], media, None)
+            .source_filter(col, pin, &["notes/é/%_".into()], media, None, None)
             .await?;
         pg.matching_sources(col, pin, &filter).await
     }

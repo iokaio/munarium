@@ -52,6 +52,10 @@ docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
 curl --cacert munarium-tls/ca.crt https://localhost:8080/readyz
 ```
 
+For Code Mode add `-f docker-compose.yml -f docker-compose.code-mode.yml`
+after `docker compose`. That file adds the compute worker with a certificate
+set of its own. Its first lines show the command.
+
 For the gateway profile, use
 `docker compose --profile gateway up --build -d` and check
 `https://localhost:8443/readyz` with the same CA.
@@ -85,6 +89,9 @@ By default `tls-init` generates pairs named `server`, `matrix`, and
 `lens`. Each pair includes its own service name and loopback names and
 addresses. Use repeated `--name` flags to select other service names
 and `--san` for any additional DNS names or IP addresses the callers use.
+Use `--client` for a caller that identifies itself by certificate, such
+as Server at the compute worker. That pair is valid for client
+authentication only and lists exactly its own name.
 The generator writes no CA private key. Generate a new complete set in a
 new directory to replace a set. Compose uses `--keep-existing` to reuse
 a complete, valid set and reports incomplete, mismatched, or expired

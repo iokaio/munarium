@@ -133,6 +133,7 @@ internal sealed partial class GrpcTransport
             MediaType = file.MediaType,
             Content = content,
             Sha256 = file.Sha256 ?? "",
+            DocumentDate = file.DocumentDate ?? "",
         };
         pb.Collections.AddRange(file.Collections ?? []);
         return (pb, null);
@@ -177,6 +178,8 @@ internal sealed partial class GrpcTransport
         SourceId = Opt(r.SourceId),
         Sha256 = Opt(r.Sha256),
         Existed = r.Existed,
+        DocumentDate = Opt(r.DocumentDate),
+        DocumentDateRemoved = r.DocumentDateRemoved,
         BoundTo = r.BoundTo.ToArray(),
         Error = Opt(r.Error),
     };
@@ -451,6 +454,7 @@ internal sealed partial class GrpcTransport
             // omitted key is.
             FilterJson = request.Filter?.GetRawText() ?? "",
             CollectionAvailability = request.CollectionAvailability ?? "",
+            DeclineCertified = request.DeclineCertified ?? false,
         };
         if (request.ModelOverride is { } o)
         {
@@ -564,6 +568,8 @@ internal sealed partial class GrpcTransport
                         report.Conflicts.Select(pair => new CollectionConflict(
                             ToConflictSide(pair.Left), ToConflictSide(pair.Right))).ToArray())
                     : null,
+                Certification = c.Certification is { } mark
+                    ? new Certification(mark.Id, mark.ReviewedAt) : null,
                 ModelContext = c.ModelContext is { } context
                     ? new ModelContext(context.Window, context.HasWindowTokens ? context.WindowTokens : null,
                         context.HasEstimate ? context.Estimate : null, context.PassagesSent,
@@ -722,6 +728,10 @@ internal sealed partial class GrpcTransport
     }
 
     public async Task<IReadOnlyList<TokenInfo>> ListAsync(
+        string? uid = null, bool? active = null, CancellationToken ct = default) =>
+        (await ListResultAsync(uid, active, ct).ConfigureAwait(false)).Tokens;
+
+    public async Task<TokenList> ListResultAsync(
         string? uid = null, bool? active = null, CancellationToken ct = default)
     {
         var msg = new ListAccessTokensRequest
@@ -734,7 +744,12 @@ internal sealed partial class GrpcTransport
         var resp = await RunAsync(
             o => _admin.ListAccessTokensAsync(msg, o), RetryClass.Read, null, ct)
             .ConfigureAwait(false);
-        return resp.Tokens
+        return IssuedTokens(resp);
+    }
+
+    internal static TokenList IssuedTokens(ListAccessTokensResponse resp)
+    {
+        var tokens = resp.Tokens
             .Select(t => new TokenInfo
             {
                 Jti = t.Jti,
@@ -749,6 +764,7 @@ internal sealed partial class GrpcTransport
                 RevokedAt = Opt(t.RevokedAt),
             })
             .ToArray();
+        return new TokenList { Tokens = tokens, Truncated = resp.Truncated };
     }
 
     public async Task<TokenRevocation> RevokeAsync(string jti, CancellationToken ct = default)

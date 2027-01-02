@@ -90,7 +90,7 @@ including identities that completed authorization. Later ordinary sign-ins
 for those identities work as they do on PostgreSQL. Remove the identity
 mapping to prevent future sign-ins.
 
-Under `legacy`, and for every bearer request, the CSRF token and U4 plans are unchanged. They derive from the per-boot secret and the presented credential, so they are valid only on the replica that rendered the form and only until it restarts.
+Under `legacy`, and for every bearer request, the CSRF token and U4 plans derive from the form key and the presented credential. Since 1.7.0 the form key is one random value for each database (`server_form_key`), so they are valid on every replica and after a restart. Earlier versions made one in each process.
 
 For a console session they derive from the session's `binding_secret`: the CSRF token is `hex(sha256(s || sha256(s || ":session:" || session_id)))`, and plans use the same construction over their fields. Every replica that reads the row computes the same values, so a form rendered on one replica can be submitted to another (LOGIN1-T2). The values become useless when the session ends. `SameSite=Strict` on the cookie remains the first layer.
 
@@ -103,7 +103,7 @@ Every Server process on the PostgreSQL store writes a heartbeat to `server_repli
 - the build version, `MUNARIUM_DEPLOYMENT_PLANE` (`rest` by default) and the configured `MUNARIUM_REPLICA_COUNT`;
 - its capabilities: `console-sessions` when the build supports sessions and its `MUNARIUM_CONSOLE_SESSIONS=enabled` allows them.
 
-Rows are scoped by `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`. Expired rows are ignored by every reader and deleted by the next heartbeat in the environment. A failed write is logged and never stops the replica: its row then expires, which is the conservative reading. The memory store is single-replica by validation, so it reports itself without a table. The [scale report](scale-out.md#scale-3-replica-membership) shows the same rows.
+Rows are scoped by `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`. A Server that stops in order removes its row after its last request and its background work have ended. A row that expires without that stays for 10 minutes as *unconfirmed*: the process may have stopped, or it may only have lost the database and still serve. Changes that every replica must support wait for it ([replicas that stop or lose contact](../ops/clustering.md#replicas-that-stop-or-lose-contact)). After that the next heartbeat in the environment deletes the row. A failed write is logged and never stops the replica. The heartbeat has a database connection of its own, so requests cannot delay it. The memory store is single-replica by validation, so it reports itself without a table. The [scale report](scale-out.md#scale-3-replica-membership) shows the same rows.
 
 ## Cutover
 
@@ -118,19 +118,19 @@ munarium-server console-fleet disable --actor A [--environment E]
 The command runs against the configured `MUNARIUM_DATABASE_URL` and exits. `--environment` defaults to `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` (`local`). It prints JSON: the mode, epoch, when and by whom it was changed, and (for `status`) the live replicas. It is deliberately not a `/v1` route or a console form: the mode applies to every tenant's console, and a mgmt token is scoped to one tenant.
 
 1. **Upgrade.** Roll out the build that contains migrations 0050 and 0087. Every replica keeps the v1.4 login, whatever its `MUNARIUM_CONSOLE_SESSIONS`, because the fleet mode is `legacy`. A v1.4 replica in the mixed fleet does not know the tables and ignores them. Upgrading the last replica does not change the login (LOGIN1-T1).
-2. **Allow.** Set `MUNARIUM_CONSOLE_SESSIONS=enabled`, the same idle and absolute values, and `MUNARIUM_CONSOLE_COOKIE_SECURE=true` behind TLS on every replica, and set `MUNARIUM_REPLICA_COUNT` to the number of Server processes (serving and builder). Do a rolling restart. The login still does not change: each replica now reports the `console-sessions` capability.
+2. **Allow.** Set `MUNARIUM_CONSOLE_SESSIONS=enabled`, the same idle and absolute values, and `MUNARIUM_CONSOLE_COOKIE_SECURE=true` behind TLS on every replica, then do a rolling restart. The login still does not change: each replica now reports the `console-sessions` capability.
 3. **Switch.** Run `console-fleet enable --expected-replicas N`, where N is the number of Server processes your orchestrator runs (for example the ready pods of every Server group). It is refused, writes nothing and exits with status 3 unless all of the following hold, in one transaction under an environment lock:
    - every live replica reports `console-sessions` (otherwise `replica_lacks_console_sessions`);
-   - every live replica is configured with `MUNARIUM_REPLICA_COUNT` = N (otherwise `replica_count_mismatch`);
+   - no replica is unconfirmed (otherwise `replica_unconfirmed`);
    - exactly N replicas are live (otherwise `replica_shortfall` or `replica_excess`);
    - the heartbeats can be read (otherwise `membership_unavailable`).
 
    The codes are listed in [errors](../api/errors.md#console-fleet-cutover-refusals). On success every replica serves sessions from its next console request, without a restart. A browser that still holds the v1.4 cookie is asked to sign in again; that never grants access.
 4. **Verify.** Sign in through one pod and act through another, then revoke and check that both refuse the handle (LOGIN1-T2). `/admin/health` on each pod shows its setting, the fleet mode and epoch, and what it serves now.
 
-**How a v1.4 or unknown replica is detected, and the limits.** A v1.4 process never writes a heartbeat, and neither does a v1.5 build from before migration 0087, so the database cannot see it directly. The preflight detects it as a shortfall instead: the operator states N from the orchestrator, every live replica must be configured with that same N, and exactly N must be live. A running v1.4 replica, or one whose heartbeat fails, leaves fewer than N live, so the switch is refused. The check rests on N being right. It cannot detect:
+**How a v1.4 or unknown replica is detected, and the limits.** A v1.4 process never writes a heartbeat, and neither does a v1.5 build from before migration 0087, so the database cannot see it directly. The preflight detects it as a shortfall instead: the operator states N from the orchestrator and exactly N must be live. Turn automatic scaling off, or wait for a quiet moment, while you compare. A running v1.4 replica, or one whose heartbeat fails, leaves fewer than N live, so the switch is refused. The check rests on N being right. It cannot detect:
 
-- a process the operator leaves out of N, if every heartbeating replica is also configured with that smaller N. Example: three pods, one of them v1.4, `MUNARIUM_REPLICA_COUNT=2` and `--expected-replicas 2`;
+- a process the operator leaves out of N. Example: three pods, one of them v1.4, and `--expected-replicas 2`;
 - a v1.4 replica that shares the database but is deployed in another environment, or a v1.5 replica configured with another `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`. It is counted in its own environment, not this one;
 - a replica that starts after the switch. A new v1.5 replica with `MUNARIUM_CONSOLE_SESSIONS=enabled` joins in sessions mode, and one with `legacy` serves the v1.4 login (the upper bound). A v1.4.0 binary cannot start against a database with migrations it does not know ([rollback](../guides/server-1.5.md#rolling-back-to-140)), so no new v1.4 replica can join.
 

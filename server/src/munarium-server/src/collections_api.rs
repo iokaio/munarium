@@ -10,17 +10,18 @@ use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::collections;
 use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
 
-pub async fn collection_dto(
-    retrieval: &munarium_retrieval::Retrieval,
-    info: munarium_core::retrieval::CollectionInfo,
-) -> Result<dto::CollectionDto> {
-    let source_count = retrieval.collection_source_count(&info.id).await?;
-    let active_index = retrieval.active_collection_index(&info.id).await?;
-    Ok(dto::CollectionDto {
+fn collection_dto(listed: munarium_retrieval::ListedCollection) -> dto::CollectionDto {
+    let munarium_retrieval::ListedCollection {
+        info,
+        source_count,
+        active_index,
+    } = listed;
+    dto::CollectionDto {
         id: info.id,
         name: info.name,
         shape_ref: info.shape_ref,
@@ -31,7 +32,7 @@ pub async fn collection_dto(
         created_at: info.created_at,
         source_count,
         active_index,
-    })
+    }
 }
 
 pub async fn op_create_collection(
@@ -57,19 +58,19 @@ pub async fn op_create_collection(
             req.description.as_deref(),
         )
         .await?;
-    collection_dto(&retrieval, info).await
+    Ok(collection_dto(munarium_retrieval::ListedCollection {
+        source_count: retrieval.collection_source_count(&info.id).await?,
+        active_index: retrieval.active_collection_index(&info.id).await?,
+        info,
+    }))
 }
 
 pub async fn op_list_collections(
     state: &AppState,
     tenant_id: &str,
 ) -> Result<Vec<dto::CollectionDto>> {
-    let retrieval = state.retrieval_for(tenant_id)?;
-    let mut out = Vec::new();
-    for info in retrieval.list_collections().await? {
-        out.push(collection_dto(&retrieval, info).await?);
-    }
-    Ok(out)
+    let listed = state.retrieval_for(tenant_id)?.listed_collections().await?;
+    Ok(listed.into_iter().map(collection_dto).collect())
 }
 
 pub async fn op_get_collection(
@@ -77,54 +78,40 @@ pub async fn op_get_collection(
     tenant_id: &str,
     id_or_name: &str,
 ) -> Result<dto::CollectionDto> {
-    let retrieval = state.retrieval_for(tenant_id)?;
-    let info = match retrieval.collection_by_id(id_or_name).await {
-        Ok(info) => info,
-        Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(id_or_name).await?,
-        Err(e) => return Err(e),
-    };
-    collection_dto(&retrieval, info).await
+    let named = state
+        .retrieval_for(tenant_id)?
+        .referenced_collections(&[id_or_name])
+        .await?;
+    // The collection with this id comes before the one with this name.
+    named
+        .into_iter()
+        .max_by_key(|c| c.info.id == id_or_name)
+        .map(collection_dto)
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "collection",
+            id: id_or_name.to_string(),
+        })
 }
 
-/// One built index version of a collection, for the /admin collection
-/// viewer (2026-08-27). Manifests stay resolvable after `retireOld` reclaims
-/// chunk storage, so a retired version still lists here — the operator sees
-/// the whole build history, not just what is currently searchable.
-pub struct IndexVersionRow {
-    pub id: String,
-    pub active: bool,
-    pub watermark_seq: i64,
-    pub built_at: String,
-    pub manifest: serde_json::Value,
-}
+/// Index versions on the collection page of the console.
+pub const INDEX_VERSIONS_SHOWN: i64 = 50;
 
+/// The newest `INDEX_VERSIONS_SHOWN`, or only `version`.
 pub async fn op_collection_indexes(
     state: &AppState,
     tenant_id: &str,
     collection_id: &str,
-) -> Result<Vec<IndexVersionRow>> {
-    let rows: Vec<(String, bool, i64, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, active, watermark_seq, built_at::text, manifest FROM index_versions
-          WHERE tenant_id = $1 AND collection_id = $2
-          ORDER BY built_at DESC LIMIT 50",
+    version: Option<&str>,
+) -> Result<Vec<collections::IndexVersion>> {
+    let pool = crate::runbooks_api::pool(state)?;
+    collections::index_versions(
+        pool,
+        tenant_id,
+        collection_id,
+        version,
+        INDEX_VERSIONS_SHOWN,
     )
-    .bind(tenant_id)
-    .bind(collection_id)
-    .fetch_all(crate::runbooks_api::pool(state)?)
     .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, active, watermark_seq, built_at, manifest)| IndexVersionRow {
-                id,
-                active,
-                watermark_seq,
-                built_at,
-                manifest,
-            },
-        )
-        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -165,11 +152,12 @@ pub async fn create_collection(
 pub async fn list_collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::CollectionsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    Ok(Json(dto::CollectionsResponse {
+    let reply = dto::CollectionsResponse {
         collections: op_list_collections(&state, &ctx.tenant_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 /// GET /v1/collections/{id}

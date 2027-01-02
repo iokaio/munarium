@@ -156,10 +156,13 @@ resource "helm_release" "cnpg" {
   create_namespace = true
 }
 
+# The version that the Munarium chart was tested with (its README, "Gateway").
+# Helm does not update the resource definitions of an installed version.
 resource "helm_release" "envoy_gateway" {
   name             = "eg"
   repository       = "oci://docker.io/envoyproxy"
   chart            = "gateway-helm"
+  version          = "v1.10.1"
   namespace        = "envoy-gateway-system"
   create_namespace = true
 }

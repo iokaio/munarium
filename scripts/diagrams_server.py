@@ -54,7 +54,7 @@ def ch2_port_map() -> Svg:
          mono_body=True)
     node(s, 590, 60, 250, 118, "Test tiers",
          ["18080/15051/19090  black-box", "18081/19091  platform",
-          "5433  Postgres (host)", "9000/9001  MinIO"], mono_body=True)
+          "5433  Postgres (host)", "9000  S3 (host)"], mono_body=True)
     node(s, 40, 205, 800, 62, "The reaping rule",
          ["A script reaps only a stale munarium-server on the ALTERNATE ports,",
           "and refuses to touch anything else on the machine."], kind="warn")
@@ -113,25 +113,27 @@ def ch4_crate_map() -> Svg:
 
 
 def ch5_startup_order() -> Svg:
-    s = Svg(760, 470, "Startup order")
-    heading(s, "main.rs, in order")
+    s = Svg(760, 746, "Startup order")
+    heading(s, "Server startup")
     steps = [
-        ("`openapi` argv short-circuit", "prints the spec, exits 0", "band"),
-        ("tracing init", "MUNARIUM_LOG", "plain"),
-        ("Config::from_env", "exit 2 — config error", "warn"),
-        ("MUNARIUM_GRPC_ADDR parse", "exit 2 — config error", "warn"),
-        ("AppState::new", "exit 1 — startup error", "warn"),
+        ("main.rs: isolated PDF child", "child exits before library startup", "band"),
+        ("lib.rs: tls-init", "exits before the runtime starts", "band"),
+        ("Tokio runtime", "exit 1 on startup failure", "plain"),
+        ("Early commands", "openapi, settings-reference, recovery-epoch", "band"),
+        ("Logging", "MUNARIUM_LOG", "plain"),
+        ("Configuration and listener validation", "exit 2 on configuration error", "warn"),
+        ("AppState::new_with_admission", "exit 1 on startup failure", "warn"),
         ("REST listener :8080", "", "ok"),
-        ("direct gRPC listener :50051", "", "ok"),
-        ("ops listener :9090", "bind failure is fatal", "ok"),
+        ("Direct gRPC listener :50051", "unless disabled", "ok"),
+        ("Ops listener :9090", "warn and continue if unavailable", "ok"),
     ]
-    y = 56
+    y = 48
     for title, body, kind in steps:
-        node(s, 210, y, 340, 40, title, [body] if body else (), kind=kind)
-        if y > 56:
-            s.arrow(380, y - 10, 380, y - 2)
-        y += 50
-    caption(s, "Two exit codes, and they mean different things: 2 is your config, 1 is the world.")
+        node(s, 170, y, 420, 56, title, [body] if body else (), kind=kind)
+        if y > 48:
+            s.arrow(380, y - 12, 380, y - 2)
+        y += 68
+    caption(s, "Commands exit at their step. Only a serving process reaches the listeners.")
     return s
 
 

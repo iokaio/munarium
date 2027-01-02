@@ -20,7 +20,7 @@ LF or CRLF is accepted. Configure Server's inference provider
 itself, as described [below](#tls); the bearer remains the caller's
 authentication, because the certificate authenticates only the listener.
 
-`/v1/models`, `/readyz`, `/v1/embeddings` and `/v1/rerank` require that
+`/v1/models`, `/readyz`, `/metrics`, `/v1/embeddings` and `/v1/rerank` require that
 bearer when configured. `/healthz` returns only process liveness. Configure
 readiness probes to obtain the bearer from the secret. A missing or invalid
 credential returns HTTP 401 and a Bearer challenge. A bad secret file fails
@@ -29,6 +29,106 @@ startup, including when the unauthenticated development override is set.
 For rotation, coordinate Lens replacement workers and the Server credential,
 then rerun Server's discovery and inference probe. Server continues to
 authorize the user, collection and tenant placement before dispatch.
+
+## Model calls within one request
+
+Lens keeps INT8 at one row per call to preserve the served profile. At startup
+the FP16 backend checks that both int64 inputs have dynamic batch and sequence
+axes, the model has one float32 output with shape `[batch, sequence, 768]`
+for embeddings or `[batch, 1]` for reranking, and the configured padding ID
+exists in the vocabulary. Lens also compares a padded pair with single-row
+calls (embedding cosine above 0.999 or logit difference below 0.02). It logs
+the call limit when batching is enabled. If the pair cannot fit, a result
+differs beyond tolerance or a check fails, Lens reports the reason and
+uses single rows. The normal startup probes still have to succeed.
+
+For a compatible model, Lens groups inputs of similar length within each
+request. It pads on the right and masks the added positions. Padding cannot
+exceed the count of real tokens in a group. Lens restores the input order
+before returning vectors or ranking scores. A model error fails the whole
+request. When the handler is dropped, the running call can finish and the
+worker skips any remaining groups.
+
+Let L be the smaller of `LENS_MAX_INPUT_TOKENS` and `LENS_MAX_BATCH_TOKENS`.
+Set `LENS_MAX_CALL_TOKENS` between L (the default) and `LENS_MAX_BATCH_TOKENS`,
+inclusive. A group of B rows of padded width W uses at most that many
+positions (B × W). Since W is at most L, B × W² is at most the call limit
+times L. Increasing the limit can increase attention memory and runtime
+workspace. Each embedding position also requires 16 bytes for the two
+inputs and 3,072 bytes for output. Check peak memory on the target hardware.
+The request limits and token usage count actual tokens before padding.
+
+## Scheduling and processor threads
+
+Lens tokenizes on blocking threads. A GTE request keeps the checked token IDs
+through admission and reuses them for inference. Each stage limits concurrent
+preparation to its execution slot count. Preparation and execution each have
+a separate queue of up to `LENS_MAX_QUEUE` requests per stage. A request
+waiting for a tokenizer retains its body. A full queue refuses new waiters
+immediately with `overloaded`. Each wait has its own queue timeout.
+Execution admission follows token validation. Preparation time falls outside the execution counters.
+
+The GTE embedding stage with at least two execution slots reserves one for requests with
+one or two items. It also reserves one preparation slot and one place in each queue
+when queueing is enabled. Small requests can use unreserved capacity too.
+Reranking shares all slots. The item count is local to Lens. A short tail of an index build receives
+the same treatment as a question. With one slot, requests run serially.
+Keep at least two slots when questions share a stage with builds.
+
+The session finishes each running model call. When both classes are waiting
+for the session, they alternate after each group, in arrival order within
+each class. A waiting small request therefore follows a running bulk group.
+Tokenization and queueing can still add latency.
+
+`LENS_MODEL_THREADS` sets ONNX Runtime intra-operation threads for each model
+session. The default divides the available processor count reported to Lens
+by the number of configured GTE stages, rounding down with a minimum of one
+and a maximum of 1024. Budget separately for tokenization, the runtime and
+other processes in the container. An idle stage keeps its share. When stages rarely overlap, measure a higher override before deploying it. Check actual CPU use under your quota.
+See [routing and drain](scaling.md#several-copies-at-one-address).
+
+## Stage metrics
+
+Scrape `GET /metrics` on the service listener with the same TLS settings
+and service bearer as `/readyz`. Without a bearer file, anyone who can
+reach the listener can scrape it. Keep the listener private. Older Lens
+versions return 404. A missing or invalid bearer returns 401.
+
+Lens serves Prometheus text 0.0.4 without acquiring an execution slot.
+The process counter `munarium_lens_log_dropped_lines_total` has no labels
+and is available during model loading. Each completed HTTP request writes
+a line to standard error with its request ID, trace ID, span ID and status.
+If the reader falls behind, the 1 MiB queue discards the oldest waiting
+lines first. A line larger than the queue is dropped whole. The counter
+includes lines lost to write errors. A recovery message reports the gap
+and the cumulative count. Shutdown waits up to 250 ms for queued lines.
+
+Once probes finish, the following counters appear for each ready stage.
+Their sole label is `stage`, with values `embedding` and `reranking`.
+Counters start at zero and reset on restart.
+
+| Counter | What it measures |
+|---|---|
+| `munarium_lens_preparation_refused_total` | Immediate refusals when no tokenizer queue place was available to the request. |
+| `munarium_lens_preparation_expired_total` | Waits for a tokenizer that reached the timeout. |
+| `munarium_lens_admission_requests_total` | Validated requests reaching admission, including immediate refusals. |
+| `munarium_lens_admission_waits_total` | Requests entering the bounded queue. Immediate admission and a full queue add no wait. |
+| `munarium_lens_admission_wait_seconds_total` | Total time in completed queue waits, including timeouts. Immediate admission contributes zero. |
+| `munarium_lens_admission_expired_total` | Queue timeouts. A full queue returns the same overload response without incrementing this counter. |
+| `munarium_lens_execution_batches_total` | Requests returned by a stage backend, including errors. A request can require several model calls. |
+| `munarium_lens_model_calls_total` | ONNX Runtime calls attempted for admitted requests, including calls that fail. |
+| `munarium_lens_padded_positions_total` | Total input positions submitted in those model calls, including padding. |
+| `munarium_lens_execution_items_total` | Actual inputs or query-document pairs submitted in those batches. |
+| `munarium_lens_execution_tokens_total` | Tokens in those inputs, counting the query once per pair as in request validation. |
+| `munarium_lens_execution_seconds_total` | Time inside those backend calls, including waits for a model turn and device execution. |
+
+Subtract two scrapes from the same process to measure an interval.
+Use the change in batch count as the denominator for mean batch size.
+The reference backend leaves both model counters at zero. Execution
+excludes admission, validation before dispatch, waiting for a blocking
+thread and response encoding. A disconnected caller can leave a backend
+call running. A cancelled queue wait has no completed duration. Startup
+probes contribute nothing. Concurrent scrapes may see updates in progress.
 
 ## TLS
 

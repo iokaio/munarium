@@ -95,13 +95,11 @@ async fn load_matcher_runbooks(
     state: &AppState,
     access: &AccessCtx,
 ) -> munarium_core::Result<Vec<munarium_runbooks::RunbookDoc>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT runbook_ref, yaml FROM runbooks WHERE tenant_id = $1 AND status != 'removed'",
+    let rows = munarium_store_pg::runbooks::available(
+        crate::runbooks_api::pool(state)?,
+        &access.tenant_id,
     )
-    .bind(&access.tenant_id)
-    .fetch_all(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    .await?;
     Ok(rows
         .into_iter()
         .filter_map(|(runbook_ref, yaml): (String, String)| {
@@ -147,12 +145,18 @@ async fn ingest_one(
     // collection bindings are). Then resolve targets with the real hash and
     // CHECK CLEARANCE FOR ALL of them before ANY bind commits, so a
     // forbidden target can never leave a partial binding behind.
-    let (source_id, hash, existed) = retrieval
-        .put_source(
+    let munarium_retrieval::StoredSource {
+        source_id,
+        content_hash: hash,
+        existed,
+        date_removed,
+    } = retrieval
+        .put_dated_source(
             file.sha256.as_deref().unwrap_or(""),
             &file.media_type,
             &file.filename,
             None,
+            file.document_date.as_deref(),
             &bytes,
         )
         .await?;
@@ -192,12 +196,26 @@ async fn ingest_one(
         source_id: Some(source_id),
         sha256: Some(hash),
         existed,
+        document_date: file.document_date.clone(),
+        document_date_removed: date_removed,
         bound_to,
         error: None,
     })
 }
 
 pub async fn op_ingest_batch(
+    state: &AppState,
+    access: &AccessCtx,
+    files: &[dto::IngestFileRequest],
+) -> ApiResult<Vec<dto::IngestResultDto>> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        ingest_batch_admitted(state, access, files),
+    )
+    .await
+}
+
+async fn ingest_batch_admitted(
     state: &AppState,
     access: &AccessCtx,
     files: &[dto::IngestFileRequest],
@@ -216,6 +234,8 @@ pub async fn op_ingest_batch(
                 source_id: None,
                 sha256: None,
                 existed: false,
+                document_date: None,
+                document_date_removed: false,
                 bound_to: Vec::new(),
                 error: Some(crate::error::client_facing_error(&e)),
             }),
@@ -250,7 +270,7 @@ pub async fn ingest_file(
     Ok(Json(ingest_one(&state, &access, &runbooks, &req).await?))
 }
 
-/// POST /v1/ingest/batch — up to 500 files; per-item outcomes.
+/// POST /v1/ingest/batch — up to 5,000 files; per-item outcomes.
 #[utoipa::path(post, path = "/v1/ingest/batch",
     request_body = dto::IngestBatchRequest,
     responses((status = 200, body = dto::IngestBatchResponse)),
@@ -280,11 +300,13 @@ pub async fn ingest_batch(
 // failed chunk re-writes nothing already stored.
 // ---------------------------------------------------------------------------
 
+pub(crate) mod manifest;
+
+use munarium_store_pg::bulk::{self, single_manifest::Uploads, ManifestFile, Session};
+
 /// Filenames listed verbatim in complete/status responses are capped; counts
 /// are always exact.
 const BULK_LIST_CAP: usize = 100;
-/// Chunk row/statement sizing for manifest inserts and sources diffs.
-const BULK_SQL_CHUNK: usize = 5_000;
 
 fn store_err(e: sqlx::Error) -> ApiError {
     ApiError::Mesh(KernelError::Storage(e.to_string()))
@@ -305,67 +327,24 @@ fn normalize_sha256(raw: &str, filename: &str) -> ApiResult<String> {
     Ok(s)
 }
 
-struct BulkSessionRow {
-    label: Option<String>,
-    status: String,
-    total: i64,
-    created_at: String,
-    expires_at: String,
-    completed_at: Option<String>,
-}
-
-/// (label, status, total, created_at, expires_at, completed_at, lapsed)
-type BulkSessionTuple = (
-    Option<String>,
-    String,
-    i64,
-    String,
-    String,
-    Option<String>,
-    bool,
-);
-
 /// Load a session, lazily expiring an open session past its expires_at.
 async fn load_bulk_session(
+    state: &AppState,
     pool: &sqlx::PgPool,
     tenant: &str,
     bulk_id: &str,
-) -> ApiResult<BulkSessionRow> {
-    let row: Option<BulkSessionTuple> = sqlx::query_as(
-        "SELECT label, status, total::bigint, created_at::text, expires_at::text,
-                    completed_at::text, (status = 'open' AND expires_at < now())
-             FROM bulk_uploads WHERE tenant_id = $1 AND bulk_id = $2",
-    )
-    .bind(tenant)
-    .bind(bulk_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(store_err)?;
-    let Some((label, mut status, total, created_at, expires_at, completed_at, lapsed)) = row else {
-        return Err(ApiError::Mesh(KernelError::NotFound {
+) -> ApiResult<Session> {
+    let session = if manifest::multipart(bulk_id) {
+        let _permit = manifest::header_permit(state).await?;
+        bulk::lookup(pool, tenant, bulk_id).await?
+    } else {
+        Uploads::new(pool, tenant).session(bulk_id).await?
+    };
+    session.ok_or_else(|| {
+        ApiError::Mesh(KernelError::NotFound {
             kind: "bulk upload session",
             id: bulk_id.to_string(),
-        }));
-    };
-    if lapsed {
-        sqlx::query(
-            "UPDATE bulk_uploads SET status = 'expired'
-             WHERE tenant_id = $1 AND bulk_id = $2 AND status = 'open'",
-        )
-        .bind(tenant)
-        .bind(bulk_id)
-        .execute(pool)
-        .await
-        .map_err(store_err)?;
-        status = "expired".to_string();
-    }
-    Ok(BulkSessionRow {
-        label,
-        status,
-        total,
-        created_at,
-        expires_at,
-        completed_at,
+        })
     })
 }
 
@@ -375,90 +354,21 @@ async fn bulk_counts(
     tenant: &str,
     bulk_id: &str,
 ) -> ApiResult<(u64, u64, u64, u64)> {
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT status, count(*) FROM bulk_upload_files
-         WHERE tenant_id = $1 AND bulk_id = $2 GROUP BY status",
-    )
-    .bind(tenant)
-    .bind(bulk_id)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
-    let (mut stored, mut skipped, mut pending, mut failed) = (0u64, 0u64, 0u64, 0u64);
-    for (status, n) in rows {
-        let n = n.max(0) as u64;
-        match status.as_str() {
-            "stored" => stored = n,
-            "skipped_existing" => skipped = n,
-            "pending" => pending = n,
-            "failed" => failed = n,
-            _ => {}
-        }
+    if manifest::multipart(bulk_id) {
+        return Ok(manifest::counts(pool, tenant, bulk_id).await?);
     }
-    Ok((stored, skipped, pending, failed))
+    Ok(Uploads::new(pool, tenant).counts(bulk_id).await?)
 }
 
-/// Which of these source ids are bound to at least one collection. Chunked
-/// like the hash lookup so a 66k-file manifest never builds one giant array.
-async fn bound_source_ids(
-    pool: &sqlx::PgPool,
-    tenant: &str,
-    source_ids: &[String],
-) -> ApiResult<std::collections::HashSet<String>> {
-    let mut out = std::collections::HashSet::with_capacity(source_ids.len());
-    for chunk in source_ids.chunks(BULK_SQL_CHUNK) {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT DISTINCT source_id FROM collection_sources
-             WHERE tenant_id = $1 AND source_id = ANY($2)",
-        )
-        .bind(tenant)
-        .bind(chunk)
-        .fetch_all(pool)
-        .await
-        .map_err(store_err)?;
-        out.extend(rows.into_iter().map(|(s,)| s));
-    }
-    Ok(out)
-}
-
-/// `sources` rows for these filenames, chunked so a 66k-file manifest never
-/// builds one giant bind array.
-async fn existing_source_hashes(
-    pool: &sqlx::PgPool,
-    tenant: &str,
-    filenames: &[String],
-) -> ApiResult<std::collections::HashMap<String, String>> {
-    let mut out = std::collections::HashMap::with_capacity(filenames.len() / 4);
-    for chunk in filenames.chunks(BULK_SQL_CHUNK) {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT filename, content_hash FROM sources
-             WHERE tenant_id = $1 AND filename = ANY($2)",
-        )
-        .bind(tenant)
-        .bind(chunk)
-        .fetch_all(pool)
-        .await
-        .map_err(store_err)?;
-        for (f, h) in rows {
-            out.insert(f, h);
-        }
-    }
-    Ok(out)
-}
-
-pub async fn op_bulk_open(
-    state: &AppState,
-    access: &AccessCtx,
-    req: &dto::BulkOpenRequest,
-) -> ApiResult<dto::BulkOpenResponse> {
+fn validate_manifest(files: &[dto::BulkManifestEntry]) -> ApiResult<Vec<ManifestFile>> {
     munarium_limits::Limit::BulkDocuments
-        .check(req.files.len() as u64)
+        .check(files.len() as u64)
         .map_err(invalid)?;
     // Validate every entry BEFORE any row is written: path rules (the same
     // security boundary single ingest enforces), hash shape, duplicates.
-    let mut manifest: Vec<(String, String, i64, String)> = Vec::with_capacity(req.files.len());
-    let mut seen = std::collections::HashSet::with_capacity(req.files.len());
-    for entry in &req.files {
+    let mut manifest: Vec<ManifestFile> = Vec::with_capacity(files.len());
+    let mut seen = std::collections::HashSet::with_capacity(files.len());
+    for entry in files {
         munarium_core::sources::validate_path(&entry.filename)?;
         if entry.media_type.trim().is_empty() {
             return Err(invalid(format!(
@@ -466,6 +376,14 @@ pub async fn op_bulk_open(
                 entry.filename
             )));
         }
+        munarium_core::sources::validate_document_date(entry.document_date.as_deref()).map_err(
+            |_| {
+                invalid(format!(
+                    "manifest entry '{}': document_date must be a calendar date written YYYY-MM-DD",
+                    entry.filename
+                ))
+            },
+        )?;
         let sha = normalize_sha256(&entry.sha256, &entry.filename)?;
         if !seen.insert(entry.filename.clone()) {
             return Err(invalid(format!(
@@ -484,56 +402,32 @@ pub async fn op_bulk_open(
             sha,
             bytes_len,
             entry.media_type.clone(),
+            entry.document_date.clone(),
         ));
     }
 
+    Ok(manifest)
+}
+
+pub async fn op_bulk_open(
+    state: &AppState,
+    access: &AccessCtx,
+    req: &dto::BulkOpenRequest,
+) -> ApiResult<dto::BulkOpenResponse> {
+    let manifest = validate_manifest(&req.files)?;
     let pool = crate::runbooks_api::pool(state)?;
 
-    // Opportunistic cleanup: lapse this tenant's overdue open sessions so
-    // abandoned manifests never need a background job.
-    sqlx::query(
-        "UPDATE bulk_uploads SET status = 'expired'
-         WHERE tenant_id = $1 AND status = 'open' AND expires_at < now()",
-    )
-    .bind(&access.tenant_id)
-    .execute(pool)
-    .await
-    .map_err(store_err)?;
-
+    let uploads = Uploads::new(pool, &access.tenant_id);
     let bulk_id = format!("blk-{}", crate::runbooks_api::uuid_suffix());
-    sqlx::query(
-        "INSERT INTO bulk_uploads (tenant_id, bulk_id, label, total, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + interval '7 days')",
-    )
-    .bind(&access.tenant_id)
-    .bind(&bulk_id)
-    .bind(&req.label)
-    .bind(manifest.len() as i32)
-    .bind(&access.uid)
-    .execute(pool)
-    .await
-    .map_err(store_err)?;
+    uploads
+        .open(&bulk_id, &access.uid, req.label.as_deref(), &manifest)
+        .await?;
 
-    for chunk in manifest.chunks(BULK_SQL_CHUNK) {
-        let mut qb = sqlx::QueryBuilder::new(
-            "INSERT INTO bulk_upload_files (tenant_id, bulk_id, filename, sha256, bytes_len, media_type) ",
-        );
-        qb.push_values(chunk, |mut b, (filename, sha, len, media)| {
-            b.push_bind(&access.tenant_id)
-                .push_bind(&bulk_id)
-                .push_bind(filename)
-                .push_bind(sha)
-                .push_bind(len)
-                .push_bind(media);
-        });
-        qb.build().execute(pool).await.map_err(store_err)?;
-    }
-
-    // Diff against already-stored sources: same path + same bytes = nothing
-    // owed. Same path + DIFFERENT bytes stays pending — the client intends an
-    // update and a rebuild will be owed.
+    // Diff against already-stored sources: same path, bytes and document date
+    // = nothing owed. DIFFERENT bytes or another date (also none) stay pending:
+    // the client intends an update and a rebuild will be owed.
     let filenames: Vec<String> = manifest.iter().map(|(f, ..)| f.clone()).collect();
-    let existing = existing_source_hashes(pool, &access.tenant_id, &filenames).await?;
+    let existing = uploads.stored_facts(&filenames).await?;
 
     // "The bytes are here" is NOT the same as "the document landed".
     // `ingest_one` stores bytes BEFORE it checks clearance on the target
@@ -544,36 +438,29 @@ pub async fn op_bulk_open(
     // So a stored-but-unbound file is only skippable when the matchers say it
     // binds nowhere; otherwise it stays pending and the re-send re-binds it.
     let runbooks = load_matcher_runbooks(state, access).await?;
-    let candidates: Vec<&(String, String, i64, String)> = manifest
+    let candidates: Vec<&ManifestFile> = manifest
         .iter()
-        .filter(|(f, sha, ..)| existing.get(f).is_some_and(|h| h == sha))
+        .filter(|(f, sha, _, _, date)| {
+            existing
+                .get(f)
+                .is_some_and(|(hash, dated)| hash == sha && dated == date)
+        })
         .collect();
     let candidate_ids: Vec<String> = candidates
         .iter()
         .map(|(f, ..)| munarium_core::sources::source_id(&access.tenant_id, f))
         .collect();
-    let bound = bound_source_ids(pool, &access.tenant_id, &candidate_ids).await?;
+    let bound = uploads.bound_sources(&candidate_ids).await?;
     let matched: Vec<String> = candidates
         .iter()
         .zip(candidate_ids.iter())
-        .filter(|((f, sha, _, media), sid)| {
+        .filter(|((f, sha, _, media, _), sid)| {
             bound.contains(sid.as_str())
                 || matcher_targets(&runbooks, access, f, media, sha).is_empty()
         })
         .map(|((f, ..), _)| f.clone())
         .collect();
-    for chunk in matched.chunks(BULK_SQL_CHUNK) {
-        sqlx::query(
-            "UPDATE bulk_upload_files SET status = 'skipped_existing', updated_at = now()
-             WHERE tenant_id = $1 AND bulk_id = $2 AND filename = ANY($3)",
-        )
-        .bind(&access.tenant_id)
-        .bind(&bulk_id)
-        .bind(chunk)
-        .execute(pool)
-        .await
-        .map_err(store_err)?;
-    }
+    uploads.skip(&bulk_id, &matched).await?;
 
     let matched_set: std::collections::HashSet<&String> = matched.iter().collect();
     let needed: Vec<String> = manifest
@@ -596,11 +483,24 @@ pub async fn op_bulk_chunk(
     bulk_id: &str,
     files: &[dto::IngestFileRequest],
 ) -> ApiResult<dto::BulkChunkResponse> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        bulk_chunk_admitted(state, access, bulk_id, files),
+    )
+    .await
+}
+
+async fn bulk_chunk_admitted(
+    state: &AppState,
+    access: &AccessCtx,
+    bulk_id: &str,
+    files: &[dto::IngestFileRequest],
+) -> ApiResult<dto::BulkChunkResponse> {
     munarium_limits::Limit::BatchFiles
         .check(files.len() as u64)
         .map_err(invalid)?;
     let pool = crate::runbooks_api::pool(state)?;
-    let session = load_bulk_session(pool, &access.tenant_id, bulk_id).await?;
+    let session = load_bulk_session(state, pool, &access.tenant_id, bulk_id).await?;
     if session.status != "open" {
         return Err(invalid(format!(
             "bulk session {bulk_id} is {}; chunks require an open session",
@@ -610,22 +510,16 @@ pub async fn op_bulk_chunk(
 
     // Manifest rows for exactly this chunk's filenames.
     let names: Vec<String> = files.iter().map(|f| f.filename.clone()).collect();
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT filename, sha256, media_type FROM bulk_upload_files
-         WHERE tenant_id = $1 AND bulk_id = $2 AND filename = ANY($3)",
-    )
-    .bind(&access.tenant_id)
-    .bind(bulk_id)
-    .bind(&names)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
-    let manifest: std::collections::HashMap<String, (String, String)> = rows
-        .into_iter()
-        .map(|(f, sha, media)| (f, (sha, media)))
-        .collect();
+    let manifest = Uploads::new(pool, &access.tenant_id)
+        .declared(bulk_id, &names)
+        .await?;
 
     let runbooks = load_matcher_runbooks(state, access).await?;
+    let mut writer = if manifest::multipart(bulk_id) {
+        Some(manifest::start_chunk(state, pool, &access.tenant_id, bulk_id).await?)
+    } else {
+        None
+    };
     let mut results = Vec::with_capacity(files.len());
     for file in files {
         // Per-file verdicts, mirroring batch ingest: one bad file never
@@ -636,20 +530,35 @@ pub async fn op_bulk_chunk(
             source_id: None,
             sha256: None,
             existed: false,
+            document_date: None,
+            document_date_removed: false,
             bound_to: Vec::new(),
             error: Some(error),
         };
-        let Some((declared_sha, declared_media)) = manifest.get(&file.filename) else {
+        let Some((declared_sha, declared_media, declared_date)) = manifest.get(&file.filename)
+        else {
             results.push(fail("not in the session manifest".into()));
             continue;
         };
-        if &file.media_type != declared_media {
-            let msg = format!(
+        let differs = if &file.media_type != declared_media {
+            Some(format!(
                 "media_type '{}' does not match the manifest's '{declared_media}'",
                 file.media_type
-            );
+            ))
+        } else if &file.document_date != declared_date {
+            let shown = |date: &Option<String>| date.clone().unwrap_or_else(|| "none".into());
+            Some(format!(
+                "document_date '{}' does not match the manifest's '{}'",
+                shown(&file.document_date),
+                shown(declared_date)
+            ))
+        } else {
+            None
+        };
+        if let Some(msg) = differs {
             mark_bulk_file(
                 pool,
+                writer.as_mut().map(|(_, tx)| &mut **tx),
                 access,
                 bulk_id,
                 &file.filename,
@@ -670,6 +579,7 @@ pub async fn op_bulk_chunk(
                     let msg = format!("content_base64: {e}");
                     mark_bulk_file(
                         pool,
+                        writer.as_mut().map(|(_, tx)| &mut **tx),
                         access,
                         bulk_id,
                         &file.filename,
@@ -689,6 +599,7 @@ pub async fn op_bulk_chunk(
             );
             mark_bulk_file(
                 pool,
+                writer.as_mut().map(|(_, tx)| &mut **tx),
                 access,
                 bulk_id,
                 &file.filename,
@@ -714,6 +625,7 @@ pub async fn op_bulk_chunk(
                 };
                 mark_bulk_file(
                     pool,
+                    writer.as_mut().map(|(_, tx)| &mut **tx),
                     access,
                     bulk_id,
                     &file.filename,
@@ -728,6 +640,7 @@ pub async fn op_bulk_chunk(
                 let msg = crate::error::client_facing_error(&e);
                 mark_bulk_file(
                     pool,
+                    writer.as_mut().map(|(_, tx)| &mut **tx),
                     access,
                     bulk_id,
                     &file.filename,
@@ -741,6 +654,10 @@ pub async fn op_bulk_chunk(
         }
     }
 
+    if let Some((permit, tx)) = writer {
+        tx.commit().await.map_err(store_err)?;
+        drop(permit);
+    }
     let (stored, skipped_existing, pending, failed) =
         bulk_counts(pool, &access.tenant_id, bulk_id).await?;
     Ok(dto::BulkChunkResponse {
@@ -753,8 +670,10 @@ pub async fn op_bulk_chunk(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn mark_bulk_file(
     pool: &sqlx::PgPool,
+    writer: Option<&mut sqlx::PgConnection>,
     access: &AccessCtx,
     bulk_id: &str,
     filename: &str,
@@ -762,27 +681,21 @@ async fn mark_bulk_file(
     error: Option<&str>,
     source_id: Option<&str>,
 ) -> ApiResult<()> {
-    // `stored` is a high-water mark within a session: re-sending a chunk that
-    // already landed reports `existed: true`, and letting that rewrite the row
-    // to `skipped_existing` would make a load that survived one retry finish
-    // claiming it stored nothing.
-    sqlx::query(
-        "UPDATE bulk_upload_files
-         SET status = CASE WHEN status = 'stored' AND $4 = 'skipped_existing'
-                           THEN 'stored' ELSE $4 END,
-             error = $5, source_id = COALESCE($6, source_id), updated_at = now()
-         WHERE tenant_id = $1 AND bulk_id = $2 AND filename = $3",
-    )
-    .bind(&access.tenant_id)
-    .bind(bulk_id)
-    .bind(filename)
-    .bind(status)
-    .bind(error)
-    .bind(source_id)
-    .execute(pool)
-    .await
-    .map_err(store_err)?;
-    Ok(())
+    if let Some(db) = writer {
+        return Ok(manifest::mark(
+            db,
+            &access.tenant_id,
+            bulk_id,
+            filename,
+            status,
+            error,
+            source_id,
+        )
+        .await?);
+    }
+    Ok(Uploads::new(pool, &access.tenant_id)
+        .mark(bulk_id, filename, status, error, source_id)
+        .await?)
 }
 
 pub async fn op_bulk_status(
@@ -790,39 +703,35 @@ pub async fn op_bulk_status(
     access: &AccessCtx,
     bulk_id: &str,
     include_needed: bool,
+    parts_after: u32,
 ) -> ApiResult<dto::BulkStatusResponse> {
     let pool = crate::runbooks_api::pool(state)?;
-    let session = load_bulk_session(pool, &access.tenant_id, bulk_id).await?;
+    if manifest::multipart(bulk_id) {
+        return manifest::status(
+            state,
+            &access.tenant_id,
+            bulk_id,
+            include_needed,
+            parts_after,
+        )
+        .await;
+    }
+    let session = load_bulk_session(state, pool, &access.tenant_id, bulk_id).await?;
     let (stored, skipped_existing, pending, failed) =
         bulk_counts(pool, &access.tenant_id, bulk_id).await?;
-    let failures: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT filename, error FROM bulk_upload_files
-         WHERE tenant_id = $1 AND bulk_id = $2 AND status = 'failed'
-         ORDER BY filename LIMIT $3",
-    )
-    .bind(&access.tenant_id)
-    .bind(bulk_id)
-    .bind(BULK_LIST_CAP as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
+    let uploads = Uploads::new(pool, &access.tenant_id);
+    let failures = uploads.failures(bulk_id, BULK_LIST_CAP as i64).await?;
     let needed = if include_needed {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT filename FROM bulk_upload_files
-             WHERE tenant_id = $1 AND bulk_id = $2 AND status IN ('pending', 'failed')
-             ORDER BY filename",
-        )
-        .bind(&access.tenant_id)
-        .bind(bulk_id)
-        .fetch_all(pool)
-        .await
-        .map_err(store_err)?;
-        Some(rows.into_iter().map(|(f,)| f).collect())
+        Some(uploads.owed(bulk_id).await?)
     } else {
         None
     };
     Ok(dto::BulkStatusResponse {
         bulk_id: bulk_id.to_string(),
+        received: None,
+        next_part: None,
+        part_sizes: None,
+        next_parts_after: None,
         label: session.label,
         status: session.status,
         total: session.total.max(0) as u64,
@@ -850,7 +759,10 @@ pub async fn op_bulk_complete(
     bulk_id: &str,
 ) -> ApiResult<dto::BulkCompleteResponse> {
     let pool = crate::runbooks_api::pool(state)?;
-    let session = load_bulk_session(pool, &access.tenant_id, bulk_id).await?;
+    if manifest::multipart(bulk_id) {
+        return manifest::complete(state, &access.tenant_id, bulk_id).await;
+    }
+    let session = load_bulk_session(state, pool, &access.tenant_id, bulk_id).await?;
     if session.status == "expired" {
         return Err(invalid(format!("bulk session {bulk_id} is expired")));
     }
@@ -858,40 +770,23 @@ pub async fn op_bulk_complete(
         bulk_counts(pool, &access.tenant_id, bulk_id).await?;
 
     // Anything still owing bytes is "missing" from the finalize view.
-    let mut missing: Vec<String> = {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT filename FROM bulk_upload_files
-             WHERE tenant_id = $1 AND bulk_id = $2 AND status IN ('pending', 'failed')
-             ORDER BY filename",
-        )
-        .bind(&access.tenant_id)
-        .bind(bulk_id)
-        .fetch_all(pool)
-        .await
-        .map_err(store_err)?;
-        rows.into_iter().map(|(f,)| f).collect()
-    };
+    let uploads = Uploads::new(pool, &access.tenant_id);
+    let mut missing = uploads.owed(bulk_id).await?;
 
     // Paranoid re-verify: every entry this session considers landed must
-    // still exist in `sources` with the manifest's hash. A path overwritten
-    // by a LATER upload with different bytes is a mismatch, not silence.
-    let landed: Vec<(String, String)> = sqlx::query_as(
-        "SELECT filename, sha256 FROM bulk_upload_files
-         WHERE tenant_id = $1 AND bulk_id = $2 AND status IN ('stored', 'skipped_existing')
-         ORDER BY filename",
-    )
-    .bind(&access.tenant_id)
-    .bind(bulk_id)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
-    let landed_names: Vec<String> = landed.iter().map(|(f, _)| f.clone()).collect();
-    let current = existing_source_hashes(pool, &access.tenant_id, &landed_names).await?;
+    // still exist in `sources` with the manifest's hash and document date. A
+    // path overwritten by a LATER upload with other facts is a mismatch, not
+    // silence.
+    let landed = uploads.landed(bulk_id).await?;
+    let landed_names: Vec<String> = landed.iter().map(|(f, ..)| f.clone()).collect();
+    let current = uploads.stored_facts(&landed_names).await?;
     let mut mismatched = Vec::new();
-    for (filename, sha) in &landed {
+    for (filename, sha, date) in &landed {
         match current.get(filename) {
             None => missing.push(filename.clone()),
-            Some(h) if h != sha => mismatched.push(filename.clone()),
+            Some((hash, dated)) if hash != sha || dated != date => {
+                mismatched.push(filename.clone())
+            }
             Some(_) => {}
         }
     }
@@ -901,15 +796,7 @@ pub async fn op_bulk_complete(
     let mismatched_count = mismatched.len() as u64;
     let complete = missing.is_empty() && mismatched.is_empty();
     if complete && session.status == "open" {
-        sqlx::query(
-            "UPDATE bulk_uploads SET status = 'completed', completed_at = now()
-             WHERE tenant_id = $1 AND bulk_id = $2 AND status = 'open'",
-        )
-        .bind(&access.tenant_id)
-        .bind(bulk_id)
-        .execute(pool)
-        .await
-        .map_err(store_err)?;
+        uploads.complete(bulk_id).await?;
     }
     missing.truncate(BULK_LIST_CAP);
     mismatched.truncate(BULK_LIST_CAP);
@@ -935,6 +822,8 @@ pub async fn op_bulk_complete(
 pub struct BulkStatusQuery {
     #[serde(default)]
     pub include_needed: bool,
+    #[serde(default)]
+    pub parts_after: u32,
 }
 
 /// POST /v1/ingest/bulk — open a chunked bulk-upload session from a manifest.
@@ -981,7 +870,8 @@ pub async fn bulk_chunk(
 #[utoipa::path(get, path = "/v1/ingest/bulk/{bulk_id}",
     params(
         ("bulk_id" = String, Path, description = "bulk session"),
-        ("include_needed" = Option<bool>, Query, description = "include the remaining filenames")
+        ("include_needed" = Option<bool>, Query, description = "include the remaining filenames for a one-request manifest"),
+        ("parts_after" = Option<u32>, Query, description = "last part receipt already read while collecting")
     ),
     responses((status = 200, body = dto::BulkStatusResponse)),
     tag = "ingest")]
@@ -995,12 +885,12 @@ pub async fn bulk_status(
     let uid = uid_of(uid.as_ref());
     let access = auth_ingest(&state, &headers, &uid).await?;
     Ok(Json(
-        op_bulk_status(&state, &access, &bulk_id, q.include_needed).await?,
+        op_bulk_status(&state, &access, &bulk_id, q.include_needed, q.parts_after).await?,
     ))
 }
 
 /// POST /v1/ingest/bulk/{bulk_id}/complete — finalize: verifies every
-/// manifest entry is present in `sources` with its declared hash.
+/// manifest entry is present in `sources` with its declared hash and date.
 #[utoipa::path(post, path = "/v1/ingest/bulk/{bulk_id}/complete",
     params(("bulk_id" = String, Path, description = "bulk session")),
     responses((status = 200, description = "completed, or incomplete with the discrepancy lists", body = dto::BulkCompleteResponse)),
@@ -1018,99 +908,21 @@ pub async fn bulk_complete(
 
 // ---------------------------------------------------------------------------
 // Control-plane read for the /admin collections page (2026-08-27): the
-// recent bulk upload sessions with their per-file tallies. SQL stays here.
+// recent bulk upload sessions with their per-file tallies.
 // ---------------------------------------------------------------------------
 
-pub struct BulkUploadRow {
-    pub bulk_id: String,
-    pub label: Option<String>,
-    pub status: String,
-    pub total: i32,
-    pub created_by: String,
-    pub created_at: String,
-    pub expires_at: String,
-    pub completed_at: Option<String>,
-    /// Files whose bytes this session stored.
-    pub stored: i64,
-    /// Files skipped because the corpus already held their bytes. Counted
-    /// apart from `stored` (F15): both mean "the corpus holds it", but only
-    /// `stored` means this upload wrote it.
-    pub skipped: i64,
-    pub failed: i64,
-    pub pending: i64,
-}
+pub use munarium_store_pg::bulk::BulkUploadRow;
 
-#[allow(clippy::type_complexity)]
 pub async fn op_recent_bulk_uploads(
     state: &AppState,
     tenant: &str,
     limit: i64,
 ) -> Result<Vec<BulkUploadRow>, KernelError> {
-    let rows: Vec<(
-        String,
-        Option<String>,
-        String,
-        i32,
-        String,
-        String,
-        String,
-        Option<String>,
-        i64,
-        i64,
-        i64,
-        i64,
-    )> = sqlx::query_as(
-        "SELECT b.bulk_id, b.label, b.status, b.total, b.created_by,
-                b.created_at::text, b.expires_at::text, b.completed_at::text,
-                count(f.filename) FILTER (WHERE f.status = 'stored'),
-                count(f.filename) FILTER (WHERE f.status = 'skipped_existing'),
-                count(f.filename) FILTER (WHERE f.status = 'failed'),
-                count(f.filename) FILTER (WHERE f.status = 'pending')
-           FROM bulk_uploads b
-           LEFT JOIN bulk_upload_files f
-             ON f.tenant_id = b.tenant_id AND f.bulk_id = b.bulk_id
-          WHERE b.tenant_id = $1
-          GROUP BY b.tenant_id, b.bulk_id
-          ORDER BY b.created_at DESC LIMIT $2",
-    )
-    .bind(tenant)
-    .bind(limit)
-    .fetch_all(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                bulk_id,
-                label,
-                status,
-                total,
-                created_by,
-                created_at,
-                expires_at,
-                completed_at,
-                stored,
-                skipped,
-                failed,
-                pending,
-            )| BulkUploadRow {
-                bulk_id,
-                label,
-                status,
-                total,
-                created_by,
-                created_at,
-                expires_at,
-                completed_at,
-                stored,
-                skipped,
-                failed,
-                pending,
-            },
-        )
-        .collect())
+    bulk::recent(crate::runbooks_api::pool(state)?, tenant, limit).await
 }
+
+#[cfg(test)]
+mod manifest_tests;
 
 #[cfg(test)]
 mod tests {

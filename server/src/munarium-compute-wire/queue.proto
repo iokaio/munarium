@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+package munarium.compute.v2;
+import "compute.proto";
+
+// Server opens both streams to an authenticated worker. Never retry Transfer.
+service Queue {
+  rpc Control(stream ControlRequest) returns (stream ControlReply);
+  rpc Transfer(stream TransferRequest) returns (stream TransferReply);
+}
+
+// All process and connection identifiers are 16 opaque bytes. The connection
+// nonce belongs to the authenticated Control stream. Never reuse it on reconnect.
+message Hello {
+  uint32 protocol_version = 1;
+  string environment = 2;
+  string queue = 3;
+  bytes owner = 4;
+  bytes nonce = 5;
+}
+message Demand {
+  bool waiting = 1;
+  bool aged_large = 2;
+}
+message Head {
+  uint64 ticket = 1;
+  uint64 revision = 2;
+  bytes owner = 3; // empty when no eligible work is visible
+}
+message Membership {
+  uint64 revision = 1;
+  repeated bytes owners = 2; // full snapshot on change and reconnect
+}
+message ControlRequest {
+  reserved 4;
+  oneof frame {
+    Hello hello = 1;
+    uint64 pong = 2;
+    Demand demand = 3;
+    bool drain_granted = 5;
+    Head head = 6; // lookup result or correction from the hinted owner
+  }
+}
+
+// Execution limits only. Capacity belongs to the worker.
+message Profile {
+  string profile = 1;
+  uint64 rows = 2;
+  uint64 table_bytes = 3;
+  uint64 program_bytes = 4;
+  uint64 output_bytes = 5;
+  uint64 sandbox_bytes = 6;
+  uint64 process_bytes = 7;
+  uint32 run_millis = 8;
+  uint32 request_millis = 9;
+  reserved 10;
+  reserved "slots";
+  uint64 fuel_base = 11;
+  uint64 fuel_per_byte = 12;
+  uint64 error_bytes = 13;
+}
+message Welcome {
+  uint32 protocol_version = 1;
+  bytes worker = 2;
+  bytes worker_sha256 = 3;
+  repeated Profile profiles = 4;
+  bytes nonce = 5;
+  uint32 connection_age_seconds = 6;
+}
+message Capacity {
+  uint64 usable_bytes = 1;
+  uint64 reserved_bytes = 2;
+  uint64 usable_millicores = 3;
+  uint64 reserved_millicores = 4;
+  bool draining = 5;
+  bool quarantined = 6;
+  // Autoscaling inputs. Missing limits mean unknown, never unlimited.
+  // usable_runs includes process, descriptor and configured ceilings.
+  uint64 usable_runs = 7;
+  uint64 reserved_runs = 8;
+  uint64 standard_millicores = 9;
+  uint64 large_millicores = 10;
+  uint64 reserved_large = 11;
+  bool rotating = 12;
+}
+// Send one identical ticket to every eligible owner. A sequence is positive
+// and increases for this worker boot. The worker enforces its local expiry.
+message Pull {
+  bytes worker = 1;
+  uint64 ticket = 2;
+  uint64 revision = 3;
+  repeated string fits = 4;
+  uint32 lifetime_ms = 5;
+  bytes lookup_owner = 6;
+}
+// Only on the matching authenticated connection, after confirmed reaping.
+message Cleanup {
+  uint64 ticket = 1;
+  uint64 generation = 2;
+}
+message ControlReply {
+  oneof frame {
+    Welcome welcome = 1;
+    uint64 ping = 2;
+    Capacity capacity = 3;
+    Pull pull = 4;
+    uint64 withdraw = 5;
+    bool head_changed = 6;
+    bool volunteer_drain = 7;
+    Membership membership = 8;
+    Cleanup cleanup = 10;
+    Head head = 9; // the owner still verifies the claim in PostgreSQL
+  }
+}
+
+// Bind, Ready, durable authorization, Open, Admitted, program, table, EOF,
+// Done, EOF. Refused before Ready releases an unsealed claim to the queue.
+// Refused after Open is terminal. No evidence or hashes before Open.
+message Bind {
+  bytes worker = 1;
+  uint64 ticket = 2;
+  bytes owner = 3;
+  bytes nonce = 4;
+  uint64 generation = 5;
+  string profile = 6;
+  uint64 program_bytes = 7;
+  uint64 table_bytes = 8;
+}
+message Ready {
+  uint64 ticket = 1;
+  uint64 generation = 2;
+  uint32 lifetime_ms = 3;
+}
+message TransferRequest {
+  oneof frame {
+    Bind bind = 1;
+    Open open = 2; // protocol_version 2, remaining phase budget
+    bytes program = 3;
+    bytes table = 4;
+  }
+}
+message TransferReply {
+  oneof frame {
+    Ready ready = 1;
+    Admitted admitted = 2;
+    Refused refused = 3;
+    Done done = 4;
+  }
+}

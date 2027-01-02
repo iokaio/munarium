@@ -16,11 +16,13 @@ use std::{
 };
 
 mod store;
+mod syslog;
 mod wire;
 pub(crate) use store::spawn_cleanup;
 use store::*;
 #[cfg(test)]
 pub(crate) use wire::known_action;
+pub(crate) use wire::known_grpc;
 use wire::*;
 #[cfg(test)]
 mod tests;
@@ -37,6 +39,7 @@ struct Config {
 enum Form {
     Https,
     Otlp,
+    Syslog,
 }
 
 #[derive(Deserialize)]
@@ -45,10 +48,19 @@ struct Destination {
     name: String,
     form: Form,
     address: String,
-    credential: Credential,
-    #[serde(default, deserialize_with = "explicit_list")]
+    #[serde(default, deserialize_with = "explicit")]
+    credential: Option<Credential>,
+    #[serde(default, deserialize_with = "explicit")]
+    enterprise: Option<u32>,
+    #[serde(default, deserialize_with = "explicit")]
+    client_certificate: Option<String>,
+    #[serde(default, deserialize_with = "explicit")]
+    client_key: Option<String>,
+    #[serde(skip)]
+    syslog: Option<syslog::Endpoint>,
+    #[serde(default, deserialize_with = "explicit")]
     tenants: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "explicit_list")]
+    #[serde(default, deserialize_with = "explicit")]
     sources: Option<Vec<String>>,
 }
 
@@ -59,10 +71,11 @@ enum Credential {
     File(String),
 }
 
-// Only omission selects every tenant or source. An explicit null is a
-// configuration error, just like a misspelled or empty list.
-fn explicit_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
-    Vec::<String>::deserialize(d).map(Some)
+// Only omission selects a default. An explicit null is a configuration error.
+fn explicit<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 impl Credential {
@@ -124,7 +137,7 @@ impl Export {
             return Ok(None);
         };
         if !postgres {
-            return Err("audit export requires PostgreSQL");
+            return Err(crate::postgres_only::AUDIT_EXPORT.error);
         }
         let data = tokio::fs::read(path)
             .await
@@ -150,24 +163,41 @@ impl Export {
             {
                 return Err("invalid or duplicate audit destination name");
             }
-            let bad =
-                "audit destination requires HTTPS without user information, query or fragment \
+            if dest.form == Form::Syslog {
+                dest.syslog = Some(syslog::Endpoint::configure(&mut dest, policy).await?);
+            } else {
+                if dest.enterprise.is_some()
+                    || dest.client_certificate.is_some()
+                    || dest.client_key.is_some()
+                {
+                    return Err("syslog settings on an HTTP destination");
+                }
+                let bad =
+                    "audit destination requires HTTPS without user information, query or fragment \
                 (optional TLS permits loopback HTTP)";
-            let url = reqwest::Url::parse(&dest.address).map_err(|_| bad)?;
-            let loopback = url.host_str().is_some_and(|s| {
-                s.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            });
-            if !url.has_host()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !(url.scheme() == "https"
-                    || (url.scheme() == "http" && loopback && policy.allows_plaintext()))
-            {
-                return Err(bad);
+                let url = reqwest::Url::parse(&dest.address).map_err(|_| bad)?;
+                let loopback = url.host_str().is_some_and(|s| {
+                    s.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+                });
+                if !url.has_host()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || !(url.scheme() == "https"
+                        || (url.scheme() == "http" && loopback && policy.allows_plaintext()))
+                {
+                    return Err(bad);
+                }
+                dest.address = url.to_string();
+                dest.credential
+                    .as_ref()
+                    .ok_or("missing audit credential")?
+                    .read()
+                    .await
+                    .map_err(|_| "missing or invalid audit credential")?;
             }
             if dest
                 .tenants
@@ -188,23 +218,23 @@ impl Export {
             {
                 return Err("invalid audit tenant or source list");
             }
-            dest.credential
-                .read()
-                .await
-                .map_err(|_| "missing or invalid audit credential")?;
             for list in [&mut dest.tenants, &mut dest.sources].into_iter().flatten() {
                 list.sort_unstable();
                 list.dedup();
             }
             // Pin a delivery stream independently of the file layout and the
             // credential source. The parsed URL normalizes host and default port.
-            dest.address = url.to_string();
-            let form = if dest.form == Form::Https {
-                "https"
-            } else {
-                "otlp"
+            let spec = match dest.form {
+                Form::Syslog => json!([
+                    "syslog",
+                    dest.address,
+                    dest.tenants,
+                    dest.sources,
+                    dest.enterprise
+                ]),
+                Form::Https => json!(["https", dest.address, dest.tenants, dest.sources]),
+                Form::Otlp => json!(["otlp", dest.address, dest.tenants, dest.sources]),
             };
-            let spec = json!([form, dest.address, dest.tenants, dest.sources]);
             destinations.push(Arc::new(Slot {
                 definition: hex::encode(Sha256::digest(spec.to_string())),
                 dest,
@@ -225,15 +255,18 @@ impl Export {
         })
     }
 
+    /// Connections beside the pool for requests, counted in `crate::sizing`.
+    pub fn connections(&self) -> u32 {
+        self.destinations.len() as u32 + 1
+    }
+
     pub fn start(self, state: &crate::state::AppState) -> Result<(), &'static str> {
-        let options = state
+        let serving = state
             .pg_pool()
-            .ok_or("audit export requires PostgreSQL")?
-            .connect_options();
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(self.destinations.len() as u32 + 1)
+            .ok_or(crate::postgres_only::AUDIT_EXPORT.error)?;
+        let pool = munarium_store_pg::session::beside(serving, self.connections())
             .acquire_timeout(Duration::from_secs(3))
-            .connect_lazy_with((*options).clone());
+            .connect_lazy_with((*serving.connect_options()).clone());
         state
             .metrics
             .export
@@ -299,7 +332,7 @@ impl Monitor {
         }
     }
 
-    fn snapshot(&self) -> Vec<(usize, i64, i64, bool, String)> {
+    fn snapshot(&self) -> Vec<(usize, i64, i64, bool, String, bool)> {
         self.0
             .get()
             .into_iter()
@@ -318,7 +351,14 @@ impl Monitor {
                         | "configuration") => f,
                         _ => "unknown",
                     };
-                    (i + 1, age, last, s.pending, reason.to_owned())
+                    (
+                        i + 1,
+                        age,
+                        last,
+                        s.pending,
+                        reason.to_owned(),
+                        slot.dest.form == Form::Syslog,
+                    )
                 })
             })
             .collect()
@@ -326,7 +366,7 @@ impl Monitor {
 
     pub fn samples(&self) -> Vec<crate::scale_diagnostics::Sample> {
         let mut out = Vec::new();
-        for (i, age, last, pending, reason) in self.snapshot() {
+        for (i, age, last, pending, reason, syslog) in self.snapshot() {
             let slot = format!("slot=\"{i}\"");
             out.push((
                 "munarium_audit_export_delay_seconds",
@@ -336,8 +376,15 @@ impl Monitor {
             out.push((
                 "munarium_audit_export_last_success_seconds",
                 slot.clone(),
-                last.to_string(),
+                if syslog { 0 } else { last }.to_string(),
             ));
+            if syslog {
+                out.push((
+                    "munarium_audit_export_last_write_seconds",
+                    slot.clone(),
+                    last.to_string(),
+                ));
+            }
             out.push((
                 "munarium_audit_export_stored_batches",
                 slot.clone(),
@@ -358,11 +405,16 @@ impl Monitor {
             return String::new();
         }
         let mut out = String::from("<h2>Audit export (all tenants)</h2><div class=\"card\">");
-        for (i, age, last, pending, reason) in self.snapshot() {
+        for (i, age, last, pending, reason, syslog) in self.snapshot() {
             let success = DateTime::from_timestamp(last, 0)
                 .filter(|_| last != 0)
                 .map_or_else(|| "never".into(), |t| t.to_rfc3339());
-            out.push_str(&format!("<p>Destination {i} · delay {age} s · last success {success} · stored batches {} · failure {reason}</p>",u8::from(pending)));
+            let label = if syslog {
+                "last success unknown · last written to TLS (receipt unknown)"
+            } else {
+                "last success"
+            };
+            out.push_str(&format!("<p>Destination {i} · delay {age} s · {label} {success} · stored batches {} · failure {reason}</p>",u8::from(pending)));
         }
         out.push_str("</div>");
         out

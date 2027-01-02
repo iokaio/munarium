@@ -33,13 +33,17 @@
 
 pub mod artifact_verifier;
 pub mod budget;
+pub mod byte_lru;
 pub mod chrono_gate;
 pub mod composer;
+pub mod console_audit;
+pub mod console_sessions;
 pub mod counters;
 pub mod digests;
 pub mod docintel;
 pub mod error;
 pub mod evidence;
+pub mod evidence_csv;
 pub mod gates;
 pub mod governance;
 pub mod hierarchy;

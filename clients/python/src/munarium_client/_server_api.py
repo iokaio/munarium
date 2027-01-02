@@ -35,6 +35,10 @@ def _check_route(path: str, status: int | None = None) -> None:
         "/v1/vocabulary-proposals",
         "/v1/reviews",
         "/v1/reviews/{id}",
+        "/v1/certified-answers",
+        "/v1/certified-answers/{id}",
+        "/v1/certified-answers/{id}/withdraw",
+        "/v1.2/collections/{id}/certified-answers",
     }:
         raise UnexpectedError(f"Server does not provide this route: {path}", status)
 
@@ -55,6 +59,14 @@ class ApiRequest:
             body=json.dumps(value, ensure_ascii=False).encode("utf-8"),
             content_type="application/json",
         )
+
+    def with_report_page(self, limit: int, cursor: str | None = None) -> ApiRequest:
+        """Replace only the page, preserving filters and order on either transport."""
+        query = [(k, v) for k, v in self.query if k not in {"limit", "cursor"}]
+        query.append(("limit", str(limit)))
+        if cursor is not None:
+            query.append(("cursor", cursor))
+        return replace(self, query=query)
 
     def uri(self, template: str) -> str:
         for key, value in self.path.items():
@@ -83,6 +95,16 @@ class ApiResponse:
     status: int
     content_type: str
     body: bytes
+
+    def next_report_cursor(self) -> str | None:
+        """Return None for the last page or an older Server without continuations."""
+        report = self.json()
+        if not isinstance(report, dict):
+            raise InvalidInputError("expected a report object")
+        cursor = report.get("next_cursor")
+        if cursor is not None and not isinstance(cursor, str):
+            raise InvalidInputError("invalid report cursor")
+        return cursor
 
     def json(self) -> Any:
         return json.loads(self.body)
@@ -137,7 +159,7 @@ class _Base:
     def _headers(self, request: ApiRequest, media: str) -> dict[str, str]:
         headers = {"content-type": request.content_type or media}
         for name, value in request.source_headers.items():
-            if name not in {"x-filename", "x-content-sha256", "x-shape-ref"}:
+            if name not in {"x-filename", "x-content-sha256", "x-shape-ref", "x-document-date"}:
                 raise InvalidInputError("unsupported source header")
             headers[name] = value
         if self.options.token:

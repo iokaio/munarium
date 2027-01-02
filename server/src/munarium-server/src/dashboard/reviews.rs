@@ -8,9 +8,10 @@ use super::{
     AdminCtx,
 };
 use crate::{
+    certified::{self, AnswerPageQuery, Decision},
     charts::esc,
     console_audit::{self, Completion, ServerAction},
-    curation::review::{self, Change, Filters, HistoryQuery, Reviewer},
+    curation::review::{self, Filters, HistoryQuery, ReviewChange, Reviewer},
     state::{request_hash, AppState},
 };
 use axum::{
@@ -115,7 +116,14 @@ async fn page(
         <label>Assignee <input name="assignee" value="{}"></label>
         <button type="submit">Filter</button></form>"#,
         choices(
-            &["", "dispute", "finding", "flag", "proposal"],
+            &[
+                "",
+                "certification",
+                "dispute",
+                "finding",
+                "flag",
+                "proposal"
+            ],
             f.kind.as_deref().unwrap_or("")
         ),
         choices(
@@ -166,7 +174,104 @@ async fn page(
         }
         body.push_str(&format!(r#"<p><a href="{}">Next page</a></p>"#, esc(&link)));
     }
+    if state.pg_pool().is_some() {
+        match answers(&state, &admin, None).await {
+            Ok(list) => body.push_str(&list),
+            Err(e) => return error(&admin, &e),
+        }
+    }
     render(&admin, ACTIVE, TITLE, &body)
+}
+
+async fn answers(
+    state: &AppState,
+    admin: &AdminCtx,
+    after: Option<i64>,
+) -> Result<String, KernelError> {
+    let rows = certified::page(
+        state,
+        &who(admin, "console"),
+        AnswerPageQuery { after, limit: None },
+    )
+    .await?;
+    let mut body = String::from("<h2>Certified answers</h2>");
+    if rows.items.is_empty() {
+        body.push_str("<p>No answers are available for review.</p>");
+    } else {
+        body.push_str("<ul>");
+        for row in rows.items {
+            body.push_str(&format!(
+                r#"<li><a href="{LIST}/answer-{}">Answer {}</a> · {} · asked by {}</li>"#,
+                row.id,
+                row.id,
+                esc(&row.state),
+                esc(&row.author)
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    if let Some(id) = rows.next_after {
+        body.push_str(&format!(
+            r#"<a href="{LIST}/answers-{id}">More answers</a>"#
+        ));
+    }
+    Ok(body)
+}
+
+async fn answer_detail(state: &AppState, admin: &AdminCtx, id: i64) -> Response {
+    let review = match certified::review(state, &who(admin, "console"), id, Decision::Read).await {
+        Ok(r) => r,
+        Err(e) => return error(admin, &e),
+    };
+    let mut body = format!(
+        r#"<a href="{LIST}">Review queue</a><h2>Answer {id}</h2><p>Asked by {} · {}</p>"#,
+        esc(&review.author),
+        esc(&review.state)
+    );
+    if let Some(question) = &review.question {
+        body.push_str(&format!("<h3>{}</h3>", esc(question)));
+    }
+    if let Some(answer) = &review.answer {
+        let text = answer["completion"]["text"]
+            .as_str()
+            .or_else(|| answer["content"]["answer"].as_str())
+            .unwrap_or_default();
+        body.push_str(&format!("<p>{}</p><details><summary>Evidence and original reply</summary><pre>{}</pre></details>",esc(text),esc(&format!("{answer:#}"))));
+    }
+    if let Some(reason) = &review.reason {
+        body.push_str(&format!("<p>Review reason · {}</p>", esc(reason)));
+    }
+    if let Some(reason) = &review.withdrawal {
+        body.push_str(&format!("<p>Withdrawal reason · {}</p>", esc(reason)));
+    }
+    for row in &review.history {
+        body.push_str(&format!(
+            "<p>{} · {} · {}</p>",
+            esc(row["at"].as_str().unwrap_or_default()),
+            esc(row["actor"].as_str().unwrap_or_default()),
+            esc(row["action"].as_str().unwrap_or_default())
+        ));
+    }
+    if let Some(verb) = match review.state.as_str() {
+        "candidate" => Some("certify"),
+        "certified" => Some("withdraw"),
+        _ => None,
+    } {
+        let name = if admin.operator.is_none() {
+            r#"<label>Your name (asserted) <input name="name" maxlength="256" required></label>"#
+        } else {
+            ""
+        };
+        let label = if verb == "certify" {
+            "Certify answer"
+        } else {
+            "Withdraw certification"
+        };
+        body.push_str(&action(admin,format!(r#"<form class="action" method="post" action="{LIST}/answer-{id}">{}{name}
+          <input type="hidden" name="action" value="{verb}">
+          <label>Reason <textarea name="reason" required></textarea></label><button type="submit">{label}</button></form>"#,csrf_field(admin))));
+    }
+    render(admin, ACTIVE, "Answer review", &Panel::Ok(body).render())
 }
 
 async fn item(
@@ -181,6 +286,21 @@ async fn item(
     };
     if admin.tenant.disabled_mode {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(key) = id
+        .strip_prefix("answer-")
+        .and_then(|v| v.parse::<i64>().ok())
+    {
+        return answer_detail(&state, &admin, key).await;
+    }
+    if let Some(after) = id
+        .strip_prefix("answers-")
+        .and_then(|v| v.parse::<i64>().ok())
+    {
+        return match answers(&state, &admin, Some(after)).await {
+            Ok(body) => render(&admin, ACTIVE, TITLE, &body),
+            Err(e) => error(&admin, &e),
+        };
     }
     let d = match review::detail(&state, &who(&admin, "console"), &id, q.before).await {
         Ok(d) => d,
@@ -262,7 +382,7 @@ async fn item(
                     "accept",
                     r#"<label>Vocabulary revision <input name="revision" type="number" min="1"></label>"#,
                 ),
-                "finding" => ("acknowledge", ""),
+                "finding" | "certification" => ("acknowledge", ""),
                 _ => ("confirm", ""),
             };
             fields.push_str(&format!(r#"<label>Decision (only when deciding) <select name="decision"><option value="">No decision</option><option>{decision}</option><option>dismiss</option></select></label>{link}"#));
@@ -353,12 +473,86 @@ async fn change(
                 "a reviewer name is required".into(),
             ));
         }
+        if let Some(key) = id
+            .strip_prefix("answer-")
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            let current = match certified::review(&state, &r, key, Decision::Read).await {
+                Ok(row) => row,
+                Err(e) => return failed(e),
+            };
+            let decision = match (current.state.as_str(), f.action.as_str()) {
+                ("candidate", "certify") => Decision::Certify(f.reason.clone()),
+                ("certified", "withdraw") => Decision::Withdraw(f.reason.clone()),
+                _ => return refuse(FormRefusal::StalePlan),
+            };
+            let path = format!("{LIST}/answer-{key}");
+            let digest = request_hash(
+                serde_json::json!([
+                    key,
+                    current.state,
+                    r.access.uid,
+                    r.issuer,
+                    f.reason,
+                    f.action
+                ])
+                .to_string()
+                .as_bytes(),
+            );
+            if let Some(plan) = f.plan {
+                if let Err(reason) =
+                    states::check_tier_c(&admin, &f._csrf, ACTION, &id, &digest, &plan, &f.confirm)
+                {
+                    return refuse(reason);
+                }
+                if let Err(e) = certified::review(&state, &r, key, decision).await {
+                    return failed(e);
+                }
+                return Completion::Ok.respond(render(
+                    &admin,
+                    ACTIVE,
+                    "Answer review recorded",
+                    &format!(r#"<a href="{path}">Return to answer {key}</a>"#),
+                ));
+            }
+            let fields = format!(
+                r#"<input type="hidden" name="name" value="{}"><input type="hidden" name="action" value="{}"><input type="hidden" name="reason" value="{}">"#,
+                esc(&f.name),
+                esc(&f.action),
+                esc(&f.reason)
+            );
+            let confirm = states::tier_c_review(
+                &admin,
+                &Review {
+                    action: ACTION,
+                    target: &id,
+                    revision: &digest,
+                    confirm_path: &path,
+                    button: "Record answer review",
+                    back: (&path, "back to answer"),
+                    fields: &fields,
+                },
+                "the answer ID",
+            );
+            return Completion::Ok.respond(render(
+                &admin,
+                ACTIVE,
+                "Confirm answer review",
+                &format!(
+                    "<p>{} {} as {}.</p><p>{}</p>{confirm}",
+                    esc(&f.action),
+                    esc(&id),
+                    esc(&r.access.uid),
+                    esc(&f.reason)
+                ),
+            ));
+        }
         let optional = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         let revision = match optional(&f.revision).map(|n| n.parse()).transpose() {
             Ok(v) => v,
             Err(_) => return failed(KernelError::InvalidInput("invalid revision".into())),
         };
-        let input = Change {
+        let input = ReviewChange {
             action: f.action.clone(),
             expected_head: f.head,
             decision: optional(&f.decision),

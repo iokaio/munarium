@@ -35,7 +35,7 @@ async fn platform_authority_postgres_contract_and_restart() {
     );
     assert!(sqlx::query("UPDATE platform_authority SET state=jsonb_set(state,'{bootstrap_retired}','false') WHERE tenant_id=$1")
         .bind(&tenant).execute(pg.pool()).await.is_err());
-    let other = PgAuthorityStore::new(pg.with_tenant(&format!("other-{tenant}")).await.unwrap());
+    let other = PgAuthorityStore::new(pg.with_tenant(&format!("other-{tenant}")));
     assert!(other.snapshot().await.is_err());
     assert!(other.enroll(snapshot.config.clone()).await.is_err());
 }

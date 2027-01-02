@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: Apache-2.0
+// One search of one index, asked by a Server that has decided every right.
+// Private between Servers of one release. Not a public interface.
+syntax = "proto3";
+package munarium.search.v1;
+
+service Search {
+  // RESOURCE_EXHAUSTED: no place is free now.
+  // FAILED_PRECONDITION: this Server does not hold the index, or does not know
+  // the protocol. Another one can.
+  // INVALID_ARGUMENT: no Server would answer this question.
+  rpc Query(QueryRequest) returns (QueryReply);
+  // One step of a search for the parts that this Server holds, if the parts of
+  // an index are divided over groups of Servers. The errors are the same.
+  rpc Part(PartRequest) returns (PartReply);
+  // Whether this Server has its parts of every index open for one list of
+  // groups. FAILED_PRECONDITION: it does not know the list. It takes no place.
+  rpc Ready(ReadyRequest) returns (ReadyReply);
+}
+
+message ReadyRequest {
+  // The digest of the list.
+  string division = 1;
+}
+
+message ReadyReply {
+  bool ready = 1;
+  // The group of this Server.
+  string group = 2;
+}
+
+message QueryRequest {
+  uint32 protocol = 1;
+  // An opaque value for the tenant. Artifacts of two tenants never share one.
+  string isolation_domain = 2;
+  // Every artifact of the index, the one that lists the others first.
+  repeated Artifact artifacts = 3;
+  LexicalPlan lexical = 4;
+  Vector vector = 5;
+  int64 lexical_candidates = 6;
+  int64 vector_candidates = 7;
+  uint64 top_k = 8;
+  double rrf_k = 9;
+  // Absent permits every document.
+  Filter filter = 10;
+  // The digest of the list of groups that the other Server uses. Absent if
+  // every search Server holds every index.
+  optional string division = 11;
+}
+
+message Artifact {
+  // The version that the artifact was built for. A part can be older than the
+  // index that lists it.
+  string index_version_id = 1;
+  string artifact_id = 2;
+}
+
+message LexicalPlan {
+  string original = 1;
+  string expanded = 2;
+  double expansion_weight = 3;
+  repeated string lexemes = 4;
+  repeated Demotion demotions = 5;
+  uint64 minimum_should_match = 6;
+  double stop_term_fraction = 7;
+  uint32 policy_version = 8;
+}
+
+message Demotion {
+  string contains = 1;
+  double lexical_multiplier = 2;
+  double vector_distance_penalty = 3;
+  string match_mode = 4;
+}
+
+message Vector {
+  repeated float values = 1;
+}
+
+message Filter {
+  repeated string path_prefixes = 1;
+  repeated string media_types = 2;
+  Document document = 3;
+  optional string date_from = 4;
+  optional string date_to = 5;
+}
+
+message Document {
+  string source_id = 1;
+  string content_sha256 = 2;
+}
+
+message QueryReply {
+  // As in the request.
+  repeated Artifact artifacts = 1;
+  repeated Hit hits = 2;
+  Work lexical = 3;
+  Work vector = 4;
+  double lexical_ms = 5;
+  double vector_ms = 6;
+  double fusion_ms = 7;
+}
+
+message Hit {
+  string chunk_id = 1;
+  string source_id = 2;
+  string source_path = 3;
+  string source_content_hash = 4;
+  string text = 5;
+  double score = 6;
+  optional uint32 lexical_rank = 7;
+  optional uint32 vector_rank = 8;
+  optional double lexical_score = 9;
+  optional double vector_distance = 10;
+  // JSON text.
+  optional string metadata = 11;
+  // The place of its artifact in the list of the request.
+  uint32 part = 12;
+}
+
+// What one kind of search did, for the log of the Server that asked.
+message Work {
+  uint64 requested = 1;
+  uint64 candidate_limit = 2;
+  uint64 fetched = 3;
+  uint64 accepted = 4;
+  uint64 rejected = 5;
+  optional uint64 distance_computations = 6;
+  optional uint64 visited = 7;
+  uint64 refill_count = 8;
+  optional uint64 work_limit = 9;
+  optional uint64 search_list = 10;
+  optional bool exhausted = 11;
+}
+
+message PartRequest {
+  QueryRequest question = 1;
+  oneof step {
+    // Give the figures about the words of the question.
+    Nothing figures = 2;
+    // Give the best passages.
+    Find find = 3;
+    // Give these passages.
+    Read read = 4;
+  }
+}
+
+message Nothing {}
+
+message Find {
+  // Of the whole index. Absent if the question has no words.
+  Figures figures = 1;
+}
+
+message Read {
+  repeated string chunk_ids = 1;
+}
+
+message PartReply {
+  // The artifacts that were searched, by their place in the request.
+  repeated uint32 places = 1;
+  // Names how the texts were analyzed and embedded.
+  string reading = 2;
+  // The passages of the whole index.
+  uint64 passages = 3;
+  oneof given {
+    Figures figures = 4;
+    Found found = 5;
+    // The index makes other words of the question than the figures have.
+    Nothing other_words = 6;
+    Passages read = 7;
+  }
+}
+
+message Figures {
+  uint64 passages = 1;
+  uint64 tokens = 2;
+  map<string, uint64> doc_freq = 3;
+}
+
+message Found {
+  FoundWords words = 1;
+  Nearest nearest = 2;
+  double lexical_ms = 3;
+  double vector_ms = 4;
+}
+
+message FoundWords {
+  repeated Scored passages = 1;
+  uint64 asked = 2;
+  uint64 found = 3;
+}
+
+message Scored {
+  string chunk_id = 1;
+  float score = 2;
+  float factor = 3;
+}
+
+message Nearest {
+  repeated Near passages = 1;
+  Work work = 2;
+}
+
+message Near {
+  string chunk_id = 1;
+  float distance = 2;
+}
+
+// In the order of the request.
+message Passages {
+  repeated Passage passages = 1;
+}
+
+message Passage {
+  uint32 place = 1;
+  // Absent if the index has no such passage here.
+  Record record = 2;
+}
+
+message Record {
+  string chunk_id = 1;
+  string source_id = 2;
+  string source_path = 3;
+  optional string node_id = 4;
+  uint32 ordinal = 5;
+  string text = 6;
+  string text_sha256 = 7;
+  map<string, string> metadata = 8;
+}

@@ -64,16 +64,23 @@ Generation invokes that model and may incur provider charges. Set `auto_generate
 to false before ingest if the deployment must not send samples automatically.
 
 The worker observes bound source documents after ingest, debounces new bindings
-for 60 seconds and scans every 30 seconds. It does not block ingest or index building.
+for 60 seconds and looks at each tenant every 30 seconds. It does not block ingest or
+index building. All Servers share this work: a due tenant goes to any one Server, and a
+Server works for several tenants at once, one for each four connections of
+`MUNARIUM_DB_MAX_CONNS`. A tenant with more to do continues after the tenants that wait.
+If a Server is lost, another one continues for its tenants within five minutes.
 It retries failed attempts after ten minutes; a five-minute lease prevents concurrent
-replicas from publishing competing results. Collection settings, defaults and source
-hashes are checked again before a result is committed. A stale generation never
-replaces a newer edit. A request that times out can leave a lease until it expires;
+replicas from publishing competing results. Collection settings, defaults and the
+sampled files are checked again before a result is committed: each must still belong
+to the collection, be readable and have the same hash. Other files may be added,
+changed or removed meanwhile; the next look at the collection sees that. A stale
+generation never replaces a newer edit. A request that times out can leave a lease until it expires;
 reload the status before retrying.
 
 Generation is enabled by default for active collections, including existing collections
 after upgrade. Existing generated vocabularies refresh when bound source identities or
-hashes change. Manual term edits are retained until an explicit refresh; changing only
+hashes change, in a collection with more than 100 files only after
+[enough changes](#when-a-changed-collection-gets-new-terms). Manual term edits are retained until an explicit refresh; changing only
 enablement or sampling preserves the current origin. `enabled:false` stops vocabulary
 application and automatic generation while retaining terms. `auto_generate:false`
 stops background generation independently of whether saved terms are applied.
@@ -115,6 +122,44 @@ include wording found in its samples.
 This validation does not prove that every proposed synonym is semantically equivalent:
 review and edit the terms for the collection. Unrelated concepts should remain separate.
 
+### When a changed collection gets new terms
+
+The terms come from a few sampled files, so one more file in a large collection does
+not start another model call. Automatic generation starts again when
+
+- the number of files has changed by at least 1 percent since the last generation,
+- a sampled file was changed, removed or denied, or
+- any file has changed, and the sampling, model or governance settings are not those of
+  the last generation.
+
+Small changes add up, as Server compares with the last generation. Replacing files one
+for one does not change their number. If 1 percent is one file or less, which is so up
+to 100 files, every change starts a generation. The same holds until the next generation
+for terms that an earlier Server generated. Changed settings alone start none; refresh
+the collection to apply them at once. A refresh always generates.
+
+`MUNARIUM_VOCABULARY_CHANGE_PERCENT` sets the share for all tenants, from 0 to 100.
+With 0, every change starts a generation.
+
+### Large collections
+
+To see a change, Server stores a fingerprint of the bound source identities and hashes
+with each vocabulary. For a collection with more than one million files it uses a form
+that also works for the largest collections; the older form fails above about 10 million
+files. Server changes the form without another generation, and only if every Server of
+the deployment reports that it understands the new one. A Server that stopped without
+signing off [counts for 10 minutes](../ops/clustering.md#replicas-that-stop-or-lose-contact)
+with what it reported last. Where the older form would fail, Server does not wait. If
+you go back to a Server that knows only the older form, it generates once more
+for each collection between these two sizes. For a larger one it fails before it calls
+the model, and the saved terms stay.
+
+The look has a cost. For a collection with generated terms, Server reads the identity
+and hash of every bound file again at most once every ten minutes, even if nothing has
+changed. In one test with two million files on an otherwise idle PostgreSQL 16 the newer
+form took between 1.2 and 3.3 seconds, and the older one 7.5 seconds. The time grows with
+the number of files. With `auto_generate:false` Server does not read them for this purpose.
+
 ### Edit groups in parts
 
 A request still has the ordinary 2 MiB body limit. To change a larger document,
@@ -150,8 +195,9 @@ can still switch off a saved vocabulary or remove entire groups. Keep the
 remaining groups in order and leave their contents unchanged. Generation
 and edits that add, replace or reorder groups still need fleet support to
 exceed the earlier limits. Check [Server limits](../api/rest.md#server-limits)
-for current values. Heartbeats expire and cannot identify an unreported process.
-Keep the replica count accurate and drain old processes before admitting writes.
+for current values. A replica that stopped reporting holds these writes back
+for [10 minutes](../ops/clustering.md#replicas-that-stop-or-lose-contact). A
+process that never reported is not seen, so drain old processes first.
 Reduce oversized vocabularies before rolling back if they must remain editable.
 
 ### Refresh from samples
@@ -227,7 +273,8 @@ The response has `api_version:"1.2"`, `content:{status,answer,citations}`, `refe
 provider/model and token usage. A supported answer has a narrative and at least one exact
 quotation with a citation ID. The [operator limit](../api/rest.md#questions-passages-and-citations)
 defaults to four citations and can rise to 50. The model cannot supply source identities: the server
-constructs references from verified hits and includes only cited IDs. It checks current
+constructs references from verified hits and includes only cited IDs and passages named in a
+conflict report. It checks current
 capability and collection clearance again after completion. Exact-quote validation
 checks provenance; it does not prove every narrative claim is semantically correct.
 
@@ -235,6 +282,10 @@ For answer generation, the model receives the question and passage text with
 request-local IDs (`p1`, `p2`, ...). Caller citation IDs, source paths and hashes
 are kept out of that citation namespace. Server maps checked model citations
 back to the original IDs and rejects unknown IDs or altered quotations.
+
+Add `"multi_collection": true` to attribute each statement to a collection and
+[report possible conflicts](multi-collection.md#ask-a-single-question) between
+collections. `POST /v1.2/query` accepts the same option.
 
 Display `content.answer` once. Group supporting citations below it by the immutable
 source version, retaining distinct passages and separately identified amendments.
@@ -264,7 +315,8 @@ the publication ID and restricts retrieval to the pinned source and content
 hash in that record. An unknown or out-of-scope ID adds no passages. A
 collection with no governance snapshot supplies no matches for publication
 IDs. A publication's effective interval says when it governs a question.
-It does not establish the date of the source document.
+It does not establish the date of the source document. To restrict by that
+date, add [`document_date`](../api/rest.md#document-dates).
 
 Without a stored governance snapshot, a query searches the collection's own active
 index using the default query policy. Once a snapshot is saved, its publications
@@ -420,7 +472,9 @@ Offsets are zero-based, half-open spans in extracted text. UTF-8 offsets count b
 character offsets count Unicode scalar values, not JavaScript/.NET UTF-16 code units.
 Location numbers are the extractor's one-based page numbers for PDF and paragraph
 numbers for DOCX (`unit:"paragraph"`), never invented Word page numbers. Plain text has
-no original page numbers. A chunk may span multiple pages. Normalized, noncontiguous
+no original page numbers. Answer references to an `exact@1` index also return the page,
+the [rectangles of the cited lines](../reference/citation-locators.md#open-a-cited-page),
+and the reason when one of them is unknown. A chunk may span multiple pages. Normalized, noncontiguous
 chunks have a null location; the server does not guess offsets. No arbitrary document
 or chunk tags are introduced; keep application labels keyed by source ID.
 

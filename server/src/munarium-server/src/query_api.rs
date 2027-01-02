@@ -26,7 +26,10 @@ use utoipa::ToSchema;
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollectionQuery {
-    /// Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys.
+    /// Always take the ordinary path.
+    #[serde(default)]
+    pub decline_certified: bool,
+    /// Optional publication_ids, source_path_prefixes, media_types and an inclusive document_date range. Match any value in each list and all supplied keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
     pub filter: Option<serde_json::Value>,
@@ -34,9 +37,15 @@ pub struct CollectionQuery {
     pub collections: Vec<String>,
     /// Governing business date; defaults to today. It is not a caller version pin.
     pub effective_on: Option<String>,
+    /// Attribute each statement and report conflicts that the model proposes
+    /// between the named collections. Without it nothing changes.
+    #[serde(default)]
+    pub multi_collection: bool,
 }
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CollectionQueryResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certification: Option<munarium_api_types::CertificationDto>,
     /// Retrieval and expansion stages that used a shorter query.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shortened_stages: Vec<String>,
@@ -48,7 +57,7 @@ pub struct CollectionQueryResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_without_metadata_left_out: Option<bool>,
     /// Present only if more matching terms existed than could be added.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vocabulary_truncated: bool,
     #[serde(flatten)]
     pub answer: AnswerResponse,
@@ -84,15 +93,52 @@ pub async fn authorize_publication(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
+    let (publication, snapshot, target) =
+        resolve_publication(&state, &access, &id, &publication_id, &query).await?;
+    // Re-read both authorization and policy after resolving the original.
+    recheck(&state, &headers, &uid, &[snapshot], &[target]).await?;
+    state
+        .retrieval_for(&access.tenant_id)?
+        .assert_sources_readable(std::slice::from_ref(&publication.source_id))
+        .await?;
+    Ok(Json(publication))
+}
+
+/// As [`authorize_publication`] for a caller whose token this request has just
+/// looked up. The token is not looked up again.
+pub(crate) async fn publication_for(
+    state: &Arc<AppState>,
+    access: &munarium_access::AccessCtx,
+    id: &str,
+    publication_id: &str,
+    query: &PublicationDate,
+) -> Result<Publication, ApiError> {
+    let (publication, snapshot, target) =
+        resolve_publication(state, access, id, publication_id, query).await?;
+    recheck_as(state, access, &[snapshot], &[target]).await?;
+    state
+        .retrieval_for(&access.tenant_id)?
+        .assert_sources_readable(std::slice::from_ref(&publication.source_id))
+        .await?;
+    Ok(publication)
+}
+
+async fn resolve_publication(
+    state: &Arc<AppState>,
+    access: &munarium_access::AccessCtx,
+    id: &str,
+    publication_id: &str,
+    query: &PublicationDate,
+) -> Result<(Publication, Snapshot, Target), ApiError> {
     let hidden = || KernelError::NotFound {
         kind: "publication",
-        id: publication_id.clone(),
+        id: publication_id.to_owned(),
     };
-    let info = governance_api::collection(&state, &access.tenant_id, &id).await?;
+    let info = governance_api::collection(state, &access.tenant_id, id).await?;
     if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
         return Err(hidden().into());
     }
-    let policy = governance_api::load(&state, &access.tenant_id, &info.id)
+    let policy = governance_api::load(state, &access.tenant_id, &info.id)
         .await?
         .ok_or_else(hidden)?;
     let today = Utc::now().date_naive();
@@ -119,16 +165,15 @@ pub async fn authorize_publication(
         .cloned()
         .ok_or_else(hidden)?;
     let member =
-        governance_api::collection(&state, &access.tenant_id, &publication.collection).await?;
+        governance_api::collection(state, &access.tenant_id, &publication.collection).await?;
     if member.status != "active"
         || member.access_level > info.access_level
         || member.access_level > access.level
     {
         return Err(hidden().into());
     }
-    // Re-read both authorization and policy after resolving the original.
     let snapshot = Snapshot {
-        vocabulary_revision: crate::vocabulary_api::revision(&state, &access.tenant_id, &info.id)
+        vocabulary_revision: crate::vocabulary_api::revision(state, &access.tenant_id, &info.id)
             .await?,
         info: info.clone(),
         policy: Some(policy),
@@ -139,12 +184,7 @@ pub async fn authorize_publication(
         publication: Some(publication.clone()),
         lexical_domain: String::new(),
     };
-    recheck(&state, &headers, &uid, &[snapshot], &[target]).await?;
-    state
-        .retrieval_for(&access.tenant_id)?
-        .assert_sources_readable(std::slice::from_ref(&publication.source_id))
-        .await?;
-    Ok(Json(publication))
+    Ok((publication, snapshot, target))
 }
 struct Snapshot {
     info: CollectionInfo,
@@ -177,6 +217,7 @@ fn no_answer(status: &str) -> AnswerResponse {
         model: String::new(),
         input_tokens: 0,
         output_tokens: 0,
+        multi_collection: None,
     }
 }
 fn unavailable() -> ApiError {
@@ -192,6 +233,16 @@ async fn recheck(
 ) -> Result<(), ApiError> {
     let access =
         crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY).await?;
+    recheck_as(state, &access, snapshots, targets).await
+}
+
+/// [`recheck`] without the look-up of the token.
+async fn recheck_as(
+    state: &Arc<AppState>,
+    access: &munarium_access::AccessCtx,
+    snapshots: &[Snapshot],
+    targets: &[Target],
+) -> Result<(), ApiError> {
     for snapshot in snapshots {
         let info = governance_api::collection(state, &access.tenant_id, &snapshot.info.id).await?;
         if info.status != "active"
@@ -229,7 +280,8 @@ pub async fn query_collections(
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<CollectionQuery>,
-) -> Result<Json<CollectionQueryResponse>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     let uid = crate::middleware::uid_or_anonymous(uid.as_ref());
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
@@ -383,12 +435,42 @@ pub async fn query_collections(
         )
         .into());
     };
+    let certification = if at == today && !decisions_require_review {
+        let members = snapshots.iter().map(|s| s.info.clone()).collect::<Vec<_>>();
+        crate::certified::Question::prepare(
+            &state,
+            &access,
+            &req.question,
+            req.filter.as_ref(),
+            &members,
+            None,
+        )
+        .await
+        .map(|q| q.comparing(req.multi_collection))
+    } else {
+        None
+    };
+    if let Some(q) = certification.as_ref().filter(|_| !req.decline_certified) {
+        if let Some(crate::certified::Reused::Query(mut reply)) = q.reuse(&state, &access).await? {
+            reply.filter = req.filter;
+            let mut response = Json(*reply).into_response();
+            response
+                .extensions_mut()
+                .insert(crate::interactions::InteractionMeta {
+                    collection_ids: Some(q.collections.keys().cloned().collect()),
+                    redact_response: true,
+                    ..Default::default()
+                });
+            return Ok(response);
+        }
+    }
     crate::answers_api::preflight(
         &state,
         &access.tenant_id,
         &req.question,
         Some(&query_policy),
         decisions_require_review,
+        req.multi_collection,
     )
     .await?;
     // Every pool prepares the request's question; the reranker scores
@@ -431,7 +513,7 @@ pub async fn query_collections(
                             publication.source_content_hash.clone(),
                         ));
                     }
-                    tasks.spawn(async move {
+                    tasks.spawn(munarium_store_pg::search_deadline::inherit(async move {
                         let pin = target
                             .publication
                             .as_ref()
@@ -469,7 +551,7 @@ pub async fn query_collections(
                             });
                         }
                         Ok::<_, KernelError>((target, result, execution.engine))
-                    });
+                    }));
                 }
                 while let Some(result) = tasks.join_next().await {
                     let (target, result, engine) = result.map_err(|_| {
@@ -605,7 +687,11 @@ pub async fn query_collections(
                 chunk_id: hit.chunk_id,
                 metadata: hit.metadata,
                 page: None,
+                page_basis: None,
+                page_missing: None,
                 region: None,
+                region_missing: None,
+                regions: Vec::new(),
                 parent_collection_id: target.publication.as_ref().map(|_| target.parent.clone()),
                 publication_id: target.publication.as_ref().map(|p| p.id.clone()),
             },
@@ -620,12 +706,41 @@ pub async fn query_collections(
         }
     }
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
+    let sent = certification.as_ref().map(|_| sources.clone());
+    // The unit is the collection that the caller named. A governed one holds
+    // each publication in a member of its own.
+    let compare = req.multi_collection.then(|| {
+        let names: HashMap<&str, &str> = snapshots
+            .iter()
+            .map(|s| (s.info.id.as_str(), s.info.name.as_str()))
+            .collect();
+        let searched: HashSet<&str> = results.iter().map(|(t, _)| t.parent.as_str()).collect();
+        let mut not_searched: Vec<_> = snapshots
+            .iter()
+            .filter(|s| !searched.contains(s.info.id.as_str()))
+            .map(|s| s.info.name.clone())
+            .collect();
+        not_searched.sort();
+        crate::answers_api::Comparison {
+            collections: references
+                .values()
+                .map(|r| {
+                    let parent = r.parent_collection_id.as_ref().unwrap_or(&r.collection_id);
+                    let name = names.get(parent.as_str()).copied();
+                    (r.id.clone(), name.unwrap_or(&r.collection_name).to_owned())
+                })
+                .collect(),
+            not_searched,
+        }
+    });
     let answer = if sources.is_empty() {
-        no_answer(if decisions_require_review {
+        let mut answer = no_answer(if decisions_require_review {
             "review"
         } else {
             "insufficient"
-        })
+        });
+        answer.multi_collection = compare.map(|c| c.report(&answer.content, &[], &[], &references));
+        answer
     } else {
         crate::answers_api::compose_verified(
             &state,
@@ -633,17 +748,21 @@ pub async fn query_collections(
             AnswerRequest {
                 question: req.question,
                 sources,
+                multi_collection: req.multi_collection,
                 expected_provider: None,
                 expected_model: None,
             },
             &references,
             Some(&query_policy),
             decisions_require_review,
+            compare,
         )
         .await?
     };
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
-    Ok(Json(CollectionQueryResponse {
+    crate::answers_api::assert_versions_readable(&retrieval, &answer).await?;
+    let reply = CollectionQueryResponse {
+        certification: None,
         shortened_stages,
         vocabulary_truncated: expansion.truncated,
         documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
@@ -665,5 +784,25 @@ pub async fn query_collections(
         effective_on: at.to_string(),
         execution: (!stages.is_empty())
             .then_some(munarium_api_types::ReadExecutionDto { version: 1, stages }),
-    }))
+    };
+    if let (Some(q), Some(sources), Some(receipt)) =
+        (certification, sent, reply.answer.model_context.as_ref())
+    {
+        // As for a turn, a report with a gap is no candidate for reuse.
+        let complete = reply
+            .answer
+            .multi_collection
+            .as_ref()
+            .is_none_or(|m| !m.partial && m.unverified == 0);
+        if complete && reply.answer.content.status == "supported" {
+            if let Some(pins) =
+                crate::certified::Pins::query(&sources, &references, receipt.passages_sent as usize)
+            {
+                if let Ok(value) = serde_json::to_value(&reply) {
+                    let _ = q.save(&state, &access, value, pins).await;
+                }
+            }
+        }
+    }
+    Ok(Json(reply).into_response())
 }

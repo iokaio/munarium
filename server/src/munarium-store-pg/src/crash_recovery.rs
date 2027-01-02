@@ -244,7 +244,7 @@ async fn child_work() {
         );
         // Independent SQL oracle checks every event/projection, including disputed
         // and superseded rows, and the allocation head (not just resolved facts).
-        let rows = sqlx::query("SELECT c.*, e.body FROM claims c FULL JOIN ledger_events e ON c.tenant_id=e.tenant_id AND c.version_id=e.version_id AND c.seq=e.seq WHERE COALESCE(c.tenant_id,e.tenant_id)=$1 ORDER BY COALESCE(c.seq,e.seq)")
+        let rows = sqlx::query(&format!("SELECT {CLAIM_COLUMNS}, e.body FROM claims c FULL JOIN ledger_events e ON c.tenant_id=e.tenant_id AND c.version_id=e.version_id AND c.seq=e.seq WHERE COALESCE(c.tenant_id,e.tenant_id)=$1 ORDER BY COALESCE(c.seq,e.seq)"))
             .bind(&tenant).fetch_all(store.pool()).await.unwrap();
         assert_eq!(rows.len(), expected as usize);
         let mut previous = 0;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::DEFAULT_TENANT;
+use munarium_store_pg::{console_bootstrap as store, DEFAULT_TENANT};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -30,21 +30,21 @@ pub(crate) fn enabled(
     }
 }
 
-fn configured_management(state: &AppState, tenant: Option<&str>) -> bool {
-    matches!(&state.config.auth, AuthMode::Static(tokens) if tokens.iter().any(
+pub(crate) fn configured_management(auth: &AuthMode, tenant: Option<&str>) -> bool {
+    matches!(auth, AuthMode::Static(tokens) if tokens.iter().any(
         |(_, id, role)| *role == StaticRole::Mgmt && tenant.is_none_or(|tenant| id == tenant)
     ))
 }
 
-fn replaced(state: &AppState) -> bool {
-    state.console.proxy.is_some() || configured_management(state, Some(DEFAULT_TENANT))
+pub(crate) fn replaced(state: &AppState) -> bool {
+    state.console.proxy.is_some() || configured_management(&state.config.auth, Some(DEFAULT_TENANT))
 }
 
 fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-fn storage(_: sqlx::Error) -> KernelError {
+fn unavailable(_: KernelError) -> KernelError {
     KernelError::Storage("console bootstrap record unavailable".into())
 }
 
@@ -55,33 +55,21 @@ pub(crate) async fn initialize(state: &AppState) -> Result<Option<String>> {
         return Ok(None);
     };
     if replaced(state) {
-        sqlx::query(
-            "UPDATE console_bootstrap SET expires_at = issued_at
-              WHERE tenant_id = $1 AND expires_at > clock_timestamp()",
-        )
-        .bind(DEFAULT_TENANT)
-        .execute(pool)
-        .await
-        .map_err(storage)?;
+        store::end(pool, DEFAULT_TENANT)
+            .await
+            .map_err(unavailable)?;
         return Ok(None);
     }
     // TOKEN_SECRET only issues data-plane access tokens. Those cannot
     // authenticate as a static management principal.
-    if !state.console.bootstrap_enabled() || configured_management(state, None) {
+    if !state.console.bootstrap_enabled() || configured_management(&state.config.auth, None) {
         return Ok(None);
     }
     let token = format!("{TOKEN_PREFIX}{}", crate::console_sessions::random_hex64());
-    let result = sqlx::query(
-        "INSERT INTO console_bootstrap (tenant_id, token_hash, issued_at, expires_at)
-         VALUES ($1, $2, now(), now() + interval '24 hours')
-         ON CONFLICT (tenant_id) DO NOTHING",
-    )
-    .bind(DEFAULT_TENANT)
-    .bind(token_hash(&token))
-    .execute(pool)
-    .await
-    .map_err(storage)?;
-    Ok((result.rows_affected() == 1).then_some(token))
+    let issued = store::issue(pool, DEFAULT_TENANT, &token_hash(&token))
+        .await
+        .map_err(unavailable)?;
+    Ok(issued.then_some(token))
 }
 
 /// The hash binds opaque sessions to the same lifetime as the bootstrap
@@ -93,13 +81,9 @@ pub(crate) async fn active_hash(state: &AppState) -> Result<Option<String>> {
     let Some(pool) = state.pg_pool() else {
         return Ok(None);
     };
-    sqlx::query_scalar(
-        "SELECT token_hash FROM console_bootstrap WHERE tenant_id = $1 AND expires_at > now()",
-    )
-    .bind(DEFAULT_TENANT)
-    .fetch_optional(pool)
-    .await
-    .map_err(storage)
+    store::active(pool, DEFAULT_TENANT)
+        .await
+        .map_err(unavailable)
 }
 
 pub(crate) fn tenant() -> TenantCtx {

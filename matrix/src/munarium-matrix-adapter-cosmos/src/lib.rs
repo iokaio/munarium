@@ -521,7 +521,13 @@ impl CosmosAdapter {
                     change_kind: ChangeKind::Snapshot,
                 });
             }
-            let Some(next) = page.continuation else { break };
+            let Some(next) = page.continuation else {
+                // Only exhaustion completes the window. A row cutoff leaves
+                // the previous complete measurement in place.
+                munarium_matrix_adapter::source_metrics::COSMOS
+                    .pass(Some(limits.max_bytes - remaining_bytes));
+                break;
+            };
             if !continuations.insert(next.clone()) {
                 return Err(Refusal::partial_result(
                     "Cosmos DB repeated a continuation token",

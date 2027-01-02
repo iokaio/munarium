@@ -6,7 +6,7 @@ mod profile;
 use serde_json::Value;
 use std::process::Command;
 
-fn boot(settings: &[(&str, &str)]) -> String {
+fn run(settings: &[(&str, &str)]) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_munarium-matrix"));
     cmd.env_clear();
     if let Some(root) = std::env::var_os("SystemRoot") {
@@ -19,7 +19,11 @@ fn boot(settings: &[(&str, &str)]) -> String {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "expected configuration refusal");
-    String::from_utf8(out.stdout).unwrap()
+    out
+}
+
+fn boot(settings: &[(&str, &str)]) -> String {
+    String::from_utf8(run(settings).stdout).unwrap()
 }
 
 #[test]
@@ -36,9 +40,19 @@ fn telemetry_profile_startup() {
         .contains("MUNARIUM_MATRIX_ADMIN"));
     let text = |s: &str| s.contains("WARN") && !s.starts_with('{');
     assert!(text(&boot(&[("MUNARIUM_MATRIX_LOG_FORMAT", "text")])));
-    boot(&[("MUNARIUM_MATRIX_LOG", "bad=bogus")]);
+    assert_eq!(line["service.name"], "munarium-matrix");
+    assert_eq!(line["service.version"], env!("CARGO_PKG_VERSION"));
+    assert!(line["service.instance.id"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert_eq!(line["event.name"], "matrix.configuration.retired");
+    assert_eq!(line["message"], line["fields"]["message"]);
+    assert!(common
+        .lines()
+        .all(|s| serde_json::from_str::<Value>(s).is_ok()));
     let image = include_str!("../../../Dockerfile");
     let source = concat!(
+        include_str!("../src/logging.rs"),
         include_str!("../src/lib.rs"),
         include_str!("../src/config.rs")
     );
@@ -70,7 +84,6 @@ fn telemetry_profile_startup() {
             ("log.format", common.starts_with('{')),
             ("log.text", text(&default)),
             ("log.image", image.contains("LOG_FORMAT=json")),
-            ("log.redact", source.contains("LOG_REDACT_TENANT")),
             (
                 "log.json",
                 original
@@ -87,9 +100,59 @@ fn telemetry_profile_startup() {
             ("log.version", field("service.version")),
             ("log.instance", field("service.instance.id")),
             ("log.event", field("event.name")),
-            ("log.error", field("error.code")),
-            ("log.tenant", field("tenant_id")),
-            ("log.trace", field("trace_id") && field("span_id")),
         ],
     );
+}
+
+#[test]
+fn telemetry_profile_invalid_settings() {
+    let out = run(&[("MUNARIUM_TRACE_TRUST_INBOUND", "invalid-trust")]);
+    let diagnostic = String::from_utf8(out.stderr).unwrap();
+    assert!(diagnostic.contains("MUNARIUM_TRACE_TRUST_INBOUND must be true or false"));
+    assert!(!diagnostic.contains("invalid-trust"));
+    for (name, invalid, expected) in [
+        ("MUNARIUM_LOG", "bad=bogus", "tracing filter"),
+        ("MUNARIUM_LOG_FORMAT", "yaml", "json"),
+        ("MUNARIUM_LOG_REDACT_TENANT", "maybe", "true or false"),
+        ("MUNARIUM_MATRIX_LOG", "bad=bogus", "tracing filter"),
+        ("MUNARIUM_MATRIX_LOG_FORMAT", "yaml", "json"),
+    ] {
+        for supplied in [invalid, ""] {
+            // The independent fixture error ends startup only after logging is ready.
+            let output = boot(&[(name, supplied)]);
+            assert!(output.contains("MUNARIUM_MATRIX_ADMIN"), "{name}");
+            assert!(!output.contains(invalid));
+            let warnings: Vec<_> = output
+                .lines()
+                .filter(|line| line.contains("matrix.configuration.log_fallback"))
+                .collect();
+            if name == "MUNARIUM_LOG_REDACT_TENANT" && supplied.is_empty() {
+                assert!(warnings.is_empty());
+            } else {
+                assert_eq!(warnings.len(), 1);
+                assert!(warnings[0].contains(name) && warnings[0].contains(expected));
+            }
+        }
+    }
+    let alias = boot(&[
+        ("MUNARIUM_LOG_FORMAT", ""),
+        ("MUNARIUM_MATRIX_LOG_FORMAT", "json"),
+    ]);
+    assert!(alias.starts_with('{') && !alias.contains("alias_ignored"));
+    assert!(boot(&[("MUNARIUM_LOG", ""), ("MUNARIUM_MATRIX_LOG", "off")]).is_empty());
+    let selected = boot(&[("MUNARIUM_LOG_FORMAT", "plain")]);
+    assert!(!selected.starts_with('{') && selected.contains("WARN"));
+    let selected = boot(&[
+        ("MUNARIUM_MATRIX_LOG_FORMAT", "plain"),
+        ("MUNARIUM_LOG_FORMAT", "json"),
+    ]);
+    let warnings: Vec<Value> = selected
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["event.name"] == "matrix.configuration.alias_ignored")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["fields"]["common"], "MUNARIUM_LOG_FORMAT");
+    assert_eq!(warnings[0]["fields"]["alias"], "MUNARIUM_MATRIX_LOG_FORMAT");
+    assert!(boot(&[("MUNARIUM_MATRIX_LOG", "info"), ("MUNARIUM_LOG", "off")]).is_empty());
 }

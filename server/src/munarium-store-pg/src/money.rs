@@ -122,6 +122,11 @@ impl MoneyStore {
 
     /// Commit the pin before submitting an HTTP attempt. A crash after this
     /// commit remains conservatively unresolved, including a pre-send crash.
+    ///
+    /// Attempts take no lock, so the calls of one tenant do not wait for each
+    /// other. `now()` is read before the statement's view of the catalog: every
+    /// price committed before the submission is in that view, and a price that
+    /// is committed later does not apply to this attempt.
     pub async fn begin(
         &self,
         tenant: &str,
@@ -132,33 +137,29 @@ impl MoneyStore {
         estimate: u64,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let mut tx = self.0.begin().await.map_err(storage_err)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 14))")
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-        let submitted: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-        let prices: Vec<(Json<PriceSnapshot>,)> =
-            sqlx::query_as("SELECT snapshot FROM monetary_prices WHERE tenant_id = $1")
-                .bind(tenant)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(storage_err)?;
-        let price = prices.iter().map(|p| &p.0 .0).find(|p| {
-            p.provider == provider
-                && p.route == route
-                && p.model == model
-                && p.valid_from <= submitted
-                && submitted < p.valid_until
-        });
+        let rows: Vec<(DateTime<Utc>, Option<Json<PriceSnapshot>>)> = sqlx::query_as(
+            "SELECT s.at, p.snapshot FROM (SELECT now() AS at) s
+               LEFT JOIN monetary_prices p
+                 ON p.tenant_id = $1 AND p.snapshot->>'provider' = $2
+                AND p.snapshot->>'route' = $3 AND p.snapshot->>'model' = $4",
+        )
+        .bind(tenant)
+        .bind(provider)
+        .bind(route)
+        .bind(model)
+        .fetch_all(&self.0)
+        .await
+        .map_err(storage_err)?;
+        let Some(submitted) = rows.first().map(|r| r.0) else {
+            return Err(storage_err(sqlx::Error::RowNotFound));
+        };
+        let price = rows
+            .iter()
+            .filter_map(|r| r.1.as_ref())
+            .find(|p| p.valid_from <= submitted && submitted < p.valid_until);
         sqlx::query("INSERT INTO monetary_attempts (tenant_id,id,invocation_id,provider,route,model,submitted_at,accounted_units,price_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9)")
             .bind(tenant).bind(&id).bind(invocation).bind(provider).bind(route).bind(model).bind(submitted).bind(estimate.to_string()).bind(price.map(|p| &p.id))
-            .execute(&mut *tx).await.map_err(storage_err)?;
-        tx.commit().await.map_err(storage_err)?;
+            .execute(&self.0).await.map_err(storage_err)?;
         Ok(id)
     }
 
@@ -271,20 +272,45 @@ impl MoneyStore {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<MoneyReport> {
+        Ok(self.report_page(tenant, from, to, None, None).await?.0)
+    }
+
+    /// With an explicit size, compute totals over exactly the returned rows.
+    /// The extra row indicates continuation and contributes to no total.
+    pub async fn report_page(
+        &self,
+        tenant: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        after: Option<&(DateTime<Utc>, String)>,
+        size: Option<usize>,
+    ) -> Result<(MoneyReport, bool)> {
+        if matches!(size, Some(0 | 10001..)) {
+            return Err(KernelError::InvalidInput(
+                "invalid monetary report size".into(),
+            ));
+        }
         if from >= to {
             return Err(KernelError::InvalidInput("from must precede to".into()));
         }
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String,String,String,String,String,DateTime<Utc>,String,Option<Json<PriceSnapshot>>,Option<i64>,Option<Json<Observation>>,Option<Json<Calculation>>)> = sqlx::query_as(
+        let mut rows: Vec<(String,String,String,String,String,DateTime<Utc>,String,Option<Json<PriceSnapshot>>,Option<i64>,Option<Json<Observation>>,Option<Json<Calculation>>)> = sqlx::query_as(
             "SELECT a.id,a.invocation_id,a.provider,a.route,a.model,a.submitted_at,a.accounted_units::text,p.snapshot,o.revision,o.observation,o.calculation
              FROM monetary_attempts a LEFT JOIN monetary_prices p ON p.tenant_id=a.tenant_id AND p.id=a.price_id
              LEFT JOIN LATERAL (SELECT revision,observation,calculation FROM monetary_observations WHERE tenant_id=a.tenant_id AND attempt_id=a.id ORDER BY revision DESC LIMIT 1) o ON true
-             WHERE a.tenant_id=$1 AND a.submitted_at >= $2 AND a.submitted_at < $3 ORDER BY a.submitted_at,a.id LIMIT 10001")
-            .bind(tenant).bind(from).bind(to).fetch_all(&self.0).await.map_err(storage_err)?;
-        if rows.len() > 10000 {
+             WHERE a.tenant_id=$1 AND a.submitted_at >= $2 AND a.submitted_at < $3
+               AND ($4::timestamptz IS NULL OR (a.submitted_at,a.id)>($4,$5))
+             ORDER BY a.submitted_at,a.id LIMIT $6")
+            .bind(tenant).bind(from).bind(to).bind(after.map(|k|k.0)).bind(after.map(|k|&k.1))
+            .bind(size.unwrap_or(10000) as i64+1).fetch_all(&self.0).await.map_err(storage_err)?;
+        if size.is_none() && rows.len() > 10000 {
             return Err(KernelError::InvalidInput(
                 "monetary report exceeds 10000 attempts; narrow the time window".into(),
             ));
+        }
+        let more = size.is_some_and(|n| rows.len() > n);
+        if more {
+            rows.pop();
         }
         let mut coverage = Coverage::default();
         let mut totals: BTreeMap<String, u64> = BTreeMap::new();
@@ -358,19 +384,22 @@ impl MoneyStore {
                 calculation,
             });
         }
-        Ok(MoneyReport {
-            scope: "recorded_gateway_http_attempts",
-            entire_tenant_bill: false,
-            unrecorded_attempts: None,
-            coverage,
-            known_subtotals_micro_units: totals
-                .into_iter()
-                .map(|(k, v)| (k, v.to_string()))
-                .collect(),
-            accounted_units: units.to_string(),
-            observed_input_tokens: observed_input.to_string(),
-            observed_output_tokens: observed_output.to_string(),
-            attempts,
-        })
+        Ok((
+            MoneyReport {
+                scope: "recorded_gateway_http_attempts",
+                entire_tenant_bill: false,
+                unrecorded_attempts: None,
+                coverage,
+                known_subtotals_micro_units: totals
+                    .into_iter()
+                    .map(|(k, v)| (k, v.to_string()))
+                    .collect(),
+                accounted_units: units.to_string(),
+                observed_input_tokens: observed_input.to_string(),
+                observed_output_tokens: observed_output.to_string(),
+                attempts,
+            },
+            more,
+        ))
     }
 }

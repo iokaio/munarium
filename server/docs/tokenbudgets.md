@@ -308,8 +308,10 @@ truthful usage. It does not consume a different day's fresh allowance.
 `GET /v1/reports/budget-usage?day=YYYY-MM-DD` reports complete, partial and unknown
 observations and their reservations for the original day. Its scope is explicitly
 `recorded_token_reservations`; `unrecorded_invocations: null` means unknown, not
-zero. Legacy absent evidence and overflowing totals stay unknown. More than 10,000 reservations is an
-explicit error, never a silently truncated report. This report and corrections
+zero. Legacy absent evidence and overflowing totals stay unknown. For more than 10,000
+reservations the whole-day request fails. Request [pages](api/rest.md#report-pages)
+to read all the records. With `totals_scope` set to `page`, observation
+counts cover only that page. This report and corrections
 are separate from the optional monetary ledger.
 
 Migration 0038 adds nullable estimator provenance, revision zero for existing rows,
@@ -320,6 +322,14 @@ rows. Restarting an older binary is a separate compatibility question: its embed
 migrator does not know migration 0038. Retain the schema and use a binary that
 recognizes it; never remove migration history or evidence to make rollback start.
 Prefer a roll-forward fix when these accounting methods or estimator are required.
+
+Migration 0148 adds `token_budget_days`, one row with the counted tokens for each
+tenant, configuration, tier and UTC day. A reservation reads this row, so its time no
+longer grows with the number of reservations of the day. The database changes the row
+in the same transaction as each reservation, settlement, release and correction. Servers
+of an earlier version can run beside a new one during an update: the database counts
+their reservations too, and both versions take the same lock. The first reservation of
+each budget after the update adds up the day once.
 
 ## Large totals
 

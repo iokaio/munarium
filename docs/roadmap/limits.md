@@ -8,7 +8,13 @@ a release.
 
 This page is a proposal. The "1.6 today" values were read from the source at
 `c6c886f`, which has the same Server code as `476786b`. The proposed values
-are starting points for testing. None has been built or load-tested.
+are starting points for testing. For implemented sizes and upgrade order,
+see the [Server limits guide](../../server/docs/api/rest.md#server-limits).
+In particular, the proposed evidence page sizes below predate the 10,000-row
+ceiling on both REST and MCP. Server 1.7 raises the maximums for pages, lists,
+reports and sealed evidence, and by decision keeps the defaults that callers
+get today: 100 rows in an evidence page, 256 KiB in an MCP reply and an upload
+grant of 15 minutes. The larger defaults below for these are not part of 1.7.
 
 This page covers how much one request, document, answer or session may hold.
 [Scaling](scaling.md) covers how many of them a deployment can serve at once.
@@ -25,7 +31,7 @@ stop one tenant from using it all. Raising limits safely needs all three.
 | Rows in one MCP evidence page | 200 | 1,000 | 10,000 |
 | Evidence sealed in one call | 1 MiB | 8 MiB | 32 MiB |
 | Cells in one spreadsheet's used area | 1,000,000 | 10,000,000 | 50,000,000 |
-| Pages read by local OCR | 50 | 1,000 | 10,000 |
+| Pages read by the local OCR library | 50 | 1,000 | 10,000 |
 | Documents in one bulk upload session | 100,000 | 1,000,000 | 10,000,000 |
 | Size of one uploaded document | 256 MiB | 1 GiB | 5 GiB |
 
@@ -47,11 +53,13 @@ which need work first.
    [Admission](../../server/docs/ops/admission.md) allows 512 requests per
    plane, whatever their size. With larger requests, Server also needs a
    memory budget.
-3. **Some limits are part of a document's identity.** Server records the
+3. **Some limits are part of a document's identity.** Server includes the
    [isolated PDF limits](../../server/src/munarium-extract/src/isolated/mod.rs)
-   and the [OCR page limit](../../server/src/munarium-extract/src/ocr.rs) with
-   the text they produced. After a change, stored text no longer matches, and
-   documents are read again at the next build.
+   in the extraction identity. Changing those limits makes the next build
+   read the documents again. The library's OCR extractor includes its
+   [page limit](../../server/src/munarium-extract/src/ocr.rs) in its own reuse
+   identity. Server does not run that extractor or record its page limit
+   with indexed text.
 4. **Some limits control spending.** More context, more output tokens and
    more reranked candidates cost more on every paid call. They must not rise
    silently during an upgrade.
@@ -110,8 +118,10 @@ build". Limits that only decide whether a request is accepted can take the new
 defaults at upgrade. New installations start with
 the new defaults.
 
-Older replicas do not understand the larger values. Do not raise a limit until
-every replica runs the new version.
+Older replicas do not understand the larger values. Do not raise a limit whose
+value is stored until every replica runs the new version. A larger value inside
+one request needs only the
+[upgrade order](../../server/docs/api/rest.md#upgrading-request-limits).
 
 ## Proposed limits
 
@@ -129,15 +139,15 @@ mark limits that need a decision as well as code:
 
 | Limit | 1.6 today | Proposed default | Proposed ceiling | Needed first |
 |---|---|---|---|---|
-| One uploaded document, or one upload request | 256 MiB, fixed | 1 GiB | 5 GiB | SL2, SL3. The PostgreSQL source store keeps 256 MiB until it stores files in parts |
-| Files in one batch or bulk chunk | 500, fixed | 5,000 | 10,000 | SL3 |
+| One uploaded document, or one upload request | 256 MiB, fixed | 1 GiB | 5 GiB | Done in 1.7.3 for one document sent to `PUT /v1/sources` or `PutSource` (`MUNARIUM_DOCUMENT_BYTES`). The PostgreSQL store keeps 256 MiB. Requests to the JSON routes also keep it, because they hold the whole request in memory |
+| Files in one batch or bulk chunk | 500, fixed | 5,000 | 10,000 | Done in 1.7.3 with 5,000, fixed |
 | Documents in one bulk session | 100,000, fixed | 1,000,000 | 10,000,000 | Send the manifest in parts |
 | Other JSON request bodies | 2 MiB, fixed | 8 MiB | 64 MiB | SL2 |
 | Isolated PDF extraction: memory per document | 512 MiB, setting | 2 GiB | Operator's choice | Identity |
 | Isolated PDF extraction: CPU and total time | 30 s and 60 s, settings | 300 s and 600 s | Operator's choice | Identity |
 | Isolated PDF extraction: text produced | 64 MiB, setting | 256 MiB | 1 GiB | Identity |
 | Isolated PDF extraction: documents at once | 2, range 1–64 | One per CPU core, up to 16 | 256 | Memory budget |
-| Pages read by local OCR | 50, fixed | 1,000 | 10,000 | Identity. Run as a job |
+| Pages read by the local OCR library | 50, fixed | 1,000 | 10,000 | Identity. Run as a job |
 | Spreadsheet used area | 1,000,000 cells, fixed | 10,000,000 | 50,000,000 | A reader that does not load the whole grid |
 | Spreadsheet file: legacy XLS, or unpacked archive | 32 MiB, or 128 MiB, fixed | 128 MiB, or 1 GiB | 512 MiB, or 4 GiB | Same reader |
 | Word document body, unpacked | 128 MiB, fixed | 512 MiB | 2 GiB | Streaming XML |
@@ -156,6 +166,10 @@ may expand compared with its stored size, so a small hostile file cannot use
 the larger allowance.
 
 ### Index builds
+
+The [1.7 builder settings](../../server/docs/guides/datastore.md#postgresql-direct-build-preparation)
+follow the memory, the processors and the free disk of the machine. The
+proposed values below are what a large machine gets.
 
 | Limit | 1.6 today | Proposed default | Proposed ceiling | Needed first |
 |---|---|---|---|---|
@@ -297,7 +311,8 @@ SL3 and SL7. A limit's new ceiling ships only after its SL8 test passes.
 
 The [release plan](PRIORITIES.md) places SL1, SL2, SL5 and SL6 in release
 1.7.1, SL7 in release 1.7.2, and SL3, SL4 and SL8 in release 1.7.3. Releases 1.7.1
-and 1.7.2 therefore ship the new defaults. Values above them open in 1.7.3, when
+and 1.7.2 therefore ship the new defaults, except for the three shared
+[direct build limits](#index-builds). Values above the proposed defaults open in 1.7.3, when
 the SL8 load test has passed. Tenant quotas arrive in release 1.7.2 and then supply the tenant values
 in the limits table.
 
@@ -315,8 +330,10 @@ in the limits table.
 - An interrupted large upload leaves nothing readable, and a retry succeeds.
 - An upgraded deployment makes the same paid calls and keeps the same
   extraction identities until an administrator accepts the new defaults.
-- A cluster with old and new replicas does not accept a value the old
-  replicas would refuse.
+- A cluster with old and new replicas does not store a value that an old
+  replica cannot use. A larger value inside one request needs no such check:
+  an old replica refuses it, and the
+  [upgrade order](../../server/docs/api/rest.md#upgrading-request-limits) applies.
 
 ## Decisions needed
 

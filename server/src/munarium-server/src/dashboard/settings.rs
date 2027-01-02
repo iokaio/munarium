@@ -102,7 +102,17 @@ async fn limits(state: &AppState, tenant: &str) -> String {
         }
         .render();
     };
-    let mut content = String::from("<h2>Server limits</h2><p>Values apply to this tenant on this replica. Request, collection, provider and runbook rows show the fallback before an individual policy is selected. Refusals count all requests on this replica since startup.</p>");
+    let mut content = String::from("<h2>Server limits</h2><p>Quotas show usage against the limit across replicas. Minute usage includes unused grants. Other values apply to this tenant on this replica. Request, collection, provider and runbook rows show the fallback before an individual policy is selected. Outside the range says what happens to a value outside the range. Refusals and notices count all requests on this replica since startup.</p>");
+    if state.spool_limits().is_some() {
+        content.push_str(&format!(
+            "<p>Direct builds hold {} of {} preparation bytes on this replica. Since startup, builders waited for memory {} times, stopped for insufficient staging space {} times and continued without a free space reading {} times.</p>",
+            state.memory.build_bytes.load(std::sync::atomic::Ordering::Relaxed),
+            state.memory.build_limit(),
+            state.metrics.counter_sum("munarium_direct_build_memory_waits_total", ""),
+            state.metrics.counter_sum("munarium_direct_build_space_stops_total", ""),
+            state.metrics.counter_sum("munarium_direct_build_space_unknown_total", "")
+        ));
+    }
     let rows: Rows = report
         .limits
         .into_iter()
@@ -110,7 +120,10 @@ async fn limits(state: &AppState, tenant: &str) -> String {
         .map(|(row, id)| {
             let value = row
                 .value
-                .map(|v| v.to_string())
+                .map(|v| {
+                    row.used
+                        .map_or_else(|| v.to_string(), |used| format!("{used} of {v}"))
+                })
                 .unwrap_or_else(|| "—".into());
             let maximum = row
                 .maximum
@@ -125,17 +138,29 @@ async fn limits(state: &AppState, tenant: &str) -> String {
                     .map(|n| n.to_string())
                     .unwrap_or_else(|| "—".into()),
                 maximum,
+                esc(&row.out_of_range.replace('_', " ")),
                 esc(&row.source),
                 esc(row.owner),
                 esc(&row.class.replace('_', " ")),
                 id.refusals().to_string(),
+                id.notices().to_string(),
             ]
         })
         .collect();
     content.push_str(&states::stacked_table(
         &[
-            "Limit", "Current", "Unit", "Minimum", "Default", "Maximum", "Source", "Set by",
-            "Class", "Refusals",
+            "Limit",
+            "Current",
+            "Unit",
+            "Minimum",
+            "Default",
+            "Maximum",
+            "Outside the range",
+            "Source",
+            "Set by",
+            "Class",
+            "Refusals",
+            "Notices",
         ],
         &rows,
         "No limits were reported.",

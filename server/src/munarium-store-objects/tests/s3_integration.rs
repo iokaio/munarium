@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Gated S3 smoke against an isolated object store.
 //!
-//! Bring up the target and bucket once:
+//! Start the target. It creates the bucket:
 //!
 //! ```powershell
-//! docker compose --profile s3 up -d minio
-//! docker compose exec minio mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
-//! docker compose exec minio mc mb --ignore-existing local/sources
+//! docker compose --profile s3 up -d --wait s3
 //! $env:MUNARIUM_TEST_S3_ENDPOINT = 'http://127.0.0.1:9000'
 //! cargo test -p munarium-store-objects --test s3_integration
 //! ```
@@ -14,7 +12,7 @@
 //! Unset `MUNARIUM_TEST_S3_ENDPOINT` and the test skips vacuously, the same
 //! contract as the pg-gated integration tests in munarium-retrieval-pg.
 
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{SourceDigest, SourceHasher, SourceKey, SourceStore};
 use munarium_core::KernelError;
 use munarium_datastore::store::ArtifactStore;
 use munarium_store_objects::{ObjectArtifactStore, ObjectSourceStore, S3Config};
@@ -35,8 +33,8 @@ fn test_store() -> Option<ObjectSourceStore> {
             region: env_or("MUNARIUM_TEST_S3_REGION", "us-east-1"),
             endpoint: Some(endpoint),
             force_path_style: true,
-            access_key_id: Some(env_or("MUNARIUM_TEST_S3_ACCESS_KEY", "minioadmin")),
-            secret_access_key: Some(env_or("MUNARIUM_TEST_S3_SECRET_KEY", "minioadmin")),
+            access_key_id: Some(env_or("MUNARIUM_TEST_S3_ACCESS_KEY", "s3dev")),
+            secret_access_key: Some(env_or("MUNARIUM_TEST_S3_SECRET_KEY", "s3dev-secret")),
         })
         .expect("store"),
     )
@@ -56,7 +54,7 @@ async fn s3_integration_roundtrip() {
     let uri = store
         .put(&key, "text/markdown", b"s3 smoke bytes")
         .await
-        .expect("put (is the bucket created? mc mb local/sources)");
+        .expect("put (is the bucket created?)");
     assert!(uri.starts_with("s3://"), "recorded URI: {uri}");
     assert!(
         !uri.contains('?'),
@@ -73,6 +71,41 @@ async fn s3_integration_roundtrip() {
     }
     // Idempotent by contract.
     store.delete(&key).await.expect("second delete");
+}
+
+#[tokio::test]
+async fn s3_large_original_appears_only_when_complete() {
+    let Some(store) = test_store() else {
+        return;
+    };
+    let data: Vec<u8> = (0..20 * 1024 * 1024 + 7).map(|i| (i / 251) as u8).collect();
+    let mut hash = SourceHasher::default();
+    hash.update(&data);
+    let SourceDigest::Complete { sha256, .. } = hash.finish(data.len() as u64) else {
+        unreachable!()
+    };
+    let key = SourceKey::new("it-tenant", "smoke/large.csv", &sha256).expect("key");
+    store.put(&key, "text/csv", b"earlier").await.expect("put");
+    let piece = store.write_piece(data.len());
+    assert!(piece < data.len());
+    for finish in [false, true] {
+        let mut write = store
+            .begin_write(&key, "text/csv", data.len(), data.len())
+            .await
+            .expect("begin");
+        for part in data.chunks(piece) {
+            write.write_chunk(part.to_vec().into()).await.expect("part");
+        }
+        let ready = write.verify().expect("verify");
+        assert_eq!(store.get(&key).await.expect("get"), b"earlier");
+        if finish {
+            ready.finish().await.expect("finish");
+        } else {
+            ready.abort().await;
+        }
+    }
+    assert!(store.get(&key).await.expect("get") == data);
+    store.delete(&key).await.expect("delete");
 }
 
 #[tokio::test]

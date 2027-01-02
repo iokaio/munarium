@@ -137,7 +137,7 @@ Maintainer decisions recorded on 3 and 4 December 2026:
     - **Population:** a miss verifies the source bytes against the snapshotted hash before extraction and before population. Only complete results are cached. Partial, OCR and unlocated PDF text-layer output are excluded.
     - **Hits:** a hit rechecks source and collection denial under the source lock and rebinds the current source ID and path.
     - **Erasure:** deny-and-erase removes every linked entry in the same transaction as the blob delete, including entries reused by other sources.
-    - **Limits:** rows are capped at 16 MiB of text and 1 MiB of coordinates. Larger results skip the write.
+    - **Limits:** migration 0090 capped rows at 16 MiB of text and 1 MiB of coordinates. See [current cache sizes and upgrade steps](../guides/datastore.md#choose-extraction-cache-sizes) for migration 0125.
     - **Not included:** vector reuse is deferred, and eviction is manual. The Datastore guide documents a tested, transactional prune of entries no longer linked to a current source revision.
   - **Metrics:** `munarium_pg_extraction_cache_total` counts hits and misses with a bounded `reason` label.
   - **Validation:**

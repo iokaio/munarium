@@ -38,6 +38,7 @@ from ._chunks import ChunkSource, as_async_chunks, resolve_chunks
 from ._errors import (
     MunariumError,
     OverloadedError,
+    QuotaExceededError,
     TransportError,
     UnexpectedError,
     error_from_problem,
@@ -191,6 +192,7 @@ def _source_headers(
     media_type: str | None,
     filename: str | None,
     shape_ref: str | None,
+    document_date: str | None,
 ) -> dict[str, str]:
     headers = {"content-type": media_type or "application/octet-stream"}
     if declared_sha256:
@@ -199,6 +201,8 @@ def _source_headers(
         headers["x-filename"] = filename
     if shape_ref:
         headers["x-shape-ref"] = shape_ref
+    if document_date is not None:
+        headers["x-document-date"] = document_date
     return headers
 
 
@@ -274,13 +278,13 @@ class SyncRestTransport:
             try:
                 return spec.parse(_decode(resp, raw=spec.raw))
             except MunariumError as e:
-                # Reads retry any typed transient. Commands retry ONLY the
-                # typed `overloaded` — the server provably shed the request
+                # Commands may repeat a transient overload or minute quota
+                # refusal because the server declined the request
                 # BEFORE executing. A transient 502/504 from a gateway means
                 # the command may still be executing upstream, so re-sending
                 # could execute it twice (the C10 review's cross-client
                 # finding; Rust always classified this correctly).
-                shed = isinstance(e, OverloadedError)
+                shed = isinstance(e, (OverloadedError, QuotaExceededError))
                 if e.transient and _retryable(spec, attempt, self._retries, delivered=not shed):
                     if _retry.sleep_sync(
                         attempt, e.retry_after, None if spec.timeout == "exempt" else self._timeout
@@ -323,10 +327,11 @@ class SyncRestTransport:
         media_type: str | None,
         filename: str | None,
         shape_ref: str | None,
+        document_date: str | None = None,
     ) -> Any:
         # Uploads are idempotent by content address, so transient failures
         # retry — the chunk SOURCE is rebuilt per attempt.
-        headers = _source_headers(declared_sha256, media_type, filename, shape_ref)
+        headers = _source_headers(declared_sha256, media_type, filename, shape_ref, document_date)
         attempt = 0
         while True:
             attempt += 1
@@ -403,9 +408,8 @@ class AsyncRestTransport:
             try:
                 return spec.parse(_decode(resp, raw=spec.raw))
             except MunariumError as e:
-                # Reads retry any typed transient. Commands retry ONLY the
-                # typed `overloaded` (see the sync twin's comment).
-                shed = isinstance(e, OverloadedError)
+                # The same pre-execution refusals qualify on both transports.
+                shed = isinstance(e, (OverloadedError, QuotaExceededError))
                 if e.transient and _retryable(spec, attempt, self._retries, delivered=not shed):
                     if await _retry.sleep_async(
                         attempt, e.retry_after, None if spec.timeout == "exempt" else self._timeout
@@ -459,8 +463,9 @@ class AsyncRestTransport:
         media_type: str | None,
         filename: str | None,
         shape_ref: str | None,
+        document_date: str | None = None,
     ) -> Any:
-        headers = _source_headers(declared_sha256, media_type, filename, shape_ref)
+        headers = _source_headers(declared_sha256, media_type, filename, shape_ref, document_date)
         attempt = 0
         while True:
             attempt += 1

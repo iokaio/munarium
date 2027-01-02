@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Server image includes compute_evidence. This overlay adds the worker
+# and configures the connection. Use it on top of docker-compose.yml.
+#
+#   export MUNARIUM_TOKEN_SECRET=$(openssl rand -hex 32)
+#   docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
+#
+# See deploy/helm/munarium/README.md for activation and sizing.
+# Without this file the stack has no worker and no compute setting. Every tenant
+# starts with Code Mode off; an operator turns it on in the console.
+#
+# compute-tls-init writes a certificate set of its own into the `compute-tls`
+# volume: the worker's pair and the pair with which Server identifies itself to
+# the worker. Each container mounts only its own pair and the CA.
+x-compute-client: &compute-client
+  # MCP needs a key that verifies capability tokens.
+  MUNARIUM_TOKEN_SECRET: "${MUNARIUM_TOKEN_SECRET:?set it to a random value, for example with openssl rand -hex 32}"
+  MUNARIUM_MCP: enabled
+  MUNARIUM_MCP_TOOL_SETS: enabled
+  MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID: &installation "${MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID:-local}"
+  MUNARIUM_COMPUTE_QUEUE: &queue "${MUNARIUM_COMPUTE_QUEUE:-default}"
+  MUNARIUM_COMPUTE_CONNECTIONS: &connections "${MUNARIUM_COMPUTE_CONNECTIONS:-16}"
+  # Raise with queue policy changes, including the MCP pool for automatic length.
+  MUNARIUM_COMPUTE_POLICY_REVISION: "${MUNARIUM_COMPUTE_POLICY_REVISION:-1}"
+  MUNARIUM_COMPUTE_QUEUE_LENGTH: "${MUNARIUM_COMPUTE_QUEUE_LENGTH:-0}"
+  MUNARIUM_COMPUTE_QUEUE_TENANT: "${MUNARIUM_COMPUTE_QUEUE_TENANT:-0}"
+  MUNARIUM_COMPUTE_TOKEN_RUNS: "${MUNARIUM_COMPUTE_TOKEN_RUNS:-0}"
+  # Leave 55 seconds after the wait and another 15 before Docker kills Server.
+  MUNARIUM_COMPUTE_WAIT_MS: "30000"
+  MUNARIUM_SHUTDOWN_GRACE_SECS: "85"
+  MUNARIUM_COMPUTE_URL: https://compute:50052
+  MUNARIUM_COMPUTE_CA_FILE: /compute-tls/ca.crt
+  MUNARIUM_COMPUTE_CERT_FILE: /compute-tls/tls.crt
+  MUNARIUM_COMPUTE_KEY_FILE: /compute-tls/tls.key
+
+x-compute-client-files: &compute-client-files
+  - { type: volume, source: compute-tls, target: /compute-tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
+  - { type: volume, source: compute-tls, target: /compute-tls/tls.crt, read_only: true, volume: { subpath: set/munarium-server.crt } }
+  - { type: volume, source: compute-tls, target: /compute-tls/tls.key, read_only: true, volume: { subpath: set/munarium-server.key } }
+
+services:
+  compute-tls-init:
+    build: .
+    command:
+      - tls-init
+      - --out
+      - /home/nonroot/set
+      - --name
+      - compute
+      - --client
+      - munarium-server
+      - --keep-existing
+    volumes: [compute-tls:/home/nonroot]
+
+  compute:
+    build: { context: ., dockerfile: compute/Dockerfile }
+    depends_on:
+      compute-tls-init:
+        condition: service_completed_successfully
+    environment:
+      COMPUTE_ENVIRONMENT: *installation
+      COMPUTE_QUEUE: *queue
+      COMPUTE_CONNECTIONS: *connections
+      COMPUTE_STANDARD_MILLICORES: "${COMPUTE_STANDARD_MILLICORES:-500}"
+      COMPUTE_LARGE_MILLICORES: "${COMPUTE_LARGE_MILLICORES:-1000}"
+      COMPUTE_EXCLUDE_TICKETS: "${COMPUTE_EXCLUDE_TICKETS:-8}"
+      COMPUTE_EXCLUDE_MS: "${COMPUTE_EXCLUDE_MS:-3000}"
+      COMPUTE_CA_FILE: /tls/ca.crt
+      COMPUTE_CERT_FILE: /tls/tls.crt
+      COMPUTE_KEY_FILE: /tls/tls.key
+      # The one caller the worker accepts: the name in Server's certificate.
+      COMPUTE_SERVER_NAME: munarium-server
+    volumes:
+      - { type: volume, source: compute-tls, target: /tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
+      - { type: volume, source: compute-tls, target: /tls/tls.crt, read_only: true, volume: { subpath: set/compute.crt } }
+      - { type: volume, source: compute-tls, target: /tls/tls.key, read_only: true, volume: { subpath: set/compute.key } }
+    # Queue mode derives room from these limits after reserving the parent.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 64
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "/worker", "ready"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    # Only Server shares this network, and it has no way out.
+    networks: [compute]
+
+  munarium-server: &with-compute
+    stop_grace_period: 100s
+    depends_on:
+      compute:
+        condition: service_healthy
+    volumes: *compute-client-files
+    environment: *compute-client
+    networks: [default, compute]
+
+  munarium-server-b: *with-compute
+
+networks:
+  # Only the worker and Server belong here. Whoever reaches the worker's port can
+  # fill it with connections, so attach nothing else to this network.
+  compute:
+    internal: true
+
+volumes:
+  compute-tls:

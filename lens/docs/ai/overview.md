@@ -72,7 +72,7 @@ Preserve these when changing Lens or building on it.
 - Default request and queue limits are placeholders, not measured capacity. Memory and throughput figures are not published.
 - Inputs longer than `LENS_MAX_INPUT_TOKENS` (default 512, model maximum 8,192) are refused, not truncated.
 - INT8 embeddings differ from FP32: cosine agreement of 0.95860 to 0.98377 on five synthetic inputs. Source: [local development guide](../guides/local-development.md#gte-models).
-- Lens makes no outbound connection and has no CA bundle; it reads its certificate once at startup and has no reload. It reads no caller deadline header, exposes no metrics endpoint and caches nothing. Queue wait is bounded by `LENS_QUEUE_TIMEOUT_MS`. Source: `src/lib.rs`, [endpoint profile](../reference/endpoint-profile.md).
+- Lens makes no outbound connection and has no CA bundle; it reads its certificate once at startup and has no reload. It reads no caller deadline header, exposes [stage counters](../operations/serving.md#stage-metrics) on the service listener and caches nothing. Queue wait is bounded by `LENS_QUEUE_TIMEOUT_MS`. Source: `src/lib.rs`, [endpoint profile](../reference/endpoint-profile.md).
 - The wire profile is marked "proposed" until the platform hub exports it. Source: [endpoint profile](../reference/endpoint-profile.md).
 - The 1.6.0 CPU and CUDA images are signed and carry CycloneDX SBOM and release-evidence attestations. See the [release guide](../guides/release.md) for the evidence and the verification commands.
 - Windows CUDA binaries are not packaged, and the CUDA image is Linux amd64 only.

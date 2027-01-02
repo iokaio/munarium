@@ -10,6 +10,155 @@ from unittest.mock import patch
 import capacity as cap
 
 
+class Signals(unittest.TestCase):
+    def test_only_observed_signals_leave_the_list(self):
+        def report(data):
+            return {row["signal"] for row in cap.gaps(data)}
+
+        missing = report({})
+        self.assertEqual(missing, report({"matrix": "not measured"}))
+        measured = {
+            "counters_after": {
+                "signals": {
+                    "munarium_db_pool_wait_seconds_total": 0,
+                    'munarium_cache_entries{cache="embedding"}': 3,
+                }
+            },
+            "lens": {
+                "signals": {
+                    'munarium_lens_admission_expired_total{stage="reranking"}': 0,
+                    'munarium_lens_execution_items_total{stage="reranking"}': 2,
+                }
+            },
+            "matrix": {"signals": {"munarium_matrix_source_throttles_total": 4}},
+        }
+        self.assertEqual(
+            missing - report(measured),
+            {
+                "explicit pool checkout wait",
+                "embedding cache entry count",
+                "expiry",
+                "batch items",
+                "connector throttle count",
+            },
+        )
+        self.assertTrue(
+            {
+                "batch tokens",
+                "source lag",
+                "dynamodb pass bytes",
+                "cosmos pass bytes",
+                "document pass bytes",
+                "evidence cache payload bytes",
+                "database I/O and lock wait",
+            }
+            <= report(measured)
+        )
+
+    def test_receipt_uses_observations_from_each_process_without_summing(self):
+        def run(case, args, data):
+            key = "munarium_db_pool_wait_seconds_total"
+            data["counters_before"] = {"signals": {key: 12}}
+            data["restart"] = {
+                "after_start": {
+                    "signals": {
+                        key: 0,
+                        'munarium_cache_entries{cache="embedding"}': 1,
+                    }
+                }
+            }
+            data["matrix"] = {
+                "signals": {'munarium_matrix_source_lag_seconds{kind="document"}': 0}
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.json"
+            self.assertEqual(cap.record(path, cap.load("smoke"), None, runner=run), 0)
+            report = json.loads(path.read_bytes())
+            missing = {row["signal"] for row in report["unmeasured"]}
+            self.assertNotIn("embedding cache entry count", missing)
+            self.assertNotIn("explicit pool checkout wait", missing)
+            self.assertNotIn("document modification age", missing)
+            self.assertIn("source lag", missing)
+            self.assertIn("evidence cache payload bytes", missing)
+            self.assertEqual(
+                report["restart"]["after_start"]["signals"][
+                    "munarium_db_pool_wait_seconds_total"
+                ],
+                0,
+            )
+
+    def test_one_label_cannot_supply_a_missing_sibling(self):
+        for kind in ("dynamodb", "document", "cosmos"):
+            data = {
+                "matrix": {
+                    "signals": {
+                        f'munarium_matrix_source_pass_bytes{{kind="{kind}"}}': 0
+                    }
+                },
+                "counters_after": {
+                    "signals": {
+                        'munarium_cache_bytes{cache="evidence"}': 0,
+                        'munarium_admission_wait_seconds_total{queue="inference"}': 0,
+                    }
+                },
+            }
+            missing = {row["signal"] for row in cap.gaps(data)}
+            self.assertNotIn("evidence cache payload bytes", missing)
+            self.assertIn("l1 cache payload bytes", missing)
+            self.assertNotIn("inference admission wait", missing)
+            self.assertIn("evidence admission wait", missing)
+            self.assertIn("document modification age", missing)
+            for sibling in ("dynamodb", "document", "cosmos"):
+                self.assertEqual(f"{sibling} pass bytes" in missing, sibling != kind)
+
+    def test_null_is_not_a_measurement(self):
+        data = {"matrix": {"signals": {"munarium_matrix_source_throttles_total": None}}}
+        self.assertEqual(cap.gaps(data), cap.gaps())
+
+    def test_only_404_means_the_metrics_route_is_missing(self):
+        with patch.object(cap, "connect") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 404
+            self.assertEqual(cap.component_signals(None, "lens"), {})
+            for status in (401, 503):
+                response.status = status
+                with self.assertRaisesRegex(cap.Broken, "metrics"):
+                    cap.component_signals(None, "lens")
+            response.status = 200
+            response.read.return_value = b"unrelated_metric 1\n"
+            self.assertEqual(cap.component_signals(None, "matrix"), {})
+
+    def test_only_fixed_series_and_valid_samples_enter_the_receipt(self):
+        series = 'munarium_matrix_source_pass_bytes{kind="dynamodb"}'
+        lines = [
+            f"{series} 0",
+            'munarium_matrix_source_pass_bytes{kind="private"} 12',
+            'munarium_matrix_source_pass_bytes{kind="dynamodb",tenant="private"} 5',
+            "munarium_matrix_source_throttles_total_extra 50",
+            "munarium_db_pool_wait_seconds_total 1",
+        ]
+        self.assertEqual(cap.signals("matrix", lines), {series: 0})
+        for sample in ("-1", "nan", "inf", "bad", "1.5"):
+            with self.subTest(sample), self.assertRaisesRegex(cap.Broken, "metrics"):
+                cap.signals("matrix", [f"{series} {sample}"])
+        with self.assertRaisesRegex(cap.Broken, "metrics"):
+            cap.signals("matrix", [f"{series} 0", f"{series} 12"])
+
+    def test_server_snapshots_include_zeroes_but_older_servers_do_not(self):
+        with patch.object(cap, "connect") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            base = b'munarium_build_info{version="test"} 1\nmunarium_interactions_queue_depth 0\n'
+            response.read.return_value = base
+            self.assertEqual(cap.counters(None)["signals"], {})
+            response.read.return_value += b"munarium_db_pool_wait_seconds_total 0\n"
+            self.assertEqual(
+                cap.counters(None)["signals"],
+                {"munarium_db_pool_wait_seconds_total": 0},
+            )
+
+
 class Workloads(unittest.TestCase):
     def test_reference_sizes(self):
         for name, sizes in {
@@ -53,6 +202,54 @@ class Workloads(unittest.TestCase):
 
 
 class Timing(unittest.TestCase):
+    def test_concurrent_load_outcomes(self):
+        rows = []
+        errors = [
+            cap.Problem(503, "overloaded"),
+            cap.Problem(429, "quota-exceeded"),
+            cap.Problem(429, "rate-limited"),
+            ConnectionRefusedError(),
+            TimeoutError(),
+            ValueError(),
+        ]
+
+        def send(_, i):
+            raise errors[i]
+
+        cap.offer(rows, "restart", [0], len(errors), 1, send)
+        self.assertEqual(
+            [r["outcome"] for r in rows],
+            [
+                "refused",
+                "quota_refused",
+                "failed",
+                "connection_error",
+                "timed_out",
+                "failed",
+            ],
+        )
+        stats = cap.summary(rows)
+        for key in ("connection_error", "refused", "quota_refused", "timed_out"):
+            self.assertEqual(stats[key], 1)
+        self.assertEqual(stats["failed"], 2)
+
+    def test_unplanned_quota_and_connection_errors_still_fail(self):
+        for kind in ("quota_refused", "connection_error"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+
+                def broken(case, args, data, kind=kind):
+                    data["raw"].append({"outcome": kind, "phase": "mixed"})
+
+                path = Path(tmp) / "receipt"
+                self.assertEqual(
+                    cap.record(path, cap.load("smoke"), None, runner=broken), 1
+                )
+                data = json.loads(path.read_bytes())
+                data["state"] = "complete"
+                goals = cap.grade(cap.load("medium"), data)
+                self.assertEqual(goals["error_per_mille"], "missed")
+                self.assertEqual(goals["typed_overload"], "not measured")
+
     def test_percentiles(self):
         for n, expected in [
             (1, (None, None, None)),
@@ -225,6 +422,68 @@ class Governance(unittest.TestCase):
 
 
 class Receipts(unittest.TestCase):
+    def test_cold_and_warm_are_separate_and_require_a_new_process(self):
+        for previous, current, exit_code in [(11, 11, 1), (11, 12, 0)]:
+            with self.subTest(current=current), tempfile.TemporaryDirectory() as tmp:
+
+                def run(case, args, data, previous=previous, current=current):
+                    data["temperature"] = {
+                        "previous_pid": previous,
+                        "pid": current,
+                        "cold": [90, 100],
+                        "warm": [4, 6],
+                    }
+
+                path = Path(tmp) / "result.json"
+                self.assertEqual(
+                    cap.record(path, cap.load("smoke"), None, runner=run), exit_code
+                )
+                result = json.loads(path.read_bytes())
+                if exit_code == 0:
+                    self.assertIn("cold", result["phases"])
+                    self.assertEqual(result["phases"]["cold"]["p50_ms"], 90)
+                    self.assertEqual(result["phases"]["warm"]["p50_ms"], 4)
+                    self.assertIsNone(result["summary"]["p50_ms"])
+                    self.assertNotIn("cold and warm comparison", result["not_run"])
+
+    def test_suite_cannot_omit_phases(self):
+        def missing(case, args, data):
+            data["procedure"] = "local suite"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.json"
+            self.assertEqual(
+                cap.record(path, cap.load("smoke"), None, runner=missing), 1
+            )
+            self.assertEqual(json.loads(path.read_bytes())["failure"], "missing phase")
+
+    def test_shared_run_states_it_is_not_a_capacity_result(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cap, "execute"):
+            path = Path(tmp) / "result.json"
+            self.assertEqual(cap.record(path, cap.load("smoke"), None), 0)
+            report = json.loads(path.read_bytes())
+            self.assertIn("capacity_number", report)
+            self.assertIsNone(report["capacity_number"])
+            self.assertEqual(
+                report["capacity_statement"], "this run is not a capacity result"
+            )
+            self.assertTrue(report["unmeasured"])
+
+    def test_false_capacity_or_missing_limitations_fail(self):
+        for change in (
+            {"capacity_number": 1},
+            {"capacity_statement": ""},
+            {"unmeasured": []},
+        ):
+
+            def wrong(case, args, data, change=change):
+                data.update(change)
+
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "result.json"
+                with patch.object(cap, "execute", side_effect=wrong):
+                    self.assertEqual(cap.record(path, cap.load("smoke"), None), 1)
+
     def test_interrupted(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "result.json"

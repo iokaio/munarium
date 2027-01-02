@@ -2,10 +2,12 @@
 """Run through cargo test or pass a built mmctl path as the only argument."""
 
 import copy
+from html import unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -159,10 +161,10 @@ class Server(BaseHTTPRequestHandler):
             if mode == "after" and state.turns:
                 return disconnect()
             return respond({"runbook_ref": "book@1", "has_completion": True, "status": "active",
-                            "retrieval": {"model_query_expansion": {} if mode == "extra" else None},
+                            "retrieval": {"model_query_expansion": {} if mode in ("extra", "expansion") else None},
                             "collections": [{"name": "visible", "active_index": index},
                                             {"name": "hidden", "active_index": "private-index"}],
-                            "models": {"tasks": {"intent": {}} if mode == "extra" else {},
+                            "models": {"tasks": {"intent": {}} if mode in ("extra", "intent") else {},
                                        "default": {"provider": "fixed-config", "model": "v1"}}})
         if self.path == f"/v1/sessions/s{state.sessions}" and mode in ("withheld", "conflict"):
             return respond({"session_id": f"s{state.sessions}", "runbook_ref": "book@1",
@@ -179,12 +181,18 @@ class Server(BaseHTTPRequestHandler):
                 save(state.collision, {"existing": True})
             if mode == "during":
                 return disconnect()
+            if mode == "other_424":
+                return respond({"type": "https://example.org/other"}, 424)
             if mode == "refused":
                 return respond({"type": "https://example.org/statement-support-refused"}, 424)
             question = json.loads(body)["query"]
             answer = "Insufficient evidence." if question == "Second?" else "Alpha"
+            if mode == "unicode":
+                answer = "München · café — 東京 🚲"
             completion = {"provider": "fixed", "model": "v1", "text": answer,
                           "input_tokens": 0, "output_tokens": 2}
+            if mode == "certified":
+                completion["certification"] = {"id": 3, "reviewed_at": "2026-07-01T00:00:00Z"}
             if mode == "unknown":
                 del completion["output_tokens"]
             if mode == "ambiguous":
@@ -267,8 +275,41 @@ class Runner(Command):
             self.assertIn("4 logical", result.stderr)
         return json.loads(result.stdout)
 
+    def test_certified_reply_never_counts_as_a_model_result(self):
+        self.server.mode = "certified"
+        report = self.run_eval(3)
+        self.assertFalse(report["valid_frozen"])
+        self.assertEqual(self.server.turns, 1)
+        self.assertEqual(report["rows"][0]["status"], "interrupted")
+        self.assertEqual(report["rows"][0]["reason"], "certified answer is not a model result")
+        self.assertNotIn("turn", report["rows"][0])
+        self.assertEqual(report["measures"]["answer_correctness"]["numerator"], 0)
+        self.assertNotIn("Alpha", str(report))
+
+    def html_report(self, code):
+        count = len(self.server.requests)
+        page = self.invoke("report", self.key, self.args[2], "--html")
+        self.assertEqual(len(self.server.requests), count)
+        self.assertEqual(page.returncode, code, page.stderr)
+        self.assertNotIn("test-credential", page.stdout + page.stderr)
+        self.assertNotIn("key-only", page.stderr)
+        self.assertIn("questions, expected answers and results", page.stdout.splitlines()[0])
+        self.assertIn("out of the corpus and off the Server", page.stdout.splitlines()[0])
+        self.assertNotRegex(page.stdout, r"(?i)<script|<link|<img| href=| src=|https?://")
+        self.assertTrue(page.stdout.isascii())
+        return page
+
     def test_private_requests_and_experts(self):
         report = self.run_eval(3)
+        page = self.html_report(report["exit_code"])
+        self.assertIn("key-only", page.stdout)
+        self.assertNotIn("private-passage", page.stdout)
+        self.assertIn("open.md", page.stdout)
+        self.assertIn("First?", page.stdout)
+        self.assertIn("awaiting expert grade", page.stdout)
+        self.assertIn("<title>Frozen evaluation", page.stdout)
+        self.assertIn("<h1>Frozen evaluation", page.stdout)
+        self.assert_measures(report, page.stdout)
         self.assertEqual(self.server.sessions, 3)
         self.assertTrue(report["small_set"])
         self.assertTrue(report["valid_frozen"])
@@ -284,14 +325,14 @@ class Runner(Command):
         self.assertEqual(report["measures"]["tokens"]["input_tokens"], 0)
         self.assertEqual(report["manifest"]["pins"]["collections"], {"visible": "i1"})
         self.assertEqual([json.loads(body) for path, _, body in self.server.requests if path.endswith("/turns")],
-                         [{"query": c["ask"], "complete": True} for c in self.cases])
+                         [{"query": c["ask"], "complete": True, "decline_certified": True} for c in self.cases])
         for path, headers, body in self.server.requests:
             for local in ("Alpha", "key-path", "local-id", "validation", "expert", "key-only", "exact_answers", "open.md"):
                 self.assertNotIn(local, str((path, headers, body)))
             self.assertIn("Bearer test-credential", headers)
             self.assertIn("x-munarium-uid: tester", headers.lower())
             if path.endswith("/turns"):
-                self.assertEqual(set(json.loads(body)), {"query", "complete"})
+                self.assertEqual(set(json.loads(body)), {"query", "complete", "decline_certified"})
             else:
                 self.assertFalse(body)
         for f in self.out.glob("*"):
@@ -321,6 +362,60 @@ class Runner(Command):
         self.assertEqual(original.read_bytes(), before)
         self.assertNotIn("grading-note", str(self.server.requests))
 
+    def assert_measures(self, report, page):
+        text = self.invoke("report", self.key, self.args[2])
+        self.assertEqual(json.loads(text.stdout), report)
+        rows = re.findall(r'<tr><th scope="row">(\w+)</th><td>(.*?)</td><td>(.*?)</td>'
+                          r'<td>(.*?)</td>', page, re.S)
+        self.assertEqual(len(rows), len(report["measures"]))
+        self.assertEqual({r[0] for r in rows}, set(report["measures"]))
+        for name, n, d, omitted in rows:
+            measure = report["measures"][name]
+            self.assertEqual(n, json.dumps(measure["numerator"]))
+            self.assertEqual(d, str(measure["denominator"]))
+            reasons = [unescape(s) for s in re.findall("<li>(.*?)</li>", omitted, re.S)]
+            self.assertEqual(reasons, [f"{v['id']} — {v['reason']}" for v in measure["unmeasured"]])
+            if name == "latency":
+                dist = measure["distribution"]
+                for field in ("p50_ms", "p95_ms"):
+                    value = f"{field[:3]} {json.dumps(dist[field])} ms"
+                    self.assertIn(value, text.stderr)
+                    self.assertIn(value, page)
+            else:
+                self.assertIn(f"{name}: {n} / {d} ({len(reasons)} unmeasured entries)", text.stderr)
+
+    def test_html_round_trips_through_ascii_redirection(self):
+        self.server.mode = "unicode"
+        question = "Où est le vélo à Zürich?"
+        answer = "München · café — 東京 🚲"
+        self.cases[0].update(ask=question, expect={"exact_answers": [answer]})
+        save(self.key, {"schema_version": 1, "cases": self.cases[:1]})
+        self.args[4] = "24"
+        report = self.run_eval(0)
+        self.assertEqual(report["rows"][0]["turn"]["completion"]["text"], answer)
+        page = self.html_report(0)
+        decoded = unescape(page.stdout)
+        self.assertIn(f"<p>{question}</p>", decoded)
+        self.assertIn(f"<pre>{answer}</pre>", decoded)
+        self.assertIn("&#128690;", page.stdout)
+
+    def test_html_progress_and_key_text(self):
+        self.cases[0]["ask"] = "A <script> & question?"
+        self.cases[0]["expect"]["exact_answers"].append("private </pre><img> answer")
+        save(self.key, {"schema_version": 1, "cases": self.cases})
+        run = self.invoke("run", *self.args)
+        self.assertEqual(run.returncode, 3, run.stderr)
+        self.assertIn("Question 1 of 3", run.stderr)
+        self.assertIn("Question 3 of 3", run.stderr)
+        self.assertLess(run.stderr.index("72 model calls"), run.stderr.index("Question 1 of 3"))
+        page = self.html_report(3)
+        self.assertIn("A &lt;script&gt; &amp; question?", page.stdout)
+        self.assertIn("private &lt;/pre&gt;&lt;img&gt; answer", page.stdout)
+        self.assertNotIn("<img>", page.stdout)
+        self.assertNotIn("<script>", page.stdout)
+        self.assertNotIn("private </pre>", str(self.server.requests))
+        self.assertNotIn("private </pre>", run.stderr + run.stdout)
+
     def test_duplicate_id(self):
         save(self.key, {"schema_version": 1, "cases": self.cases * 2})
         r = self.invoke("run", *self.args)
@@ -328,6 +423,23 @@ class Runner(Command):
         self.assertIn("duplicate", r.stderr)
         self.assertIn("local-id", r.stderr)
         self.assertFalse(self.server.requests)
+
+    def test_console_call_bounds(self):
+        # The runbook page tests read these same examples. Stay one call
+        # below each bound so even the largest case needs only a plan.
+        for v in read(Path(__file__).with_name("evaluation_calls.json")):
+            with self.subTest(v=v):
+                self.server.mode = {
+                    (False, False): "normal", (True, False): "expansion",
+                    (False, True): "intent", (True, True): "extra",
+                }[v["expansion"], v["intent"]]
+                cases = [dict(self.cases[0], id=str(i)) for i in range(v["questions"])]
+                save(self.key, {"schema_version": 1, "cases": cases})
+                result = self.invoke("run", *self.args[:3], "--max-calls", v["bound"] - 1,
+                                     "--extra-calls-per-turn", v["extra"])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"Up to {v['bound']} model calls", result.stderr)
+                self.assertEqual(self.server.sessions, 0)
 
     def test_invalid_or_over_budget(self):
         missing = self.cases[0].copy()
@@ -385,6 +497,10 @@ class Runner(Command):
             self.assertIn("changed", report["stop"])
             self.assertEqual(self.server.turns, 1)
             self.assertEqual(report["rows"][-1]["status"], "unexecuted")
+            page = self.html_report(1)
+            for tag in ("title", "h1"):
+                self.assertRegex(page.stdout, f"<{tag}>Invalid[^<]*changed[^<]*</{tag}>")
+            self.assert_measures(report, page.stdout)
             self.assertFalse(self.run_eval(1, "resume")["valid_frozen"])
             self.assertEqual(self.server.turns, 1)
 
@@ -398,6 +514,17 @@ class Runner(Command):
                 self.assertFalse(report["rows"][0].get("turn", {}).get("completion", {}).get("text"))
             self.assertNotIn("private-error", str(report))
             self.assertNotIn("test-credential", str(report))
+
+    def test_424_distinguishes_statement_refusal_from_other_errors(self):
+        for mode, reason, status in (
+            ("refused", "statement-support-refused", "abstained"),
+            ("other_424", "HTTP 424", "failed"),
+        ):
+            with self.subTest(mode=mode):
+                self.server.mode = mode
+                self.args[2] = self.root / mode
+                row = self.run_eval(1)["rows"][0]
+                self.assertEqual((row["reason"], row["status"]), (reason, status))
 
     def test_missing_usage(self):
         for mode in ("unknown", "ambiguous"):
@@ -479,6 +606,11 @@ class Runner(Command):
                 resumed = self.run_eval(3, "resume")
                 self.assertEqual(resumed["rows"][0]["score"]["outcome"], "not_run")
                 self.assertEqual(resumed["rows"][0]["reason"], f"HTTP {status}")
+                page = self.html_report(3)
+                self.assert_measures(resumed, page.stdout)
+                for tag in ("title", "h1"):
+                    self.assertIn(f"<{tag}>Incomplete", page.stdout)
+                self.assertIn(f"HTTP {status}", page.stdout)
                 self.assertFalse(resumed["valid_frozen"])
                 self.assertEqual(self.server.turns, 3)
                 self.assertEqual(self.server.sessions, 3)
@@ -586,6 +718,12 @@ class Runner(Command):
         self.assertEqual(snapshot.returncode, 3)
         self.assertEqual([r["status"] for r in json.loads(snapshot.stdout)["rows"]],
                          ["interrupted", "unexecuted", "unexecuted"])
+        html = self.html_report(3)
+        self.assert_measures(json.loads(snapshot.stdout), html.stdout)
+        for tag in ("title", "h1"):
+            self.assertIn(f"<{tag}>Incomplete", html.stdout)
+        self.assertIn("interrupted", html.stdout)
+        self.assertIn("unexecuted", html.stdout)
         self.server.mode = "normal"
         self.assertEqual(self.run_eval(3, "resume")["rows"][0]["status"], "interrupted")
         self.assertEqual(self.server.turns, 3)

@@ -124,10 +124,12 @@ class AccessTokenInfo(_message.Message):
     def __init__(self, jti: _Optional[str] = ..., uid: _Optional[str] = ..., access_level: _Optional[int] = ..., compartments: _Optional[_Iterable[str]] = ..., scopes: _Optional[_Iterable[str]] = ..., runbook_refs: _Optional[_Iterable[str]] = ..., issued_by: _Optional[str] = ..., issued_at: _Optional[str] = ..., expires_at: _Optional[str] = ..., revoked_at: _Optional[str] = ..., mcp_sets: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class ListAccessTokensResponse(_message.Message):
-    __slots__ = ("tokens",)
+    __slots__ = ("tokens", "truncated")
     TOKENS_FIELD_NUMBER: _ClassVar[int]
+    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     tokens: _containers.RepeatedCompositeFieldContainer[AccessTokenInfo]
-    def __init__(self, tokens: _Optional[_Iterable[_Union[AccessTokenInfo, _Mapping]]] = ...) -> None: ...
+    truncated: bool
+    def __init__(self, tokens: _Optional[_Iterable[_Union[AccessTokenInfo, _Mapping]]] = ..., truncated: _Optional[bool] = ...) -> None: ...
 
 class RevokeAccessTokenRequest(_message.Message):
     __slots__ = ("jti",)

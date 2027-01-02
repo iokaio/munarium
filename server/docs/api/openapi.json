@@ -152,6 +152,57 @@
         }
       }
     },
+    "/v1.2/collections/{id}/certified-answers": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "set_certified_answers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CertifiedSetting"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertifiedSetting"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1.2/collections/{id}/governance": {
       "parameters": [
         {
@@ -392,6 +443,9 @@
           },
           "416": {
             "description": "Unsatisfiable range"
+          },
+          "503": {
+            "description": "Temporary download disk budget exhausted"
           }
         }
       }
@@ -1044,6 +1098,56 @@
         }
       }
     },
+    "/v1/application-grants": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "operationId": "manage_application_grants",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Own grants or a public operation receipt. No bearer values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Application key refused"
+          },
+          "404": {
+            "description": "No such grant or operation"
+          },
+          "422": {
+            "description": "Operation ID reused with other inputs"
+          }
+        }
+      }
+    },
     "/v1/application-tokens": {
       "parameters": [
         {
@@ -1083,13 +1187,16 @@
             }
           },
           "401": {
-            "description": "Invalid, expired or revoked credential"
+            "description": "Credential or identity proof refused, expired, revoked or already used"
           },
           "403": {
-            "description": "Requested rights exceed the registration"
+            "description": "Request exceeds the registration or current grant authority"
           },
           "422": {
             "description": "Operation ID reused with other inputs"
+          },
+          "503": {
+            "description": "Issuer keys unavailable"
           }
         }
       }
@@ -1815,6 +1922,179 @@
         }
       }
     },
+    "/v1/certified-answers": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "list_certified_answers",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "certify_answer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CertifyAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerReview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/certified-answers/{id}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "get_certified_answer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerReview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/certified-answers/{id}/withdraw": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "withdraw_certified_answer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerReview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/chronology-rules": {
       "parameters": [
         {
@@ -2411,6 +2691,132 @@
         }
       }
     },
+    "/v1/evaluations": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "list_evaluations",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or no PostgreSQL store"
+          },
+          "403": {
+            "description": "Management role required"
+          }
+        }
+      }
+    },
+    "/v1/evaluations/{id}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "get_evaluation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or no PostgreSQL store"
+          },
+          "403": {
+            "description": "Management role required"
+          },
+          "404": {
+            "description": "No such evaluation in this tenant"
+          }
+        }
+      }
+    },
     "/v1/evidence": {
       "parameters": [
         {
@@ -2428,7 +2834,7 @@
           "evidence"
         ],
         "summary": "`POST /v1/evidence` — seal an artifact inline, or take an upload grant.",
-        "description": "Inline when `bytes_base64` is present and at or under 1 MiB; otherwise the\nresponse carries a single-use grant for `PUT .../bytes`.\n\nIdempotent by the domain tuple `(tenant, logical_result_hash,\npolicy_version, authorization_class)` — a retrying Matrix replica re-seals\nnothing, and needs no `Idempotency-Key` header for that: this route does\nnot consult the header-keyed idempotency store the other commands use,\nbecause the domain key is the stronger guarantee (it holds across\nreplicas and across headers).\n\nAuth: static **rw**, or a capability token carrying the `evidence` scope,\nwhich must additionally **dominate the class the manifest declares**. A\nprincipal cannot seal evidence it could not itself read.",
+        "description": "Inline accepts up to 8 MiB after base64 decoding in a JSON envelope of\nat most 13,281,964 bytes. Omit the bytes to request an upload grant.\n\nIdempotent by the domain tuple `(tenant, logical_result_hash,\npolicy_version, authorization_class)` — a retrying Matrix replica re-seals\nnothing, and needs no `Idempotency-Key` header for that: this route does\nnot consult the header-keyed idempotency store the other commands use,\nbecause the domain key is the stronger guarantee (it holds across\nreplicas and across headers).\n\nAuth: static **rw**, or a capability token carrying the `evidence` scope,\nwhich must additionally **dominate the class the manifest declares**. A\nprincipal cannot seal evidence it could not itself read.",
         "operationId": "seal",
         "requestBody": {
           "content": {
@@ -2595,7 +3001,7 @@
             }
           },
           "409": {
-            "description": "under legal hold",
+            "description": "under legal hold or evidence-delete-retry during a store move",
             "content": {
               "application/json": {
                 "schema": {
@@ -3677,7 +4083,7 @@
         "tags": [
           "retrieval"
         ],
-        "summary": "Build (or re-activate) the index for a shape — side-by-side + atomic flip.",
+        "summary": "Build (or re-activate) the index for a shape — side-by-side + atomic flip.\nWith `activate=false` the serving version stays as it is.",
         "operationId": "build_index",
         "parameters": [
           {
@@ -3697,6 +4103,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "activate",
+            "in": "query",
+            "description": "false builds the version without activating it (default true)",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -3709,6 +4124,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "rw required, or activation needs two-person approval"
           }
         }
       }
@@ -3774,7 +4192,7 @@
         "tags": [
           "ingest"
         ],
-        "summary": "POST /v1/ingest/batch — up to 500 files; per-item outcomes.",
+        "summary": "POST /v1/ingest/batch — up to 5,000 files; per-item outcomes.",
         "operationId": "ingest_batch",
         "requestBody": {
           "content": {
@@ -3845,6 +4263,48 @@
         }
       }
     },
+    "/v1/ingest/bulk/manifest": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Start a multipart manifest with its declared document count.",
+        "operationId": "bulk_manifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkManifestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/ingest/bulk/{bulk_id}": {
       "parameters": [
         {
@@ -3876,10 +4336,21 @@
           {
             "name": "include_needed",
             "in": "query",
-            "description": "include the remaining filenames",
+            "description": "include the remaining filenames for a one-request manifest",
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "parts_after",
+            "in": "query",
+            "description": "last part receipt already read while collecting",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
             }
           }
         ],
@@ -3890,6 +4361,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/cancel": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Cancel an unfinished manifest and release its slot.",
+        "operationId": "bulk_cancel",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
                 }
               }
             }
@@ -3966,7 +4480,7 @@
         "tags": [
           "ingest"
         ],
-        "summary": "POST /v1/ingest/bulk/{bulk_id}/complete — finalize: verifies every\nmanifest entry is present in `sources` with its declared hash.",
+        "summary": "POST /v1/ingest/bulk/{bulk_id}/complete — finalize: verifies every\nmanifest entry is present in `sources` with its declared hash and date.",
         "operationId": "bulk_complete",
         "parameters": [
           {
@@ -3986,6 +4500,164 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkCompleteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/needed": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Page through pending and failed filenames after sealing.",
+        "operationId": "bulk_needed",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "last filename returned",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 1000",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkNeededPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/parts": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Append or replay a numbered manifest part (8 MiB JSON maximum).",
+        "operationId": "bulk_parts",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkPartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/seal": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Seal an exact manifest and start its seven-day upload period.",
+        "operationId": "bulk_seal",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
                 }
               }
             }
@@ -4707,6 +5379,94 @@
         }
       }
     },
+    "/v1/quotas": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_quotas",
+        "parameters": [
+          {
+            "name": "quota",
+            "in": "query",
+            "description": "requests_per_minute (default), ingested_bytes_per_day or stored_bytes.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "application_id",
+            "in": "query",
+            "description": "Registered application in the caller's tenant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management credential required"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "set_quota",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid value, stale revision or incompatible fleet"
+          },
+          "403": {
+            "description": "Quota authority required"
+          }
+        }
+      }
+    },
     "/v1/reports/audit": {
       "parameters": [
         {
@@ -4726,6 +5486,34 @@
         "summary": "GET /v1/reports/audit — the interaction trail, newest first.",
         "operationId": "audit",
         "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "uid",
             "in": "query",
@@ -4764,16 +5552,6 @@
             "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "default 100, max 1000",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
             }
           },
           {
@@ -4828,6 +5606,34 @@
         "operationId": "budget_usage_report",
         "parameters": [
           {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "day",
             "in": "query",
             "description": "Original UTC accounting day, YYYY-MM-DD",
@@ -4869,6 +5675,36 @@
         ],
         "summary": "GET /v1/reports/budgets — today's spending-cap ledger per provider config\n× tier beside each scope's configured daily ceiling. Token facts only,\nlike /v1/reports/cost: monetary reporting is separate at /v1/reports/money.",
         "operationId": "budgets",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -4964,9 +5800,18 @@
             }
           },
           {
+            "name": "order",
+            "in": "query",
+            "description": "Fixed order at_desc_id_desc.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
-            "description": "Rows to return, 1 through 200. Defaults to 50.",
+            "description": "Rows to return, 1 through 1,000. Defaults to 50.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -5008,6 +5853,34 @@
         "summary": "GET /v1/reports/cost — completion token spend per resolved provider/model,\nnative vs overridden. Optional money reporting is a separate scope at\n/v1/reports/money; this route retains its token-only meaning.",
         "operationId": "cost",
         "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "from",
             "in": "query",
@@ -5059,22 +5932,40 @@
         "operationId": "endpoints",
         "parameters": [
           {
-            "name": "window",
+            "name": "limit",
             "in": "query",
-            "description": "1h | 24h | 7d | 30d (default 24h)",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
             "required": false,
             "schema": {
               "type": "string"
             }
           },
           {
-            "name": "limit",
+            "name": "order",
             "in": "query",
-            "description": "default 20, max 200",
+            "description": "Only the report's fixed order is supported.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "description": "1h | 24h | 7d | 30d (default 24h)",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -5110,6 +6001,34 @@
         ],
         "operationId": "evidence_report",
         "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "window",
             "in": "query",
@@ -5171,6 +6090,34 @@
               "type": "string",
               "format": "date-time"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5204,6 +6151,36 @@
           "reports"
         ],
         "operationId": "matrix_report",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -5236,6 +6213,34 @@
         ],
         "operationId": "monetary_report",
         "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "from",
             "in": "query",
@@ -5330,6 +6335,36 @@
         ],
         "summary": "GET /v1/reports/scale — this replica's identity, pools and admission,\nand the caller's tenant's build-job backlog (SCALE-3).",
         "operationId": "scale_report",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -5458,6 +6493,34 @@
         "summary": "GET /v1/reports/usage",
         "operationId": "usage",
         "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows requested. Omit to keep this report's existing size.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass next_cursor from the same report with unchanged filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Only the report's fixed order is supported.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "group_by",
             "in": "query",
@@ -5758,7 +6821,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Change"
+                "$ref": "#/components/schemas/ReviewChange"
               }
             }
           },
@@ -6313,6 +7376,93 @@
         }
       }
     },
+    "/v1/session-holds": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "GET /v1/session-holds",
+        "operationId": "list_session_holds",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "description": "All holds of this session, ended ones too. Without it, the active holds of the tenant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Last session_id from the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionHoldList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "POST /v1/session-holds",
+        "operationId": "change_session_hold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionHoldRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown session, or no hold to end"
+          },
+          "410": {
+            "description": "the turns are already removed"
+          }
+        }
+      }
+    },
     "/v1/sessions/{id}": {
       "parameters": [
         {
@@ -6339,6 +7489,28 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after_ordinal",
+            "in": "query",
+            "description": "Only turns after the one with this number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many turns, the earliest first. At least 1. Fewer turns\nthan this mean that there are no more.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
           }
         ],
         "responses": {
@@ -6352,11 +7524,17 @@
               }
             }
           },
+          "400": {
+            "description": "limit 0"
+          },
           "403": {
             "description": "not your session"
           },
           "404": {
             "description": "unknown session"
+          },
+          "410": {
+            "description": "turns removed by the retention"
           }
         }
       }
@@ -6460,7 +7638,7 @@
             }
           },
           "403": {
-            "description": "uid/session mismatch, scope missing, or override-not-allowed"
+            "description": "Session access or scope missing, no permitted collections, or model override denied"
           },
           "410": {
             "description": "runbook removed"
@@ -6522,7 +7700,7 @@
             }
           },
           "403": {
-            "description": "uid/session mismatch, scope missing, or override-not-allowed"
+            "description": "Session access or scope missing, no permitted collections, or model override denied"
           }
         }
       }
@@ -6667,7 +7845,7 @@
         "tags": [
           "ingest"
         ],
-        "summary": "Upload current source bytes by tenant and logical path. The server verifies\nX-Content-Sha256 (when present) before commit; re-upload replaces the bytes.",
+        "summary": "Upload current source bytes by tenant and logical path. The server verifies\nX-Content-Sha256 (when present) before commit; re-upload replaces the bytes\nand all metadata. An upload without X-Document-Date removes an earlier date.",
         "operationId": "put_source",
         "parameters": [
           {
@@ -6698,6 +7876,18 @@
             "name": "X-Shape-Ref",
             "in": "header",
             "description": "shape binding for later chunking",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-Document-Date",
+            "in": "header",
+            "description": "calendar date of the document, YYYY-MM-DD; omit it when none is known",
             "required": false,
             "schema": {
               "type": [
@@ -7922,6 +9112,70 @@
         },
         "additionalProperties": false
       },
+      "Action": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "list"
+                ]
+              },
+              "after": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "jti",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "revoke"
+                ]
+              },
+              "jti": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "receipt"
+                ]
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
       "AdmissionPoolUsage": {
         "type": "object",
         "description": "One admission pool on one plane (R7/B3, `docs/ops/admission.md`).",
@@ -8081,6 +9335,27 @@
         },
         "additionalProperties": false
       },
+      "AnswerPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnswerReview"
+            }
+          },
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "AnswerRequest": {
         "type": "object",
         "required": [
@@ -8100,6 +9375,10 @@
               "null"
             ],
             "description": "Optional caller processing-policy pin; checked before sending any text."
+          },
+          "multi_collection": {
+            "type": "boolean",
+            "description": "Attribute each statement and report conflicts that the model proposes\nbetween collections. Without it nothing changes."
           },
           "question": {
             "type": "string"
@@ -8150,6 +9429,17 @@
               }
             ]
           },
+          "multi_collection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MultiCollectionDto",
+                "description": "Only when the request asks for it. An empty conflict list never\nestablishes agreement. Statement ranges refer to `content.answer`."
+              }
+            ]
+          },
           "output_tokens": {
             "type": "integer",
             "format": "int64",
@@ -8163,7 +9453,87 @@
             "items": {
               "$ref": "#/components/schemas/SourceReference"
             },
-            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original."
+            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original.\nWith `multi_collection` they include each passage named in the report."
+          }
+        }
+      },
+      "AnswerReview": {
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "state",
+          "collections",
+          "created_at",
+          "history"
+        ],
+        "properties": {
+          "answer": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "author": {
+            "type": "string"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "withdrawal": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8442,6 +9812,59 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Let one cloud workload act as this application without a key. Binding\nthe same workload again replaces its earlier binding.",
+            "required": [
+              "operation_id",
+              "application_id",
+              "workload",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "bind_workload"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "workload": {
+                "$ref": "#/components/schemas/WorkloadBinding"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "workload_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "unbind_workload"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "workload_id": {
+                "type": "string"
+              }
+            }
           }
         ]
       },
@@ -8470,6 +9893,16 @@
             "items": {
               "type": "string"
             }
+          },
+          "grant": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            ]
           },
           "operation_id": {
             "type": "string"
@@ -8673,7 +10106,7 @@
       },
       "AttributedStatementDto": {
         "type": "object",
-        "description": "Half-open UTF-8 byte range in completion.text. Only verified labels appear.",
+        "description": "Half-open UTF-8 byte range in completion.text of a turn or content.answer\nof a single question. Only verified labels appear.",
         "required": [
           "start",
           "end",
@@ -8796,7 +10229,14 @@
               "string",
               "null"
             ],
-            "description": "Keyset cursor for the next (older) page: pass it back as `before`.\nPresent only when this page was full — absence means the trail is\nexhausted."
+            "description": "Timestamp of the last entry sent, for the legacy before filter.\nPresent when more rows remain, even on a short page, and on an\nexactly full final page. Follow next_cursor until absent to keep\nentries with equal timestamps."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
           }
         }
       },
@@ -8910,6 +10350,13 @@
           "rows"
         ],
         "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "rows": {
             "type": "array",
             "items": {
@@ -9031,6 +10478,13 @@
           "day": {
             "type": "string"
           },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "partial_observations": {
             "type": "integer",
             "format": "int64",
@@ -9044,6 +10498,13 @@
           },
           "scope": {
             "type": "string"
+          },
+          "totals_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"page\" when counts and totals cover only this requested page."
           },
           "unknown_observations": {
             "type": "integer",
@@ -9121,7 +10582,7 @@
       },
       "BulkChunkRequest": {
         "type": "object",
-        "description": "One chunk of files for an open session. The envelope and limits match\n`POST /v1/ingest/batch` (at most 500 files, base64 content).",
+        "description": "One chunk of files for an open session. The envelope and limits match\n`POST /v1/ingest/batch` (at most 5,000 files, base64 content).",
         "required": [
           "files"
         ],
@@ -9256,7 +10717,7 @@
       },
       "BulkManifestEntry": {
         "type": "object",
-        "description": "One manifest entry: what the client intends to upload. `sha256` is the\ndeclared content hash (hex) verified against every received chunk file;\nthe diff against already-stored sources also compares it, so an identical\nre-run needs no bytes at all.",
+        "description": "One manifest entry: what the client intends to upload. `sha256` is the\ndeclared content hash (hex) verified against every received chunk file;\nthe diff against already-stored sources also compares it, so an identical\nre-run needs no bytes at all. An entry with another document date, or with\nnone where the source has one, owes its file again.",
         "required": [
           "filename",
           "sha256",
@@ -9269,6 +10730,13 @@
             "format": "int64",
             "minimum": 0
           },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Calendar date of the document, `YYYY-MM-DD`. The chunk file must state\nthe same date."
+          },
           "filename": {
             "type": "string"
           },
@@ -9277,6 +10745,74 @@
           },
           "sha256": {
             "type": "string"
+          }
+        }
+      },
+      "BulkManifestProgress": {
+        "type": "object",
+        "required": [
+          "bulk_id",
+          "status",
+          "total",
+          "received"
+        ],
+        "properties": {
+          "bulk_id": {
+            "type": "string"
+          },
+          "received": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkManifestRequest": {
+        "type": "object",
+        "description": "Start a session before sending any filenames.",
+        "required": [
+          "total"
+        ],
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkNeededPage": {
+        "type": "object",
+        "required": [
+          "needed"
+        ],
+        "properties": {
+          "needed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass this filename as `after` to continue. Absent on the last page."
           }
         }
       },
@@ -9329,6 +10865,27 @@
           "total": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkPartRequest": {
+        "type": "object",
+        "description": "Consecutive parts start at one. Replay the same entries in the same order.",
+        "required": [
+          "part",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkManifestEntry"
+            }
+          },
+          "part": {
+            "type": "integer",
+            "format": "int32",
             "minimum": 0
           }
         }
@@ -9391,9 +10948,45 @@
             },
             "description": "Filenames still owed bytes. Populated only when the request asks for\nit (`?include_needed=true`) — for a large manifest this is the resume\nwork list."
           },
+          "next_part": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "next_parts_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "part_sizes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
           "pending": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          },
+          "received": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Multipart only. Collecting sessions also report the next part and\nthe number of entries in each accepted part, in pages of 1,000.",
             "minimum": 0
           },
           "skipped_existing": {
@@ -9403,7 +10996,7 @@
           },
           "status": {
             "type": "string",
-            "description": "open | completed | expired"
+            "description": "collecting | open | completed | cancelled | expired"
           },
           "stored": {
             "type": "integer",
@@ -9457,6 +11050,33 @@
           "warns": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CacheUse": {
+        "type": "object",
+        "description": "One cache of this process.",
+        "required": [
+          "cache",
+          "limit_bytes",
+          "used_bytes"
+        ],
+        "properties": {
+          "cache": {
+            "type": "string",
+            "description": "`embedding`, `evidence`, `validation` or `l0` (open Datastore indexes),\nas in `munarium_cache_bytes`."
+          },
+          "limit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most bytes this cache keeps.",
+            "minimum": 0
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes kept now.",
             "minimum": 0
           }
         }
@@ -9521,7 +11141,8 @@
           "installation_id",
           "recovery_epoch",
           "continuity",
-          "capabilities"
+          "capabilities",
+          "postgres_features"
         ],
         "properties": {
           "capabilities": {
@@ -9555,6 +11176,13 @@
             "type": "string",
             "format": "date-time"
           },
+          "postgres_features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresFeature"
+            },
+            "description": "Features that need PostgreSQL, and what this replica does with them."
+          },
           "recovery_epoch": {
             "type": [
               "integer",
@@ -9583,44 +11211,47 @@
           "unavailable"
         ]
       },
-      "Change": {
+      "CertificationDto": {
         "type": "object",
         "required": [
-          "expected_head",
-          "action"
+          "id",
+          "reviewed_at"
         ],
         "properties": {
-          "action": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reviewed_at": {
             "type": "string"
-          },
-          "decision": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "expected_head": {
+          }
+        }
+      },
+      "CertifiedSetting": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CertifyAnswer": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
             "type": "integer",
             "format": "int64"
           },
           "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "superseding_claim": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "vocabulary_revision": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -10007,7 +11638,7 @@
         "properties": {
           "activated": {
             "type": "boolean",
-            "description": "False = the CAS found a different active version; the pointer is\nuntouched and the built version stays valid."
+            "description": "False = the CAS found a different active version; the pointer is\nuntouched and the built version stays valid. Also false while `waits`."
           },
           "active": {
             "type": [
@@ -10015,6 +11646,10 @@
               "null"
             ],
             "description": "The collection's active version AFTER this call, whichever way it went."
+          },
+          "waits": {
+            "type": "boolean",
+            "description": "The version becomes active by itself as soon as every live search\nServer has it open. Another activation of the collection ends the wait."
           }
         }
       },
@@ -10207,6 +11842,10 @@
               "type": "string"
             }
           },
+          "decline_certified": {
+            "type": "boolean",
+            "description": "Always take the ordinary path."
+          },
           "effective_on": {
             "type": [
               "string",
@@ -10219,7 +11858,11 @@
               "object",
               "null"
             ],
-            "description": "Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys."
+            "description": "Optional publication_ids, source_path_prefixes, media_types and an inclusive document_date range. Match any value in each list and all supplied keys."
+          },
+          "multi_collection": {
+            "type": "boolean",
+            "description": "Attribute each statement and report conflicts that the model proposes\nbetween the named collections. Without it nothing changes."
           },
           "question": {
             "type": "string"
@@ -10240,6 +11883,16 @@
               "effective_on"
             ],
             "properties": {
+              "certification": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CertificationDto"
+                  }
+                ]
+              },
               "documents_without_metadata_left_out": {
                 "type": [
                   "boolean",
@@ -10562,6 +12215,106 @@
           }
         }
       },
+      "ConnectionPlan": {
+        "type": "object",
+        "description": "Connections of the whole installation against what the database permits.",
+        "required": [
+          "through_pooler",
+          "pool_connections",
+          "pool_source",
+          "other_connections",
+          "planned_servers",
+          "planned_connections",
+          "update_connections"
+        ],
+        "properties": {
+          "fits": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `update_connections` is permitted. Null if that is unknown."
+          },
+          "other_connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUse"
+            },
+            "description": "Connections this process can open beside that pool."
+          },
+          "permitted_connections": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Connections that PostgreSQL permits this role in this database. Null\nbehind a transaction pooler, which shares them out, or if the value\ncould not be read.",
+            "minimum": 0
+          },
+          "planned_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "What that many Servers can open together.",
+            "minimum": 0
+          },
+          "planned_servers": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`MUNARIUM_REPLICA_COUNT`: the most Servers the deployer permits.",
+            "minimum": 0
+          },
+          "pool_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Request connections after reserving the Code Mode seal clients.",
+            "minimum": 0
+          },
+          "pool_source": {
+            "type": "string",
+            "description": "`environment`, `processors`, `database` or `default`."
+          },
+          "standby": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StandbyPlan",
+                "description": "Separate from the primary totals and their fit check."
+              }
+            ]
+          },
+          "through_pooler": {
+            "type": "boolean",
+            "description": "Whether Server reaches the database through a transaction pooler."
+          },
+          "update_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The same during a rolling update, when old and new Servers overlap.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConnectionUse": {
+        "type": "object",
+        "description": "Connections that one part of a process can open.",
+        "required": [
+          "part",
+          "connections"
+        ],
+        "properties": {
+          "connections": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "part": {
+            "type": "string",
+            "description": "`heartbeat`, `run_leases`, `table_work`, `compute_claims`, `compute_lookups`,\n`compute_seals` or `audit_export`."
+          }
+        }
+      },
       "ConsoleAction": {
         "type": "object",
         "required": [
@@ -10683,6 +12436,13 @@
               "string",
               "null"
             ]
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
           },
           "rows": {
             "type": "array",
@@ -11563,6 +13323,13 @@
           "rows"
         ],
         "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "rows": {
             "type": "array",
             "items": {
@@ -11571,6 +13338,153 @@
           },
           "window": {
             "type": "string"
+          }
+        }
+      },
+      "Evaluation": {
+        "type": "object",
+        "required": [
+          "id",
+          "runbook_ref",
+          "state",
+          "stop",
+          "created_by",
+          "created_at",
+          "questions",
+          "done",
+          "passed",
+          "failed",
+          "parallel",
+          "delete_keys",
+          "plan"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "Who started the run, or who uploaded it before the start."
+          },
+          "delete_keys": {
+            "type": "boolean",
+            "description": "Whether the keys are deleted when the run finishes."
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Questions with an outcome, also those that were interrupted."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "keys_deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the keys were deleted. Null while Server stores them."
+          },
+          "parallel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Most questions of this run that are asked at the same time."
+          },
+          "passed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plan": {
+            "type": "object",
+            "description": "The caller, the limits and the largest number of model calls."
+          },
+          "questions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runbook_ref": {
+            "type": "string",
+            "description": "The frozen runbook version."
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`prepared`, `active`, `stopped`, `ending` or `finished`."
+          },
+          "stop": {
+            "type": "string",
+            "description": "Why the run stopped or ended early. Empty otherwise."
+          }
+        }
+      },
+      "EvaluationList": {
+        "type": "object",
+        "required": [
+          "evaluations"
+        ],
+        "properties": {
+          "evaluations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evaluation"
+            },
+            "description": "The newest first."
+          },
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send it as `before` for older evaluations."
+          }
+        }
+      },
+      "EvaluationResult": {
+        "type": "object",
+        "required": [
+          "evaluation",
+          "rows"
+        ],
+        "properties": {
+          "evaluation": {
+            "$ref": "#/components/schemas/Evaluation"
+          },
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Send it as `after` for the next questions."
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The measures, as in a report of `mmctl eval run` without its rows.\nNull until the run has finished."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Questions in the order of the file. `answer` is the text in the\nsession. It is null, with a reason in `withheld`, if a source of the\nanswer may no longer be shown."
           }
         }
       },
@@ -11630,6 +13544,10 @@
           },
           "evidence_id": {
             "type": "string"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True if older accesses exist beyond `limit`. Absent otherwise."
           }
         }
       },
@@ -11773,6 +13691,20 @@
             "type": "integer",
             "format": "int64",
             "description": "Turns on the legacy document path."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
+          "turns_complete_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The report begins before this time, and earlier turns can be missing:\nthe session retention has removed some. Absent if all turns are there."
           },
           "window": {
             "type": "string"
@@ -11962,6 +13894,10 @@
             "items": {
               "$ref": "#/components/schemas/StoredFindingDto"
             }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True if more findings match than `limit`, or than 1,000 without a `limit`. Absent otherwise."
           }
         }
       },
@@ -12023,6 +13959,57 @@
             ]
           }
         }
+      },
+      "GrantCommand": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Action"
+          },
+          {
+            "type": "object",
+            "required": [
+              "tenant",
+              "application_id"
+            ],
+            "properties": {
+              "application_id": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "GrantKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "service"
+        ]
+      },
+      "GrantRequest": {
+        "type": "object",
+        "required": [
+          "purpose",
+          "rule_id"
+        ],
+        "properties": {
+          "identity_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "HeadResponse": {
         "type": "object",
@@ -12556,6 +14543,10 @@
             "items": {
               "$ref": "#/components/schemas/IndexBuildJobDto"
             }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True if older jobs exist beyond the newest 50. Absent otherwise."
           }
         }
       },
@@ -12588,7 +14579,7 @@
               "string",
               "null"
             ],
-            "description": "`extracting` | `versions` | `sealing` | `publishing` | `uploading`.\nAbsent before the holder reaches its first boundary, and for a job\nrun by a builder that records no progress."
+            "description": "`waiting_memory` while pending, then `extracting`, `versions`,\n`sealing`, `publishing` or `uploading` during a claim. Absent if\nno phase has been recorded since the last claim."
           },
           "state": {
             "type": "string"
@@ -13042,6 +15033,13 @@
             "type": "string",
             "format": "date-time"
           },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "to": {
             "type": "string",
             "format": "date-time"
@@ -13289,6 +15287,13 @@
           "content_base64": {
             "type": "string"
           },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Calendar date of the document, `YYYY-MM-DD`, as the caller knows it.\nNothing else supplies it. Every upload states all metadata of its path:\nwithout this field an earlier date is removed, and the result says so."
+          },
           "filename": {
             "type": "string"
           },
@@ -13318,6 +15323,17 @@
             },
             "description": "Collections this file is now bound to (from this call)."
           },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calendar date stored with the source. Absent = none was stated."
+          },
+          "document_date_removed": {
+            "type": "boolean",
+            "description": "`true` when the path had a document date and this upload stated none,\nso that the date is gone. Absent otherwise."
+          },
           "error": {
             "type": [
               "string",
@@ -13326,7 +15342,7 @@
           },
           "existed": {
             "type": "boolean",
-            "description": "True only when this path already held these exact bytes — a genuine\nidempotent replay. Re-uploading a path with NEW content reports false,\nbecause a rebuild is now owed."
+            "description": "True only when this path already held these exact bytes with the same\ndocument date — a genuine idempotent replay. Re-uploading a path with\nNEW content or another date reports false, because a rebuild is now owed."
           },
           "filename": {
             "type": "string"
@@ -13469,7 +15485,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Optional TTL override; clamped to the server's 24 h ceiling.",
+            "description": "Optional TTL override in seconds, 1 to 86400. Server 1.7 uses the\nnearest permitted value with a notice. Server 1.8 refuses others.",
             "minimum": 0
           },
           "uid": {
@@ -13547,6 +15563,10 @@
           "supports_completeness": {
             "type": "boolean",
             "description": "Whether an answer may make a completeness claim on THIS layer.\nDocument hits are always false: retrieval returns what it found, never\na proof that nothing else exists."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True if a facts layer left out older facts because of `newestFacts`. Absent otherwise."
           }
         }
       },
@@ -13583,6 +15603,7 @@
           "description",
           "unit",
           "minimum",
+          "out_of_range",
           "fixed",
           "class",
           "source",
@@ -13624,6 +15645,10 @@
           "name": {
             "type": "string"
           },
+          "out_of_range": {
+            "type": "string",
+            "description": "What happens to a value outside the range: `refused`, `adjusted` to\nthe nearest permitted value with a message, or `capped` by Server\nitself. `adjusted_until_1.8` and `accepted_until_1.8` still work with\na notice and are refused starting with Server 1.8."
+          },
           "owner": {
             "type": "string"
           },
@@ -13635,6 +15660,15 @@
           },
           "unit": {
             "type": "string"
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Issued capacity, including unspent grants on other replicas.",
+            "minimum": 0
           },
           "value": {
             "type": [
@@ -13731,6 +15765,37 @@
           }
         }
       },
+      "LiveSearchServer": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "ready"
+        ],
+        "properties": {
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `MUNARIUM_SEARCH_GROUP`."
+          },
+          "instance_id": {
+            "type": "string",
+            "description": "Its `MUNARIUM_INSTANCE_ID`, else its host name."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether it has every index that searches need open. With groups, its\nparts of them."
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `MUNARIUM_SERVER_ZONE`."
+          }
+        }
+      },
       "LockAnchorRequest": {
         "type": "object",
         "required": [
@@ -13810,6 +15875,13 @@
               "$ref": "#/components/schemas/MatrixDataViewDto"
             },
             "description": "Data views declared across the tenant's applied runbooks."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
           }
         }
       },
@@ -13903,6 +15975,66 @@
           }
         ],
         "description": "`GET /v1/max-tokens`, and what `POST /v1/max-tokens` answers with: the\neffective budgets (flattened, so a GET body round-trips into a POST) plus\nwhere they come from."
+      },
+      "MemoryPlan": {
+        "type": "object",
+        "description": "Request memory, audit records and caches of this process against its\ncontainer.",
+        "required": [
+          "request_bytes",
+          "audit_bytes",
+          "caches",
+          "planned_bytes",
+          "small_bodies_bytes"
+        ],
+        "properties": {
+          "audit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The pool for audit records, `audit.memory_bytes`.",
+            "minimum": 0
+          },
+          "caches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CacheUse"
+            },
+            "description": "The caches, each with its own limit."
+          },
+          "container_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The memory limit of the container. Null when none was found.",
+            "minimum": 0
+          },
+          "fits": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `planned_bytes` is less than the container's limit, which also\nhas to hold small requests and replies, the program and its working\nmemory. Null without a limit."
+          },
+          "planned_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Request memory, audit records and all caches when each is full.",
+            "minimum": 0
+          },
+          "request_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The pool for large requests and replies, `request.memory_bytes`.",
+            "minimum": 0
+          },
+          "small_bodies_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What small requests and replies may take beside these pools if every\nrequest slot of REST and gRPC holds one of 2 MiB. They are not counted\none by one and not part of `planned_bytes`, because most are far smaller.",
+            "minimum": 0
+          }
+        }
       },
       "ModelComparison": {
         "type": "object",
@@ -14304,6 +16436,13 @@
               "type": "string"
             }
           },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "observed_input_tokens": {
             "type": "string"
           },
@@ -14312,6 +16451,13 @@
           },
           "scope": {
             "type": "string"
+          },
+          "totals_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"page\" when counts and totals cover only this requested page."
           },
           "unrecorded_attempts": {
             "type": [
@@ -14616,6 +16762,25 @@
             "items": {
               "$ref": "#/components/schemas/PatternSummaryDto"
             }
+          }
+        }
+      },
+      "PostgresFeature": {
+        "type": "object",
+        "required": [
+          "id",
+          "description",
+          "support"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "support": {
+            "$ref": "#/components/schemas/StoreSupport"
           }
         }
       },
@@ -15176,7 +17341,7 @@
         "properties": {
           "already_existed": {
             "type": "boolean",
-            "description": "True only when this path already held these exact bytes. Re-uploading\na path with NEW content is an update, and reports false."
+            "description": "True only when this path already held these exact bytes with the same\ndocument date. Re-uploading a path with NEW content or another date is\nan update, and reports false."
           },
           "bytes_len": {
             "type": "integer",
@@ -15186,6 +17351,17 @@
           "content_hash": {
             "type": "string",
             "description": "hex sha-256 — integrity of the stored bytes."
+          },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calendar date stored with the source. Absent = none was stated."
+          },
+          "document_date_removed": {
+            "type": "boolean",
+            "description": "`true` when the path had a document date and this upload stated none,\nso that the date is gone. Absent otherwise."
           },
           "source_id": {
             "type": "string",
@@ -15261,6 +17437,41 @@
               "null"
             ],
             "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaChange": {
+        "type": "object",
+        "required": [
+          "quota",
+          "revision"
+        ],
+        "properties": {
+          "application_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clear": {
+            "type": "boolean"
+          },
+          "quota": {
+            "type": "string",
+            "description": "requests_per_minute, ingested_bytes_per_day or stored_bytes."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The current revision, or zero for a new policy."
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -15543,6 +17754,17 @@
             "format": "int64",
             "description": "Unix seconds. Set this to the review deadline when review is required."
           },
+          "grant_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GrantKind",
+                "description": "When present, this key can only issue the specified kind of read grant."
+              }
+            ]
+          },
           "max_ttl_secs": {
             "type": "integer",
             "format": "int64",
@@ -15634,7 +17856,7 @@
               "boolean",
               "null"
             ],
-            "description": "True when more replicas are live than `replica_count` allows: the\nprovider limits are then divided too few ways. Null when unavailable."
+            "description": "True when more replicas are live than `replica_count` states: the\ndatabase connections are planned for that number. Null when unavailable."
           },
           "mcp_generation_policy_mismatch": {
             "type": [
@@ -15657,6 +17879,20 @@
             ],
             "description": "Whether the answering replica and live members have different tool sets files.\nAbsent when membership is unavailable or no replica has a file."
           },
+          "quota_configuration_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when live replicas name different tenants in\n`MUNARIUM_QUOTA_OPERATORS`. Omitted when none does or when unavailable."
+          },
+          "quota_setting_missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Live replicas that run without the operator of an active quota. They\ncount requests and uploads, and need a restart with the setting."
+          },
           "reason": {
             "type": [
               "string",
@@ -15674,6 +17910,13 @@
           "status": {
             "type": "string",
             "description": "`observed`, or `unavailable` when the heartbeat read failed or timed\nout (the count is then null, never 0)."
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveReplica"
+            },
+            "description": "Replicas that stopped reporting in the last 10 minutes without signing\noff. Changes that every replica must support wait for them. Omitted\nwhen there is none."
           }
         }
       },
@@ -15779,7 +18022,7 @@
       "ReviewAction": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Change"
+            "$ref": "#/components/schemas/ReviewChange"
           },
           {
             "type": "object",
@@ -15826,6 +18069,48 @@
             }
           }
         ]
+      },
+      "ReviewChange": {
+        "type": "object",
+        "required": [
+          "expected_head",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_head": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseding_claim": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vocabulary_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
       },
       "ReviewDetail": {
         "type": "object",
@@ -16308,6 +18593,7 @@
           "builder_enabled",
           "admission",
           "build_queue",
+          "memory",
           "replica_membership"
         ],
         "properties": {
@@ -16341,6 +18627,17 @@
             "type": "string",
             "description": "The replica that answered: `MUNARIUM_INSTANCE_ID`, else the host name."
           },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryPlan",
+            "description": "Request memory and caches of this process against its container."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "observed_replicas": {
             "type": [
               "integer",
@@ -16353,12 +18650,34 @@
           "replica_count": {
             "type": "integer",
             "format": "int32",
-            "description": "`MUNARIUM_REPLICA_COUNT` this process runs with: the divisor of each\nprovider RPM/TPM limit. 1 is also the default when it is unset.",
+            "description": "`MUNARIUM_REPLICA_COUNT` this process runs with. 1 is also the default\nwhen it is unset. Provider limits do not depend on it.",
             "minimum": 0
           },
           "replica_membership": {
             "$ref": "#/components/schemas/ReplicaMembership",
             "description": "The live replicas and the warning when they exceed `replica_count`."
+          },
+          "search_servers": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchServersReport",
+                "description": "The Servers that hold the search indexes for others. Omitted if none\ndoes."
+              }
+            ]
+          },
+          "sizing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Sizing",
+                "description": "How this process was sized at startup, and whether the connections of\nall planned Servers fit into the database. Null if it was not sized."
+              }
+            ]
           },
           "version": {
             "type": "string",
@@ -16368,7 +18687,7 @@
       },
       "SealEvidenceRequest": {
         "type": "object",
-        "description": "`POST /v1/evidence` — seal an artifact.\n\nTwo forms in one route, distinguished by whether `bytes_base64` is present:\n\n- **inline** (bytes present, at or under the 1 MiB cap): manifest and bytes\n  arrive together and commit atomically in one round-trip. This is the\n  common case — a query result backing one answer — and keeping it to a\n  single call is why the mode-B seal path does not cost a turn two\n  round-trips.\n- **grant** (bytes absent): the server registers the manifest, assigns an\n  id, and returns a short-lived single-use grant to `PUT` the bytes. For\n  sync-run counts and observation batches, which are large.\n\nThe manifest is the vendored contract's `EvidenceManifest`\n(`contract/matrix/evidence-manifest.schema.json`), carried verbatim.",
+        "description": "`POST /v1/evidence` — seal an artifact.\n\nTwo forms in one route, distinguished by whether `bytes_base64` is present:\n\n- **inline** (bytes present, at or under the 8 MiB decoded cap): manifest and bytes\n  arrive together and commit atomically in one round-trip. This is the\n  common case — a query result backing one answer — and keeping it to a\n  single call is why the mode-B seal path does not cost a turn two\n  round-trips.\n- **grant** (bytes absent): the server registers the manifest, assigns an\n  id, and returns a short-lived single-use grant to `PUT` the bytes. For\n  sync-run counts and observation batches, which are large.\n\nThe manifest is the vendored contract's `EvidenceManifest`\n(`contract/matrix/evidence-manifest.schema.json`), carried verbatim.",
         "required": [
           "manifest"
         ],
@@ -16454,6 +18773,75 @@
             "format": "int32",
             "description": "Disclosure format version; currently 1.",
             "minimum": 0
+          }
+        }
+      },
+      "SearchGroup": {
+        "type": "object",
+        "description": "Search Servers that hold the same parts of every index.",
+        "required": [
+          "name",
+          "listed",
+          "ready",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The bytes on the fullest of its disks."
+          },
+          "free_disk_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "On the disk with the least room."
+          },
+          "largest_part_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "listed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many the newest list names. Zero if the group leaves.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of the search Servers that the list names said so to the\nServer that answered.",
+            "minimum": 0
+          }
+        }
+      },
+      "SearchGroupList": {
+        "type": "object",
+        "description": "A named list that divides the parts of every index over groups.",
+        "required": [
+          "name",
+          "digest",
+          "complete"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "The Server that answered found every part open on two of the search\nServers that the list names, or on the only one. Only then does it ask\nthem in place of others."
+          },
+          "digest": {
+            "type": "string",
+            "description": "The same on two Servers only if their lists are the same."
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -16583,7 +18971,7 @@
               "object",
               "null"
             ],
-            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Optional source_path_prefixes\nand media_types restrict both search legs before ranking."
+            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Optional source_path_prefixes\nand media_types and an inclusive document_date range restrict both\nsearch legs before ranking."
           },
           "index_version": {
             "type": [
@@ -16630,6 +19018,68 @@
             "items": {
               "$ref": "#/components/schemas/SearchHitDto"
             }
+          }
+        }
+      },
+      "SearchServersReport": {
+        "type": "object",
+        "description": "The search Servers of this environment.",
+        "required": [
+          "status",
+          "lists",
+          "groups",
+          "live",
+          "waiting",
+          "warnings"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchGroup"
+            },
+            "description": "The groups of those lists."
+          },
+          "listed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many `MUNARIUM_SEARCH_SERVERS` names on the Server that answered.\nOmitted if that Server holds the indexes itself.",
+            "minimum": 0
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchGroupList"
+            },
+            "description": "The list of groups on the Server that answered, and the one that it\nreplaces. Empty if every search Server holds every index."
+          },
+          "live": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveSearchServer"
+            },
+            "description": "Those that have reported lately."
+          },
+          "status": {
+            "type": "string",
+            "description": "`observed`, or `unavailable` when they could not be read."
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WaitingVersion"
+            },
+            "description": "Index versions of this tenant that the search Servers open now."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What needs attention, in plain words."
           }
         }
       },
@@ -16748,6 +19198,91 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "SessionHoldList": {
+        "type": "object",
+        "required": [
+          "holds"
+        ],
+        "properties": {
+          "holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionHoldRecord"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value of `after` for the next page. Absent on the last page."
+          }
+        }
+      },
+      "SessionHoldRecord": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "reason",
+          "set_by",
+          "set_at"
+        ],
+        "properties": {
+          "end_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This and the next two are absent while the hold is active."
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "set_at": {
+            "type": "string"
+          },
+          "set_by": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionHoldRequest": {
+        "type": "object",
+        "description": "Keeps the turns of a session beyond the retention, or ends that.",
+        "required": [
+          "session_id",
+          "action",
+          "reason"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "set | end"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Recorded with the hold."
+          },
+          "session_id": {
+            "type": "string"
           }
         }
       },
@@ -16908,6 +19443,44 @@
           "block"
         ]
       },
+      "Sizing": {
+        "type": "object",
+        "description": "How this process was sized at startup.",
+        "required": [
+          "processors",
+          "requests_per_plane",
+          "requests_source"
+        ],
+        "properties": {
+          "database": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConnectionPlan",
+                "description": "Null on the memory store."
+              }
+            ]
+          },
+          "processors": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Processors this process may use.",
+            "minimum": 0
+          },
+          "requests_per_plane": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests at once on each of REST and gRPC, `requests.plane`.",
+            "minimum": 0
+          },
+          "requests_source": {
+            "type": "string",
+            "description": "`environment`, `processors`, `audit_memory` or `default`."
+          }
+        }
+      },
       "SkippedCollectionDto": {
         "type": "object",
         "description": "A permitted collection a turn did not search, and why.",
@@ -16957,6 +19530,13 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calendar date stated at upload. Absent = none was stated."
           },
           "extraction_method": {
             "type": [
@@ -17028,6 +19608,20 @@
             "description": "One-based physical page, when the cited chunk lies on one known page.",
             "minimum": 0
           },
+          "page_basis": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`document` for a page of the file itself, or `last_saved_layout` for a\nWord file, whose pages can differ in another program."
+          },
+          "page_missing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `page` is null: `several_pages` (the chunk crosses a page break),\n`older_extraction` (the index version has no such record),\n`not_measured` (no position was recorded), `no_fixed_layout` (the\nformat has no fixed pages), `not_recorded` (a Word file records no page\nbreaks of its last save) or `records_disagree` (its breaks do not match\nits page count)."
+          },
           "parent_collection_id": {
             "type": [
               "string",
@@ -17047,9 +19641,23 @@
               },
               {
                 "$ref": "#/components/schemas/PageRegion",
-                "description": "Bounds in points from the top-left of the page, if measured."
+                "description": "Bounds in points from the top-left of the page, if measured. Set only\nwhen this rectangle contains no text outside the cited chunk."
               }
             ]
+          },
+          "region_missing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `region` is null. `regions` can still hold the lines, as with\n`part_of_line` (the chunk begins or ends within a line and that line has\nno certain rectangle), `other_text_inside` (one rectangle would cover\ntext that is not cited) and `other_text_unplaced` (other text of the page\nhas no known place). The other values: `several_pages`,\n`older_extraction`, `not_measured`, `no_fixed_layout`, `rotated_page`,\n`rotated_text`, `vertical_text` (the page or line is not upright),\n`font_metrics_missing` (no character sizes), `unsupported_text_operator`\n(a text command that the reader skips), `readings_differ` (two readings\nfound different text), `text_outside_page` (outside the page or hidden),\n`clipped_text` (partly hidden by an outline that is no upright rectangle)\nand `too_many_lines` (more lines than a citation or a document holds)."
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageRegion"
+            },
+            "description": "One rectangle for each line of the cited chunk, in reading order."
           },
           "source_content_hash": {
             "type": "string"
@@ -17136,6 +19744,35 @@
         },
         "additionalProperties": false
       },
+      "StandbyPlan": {
+        "type": "object",
+        "description": "Configured ceilings for the separate, lazily opened standby pool.",
+        "required": [
+          "pool_connections",
+          "planned_connections",
+          "update_connections"
+        ],
+        "properties": {
+          "planned_connections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All planned Servers together.",
+            "minimum": 0
+          },
+          "pool_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Connections per Server.",
+            "minimum": 0
+          },
+          "update_connections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All Servers including overlap during a rolling update.",
+            "minimum": 0
+          }
+        }
+      },
       "StatementLimitsDto": {
         "type": "object",
         "description": "Thresholds are inclusive lower bounds for one enrolled reranker identity.",
@@ -17199,7 +19836,7 @@
           },
           "result": {
             "type": "string",
-            "description": "supported, weak, unsupported, not_checked or not_statement."
+            "description": "supported, weak, unsupported, not_checked or not_statement. A score of\nthe configured model against its limits, not a check of the statement."
           },
           "start": {
             "type": "integer",
@@ -17210,7 +19847,7 @@
       },
       "StatementSupportDto": {
         "type": "object",
-        "description": "Counts and results for one completing turn, including unscored spans.",
+        "description": "Counts and results for one completing turn, including unscored spans.\n`supported` is a score of the configured model, not a check of the statement.",
         "required": [
           "mode",
           "refused",
@@ -17348,6 +19985,16 @@
           "refused",
           "unreachable",
           "error"
+        ]
+      },
+      "StoreSupport": {
+        "type": "string",
+        "description": "What a caller can expect of a feature on the answering replica.",
+        "enum": [
+          "stored",
+          "refused",
+          "not_recorded",
+          "until_restart"
         ]
       },
       "StoredFindingDto": {
@@ -17548,6 +20195,10 @@
             "items": {
               "$ref": "#/components/schemas/TokenInfoDto"
             }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True if more tokens match than the newest 500 in this list. Absent otherwise."
           }
         }
       },
@@ -17562,6 +20213,17 @@
           "output_tokens"
         ],
         "properties": {
+          "certification": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CertificationDto",
+                "description": "Present only when a reviewer-certified answer was reused."
+              }
+            ]
+          },
           "input_tokens": {
             "type": "integer",
             "format": "int64",
@@ -18150,6 +20812,10 @@
               },
               "supports_completeness": {
                 "type": "boolean"
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "True if a facts layer left out older facts because of `newestFacts`. Absent otherwise."
               }
             }
           },
@@ -18239,12 +20905,16 @@
             ],
             "description": "Run the runbook's completion step (when the spec declares one)."
           },
+          "decline_certified": {
+            "type": "boolean",
+            "description": "Always take the ordinary path, including for evaluation."
+          },
           "filter": {
             "type": [
               "object",
               "null"
             ],
-            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields."
           },
           "model_override": {
             "oneOf": [
@@ -18405,6 +21075,36 @@
           }
         }
       },
+      "Usage": {
+        "type": "object",
+        "required": [
+          "quota",
+          "revision",
+          "used"
+        ],
+        "properties": {
+          "quota": {
+            "type": "string",
+            "description": "requests_per_minute, ingested_bytes_per_day or stored_bytes."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Grants issued in this UTC minute, or committed content bytes."
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "UsageResponse": {
         "type": "object",
         "required": [
@@ -18422,6 +21122,13 @@
             "type": "string",
             "description": "uid | session | runbook | collection"
           },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continue with cursor and the same filters. Absent on the last page."
+          },
           "rows": {
             "type": "array",
             "items": {
@@ -18433,6 +21140,13 @@
               "string",
               "null"
             ]
+          },
+          "turns_complete_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The report begins before this time, and earlier turns can be missing:\nthe session retention has removed some. Absent if all turns are there."
           }
         }
       },
@@ -18452,6 +21166,14 @@
               "null"
             ],
             "format": "double"
+          },
+          "certified_answers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Reused questions, including standalone collection queries. Absent at zero."
           },
           "completion_input_tokens": {
             "type": "integer",
@@ -18778,12 +21500,19 @@
           "collection": {
             "type": "string"
           },
+          "disclose_execution": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` adds an `execution` object to the response, as on `/v1/search`."
+          },
           "filter": {
             "type": [
               "object",
               "null"
             ],
-            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields."
           },
           "index_version": {
             "type": [
@@ -18830,6 +21559,17 @@
                   "null"
                 ],
                 "description": "Missing values cannot match. This describes the rule without a count."
+              },
+              "execution": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SearchExecutionDto",
+                    "description": "Present if `disclose_execution` asked for it, and for a collection with\ninference stages also without it."
+                  }
+                ]
               },
               "expanded_query": {
                 "type": "string"
@@ -18940,6 +21680,91 @@
                 "$ref": "#/components/schemas/Sampling"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WaitingVersion": {
+        "type": "object",
+        "required": [
+          "scope_kind",
+          "scope_id",
+          "index_version_id",
+          "activates",
+          "seconds"
+        ],
+        "properties": {
+          "activates": {
+            "type": "boolean",
+            "description": "It becomes active by itself. If false, it is only opened."
+          },
+          "ended_because": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the wait has ended without a change."
+          },
+          "index_version_id": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "scope_kind": {
+            "type": "string",
+            "description": "`collection` or `shape`."
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "WithdrawAnswer": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkloadBinding": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "subject",
+          "stable_id",
+          "expires_at"
+        ],
+        "properties": {
+          "authorized_party": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `azp` claim when the platform sets one."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, not later than the review deadline."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Issuer of the identity token, as in the tenant's workload settings."
+          },
+          "stable_id": {
+            "type": "string",
+            "description": "The ID that the platform never gives to a second workload, taken from\nthe claim that the workload settings name."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Exact `sub` of the token. There are no patterns."
           }
         },
         "additionalProperties": false

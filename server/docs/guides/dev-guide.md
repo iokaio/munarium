@@ -323,7 +323,9 @@ counters all draw from the same counting domain. This may sound like minor
 bookkeeping. It is the key decision that makes point-in-time reconstruction
 *exact*. Because there is one clock, "the state
 as of seq 41" is a complete, unambiguous description of everything, not a
-best-effort join across five tables with five notions of time.
+best-effort join across five tables with five notions of time. A write to a
+parent version also takes a number above those of its children, so it never
+changes a pinned read of a child.
 
 **3. Pins bound everything.** Any read of facts, open promises, counters,
 anchors, or the composed context brief can be pinned `as_of` a sequence
@@ -388,8 +390,8 @@ Cloud credentials come from each platform's ambient identity, and recorded
 URIs never contain a credential.
 
 **Retrieval as versioned infrastructure.** At index time, the system extracts
-DOCX and PDF text layers locally. It can also use optional OCR or a paid
-document-intelligence service for scans that local tools cannot read. The
+DOCX and PDF text layers locally. It can use a paid document-intelligence
+service for scans that local tools cannot read. The
 system chunks and embeds documents per a declarative *shape*. It then indexes them into
 *collections*. Each has an access level and optional compartments, so
 retrieval is filtered by clearance before ranking, not after.
@@ -1178,7 +1180,7 @@ The full kit for a platform developer:
   `$env:USERPROFILE\.cargo\bin\cargo.exe`. This lets the test ladder work even
   in a shell whose profile never loaded the cargo environment. The scripts
   are written for the machine you have, not the one the docs imagine.
-- **Docker Desktop.** Postgres, MinIO, the Envoy gateway profile, and the
+- **Docker Desktop.** Postgres, the S3 service, the Envoy gateway profile, and the
   image build all live in compose. Have it running before the ladder below.
   The compose CLI errors are vague when the daemon is down.
 - **The `py` launcher.** The drift checks are scripts that verify the
@@ -1202,7 +1204,7 @@ Read this section before your first mystery failure. The cause is usually a
 port. The Introduction's standards stated the two-world rule. Here is the
 whole map, followed by the reasons.
 
-![The port landscape: canonical ports 443, 8080, 50051 and 9090; from-source alternates 18080, 15051, 19090 and 18443; test tiers on 18080/15051/19090 for black-box and 18081/19091 for the platform surface, with Postgres on host 5433 and MinIO on 9000/9001. A script reaps only a stale munarium-server on the alternate ports and refuses to touch anything else](images/ch2-port-map.svg)
+![The port landscape: canonical ports 443, 8080, 50051 and 9090; from-source alternates 18080, 15051, 19090 and 18443; test tiers on 18080/15051/19090 for black-box and 18081/19091 for the platform surface, with Postgres on host 5433 and the S3 service on 9000. A script reaps only a stale munarium-server on the alternate ports and refuses to touch anything else](images/ch2-port-map.svg)
 
 The **canonical world** is what the server considers its own defaults and
 what compose publishes: REST on 8080, direct gRPC on 50051, ops on 9090,
@@ -1237,10 +1239,10 @@ and the cluster tier's two instances take 18082/19092 and 18083/19093
 Backing services get the same treatment. Compose publishes Postgres on host
 **5433** and maps it to the container's 5432. This prevents a collision with
 a native Postgres install on 5432. That is why every connection string in
-the scripts reads `localhost:5433`. MinIO takes 9000 for its S3 API and 9001
-for its console when you enable `--profile s3`.
+the scripts reads `localhost:5433`. The S3 service takes 9000 when you
+enable `--profile s3`.
 
-The server, gateway, and MinIO host ports are all variables in
+The server, gateway, and S3 host ports are all variables in
 `docker-compose.yml`, such as `${MUNARIUM_HOST_HTTP:-8080}`. A machine with
 different conflicts can remap them with environment variables instead of
 editing the file. `localdeploy.ps1` sets those variables from its parameters.
@@ -1312,7 +1314,7 @@ The many `0 passed` lines are normal. Every crate gets a doc-test harness,
 even if it has no doc-tests. Binary targets get empty harnesses too.
 
 The suite passing without a database is also expected. Tests that need
-external state, such as Postgres, MinIO, or provider keys, skip when their
+external state, such as Postgres, S3, or provider keys, skip when their
 gate environment variable is unset. Section 3 names this practice, and §7
 examines it. A red bare run is *always* a real failure.
 
@@ -1632,7 +1634,7 @@ as the table you will keep in your head (four tiers through v0.1.2; the
 | 2 | `-Postgres` | Docker (compose pg on :5433) | un-skips the pg-gated tests; conformance against `munarium-store-pg` | storage, SQL, migrations, retrieval-pg |
 | 3 | `-BlackBox` | a built server (no Docker) | live server on 18080/15051/19090; conformance over **both planes** for the parity check | wire behavior: handlers, DTOs, auth, transport contracts |
 | 4 | `-Platform` | Docker (compose pg) | pg-backed live server on 18081/19091; the five platform scenarios | uid contract, capability tokens, runbook v2, sessions, ingest, removal, reports |
-| 5 | `-Cluster` | Docker (compose pg) | TWO pg-backed servers on 18082/18083 sharing one database + tenant; the five N-replica scenarios | registry convergence, cross-instance idempotency, seq interleaving, the run advisory lock ([ops/clustering.md](../ops/clustering.md)) |
+| 5 | `-Cluster` | Docker (compose pg) | TWO pg-backed servers on 18082/18083 sharing one database + tenant; the five N-replica scenarios | registry convergence, cross-instance idempotency, seq interleaving, the lease of a run ([ops/clustering.md](../ops/clustering.md)) |
 | All | `-All` | all of the above | tiers 1–5 in order | before every push |
 
 ![The five-tier test ladder: offline unit tests plus in-process conformance by default, then -Postgres adds real storage, -BlackBox adds both wire planes, -Platform adds the pg-backed platform surface, and -Cluster runs two servers over one database. Gated satellites keyed by environment variables skip loudly rather than passing silently](images/ch3-test-ladder.svg)
@@ -1923,47 +1925,47 @@ cargo test -p munarium-store-objects --test s3_integration -- --nocapture
 ```
 
 ```text
-running 1 test
-skipping s3_integration_roundtrip: MUNARIUM_TEST_S3_ENDPOINT is not set
-test s3_integration_roundtrip ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 3 tests
+test s3_artifact_reads_bind_bytes_to_storage_generation ... skipping live S3: MUNARIUM_TEST_S3_ENDPOINT is not set
+ok
+test s3_integration_roundtrip ... skipping live S3: MUNARIUM_TEST_S3_ENDPOINT is not set
+ok
+test s3_large_original_appears_only_when_complete ... skipping live S3: MUNARIUM_TEST_S3_ENDPOINT is not set
+ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ```
 
 You get `ok`, `0.00s`, and a clear explanation. Without `--nocapture`, you
 get the same `ok` with no message. That is how this harness appeared in the
 tier 1 transcript above.
 
-**Half 2: the world is provided.** MinIO is one compose profile away. The
-the test file's own doc comment is the recipe, reproduced and executed
-here:
+**Half 2: the world is provided.** SeaweedFS, an
+S3-compatible store, is one compose profile away. The test file's own doc
+comment is the recipe, reproduced and executed here:
 
 ```powershell
-docker compose --profile s3 up -d minio
-docker compose exec minio mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
-docker compose exec minio mc mb --ignore-existing local/sources
+docker compose --profile s3 up -d --wait s3
 $env:MUNARIUM_TEST_S3_ENDPOINT = 'http://127.0.0.1:9000'
 cargo test -p munarium-store-objects --test s3_integration
 ```
 
 ```text
-Added `local` successfully.
-Bucket created successfully `local/sources`.
-…
-running 1 test
+running 3 tests
+test s3_artifact_reads_bind_bytes_to_storage_generation ... ok
 test s3_integration_roundtrip ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test s3_large_original_appears_only_when_complete ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.63s
 ```
 
-The result is still `ok`, but now it includes a real S3 round trip against a
-real bucket in `0.03s`. The timing is a clue again.
+The result is still `ok`, but now it includes real S3 round trips against a
+real bucket in `2.63s`. The timing is a clue again.
 
-This run found one first-run detail. If compose must *pull* the MinIO image,
-the container may not accept connections when the first `mc alias set`
-checks it. A connection-refused error means you should retry the two `mc`
-commands a few seconds later. Then leave things as you found them:
+The service creates the bucket `sources` itself. `--wait` returns when
+an upload can succeed, also when compose first has to *pull* the image. Then leave
+things as you found them:
 
 ```powershell
-docker compose stop minio
+docker compose --profile s3 stop s3
 Remove-Item Env:MUNARIUM_TEST_S3_ENDPOINT
 ```
 
@@ -1977,9 +1979,9 @@ The three families, for the record:
   set this one by hand. `test.ps1 -Postgres` sets and unsets it for you.
 - **`MUNARIUM_TEST_S3_ENDPOINT`** is the object-store family demonstrated
   above; companion vars (`MUNARIUM_TEST_S3_BUCKET`, `_REGION`, access keys)
-  default to the MinIO throwaways (s3_integration.rs:31-36). No tier sets
-  it: CI is network-free and never starts MinIO (docker-compose.yml:47,
-  the `s3` profile is off by default), so this family is strictly
+  default to the throwaways of the compose service (s3_integration.rs:31-36). No tier sets
+  it: CI is network-free and never starts the S3 service (the
+  `s3` profile is off by default), so this family is strictly
   on-demand.
 - **`MUNARIUM_LIVE_PROVIDER_TESTS`** is the paid family. The contract
   tests in `src/munarium-providers/tests/contract.rs` run against an
@@ -2015,9 +2017,8 @@ The three families, for the record:
   gRPC-over-HTTP/2 by content type, the same shape deployed environments
   put on :443. Reach for it when you are debugging something that only
   reproduces *through* the gateway plane.
-- **`--profile s3`** adds MinIO, as just demonstrated. It is off by default;
-  "CI and
-  the normal dev loop never start it" (docker-compose.yml:44-47).
+- **`--profile s3`** adds SeaweedFS, as just demonstrated. It is off by default:
+  CI and the normal dev loop never start it.
 
 Profiles keep the default posture minimal: what you did not ask for does
 not start, does not take ports, and does not appear in `docker compose
@@ -2366,7 +2367,9 @@ A transaction takes `SELECT … FOR UPDATE` on the lineage root's
 `lineage_heads` row. This is the Postgres version of SQLite's
 `BEGIN IMMEDIATE`, and it serializes writers per lineage. The transaction
 computes the head inside the lock, enforces `expected_head`, then inserts
-the ledger event and claims-projection row together. Handles are
+the ledger event and claims-projection row together. The head is the highest
+number that the version and its ancestors have. The new number is above every
+number of the whole lineage, which the locked row records. Handles are
 tenant-scoped at construction through `TenantScopedStore`. Every query
 therefore carries the tenant predicate by construction.
 
@@ -2471,16 +2474,13 @@ They cannot link at all," because the image is a static musl binary on
 distroless. The crate-level `EXTRACTOR_SET_VERSION` ("bump when any
 extractor changes its output for the same bytes") joins the index
 identity, so improving an extractor correctly invalidates and rebuilds
-(recipe 7). The `ocr` feature is off by default. OCR pulls model
-weights and real compute into a build that is otherwise instant.
+(recipe 7). The library's optional `ocr` feature requires the caller to
+load local detection and recognition models. Server does not load them.
 
 **`munarium-docintel-az`** is the escalation seam behind the kernel's
-`DocumentIntelligence` trait, for "documents the local extractors cannot
-read: scanned PDFs, TIFF faxes, and the case that motivated it, PDFs
-whose page images are JBIG2 or CCITT encoded, for which no pure-Rust
-decoder exists." Its posture is the point: "**It is off unless
-configured.** Every call costs money per page and leaves the cluster,"
-so nothing runs by default.
+`DocumentIntelligence` trait for documents the local extractors cannot
+read, such as scanned PDFs and TIFF faxes. It is off by default. Each
+call sends the document outside the cluster and incurs a per-page charge.
 
 It is hand-rolled over the Analyze Document
 REST surface on the workspace's existing rustls `reqwest`, with no Azure
@@ -2502,7 +2502,7 @@ and is verified locally, with "no JWKS, no OIDC,
 no introspection." The one authorization primitive is level plus
 compartments, described as "Bell-LaPadula 'simple security' with
 categories." It also uses scopes (`query`, `ingest`) and a hard TTL
-ceiling that issuance clamps to.
+ceiling that no issued token exceeds.
 
 The header ends with a purity claim: "Like munarium-core, this crate must
 never depend on sqlx/axum/tonic/reqwest. CI greps the dependency tree."
@@ -2763,11 +2763,11 @@ how the config contract makes the whole system fail closed.
 
 §4 drew the workspace as six layers with one crate deliberately flattened:
 `munarium-server`, the only member allowed to touch everything. This chapter
-opens it up. As you read, test the claim implied by §4's table: the binary
-is a *thin* surface over the kernel. It has twenty-two `mod` declarations
-across twenty-three `.rs` files (the 2026-08-17 observability work added
-`metrics`, `ops`, `charts`, and `dashboard`). Almost all of them provide
-wiring, translation, and operator surfaces instead of behavior.
+opens it up. The [binary](../../src/munarium-server/src/main.rs) handles the
+isolated PDF child and otherwise calls `munarium_server::run`. The
+[internal library](../../src/munarium-server/src/lib.rs) declares the modules
+and owns the runtime, command dispatch and listeners. Run the module tests
+with `cargo test -p munarium-server --lib` from `server/`.
 
 Behavior lives below in `munarium-core` and the storage crates. This is why
 the conformance suite can prove that REST and gRPC are equivalent. Both
@@ -2863,9 +2863,7 @@ Three numbers in that table teach more than the rest combined:
   supersession, and pin semantics cannot diverge between planes. The
   conformance suite asserts it. The command path IS the governance path"
   (service.rs:1-7).
-- **`main.rs` at 247 non-blank lines is one of the smallest files in the
-  crate.** The entire startup story fits in one screenful per concern,
-  which is why this chapter can walk all of it.
+- The historical `main.rs` count includes the startup code now in `lib.rs`.
 
 The rest of the code is the platform surface added milestone by
 milestone. It includes `providers_api.rs` (BYOK gateway + `/healthai`),
@@ -2878,27 +2876,26 @@ covers four cross-cutting spines in detail: `config.rs`,
 
 ### The startup order, and why each step is where it is
 
-`main.rs` runs nine steps in a fixed order. The order is the design:
-**everything that can be validated without side effects fails before
-anything binds a port.** Exit code 2 means *your environment is wrong*.
-Nothing was touched. Exit code 1 means *the environment was plausible but
-the world said no*. A connection failed, or a pool could not be built.
-This distinction is important for operators. §11's triage cookbook uses
-it, and this section demonstrates both exits live.
+The isolated PDF child runs before configuration, logging or a runtime.
+For other invocations, `run` handles `tls-init` before building the Tokio
+runtime. Then `serve` handles `openapi`, `settings-reference` and
+`recovery-epoch` before logging begins. The serving path validates the
+configuration before binding listeners. A configuration error exits with
+status 2. A runtime or required listener failure exits with status 1.
 
-![The startup sequence of main.rs: the openapi argv short-circuit exits 0; tracing init reads MUNARIUM_LOG; Config::from_env and the gRPC address parse both exit 2 on a config error; AppState::new exits 1 on a startup error; then the REST, direct gRPC and ops listeners bind, and an ops bind failure is fatal](images/ch5-startup-order.svg)
+![Startup from the PDF child and certificate command through runtime, early commands, logging, configuration, state and the REST, gRPC and optional ops listeners](images/ch5-startup-order.svg)
 
-**Step 1: the `openapi` argv short-circuit (main.rs:38-44).** Before
+**Step 1: the `openapi` argv short-circuit.** Before
 tracing, before config, `munarium-server openapi` prints the OpenAPI document
-and returns. It sits first *because* it must not require an environment: CI
+and returns. It precedes logging because it must not require an environment: CI
 regenerates `docs/api/openapi.json` from a checkout with no database, no
 tokens, no env vars, and diffs it against the tree (recipe 1's closing
 step). If the spec dump needed even `Config::from_env()` to pass, the drift
 check would need a fake environment and would rot.
 
-**Step 2: tracing from `MUNARIUM_LOG` (main.rs:46-51).** The subscriber
+**Step 2: tracing from `MUNARIUM_LOG`.** The subscriber
 initializes before config parsing because step 3's *success* is announced
-by a tracing line (`starting`, main.rs:60). If initialized any later, the
+by a tracing line (`starting` in `configure`). If initialized any later, the
 one line that proves config passed would be lost. Config *failure* does
 not depend on tracing. It uses one plain `eprintln!`, so error reporting
 owes tracing nothing. The filter uses tracing's env-filter syntax
@@ -2909,8 +2906,8 @@ where script-launched servers put this stream
 (`$env:TEMP\munarium-test-server.log` and friends); a foreground boot writes
 it to your terminal.
 
-**Step 3: `Config::from_env()`, or exit 2 (main.rs:53-59).** The whole
-environment contract is evaluated here, fail-closed, before any I/O.
+**Step 3: `Config::from_env()`, or exit 2.** The `configure` function loads
+the listener settings and validates the Server configuration.
 Here is a demonstration against the built binary. Set a store that needs
 a database, but provide no database:
 
@@ -2932,7 +2929,7 @@ MUNARIUM_STATIC_TOKENS or _FILE (token:tenant:role,...); use
 MUNARIUM_AUTH_MODE=disabled to opt out`. Note that the message names the way out,
 a house rule the config section below returns to).
 
-**Step 4: the gRPC address parses before any bind (main.rs:62-74).** This
+**Step 4: the gRPC address parses before any bind.** This
 step looks redundant. Why not parse the address where the gRPC plane
 starts, five steps later? The comment in the source gives the answer. It is quoted
 in full because it is the crate's best one-paragraph lesson in startup
@@ -2940,7 +2937,7 @@ ordering:
 
 > Validate the gRPC address BEFORE any listener binds: a bad
 > MUNARIUM_GRPC_ADDR used to panic only after the REST plane was already up
-> and logged as listening, leaving a half-started process. (main.rs:62-64)
+> and logged as listening, leaving a half-started process.
 
 A process that logs "REST plane listening" and then dies is worse than one
 that dies at once. An orchestrator's log-based readiness check, a
@@ -2948,7 +2945,7 @@ colleague's quick `curl`, and your own eyes may disagree about whether it
 started. The general rule is to *parse everything, then bind anything.* A
 malformed address is a config error, so it exits 2, just as in step 3.
 
-**Step 5: `AppState::new`, or exit 1 (main.rs:76-82).** Side effects begin
+**Step 5: `AppState::new_with_admission`, or exit 1.** Side effects begin
 only now. They include the store registry, which is an in-memory map or a
 real Postgres pool. `PgStore::connect` happens here. Other side effects
 include the source-bytes store from
@@ -2974,28 +2971,28 @@ EXITCODE: 1
 ```
 
 Read the two lines as a diagnosis. The `starting` line proves config
-passed because step 3 logs it at main.rs:60, *after* `from_env` returns.
+passed because step 3 logs it in `configure`, *after* `from_env` returns.
 Whatever follows is not your env-var spelling. It is connectivity,
 credentials, or migrations. This transcript shows the exit-2/exit-1
 boundary doing its job. §11's triage cookbook builds its first decision
 branch on this distinction.
 
 **Steps 6–8: the three listeners, data planes first and ops last.** REST
-binds first (main.rs:87-101) through `rest::router` over `MUNARIUM_HTTP_ADDR`,
+binds first in `Listeners::rest` through `rest::router` over `MUNARIUM_HTTP_ADDR`,
 serving `/v1`, `/docs`, `/openapi.json`, and health probes, h1 and h2c on
-one port. The bind is awaited inline in `main`, so a REST bind failure
+one port. The bind is awaited in `Listeners::start`, so a REST bind failure
 ends the process with one `startup error: bind <addr>: ...` line and exit
 status 1 (a panic with exit status 101 until P15, see
 [panic-boundaries.md](../panic-boundaries.md)). This is honest because
 nothing else is up yet. A loud, immediate exit leaves no half-started
 ambiguity. The direct gRPC plane
-follows (main.rs:104-156) unless `MUNARIUM_GRPC_ADDR=disabled`. The
+follows in `Listeners::grpc` unless `MUNARIUM_GRPC_ADDR=disabled`. The
 tonic server stacks the health service, reflection (both mmp and health
 descriptor sets), and six mmp services: command, query, ingest, retrieval,
 runbook, provider. One builder call there earns its comment:
 
 > Source chunks are whole-document slices; tonic's 4 MiB default would
-> reject a large chunk mid-upload. (main.rs:120-121)
+> reject a large chunk mid-upload.
 
 Therefore, the ingest service alone gets
 `.max_decoding_message_size(rest::MAX_SOURCE_BYTES)`. The value is 256
@@ -3004,7 +3001,7 @@ Cross-plane parity covers more than semantics. Even the *limits* are
 shared constants. A document that uploads over REST but fails over gRPC
 would be a parity bug that the conformance suite must explain.
 
-The ops listener comes last (main.rs:158-175), and its failure mode is
+The ops listener comes last in `Listeners::ops`, and its failure mode is
 unique in the file:
 
 ```rust
@@ -3047,7 +3044,7 @@ gets stuck.
 
 Here is an honesty note under the Preface's first commitment. These demos
 ran under a non-interactive harness that cannot send a real console
-Ctrl-C. The drain behavior is described from main.rs instead of captured.
+Ctrl-C. The drain description follows `lib.rs` because this run could not capture it.
 The teardown below stopped the process by identity under §2's reaping
 rule.
 
@@ -3115,10 +3112,8 @@ stamps a request id, opens the tracing span, and records the interaction.
 Meta routes for health, version, docs, openapi, and healthai pass through
 untouched.
 
-**The request id, live.** Every response that reaches the capture span,
-whether a success or failure, carries `x-munarium-request-id: req-<uuidv7>`
-(middleware.rs:40-42, 137-141). Against the booted server, with the §2
-dev token:
+**The request id, live.** Every HTTP response carries
+`x-munarium-request-id`. This example uses the §2 development token.
 
 ```powershell
 curl.exe -si http://127.0.0.1:18080/v1/versions `
@@ -3135,11 +3130,9 @@ content-length: 54
 {"version_id":"memv-b092812c614b48e58b3e216e11ba047c"}
 ```
 
-The id is a time-ordered uuidv7, so sorted request ids show chronology.
-The *middleware*, not the handler, stamps it. Errors therefore carry it
-too, with one narrow exception. The middleware's own pre-span rejections
-(uid-required, uid-mismatch, body-too-large) occur before the id is
-created. §11's correlation section demonstrates this detail live.
+The middleware keeps a valid upstream ID or creates one before admission.
+That covers uid-required, uid-mismatch and body-too-large responses.
+Use timestamps to order requests.
 
 The same call without `Content-Type: application/json`
 (curl's `-d` defaults to form encoding) produced a problem+json 400
@@ -3529,7 +3522,7 @@ handler's twin down to the service call.
 
    The request hash is `request_hash(&inner.encode_to_vec())`. It uses the
    encoded proto and mirrors REST's serialized-DTO hash.
-5. **Register the service in `main.rs`** if you added a whole new
+5. **Register the service in `Listeners::grpc` in `lib.rs`** if you added a whole new
    service; a new rpc on an existing service needs nothing there.
 6. **Regenerate the gRPC reference and stubs.** From `server/`, run
    `python tools/gate_catalog.py regenerate`. The reference generator
@@ -3864,7 +3857,7 @@ the freshest war story in the book.
    `MUNARIUM_*` variable (README.md:93 onward) and a section in
    [docs/guides/source-stores.md](source-stores.md).
 6. **Tests:** the S3 integration test's doc header is itself the
-   runnable recipe (s3_integration.rs:1-14, per §4). It uses MinIO through the
+   runnable recipe (s3_integration.rs:1-14, per §4). It uses SeaweedFS through the
    compose profile, no cloud account needed. Give your backend the
    equivalent.
 
@@ -3925,8 +3918,9 @@ the trait implementation, registration, and dependency story in miniature.
    page or block. Downstream retrieval cites these provenance locations, so
    populate them honestly or not at all.
 2. **Register it.** `ExtractorRegistry::new()` ships DOCX and PDF text
-   layers. OCR arrives through `with_ocr` behind the `ocr` feature. Yours
-   goes through `registry.register(Box::new(...))` (lib.rs:163-165).
+   layers. Library callers with the `ocr` feature can add an `OcrExtractor`
+   for TIFF, PNG and JPEG images. Add an extractor with
+   `registry.register(Box::new(...))`.
 3. **Understand what `version()` does for you** (lib.rs:167-173): every
    extractor id, sorted, joins the string that feeds **index identity**.
    This means "an extractor change forces a rebuild rather than serving stale
@@ -4896,10 +4890,9 @@ Era by era:
   (`0012`, whose removal design is soft-transition columns and whose header
   ends "No DDL here ever deletes"), sessions (`0013`: a session pins the
   runbook name@version and snapshots the token's access level at creation,
-  "so a mid-session runbook upgrade or token change never changes what an
-  ongoing conversation can see"), and one index (`0014`) whose header
-  explains precisely which audit-page scan none of the `0010` indexes could
-  serve.
+  which now sets the upper bound on document searches), and one index
+  (`0014`) whose header explains precisely which audit-page scan none of
+  the `0010` indexes could serve.
 - **0015 is the exemplar**: a comment-only migration, quoted in full in
   recipe §6.3, existing because the `storage_backend` vocabulary comment it
   wanted to update lived in an applied file and "0006 could not be edited
@@ -4985,8 +4978,9 @@ the following queries show something.
 
 **First query: where are the lineages, and how long are they?**
 `lineage_heads` is the smallest interesting table. It has one row per lineage
-root, holding the lock and the current head seq (columns per `0002`:
-`lineage_root_id`, `current_seq`):
+root, and the row is the lock. The query shows `current_seq`, the highest
+number of a claim. Not shown is `other_seq`, the highest number of an anchor,
+a promise or a counter:
 
 ```sql
 SELECT tenant_id, lineage_root_id, current_seq
@@ -5178,10 +5172,10 @@ The dev-seat map of the six backends:
   holding the metadata row."
 - **`mem`** is in-process for the memory-store mode and unit tests. Bytes
   vanish with the process, which is the point.
-- **`s3` against MinIO** is the path to exercise real object-store code
+- **`s3` against SeaweedFS** is the path to exercise real object-store code
   without a cloud account. §3 already executed it end to end (the
-  `--profile s3` compose profile, the two `mc` commands, the gated
-  integration test flipping from a 0.00 s vacuous skip to a 0.03 s real
+  `--profile s3` compose profile, the gated
+  integration test flipping from a 0.00 s vacuous skip to a 2.63 s real
   round trip), so it is not repeated here.
 - **`az`, `gcs`, `file`** are production and air-gapped variants of the same
   `munarium-store-objects` adapter. Their env contracts, auth modes, and
@@ -5355,11 +5349,11 @@ header).
    re-offers a lapsed lease (`MUNARIUM_DATASTORE_JOB_LEASE_SECS`) up to an
    attempt ceiling, and completes it idempotently as the holder. Outcomes:
    `published`, `converged`, `already_built`, `deferred` (another node holds
-   the build). A direct build seals exactly the engine the plan names; only
-   the direct build decides exact-vs-approximate vectors, at or above
-   `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` (4,096 chunks) when the binary
-   carries `vector-diskann`; `off` selects exact vectors. Changing the setting
-   does not alter existing artifacts or mirror plans.
+   the build). A build seals exactly the engine the plan names. A direct build
+   and a backfill or rebuild choose approximate vectors at or above
+   `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` (500,000 passages of the
+   version) when the binary carries `vector-diskann`; `off` selects exact
+   vectors. Changing the setting does not alter existing artifacts.
 2. **Verify.** `POST /v1/index-artifacts/{index_version_id}/verify` re-reads
    the stored bytes and re-checks the manifest and every component;
    `GET /v1/index-artifacts/{index_version_id}` shows the catalogued
@@ -5401,13 +5395,13 @@ asynchronous and bounded (`MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS`,
 The sharp edge this bought: an unactivated in-flight build once
 joined the required set, took a deployment's only replica out of ingress,
 and with it the API its own promotion needed (migration 0028
-`activated_at` closed it). `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` is the other
-number to know — a deployment with a hundred-odd granular collections
-thrashes the default of 8, so size it to the collection count.
+`activated_at` closed it). `MUNARIUM_DATASTORE_L0_BYTES` is the other number
+to know: the memory for open indexes. If the indexes in use need more, Server
+closes and opens them in turn.
 
 ### The environment
 
-All 22 `MUNARIUM_DATASTORE_*` variables, `MUNARIUM_RETRIEVAL_MODE` and
+All `MUNARIUM_DATASTORE_*` variables, `MUNARIUM_RETRIEVAL_MODE` and
 `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` are in the
 [README's Configuration table](../../README.md#configuration-env-vars),
 per Appendix A's rule that the env contract lives in one place. The ones a
@@ -5463,6 +5457,8 @@ server answers 400 *"a mirror build needs MUNARIUM_DATASTORE_STAGING_ROOT
 constructs the mirror before it looks anything up, so a server with no
 datastore configuration cannot answer "what artifacts does this version
 have?" (the honest answer is "none"); `[gap]`, recorded 2026-09-02.
+Closed in 1.7: status, verify, bind and promote no longer ask for a build
+workspace.
 
 What this chapter does **not** show, because a local server with no
 artifact store cannot: a build, a verify, a bind, a promote, an activation,
@@ -6175,7 +6171,7 @@ worked, but it caught nothing because nothing forced it to run.
 same database (18082/18083, gRPC disabled, `MUNARIUM_REGISTRY_TTL_SECS=1`,
 `MUNARIUM_REPLICA_COUNT=2`), running the N-replica scenarios: registry
 convergence within the TTL, cross-instance idempotency, interleaved seq
-allocation, and the run advisory lock. The step's comment names its two
+allocation, and the lease of a run. The step's comment names its two
 mirrors (test.ps1 `-Cluster`, gates.ps1) per the mirror-drift rule — this
 tier was born mirrored in all three, so the platform step's history
 cannot repeat here.
@@ -6996,19 +6992,26 @@ itself. In production, you expect `backend="az"`. The blob-failure entry
 below starts with this line. Each plane that binds then prints one line.
 
 A *missing* line is also useful. If `ops listening` is absent, the ops port
-was taken, so the server warned and continued (main.rs:172-174). In a
+was taken, so the server warned and continued (`Listeners::ops`). In a
 deployed environment, health probes then fail against an otherwise working
 server. See §5's ops-plane section. If `direct gRPC plane listening` is
 absent and the first line says `grpc=None`, the listener is off by config,
 not broken.
 
-**`MUNARIUM_LOG` is tracing's env filter.** The subscriber initializes
-before anything else can fail (main.rs:46-51). It reads `MUNARIUM_LOG` in
+**`MUNARIUM_LOG` is tracing's env filter.** The subscriber initializes in
+`lib.rs` after early commands and before configuration. It reads `MUNARIUM_LOG` in
 the standard `target=level` comma syntax: `munarium_server=debug`,
 `munarium_server=debug,sqlx=warn`, or just `debug` for everything. The
 default is `info`. A malformed filter falls back to `info` rather than
 exiting. This is the one planned fail-open in startup because log detail is
 not worth stopping the server (§5 step 2).
+
+A wrong or empty filter or format warns and falls back to `info` or
+`text`. An invalid value of `MUNARIUM_LOG_REDACT_TENANT` warns and enables
+hashing. An empty value leaves it off. In 1.7.0, read `request_id`, `tenant_id`,
+`method` and `path` at the top level of each JSON line instead of under `span`
+when present. Each refused request writes one INFO line. To silence it, set
+`MUNARIUM_LOG=info,munarium_refusals=warn`.
 
 The filter reaches every crate in the binary, which gives it much of its
 value. `munarium_server` limits its log volume. At v0.1.2, it has exactly one
@@ -7021,20 +7024,11 @@ $env:MUNARIUM_LOG = 'munarium_server=debug'
 .\target\debug\munarium-server.exe
 ```
 
-The boot lines are identical to the five above. The difference appears
-after requests begin. Here is the output after two `POST /v1/versions`
-calls:
-
-```text
-2026-08-12T03:02:23.226988Z DEBUG munarium_server::interactions: interaction (memory store; not persisted) uid=user-1 method=POST /v1/versions
-2026-08-12T03:02:23.266198Z DEBUG munarium_server::interactions: interaction (memory store; not persisted) uid=user-2 method=POST /v1/versions
-```
-
-That one debug site (interactions.rs:81) is more useful than it looks:
-the memory store has no interactions table, so the audit trail moves to the
-log. As a result, `munarium_server=debug` gives any memory-mode server a free
-per-request access log with uid and method. On a Postgres-backed server, the
-same records go to the database, and the debug log stays quiet.
+With the memory store, each recorded request emits a debug event with
+the request ID. The writer discards the interaction after logging the
+event. In 1.7.0 you can no longer search these events by user ID. For
+user attribution, use the request ID to find the interaction in a
+PostgreSQL deployment, as described below.
 
 **Where the log actually is.** A foreground boot writes to your
 terminal. Script-launched servers split their streams. Review §3's "Where
@@ -7053,13 +7047,10 @@ store. The startup checklist is the same wherever those five lines appear.
 
 ### Correlation: one string across three records
 
-Every request that reaches the handler stack gets a request id. It starts
-with `req-` and adds a uuidv7 created by the middleware
-(middleware.rs:118). Sorted ids therefore follow time order. The same
-string goes three places:
-the `x-munarium-request-id` response header (middleware.rs:137-141), the
-`http` tracing span that wraps the handler (middleware.rs:124), and the
-interaction row (§5's middleware-spine section walked the mechanism).
+The [telemetry profile](../../../docs/reference/telemetry-profile.md#following-a-request)
+defines which upstream request IDs Server accepts. Use the same ID in
+the `x-munarium-request-id` response header, the request span and the
+interaction row when one is recorded.
 This creates a useful 2 a.m. habit. When a user sends you a failing
 response, use the header value as a grep key for both the log and the audit
 trail. It matters most for *errors*. Here is a real failing request with its
@@ -7071,14 +7062,8 @@ content-type: application/problem+json
 x-munarium-request-id: req-019ff3eae556766291244204186f57e1
 ```
 
-Running this chapter's examples revealed one important detail. The
-middleware's own rejections happen before it creates the id. These are
-`uid-required`, `uid-mismatch`, and the body-too-large 413. The uid checks
-at middleware.rs:71-89 and the body-size check at 101-116 all run before
-line 118. Those three responses therefore have **no** request id. The
-cookbook below includes a capture. Every request that passes the uid
-contract gets the header, whether it succeeds or fails. Account for this
-exception if your alerting depends on the header.
+Early rejections include a request ID even when the request stops before
+interaction capture. Search the logs for these failures.
 
 **The interaction capture is the flight recorder.** Every `/v1` REST
 request becomes a row: tenant, uid, request id, method and path, HTTP
@@ -7311,9 +7296,8 @@ first-contact walkthrough covers this failure in full. It explains why the
 uid exists and how the capability-JWT bridge lets the token's `sub` stand
 in.
 
-Notice what the transcript leaves out: there is no
-`x-munarium-request-id` header. This is the pre-span exception described in
-the correlation section above. If your first request returns
+The older transcript omits the `x-munarium-request-id` header. Current
+servers return it even on this refusal. If your first request returns
 `invalid-input` instead, check `Content-Type` before the body. Curl's `-d`
 uses form encoding by default, and §5's middleware section captures that
 exact 400.
@@ -7953,9 +7937,10 @@ The discussion is in
 Three sub-items closed *with* their entries stay visible where they are
 tracked rather than here:
 
-- The Helm chart's workload-identity exchange and gateway plane are
-  unexercised. The chart README's status says so; both need a real cloud
-  cluster, which the kind install that closed entry 8 could not provide.
+- The Helm chart's workload-identity exchange is unexercised. It needs a
+  real cloud cluster, which the kind install that closed entry 8 could not
+  provide. The gateway's routes ran on k3s, not behind a cloud load balancer.
+  The chart README's status says so.
 - Fetch-on-cite re-retrieval is not ported into turn verification. The
   corrective round re-serves what the turn already served; extending it
   is the documented next step (verification.rs header; entry 10).
@@ -7975,9 +7960,7 @@ carries the rule.
 
 ### 13.4 Sharp edges, documented
 
-Two judgment calls belong on this board without being gaps.
-
-The first: **the server has no blend backend.** Nothing in
+**The server has no blend backend.** Nothing in
 `/v1/search` knows the ledger exists. Serving canonical facts beside
 document retrieval requires two application-layer calls:
 `GET /v1/versions/{id}/context` plus `POST /v1/search`, assembled into
@@ -7994,23 +7977,10 @@ member in the search filter may think it was forgotten. If the composition
 becomes a burden across applications, discuss a convenience surface as a
 product change. It is not a bug report.
 
-The second: the middleware's **pre-span rejections carry no request
-id**: `uid-required`, `uid-mismatch`, and body-too-large reject before
-the id is created. Those responses have no `x-munarium-request-id` header.
-Section 5's correlation section states this exception, and §11 shows it
-live by reading what a transcript leaves out.
-
-This is a documented detail, not a missing feature. By design, these
-rejections happen before the instrumented span exists. It appears here
-because it *looks* like a gap when you first try to trace a uid-required
-400 and find nothing to search.
-
-If this causes a real problem, such as a support flow that must trace
-pre-span rejections, move the entry to Open. The fix is small: create the id
-first and reorder the middleware. Until then, documented is the right
-status. This section keeps that difference visible.
-
 ### 13.5 Closed
+
+**Request IDs on early rejections.** Since 1.7.0, Server assigns the ID
+before admission, including uid checks and body size checks.
 
 The ledger records exits too. A closed gap that silently vanishes
 teaches nobody anything. Entries are in number order; three unnumbered
@@ -8108,7 +8078,7 @@ maxRetries}`; the turn loop then runs deterministic checks over data the
 turn already holds — quoted spans ≥ 15 chars must resolve
 whitespace-normalized in served hit text, bracketed `collection/chunk_id`
 citations must name content served this turn — and grants up to
-`maxRetries` (clamped to 2, default 1) corrective completions with the
+`maxRetries` (at most 2, default 1) corrective completions with the
 violations *and the full served context* re-attached. The outcome rides
 the response as `completion.verification` ({checks, retries,
 first_pass_violations, violations}; non-empty final violations mean the
@@ -8428,8 +8398,8 @@ extracts the identifier-shaped numbers — a comma-grouped number of
 five-plus joined digits that is not a decimal's integer part, a bare run of
 five or more that is neither a decimal nor a `(19|20)……`-dated eight, a
 letter-prefixed form's digit suffix — and `number_form_lexemes` returns the
-corpus-observed forms over the ACTIVE index of each collection the SESSION
-may search, so a collection a caller cannot search contributes no forms (a
+corpus-observed forms over the ACTIVE index of each collection both the
+opening clearance and the current token permit, so a collection a caller cannot search contributes no forms (a
 lexeme leak is a smaller cousin of serving the document; asserted by a
 test), capped at eight forms. The forms join the query for the selection
 probe and the deep lexical/vector search (`effective_query`,
@@ -8859,9 +8829,11 @@ Field by field, because your integration will live on these:
   900 seconds we asked for.
 
 **The TTL ceiling is a ceiling, not a suggestion.** Ask for a
-999,999-second token and the server mints exactly 24 hours, silently
-clamped (the cap is hard-coded in the server; the default when you send no
-`ttl_secs` is `MUNARIUM_TOKEN_TTL_SECS`, itself defaulting to one hour):
+999,999-second token and the server mints exactly 24 hours. The answer says
+so in an `x-munarium-limit-notice` header, and
+[Server 1.8 refuses the request](../api/rest.md#requests-that-server-18-refuses).
+The default when you send no `ttl_secs` is `MUNARIUM_TOKEN_TTL_SECS`, itself
+defaulting to one hour and read as 86,400 if it is larger:
 
 ```bash
 # requested ttl_secs: 999999 (≈ 11.6 days), minted at 03:33:21Z:
@@ -9212,7 +9184,7 @@ ingest, at runbook apply, and again at the start of every run.
 
 The batch route uses the same contract and returns per-file results. One
 bad file never fails the batch. The route is `POST /v1/ingest/batch`, with
-a limit of 500 files. This example is abridged; both remaining documents
+a limit of 5,000 files. This example is abridged; both remaining documents
 came back with `"bound_to": []`. (For whole corpora there is a third,
 higher-level surface layered on the same storage path — **bulk upload
 sessions**, 2026-08-19: `POST /v1/ingest/bulk` opens a session from a
@@ -9220,7 +9192,8 @@ manifest of `{filename, sha256, bytes_len, media_type}`, the server diffs
 it against `sources` and answers with the `needed` work list, chunks flow
 through `POST /v1/ingest/bulk/{id}/chunk` with per-file hash verification,
 and `.../complete` re-verifies everything before declaring the load done.
-`mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow;
+Above 100,000 files the CLI [sends the manifest in parts](../api/rest.md#multipart-bulk-manifests).
+`mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow and
 the operational walkthrough lives in
 [loading-corpora.md](loading-corpora.md).) Then the
 question every operator asks first: *did it land, and where?*
@@ -10130,8 +10103,8 @@ Finn's turn:
 
 Read the two responses side by side. The design rule becomes concrete:
 **retrieval is filtered by clearance before ranking, not after.** A turn
-first filters the runbook's collections through the session's saved clearance
-by calling `permits` for each collection. It runs hybrid search inside each
+checks each collection against both the session's saved clearance and the
+current token's level and compartments. It runs hybrid search inside each
 permitted collection's partition. Only then does it merge the lists by score
 ([src/munarium-server/src/sessions_api.rs](../../src/munarium-server/src/sessions_api.rs),
 [src/munarium-retrieval-pg/src/collections.rs](../../src/munarium-retrieval-pg/src/collections.rs)
@@ -10261,8 +10234,7 @@ your corpus is made of:
 | Born-digital text (markdown, plain, CSV, JSON) | `text` | free, exact |
 | DOCX | `docx` | free, local |
 | PDF with an embedded text layer | `pdf-text` | free, local |
-| Scanned PDF, JPEG/Flate-encoded pages | `ocr` (feature-gated) | free, local, quality varies |
-| Scanned PDF, **JBIG2/CCITT**-encoded pages | none | the wall: no pure-Rust decoder exists |
+| Scanned PDF without a text layer | `pdf-text` with empty text by default, `ocr` when a provider returns text | paid escalation is off by default |
 
 Every source row records how extraction went. Here is the demonstration
 corpus's valuation memo, read back after the build:
@@ -10286,10 +10258,9 @@ for `empty` before you trust a single answer. An invisible document is the
 failure mode nobody reports, because every query about it returns a
 confident answer from everything else.
 
-The wall row is real and measured: JBIG2 and CCITT encodings are common in
-older court filings, and legal-appeal's 358 Juliana PDFs are the committed
-example ([loading-corpora.md](loading-corpora.md) tables the per-corpus
-realities).
+Server does not recognize text in page images locally. Check for a text
+layer before indexing a scanned corpus such as the Juliana court filings
+in [loading-corpora.md](loading-corpora.md).
 
 For exactly those documents there is the **document-intelligence
 escalation**. Read [document-intelligence.md](document-intelligence.md)
@@ -10437,42 +10408,32 @@ in the outside world
   load. Publish `harbor-desk@2` tomorrow, and new sessions get it. This
   session does not. A mid-conversation version cutover never shifts the
   ground under an ongoing exchange.
-- **The clearance was snapshotted.** Alice's token carried level 1, no
-  compartments. The session recorded exactly that (`GET /v1/sessions/{id}`
-  echoes `"access_level": 1, "compartments": []` beside `"state": "open"`).
-  Every future turn filters the runbook's collections through the
-  *snapshot*, not through whatever token arrives with the request. The
-  comment in `op_turn` says it in ten words: *"Access filtering uses the
-  SESSION's snapshot, not the live token"* (sessions_api.rs:223).
+- **The opening clearance sets a ceiling.** Alice opened the session at
+  level 1 with no compartments. The session keeps those values.
+  On each turn, Server checks each active collection against both that
+  opening clearance and the token Alice presents for this request. Both
+  must cover its level and every required compartment.
 
-`permitted_collections` is the least-privilege echo. It lists the collections
-this session will search after filtering. Had Alice been minted at level 0,
-the response would have read `["harbor-press"]` alone, and we captured
-exactly that below.
+`permitted_collections` lists the opening choice. Suppose Alice switches
+to a level-0 token with the same uid. In Server 1.7 the next turn on
+her existing session searches only `harbor-press`. In 1.6 it could still
+retrieve `harbor-filings` on that session.
 
-The snapshot semantics are worth one demonstration because they cut both
-ways. After the turns you are about to see, we minted a *second* token for
-the same uid at **level 0** and used it against the *existing* session, then
-to create a new one:
+| Session opened at | Token on this turn | Collections searched |
+|---|---|---|
+| Level 1 | Level 0 | `harbor-press` |
+| Level 1 | Level 1 again | `harbor-press`, `harbor-filings` |
+| Level 0 | Level 1 | `harbor-press` |
 
-```text
-turn on the OLD session with the new level-0 token:
-  ordinal 6, collections_searched: ["harbor-press", "harbor-filings"]
-NEW session created with the level-0 token:
-  permitted_collections: ["harbor-press"]
-```
+If the current token excludes every collection that the opening clearance
+would allow, Server refuses the turn before calling a model. Restoring
+access can bring collections back within the opening limit. To use a
+higher clearance than the session recorded, open a new session.
 
-The open session kept its level-1 snapshot. The downgraded token still drew
-`harbor-filings` hits, while the new session got the smaller world. This is
-the intended behavior because a mid-session token change must not alter an
-ongoing conversation.
-
-The behavior has an important operational result: **a clearance downgrade
-does not reach inside open sessions.** If your API manager demotes or
-offboards a user, revoke the token with
-`POST /v1/access-tokens/{jti}/revoke`. The turn's auth check enforces
-revocation when that check is enabled (§14). Do not trust the next mint to
-change an existing session.
+Issuing a narrower token does not revoke an older one. To withdraw the
+older token, use `POST /v1/access-tokens/{jti}/revoke` and enable revocation
+checks (§14). A [stored transcript](../api/rest.md#session-transcripts)
+has its own access check.
 
 The sessions table has a `state` column with `open | closed | expired`
 values, and `op_turn` rejects a non-open session — since 2026-08-17 with
@@ -10484,13 +10445,12 @@ control, and the idle-EXPIRY sweep stays a tracked follow-up.
 Two more limits of the pin come from
 [platform-features.md](platform-features.md) §8: the pin protects
 against *new versions*, not against an in-place re-apply. If you re-`POST` the
-same `name@version` with changed YAML and each turn re-reads the current
+same `name@version` with changed YAML, each turn re-reads the current
 text of that ref, so retrieval knobs, the completion template, and the model
-policy can shift mid-conversation (the snapshot still caps reach: a session
-never *gains* collections beyond its saved clearance. Publish a new version
-when a running conversation must not change at all). A removed runbook
-answers every session route with `410 runbook-removed`.
-render it as "this assistant has been retired", not as a crash.
+policy can shift mid-conversation. A new collection must still pass both
+clearance checks. Publish a new version to keep the old runbook stable.
+A removed runbook answers every session route with `410 runbook-removed`.
+Render it as "this assistant has been retired", not as a crash.
 
 ### Turns, demonstrated: three questions, and the finding
 
@@ -10573,7 +10533,7 @@ The right document ranks first. It *looks* like the server understood "it,"
 but it did not. Open
 [sessions_api.rs](../../src/munarium-server/src/sessions_api.rs) `op_turn` and
 trace the query's path: the handler loads the session row, filters
-collections through the snapshot, and calls `search_collection(&info.id,
+collections through both clearances, and calls `search_collection(&info.id,
 &req.query, …)`: **the literal query string, nothing else**. No prior turn
 is loaded before searching; the completion prompt (below) is built from
 `{context}` and `{query}` alone. The agreement ranked first because the word
@@ -10602,8 +10562,9 @@ So here is the finding, stated as bluntly as the code states it:
 
 The persistence half is real and important. Every turn is appended to
 `session_turns` with its ordinal, query, hits, envelopes, and completion. The
-ordinal is allocated inside the INSERT with a unique-violation retry. This
-makes concurrent turns serialize per session (sessions_api.rs:561-575).
+ordinal comes from the row of the session, in the statement that also writes
+the turn (`session_turns::record` in the store). Turns at the same time in one
+session wait for each other only there.
 
 `GET /v1/sessions/{id}` returns the whole transcript in order. That is your
 audit trail, page-refresh state, and support view. A capability token reads
@@ -10611,7 +10572,7 @@ only sessions for its uid under the same scope and revocation rules as a
 turn. Control and mgmt tokens can read any session in the tenant. The server
 does not read this transcript back into retrieval.
 
-![A session timeline: the client owns conversation state across three anaphoric messages and rewrites the third before sending, so only the query string crosses the boundary. The session pins a runbook version and snapshots the token's level at creation, and each turn independently runs snapshot-filtered retrieval and returns one provenance envelope per collection](images/ch17-session-turn.svg)
+![A session timeline: the client owns conversation state across three anaphoric messages and rewrites the third before sending, so only the query string crosses the boundary. The session pins a runbook version and snapshots the token's level at creation, and each turn independently runs retrieval within the opening and current clearances and returns one provenance envelope per collection](images/ch17-session-turn.svg)
 
 What the client must therefore do is query rewriting, and the captures
 show both the fix and its sharp edge. Our first rewrite of turn 3 was
@@ -12019,8 +11980,8 @@ not show the small integration service you will build, so here it is:
    expires, mint another token.
 
 **TTL strategy.** The default lifetime is `MUNARIUM_TOKEN_TTL_SECS` (3600);
-the ceiling is a hard-coded 24 hours that silently clamps anything larger
-(§14 demonstrated the clamp live). Set the TTL to your manager's own
+the ceiling is a hard-coded 24 hours. Server 1.7 shortens anything larger
+and says so (§14 demonstrated it live), and Server 1.8 refuses it. Set the TTL to your manager's own
 session length, and prefer a shorter value. Minting uses one cheap local
 HS256 signature and an audit insert. A token per session or even per hour
 costs little. Short TTLs are the main limit on a stolen token, not just a
@@ -12071,8 +12032,9 @@ revoked token dies only at its `exp`, and the deny-list serves as an audit
 record.
 
 With the default check on, each verification adds an indexed lookup
-against `access_tokens` (`check_revocation` in `state.rs`). Revocation then
-takes effect at the next use.
+against `access_tokens` (`check_revocation` in `state.rs`, or the decision
+statement of a search in `request_decisions.rs`). Revocation then takes
+effect at the next use.
 
 If your compliance rules require a clear kill switch for events such as a
 terminated employee or incident response, keep the check on. Use the
@@ -12188,10 +12150,23 @@ the captured request and response bodies as a flight recorder. Bodies are
 limited by `MUNARIUM_INTERACTION_BODY_MAX`, which defaults to 32 KiB. Larger or
 non-JSON bodies are stored as a `{sha256, bytes_len}` summary. The gRPC
 plane records envelopes only, so REST is the full-body audit surface.
+For original downloads, `bytes_selected` records the amount authorized
+and selected, timing ends at the first byte, and the record does not
+confirm delivery.
 
-Under overload, capture is best-effort by design. Records travel through a
-bounded channel to one writer task. When the channel fills, the system
-drops a record with a warning instead of slowing the data plane.
+For pages with bodies, `MUNARIUM_REPORT_AUDIT_BYTES` defaults to 8 MiB
+of JSON per page. A larger first entry is sent whole by itself. A 1.6
+client that stops when it receives fewer rows than requested can miss
+entries. Follow [the report cursor](../api/rest.md#audit-pages-with-bodies)
+on every page until it is absent.
+
+PostgreSQL reserves audit memory before dispatch for REST and native gRPC.
+A full audit budget refuses the request before it runs. A successful read
+requires a committed result. An operation with an effect first records an
+admission. If the Server stops before it records the result, the audit
+trail shows an unknown outcome. Check the operation before retrying it.
+Pre-dispatch audit refusals are counted by tenant, reason and minute.
+The memory store has no durable audit history.
 
 One body deserves a close look because it proves a security property you
 should test in your environment. The manager's token mint is itself a
@@ -12259,13 +12234,19 @@ spans. Every trace in your observability stack can then join to a
 uid-attributed row in the mesh audit trail. The server's tracing spans use
 the same id. When the March question arrives, the join is already built.
 
-Carry two retention notes into your design review. First, the audit trail
-lives in the same tenant-scoped database as everything else. Your Postgres
-backup and access controls cover it; it is not a separate logging pipeline.
-Second, the retention/TTL policy for interaction rows is yours to define
-**[gap]** under the M14 governance item. Until then, the table grows without
-a limit. Put a DBA-owned archive policy for `interactions` in the same
-change-control document as the deletion runbook below.
+Interaction history lives in the same PostgreSQL database as the tenant
+data. Leave `MUNARIUM_INTERACTION_RETENTION_DAYS` unset to keep all history.
+A positive value removes entire time ranges after their newest time is
+older than that many days. A hold or an unresolved admission protects the
+whole range. Once removed, its request identifiers, attribution, statuses,
+timings and captured bodies are gone from the live database and reports.
+Backups and copies already sent elsewhere have their own lifetimes.
+
+Read the [upgrade and retention notes](../ops/clustering.md#postgresql-interaction-history)
+before upgrading a populated database. The migration holds an exclusive
+lock while it rebuilds the key and validates the old range. Its duration
+depends on the size of the history and storage performance and has not
+been measured at production scale.
 
 ### Data lifecycle: what "delete" means here
 
@@ -12369,7 +12350,8 @@ argue with them:
   the window resets whole rather than refilling), checked before every
   call. Exhaustion is a typed rate-limit error, not a surprise invoice.
   Budgets are per provider config, and provider configs are per tenant,
-  so a noisy tenant throttles itself.
+  so a noisy tenant throttles itself. All Servers of one database count
+  together.
 - **Tier routing** keeps model names out of application code: a runbook's
   `models:` block sets per-task defaults (`completion`, `validation`,
   `embedding`) as `tier: fast|capable|frontier`, resolved through the
@@ -14053,15 +14035,15 @@ never reads. Each variable was verified at its source.
 | Var | Read by | Default | Meaning |
 |---|---|---|---|
 | `MUNARIUM_TEST_DATABASE_URL` | [pg_integration.rs](../../src/munarium-store-pg/tests/pg_integration.rs), [collections_integration.rs](../../src/munarium-retrieval-pg/tests/collections_integration.rs); set/unset around the run by `test.ps1 -Postgres` | unset; the gated tests skip vacuously | Un-skips the pg integration tests against the compose Postgres (§3). You rarely set it by hand |
-| `MUNARIUM_TEST_S3_ENDPOINT` | [s3_integration.rs](../../src/munarium-store-objects/tests/s3_integration.rs) | unset; skip vacuously | Opts into the MinIO object-store roundtrip (§3). No tier sets it, and CI never starts MinIO |
-| `MUNARIUM_TEST_S3_BUCKET` / `_REGION` / `_ACCESS_KEY` / `_SECRET_KEY` | s3_integration.rs:31–36 | `sources` / `us-east-1` / `minioadmin` / `minioadmin` | Companions to the endpoint var. These are the compose MinIO throwaways |
+| `MUNARIUM_TEST_S3_ENDPOINT` | [s3_integration.rs](../../src/munarium-store-objects/tests/s3_integration.rs) | unset; skip vacuously | Opts into the S3 object-store roundtrip (§3). No tier sets it, and CI never starts the service |
+| `MUNARIUM_TEST_S3_BUCKET` / `_REGION` / `_ACCESS_KEY` / `_SECRET_KEY` | s3_integration.rs:31–36 | `sources` / `us-east-1` / `s3dev` / `s3dev-secret` | Companions to the endpoint var. These are the throwaways of the compose service |
 | `MUNARIUM_TEST_PROVIDER_KEY` | [contract.rs](../../src/munarium-providers/tests/contract.rs):91 | set *by* the tests | **Not a live gate**. It is a fake credential that exercises the `CredentialRef::Env` resolution seam. The real live smokes (§3) gate on `MUNARIUM_LIVE_PROVIDER_TESTS=1` plus the family's `MUNARIUM_SECRET_*` key |
 | `MUNARIUM_LIVE_PROVIDER_TESTS` | contract.rs live smokes | unset; the smokes skip vacuously | `1` arms the paid provider live smokes; each additionally requires its family's `MUNARIUM_SECRET_ANTHROPIC` / `_OPENAI` / `_OPENROUTER` key (§3). Never set in CI |
 | `MUNARIUMCTL_URL` | [munarium-cli main.rs](../../src/munarium-cli/src/main.rs) | `https://localhost:8080` (since 1.6.0) | Base URL for `mmctl` (§4, [ops/mmctl.md](../ops/mmctl.md)) |
 | `MUNARIUMCTL_CA_BUNDLE_FILE` | main.rs | unset; the built-in public roots only | PEM trust anchors added for Server and `mmctl matrix`, such as the `ca.crt` from `munarium-server tls-init` |
 | `MUNARIUMCTL_TOKEN` | main.rs | unset; requests go out with no bearer | Bearer token for `mmctl` calls |
 | `MUNARIUMCTL_UID` | main.rs | `mmctl` | The uid header value (the uid contract, §5) |
-| `MUNARIUM_LOG` | server main.rs:46–51; *owned by the README table* and repeated here for the syntax pointer | `info`; malformed falls back to `info`, the one deliberate fail-open | tracing's env filter in standard `target=level` comma syntax (`munarium_server=debug,sqlx=warn`). §11 has the full leverage discussion |
+| `MUNARIUM_LOG` | Server `lib.rs` in `init_logging`, *owned by the README table* and repeated here for the syntax pointer | `info`; malformed falls back to `info`, the one deliberate fail-open | tracing's env filter in standard `target=level` comma syntax (`munarium_server=debug,sqlx=warn`). §11 has the full leverage discussion |
 
 ### Appendix B: Port map
 
@@ -14079,7 +14061,7 @@ bind or connect, suspect the port before the code** (§2).
 | 50051 | canonical | direct gRPC (`MUNARIUM_GRPC_ADDR`; literal `disabled` turns it off) |
 | 9090 | canonical | ops: metrics + health, never exposed via ingress (`MUNARIUM_OPS_ADDR`) |
 | 5433 | compose host | Postgres, mapped to container 5432. This is the one hardcoded mapping. Every script connection string reads `localhost:5433` |
-| 9000 / 9001 | compose `--profile s3` | MinIO S3 API / console |
+| 9000 | compose `--profile s3` | S3 API of SeaweedFS |
 | 8443 | compose gateway default host port | **Windows-reserved** on many machines (WinNAT exclusion ranges; `netsh interface ipv4 show excludedportrange protocol=tcp`). This fact created the alternate world |
 | 18080 / 15051 / 19090 / 18443 | +10000 alternates | from-source boots, the local scripts, and the black-box conformance tier (REST / gRPC / ops / gateway) |
 | 18081 / 19091 | platform test tier | runs beside a black-box run so the two coexist (test.ps1:10–11) |
@@ -14278,6 +14260,7 @@ the problem slugs.
 | `/healthai` | GET | providers | §11 |
 | `/v1/command-recovery` | GET, POST | command | [Guarded recovery](../ops/command-recovery.md) |
 | `/v1/command-recovery/receipt` | GET | command | [Guarded recovery](../ops/command-recovery.md) |
+| `/v1/session-holds` | GET, POST | retention | [Remove old turns](server-1.7.md#remove-old-turns) |
 | `/v1/source-retention` | GET, POST | retention | [Source retention](../ops/source-retention.md) |
 | `/healthz` | GET | meta | §5, §11 |
 | `/openapi.json` | GET | meta | rest.md |
@@ -14294,8 +14277,13 @@ the problem slugs.
 | `/v1.2/vocabulary-settings` | GET · PUT | vocabulary | rest.md |
 | `/v1/applications` | POST | access-tokens | [Application credentials](application-credentials.md) |
 | `/v1/application-tokens` | POST | access-tokens | [Application credentials](application-credentials.md) |
+| `/v1/application-grants` | POST | access-tokens | [Read grants](application-credentials.md#list-reconcile-and-revoke) |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
+| `/v1.2/collections/{id}/certified-answers` | PUT | review | [Certified answers](certified-answers.md) |
+| `/v1/certified-answers` | GET · POST | review | [Certified answers](certified-answers.md) |
+| `/v1/certified-answers/{id}` | GET | review | [Certified answers](certified-answers.md) |
+| `/v1/certified-answers/{id}/withdraw` | POST | review | [Certified answers](certified-answers.md) |
 | `/v1/reviews` | GET | review | rest.md |
 | `/v1/reviews/{id}` | GET · POST | review | rest.md |
 | `/v1/answer-feedback` | GET · POST | curation | rest.md |
@@ -14318,6 +14306,8 @@ the problem slugs.
 | `/v1/collections/{id}/inference` | GET · PUT | collections | [inference endpoints](inference-endpoints.md) |
 | `/v1/collections/{id}/inference/enroll` | POST | collections | [inference endpoints](inference-endpoints.md) |
 | `/v1/collections/{id}/inference/rollback` | POST | collections | [inference endpoints](inference-endpoints.md) |
+| `/v1/evaluations` | GET | reports | [Evaluations](../api/rest.md#evaluations) |
+| `/v1/evaluations/{id}` | GET | reports | [Evaluations](../api/rest.md#evaluations) |
 | `/v1/evidence` | POST | evidence | §21C |
 | `/v1/evidence/{evidence_id}` | GET · DELETE | evidence | §21C |
 | `/v1/evidence/{evidence_id}/accesses` | GET | evidence | §21C |
@@ -14343,9 +14333,15 @@ the problem slugs.
 | `/v1/ingest/batch` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}` | GET | ingest | §15, §21 |
+| `/v1/ingest/bulk/manifest` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/parts` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/seal` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/cancel` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/needed` | GET | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/chunk` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/complete` | POST | ingest | §15, §21 |
 | `/v1/limits` | GET | settings | rest.md |
+| `/v1/quotas` | GET, PUT | settings | rest.md |
 | `/v1/max-tokens` | GET · POST | providers | §20 (spend governance); docs/tokenbudgets.md |
 | `/v1/providers` | GET · POST | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/complete` | POST | providers | §11 (BYOK diagnostic), §17 |

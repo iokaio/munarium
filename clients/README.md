@@ -28,6 +28,14 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 **The contract the clients build from is the server's own**: the eleven protos under [`server/proto/mmp/v1/`](../server/proto/mmp/v1/), the REST reference and problem-slug registry under [`server/docs/api/`](../server/docs/api/), and the two Rust wire crates under `server/src/`. A wire change on the server side reaches every client immediately, and `clients-ci` proves them against a server built from the same commit.
 
+## Choosing a gRPC service
+
+Use `mmp.v1.ServerApiService` as the canonical gRPC surface for new work.
+The generated `ServerApiClient` calls it over gRPC. Existing clients can keep
+using the [eight older typed services](../server/docs/api/grpc.md#services).
+Their method sets are frozen. Server retains their methods and fields and
+continues to fix defects. No removal date is set.
+
 ## Server 1.6 clients
 
 The client packages **1.6.0** target **Server 1.6.0** and declare support
@@ -399,6 +407,16 @@ Per-plane usage guides with snippets in all four languages live under
 - [authoring.md](docs/guides/authoring.md) — guided runbook authoring, from
   pattern to hosted
 
+## Certified answers
+
+Use the complete Server API over REST or gRPC in each client to enable
+a collection, list candidates, read a record, certify it or withdraw it.
+The [walkthrough](../server/docs/guides/certified-answers.md) gives the
+request bodies. Pass `decline_certified` to request a fresh answer. Check
+`certification` on a query or inside the turn completion for the review
+ID and date. Upgrade the Server before sending the new option. An absent
+review operation on an older replica is an error.
+
 ## Review queue
 
 Use `ServerApiClient` with REST or gRPC and a named reviewer. Check
@@ -509,20 +527,26 @@ window. Older Servers may omit `RetryInfo`. Older clients ignore the extra
 detail. Rate limits, daily caps and held locks always return to the caller.
 Turns, provider calls and the complete `ServerApiClient` remain single-send.
 
-Upload ceiling: `PUT /v1/sources` accepts up to **256 MiB** (the handler
-buffers, so the cap is the memory guard) and the gRPC `PutSource` decoder is
-raised to match; the chunk helpers frame at 1 MiB so no single message
-approaches the gRPC limit. The file/batch/bulk ingest planes cap at **500
-files per request** — the clients reject an over-cap list locally, before it
-ships a body the server would refuse.
+Upload ceiling: `PUT /v1/sources` and the gRPC `PutSource` accept one document
+up to `document.bytes` of `GET /v1/limits`: **256 MiB** before Server 1.7.3 and
+with the PostgreSQL store, otherwise **1 GiB** by default. The chunk helpers
+frame at 1 MiB so no single message approaches the gRPC limit. One request of the
+file, batch and bulk ingest planes takes at most **5,000 files**, and **500**
+before Server 1.7.3. The clients refuse a list of more than 5,000 files
+before they send it.
 
 ## Development
 
 After changing a Server endpoint or proto, run
 `python server/tools/gate_catalog.py regenerate` from the repository root.
 The [generation order and check](../server/docs/guides/validation.md#regenerate-the-server-api-files)
-cover the four Server API clients, their shared catalog and the committed
-Python stubs. Review typed models and transport behavior separately.
+cover the four Server API clients, their shared catalog, the committed
+Python stubs and the OpenAPI models. See the guides for
+[Python](python/README.md#openapi-models-in-this-checkout),
+[Rust](rust/README.md#openapi-models-in-this-checkout),
+[.NET](dotnet/README.md#openapi-models-in-this-checkout) and
+[Java](java/README.md#openapi-models-in-this-checkout) for the types retained
+by each client and how they handle new fields and enum values.
 
 CI: [clients-ci.yml](../.github/workflows/clients-ci.yml) — lint/type/unit gates per
 language, then the full `{rust, python, dotnet, java} × {rest, grpc}` conformance matrix
@@ -596,9 +620,16 @@ in .NET or `completion().multiCollection()` in Java. REST and gRPC return
 statement citations and verified pairs of quotations. Older Servers omit
 the report. An empty conflict list cannot establish agreement.
 
+For a [single question](../server/docs/guides/multi-collection.md#ask-a-single-question),
+set `multi_collection` to true in the JSON body of the `query_collections` or
+`compose_answer` operation of `ServerApiClient`, over REST or gRPC.
+The generated models have the field in the request and the report in the response.
+Servers before 1.7.3 refuse the field.
+
 ## Statement support
 
 Runbook authors can [enable statement support](../server/docs/guides/statement-support.md).
+Read the warning there first. `supported` is a score, not a check of the statement.
 A completing turn may carry `completion.statement_support` in Python and Rust,
 `Completion.StatementSupport` in .NET or `completion().statementSupport()` in
 Java. Handle absence on older Servers or when checking is off. Offsets count

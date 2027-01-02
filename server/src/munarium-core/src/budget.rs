@@ -266,6 +266,22 @@ pub trait BudgetStore: Send + Sync {
         ))
     }
 
+    /// Return at most fetch rows strictly after this reservation id. The
+    /// report asks for one extra row to detect another page.
+    async fn evidence_page(
+        &self,
+        tenant: &str,
+        day: &str,
+        after: Option<&str>,
+        fetch: usize,
+    ) -> Result<Vec<BudgetEvidence>> {
+        let mut rows = self.evidence_for_day(tenant, day).await?;
+        rows.sort_by(|a, b| a.reservation_id.cmp(&b.reservation_id));
+        rows.retain(|r| after.is_none_or(|k| r.reservation_id.as_str() > k));
+        rows.truncate(fetch);
+        Ok(rows)
+    }
+
     /// Refund a reservation whose work never started. Idempotent like
     /// `settle`. Never call this after the provider may have been reached.
     async fn release(&self, reservation: &BudgetReservation) -> Result<()>;

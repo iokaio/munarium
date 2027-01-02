@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -159,6 +160,29 @@ class PlatformSmokesTest {
                 "mgmt ledger write must be Forbidden");
     }
 
+    /** The same bytes with a date are a change. Without one the date goes. */
+    @Test
+    @Order(2)
+    void documentDate() {
+        String rw = Env.TOKEN != null ? Env.TOKEN : "devtoken";
+        var data = Params.ChunkSource.ofBytes(
+                ("dated " + System.nanoTime()).getBytes(StandardCharsets.UTF_8));
+        try (MunariumClient grpc = Env.grpc(rw, "ops")) {
+            for (MunariumClient client : List.of(ops, grpc)) {
+                var meta = Params.SourceMeta.of("dated/java.txt", "text/plain");
+                client.ingest.putSource(data, meta);
+                var dated = client.ingest.putSource(data, meta.withDocumentDate("2026-03-31"));
+                assertEquals("2026-03-31", dated.documentDate());
+                assertFalse(dated.alreadyExisted());
+                assertFalse(dated.documentDateRemoved());
+                var removed = client.ingest.putSource(data, meta);
+                assertNull(removed.documentDate());
+                assertFalse(removed.alreadyExisted());
+                assertTrue(removed.documentDateRemoved());
+            }
+        }
+    }
+
     @Test
     @Order(3)
     void applicationAndCompartments() {
@@ -177,10 +201,13 @@ class PlatformSmokesTest {
         try (MunariumClient loader = rest(loaderGrant.token(), "loader")) {
             var results = loader.ingest.ingestBatch(List.of(
                     Ingesting.IngestFile.ofText("public/handbook.md", "text/markdown",
-                            "The public handbook grants twenty vacation days."),
+                            "The public handbook grants twenty vacation days.")
+                            .withDocumentDate("2026-03-31"),
                     Ingesting.IngestFile.ofText("eng/launch.md", "text/markdown",
                             "Secret launch window: vacation blackout in Q4.")));
             assertEquals(2, results.size());
+            assertEquals("2026-03-31", results.get(0).documentDate());
+            assertNull(results.get(1).documentDate());
             assertEquals(List.of("ent-public"), results.get(0).boundTo(),
                     "matcher auto-bind: " + results);
             assertEquals(List.of("ent-secret"), results.get(1).boundTo());
@@ -441,13 +468,13 @@ class PlatformSmokesTest {
 
             // CLIENT-side guard: an over-cap chunk never leaves the process.
             var oversized = new ArrayList<Ingesting.IngestFile>();
-            for (int i = 0; i < 501; i++) {
+            for (int i = 0; i < 5_001; i++) {
                 oversized.add(Ingesting.IngestFile.ofText("bulkdocs/f" + i + ".md",
                         "text/markdown", "x"));
             }
             var cap = assertThrows(InvalidInputException.class,
                     () -> loader.ingest.bulkChunk("blk-any", oversized));
-            assertTrue(cap.getMessage().contains("500"), "cap error names the cap");
+            assertTrue(cap.getMessage().contains("5000"), "cap error names the cap");
 
             // Manifest validation server-side: duplicates rejected whole.
             assertThrows(InvalidInputException.class, () -> loader.ingest.bulkOpen(

@@ -43,5 +43,13 @@ public final class Tokens {
 
     public record TokenPage(List<TokenInfo> tokens) {}
 
+    /**
+     * Issued tokens, and whether the list is complete. {@code truncated} is
+     * true if more tokens match than Server returns in one list. Ask for a
+     * single uid or for active tokens only. Server before 1.7.0 cuts long
+     * lists without saying so, and {@code truncated} is false.
+     */
+    public record TokenList(List<TokenInfo> tokens, boolean truncated) {}
+
     public record RevokeResult(String jti, boolean revoked, boolean revocationCheckEnabled) {}
 }

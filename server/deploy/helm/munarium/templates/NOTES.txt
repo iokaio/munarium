@@ -9,6 +9,56 @@ pods do not start until it exists.
 tls.enabled is false: Server serves plain HTTP (the explicit opt-out). Use it
 only behind a load balancer that terminates TLS.
 {{- end }}
+{{- $serving := include "munarium.maxReplicas" . | int }}
+{{- $extra := include "munarium.surge" (list $serving .Values.strategy) | int }}
+{{- $claims := 0 }}
+{{- if include "munarium.computeEnabled" . }}
+{{- $claims = add $serving $extra | int }}
+{{- end }}
+{{- $builders := 0 }}
+{{- if include "munarium.builderEnabled" . }}
+{{- $builders = include "munarium.builderReplicas" . | int }}
+{{- $extra = add $extra (include "munarium.surge" (list $builders .Values.builder.strategy)) | int }}
+{{- end }}
+{{- $searches := 0 }}
+{{- if include "munarium.searchEnabled" . }}
+{{- $searches = include "munarium.searchCount" . | int }}
+{{- end }}
+{{- $all := add $serving $builders $searches $extra }}
+
+Up to {{ $all }} Server processes can run at the same time: {{ $serving }} serving, {{ $builders }} building{{ if $searches }}, {{ $searches }} for searches{{ end }}
+and {{ $extra }} more during an update. Each opens a pool of connections,
+one connection for its heartbeat and up to two for its own work on tables.
+One more connection renews all its leases and is open only while a run executes.
+{{- if $claims }}
+Allow three more for Code Mode claims and lookups on each of the {{ $claims }} serving pods including surge.
+Of a budget of 10 on those pods, 8 serve requests and 2 serve seals. The minimum is 4.
+{{- end }}
+With a pool of 10, these processes use at most {{ add (mul $all 14) (mul $claims 3) }} connections together.
+{{- if (.Values.database | default dict).poolerSecretName }}
+With a pooler, the work on tables goes to PostgreSQL itself: allow up to 3 connections there for each
+process, 4 with an audit archive.
+{{- end }}
+Add configured audit export connections separately.
+PostgreSQL's max_connections must be higher than that. Unless MUNARIUM_DB_MAX_CONNS
+is set, Server chooses a larger pool if its processors and max_connections allow
+it, and a smaller one if 10 do not fit. GET /v1/reports/scale shows the result.
+{{- if include "munarium.computeEnabled" . }}
+
+The compute worker for Code Mode is enabled. Its pods and the Server pods do
+not start until the Secrets "{{ dig "tls" "secretName" "munarium-compute-tls" .Values.compute }}" and
+"{{ dig "tls" "clientSecretName" "munarium-compute-client-tls" .Values.compute }}" exist (keys ca.crt, tls.crt and tls.key).
+Its NetworkPolicy only has an effect if the cluster's network plugin enforces
+network policies. Check that before you turn Code Mode on for a tenant.
+{{- end }}
+{{- if include "munarium.searchEnabled" . }}
+
+Separate Servers hold the search indexes. They and the Server pods do not start
+until the Secrets "{{ dig "tls" "secretName" "munarium-search-tls" .Values.searchServers }}" and "{{ include "munarium.searchClientSecret" . }}"
+exist (keys ca.crt, tls.crt and tls.key). The first one needs a name for each of
+them, from munarium-search-0.munarium-search on. The ones of a group are named
+munarium-search-<group>-0.munarium-search-group and so on.
+{{- end }}
 {{- if .Values.gateway.enabled }}
 {{- if include "munarium.gatewayTlsEnabled" . }}
 

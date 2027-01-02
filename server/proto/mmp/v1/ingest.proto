@@ -16,14 +16,20 @@ message SourceHeader {
   string media_type = 2;
   string filename = 3;
   string shape_ref = 4;
+  // Calendar date of the document, YYYY-MM-DD. Empty = none was stated. Every
+  // upload states all metadata, so an empty value removes an earlier date.
+  string document_date = 5;
 }
 message PutSourceResponse {
   string content_hash = 1; // integrity of the stored bytes
   uint64 bytes_len = 2;
-  // True only when this path already held these exact bytes; re-putting a
-  // path with new content is an update and reports false.
+  // True only when this path already held these exact bytes with the same
+  // document date; new content or another date is an update, reported as false.
   bool already_existed = 3;
   string source_id = 4;    // stable identity, derived from the logical path
+  string document_date = 5; // the date stored with the source; empty = none
+  // True when the path had a document date and this upload stated none.
+  bool document_date_removed = 6;
 }
 
 message RecordIngestRequest {
@@ -40,7 +46,7 @@ message RecordIngestResponse {
 // -- Ingest plane (gRPC twin of the REST route) ------------------------------
 // Data-plane auth: capability JWT with the ingest scope + `munarium-uid`
 // metadata (twin of X-Munarium-Uid). Content rides as native bytes (no base64
-// on this plane). One file is a batch of one; up to 500 files per call with
+// on this plane). One file is a batch of one; up to 5,000 files per call with
 // per-item outcomes — one bad file never fails the batch.
 
 message IngestFile {
@@ -51,6 +57,9 @@ message IngestFile {
   // Explicit collection names to bind into; empty = auto-bind via the
   // declarative sources: matchers of every reachable active runbook.
   repeated string collections = 5;
+  // Calendar date of the document, YYYY-MM-DD. Empty = none was stated, which
+  // removes a date that an earlier upload of this path stated.
+  string document_date = 6;
 }
 
 message IngestFilesRequest {
@@ -64,12 +73,17 @@ message IngestResult {
   bool existed = 4;      // true only on a genuine idempotent replay
   repeated string bound_to = 5;
   string error = 6;      // empty = success
+  string document_date = 7; // the date stored with the source; empty = none
+  // True when the path had a document date and this upload stated none.
+  bool document_date_removed = 8;
 }
 
 message IngestFilesResponse {
   repeated IngestResult results = 1;
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service IngestService {
   rpc PutSource(stream PutSourceRequest) returns (PutSourceResponse);
   rpc RecordIngest(RecordIngestRequest) returns (RecordIngestResponse);

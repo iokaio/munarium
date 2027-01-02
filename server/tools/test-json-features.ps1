@@ -47,6 +47,18 @@ try {
             Add-ValidationStep "json.$configuration.postgres" $body -Requires cargo -DependsOn @('postgres.setup',"json.$configuration.graph")
         }
     }
+    if ($Postgres) {
+        Add-ValidationStep 'json.arbitrary.compute' {
+            if (-not $script:Validation.DatabaseUrl) { throw 'missing_database' }
+            Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } {
+                $test = 'mcp::tests::compute_tests::worker_tests::largest_quoted_reply_and_unusual_literal_keys_on_both_revisions'
+                Invoke-ValidationCargoTests @(
+                    'test','--locked','--offline','-p','munarium-server','--lib',
+                    '--features','code-mode,json-arbitrary-precision','compute'
+                ) -RequiredTest $test -NoIgnored
+            }
+        } -Requires cargo -DependsOn @('postgres.setup','json.arbitrary.graph')
+    }
     foreach ($configuration in 'default','arbitrary') {
         $features = if ($configuration -eq 'arbitrary') { @('--features','json-arbitrary-precision') } else { @() }
         $other = if ($configuration -eq 'arbitrary') { 'default' } else { 'arbitrary' }

@@ -256,7 +256,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 MunariumException e = decode(sre);
                 boolean retryable = readClass
                         ? e.isTransient()
-                        : e instanceof io.ioka.munarium.client.errors.OverloadedException;
+                        : e.refusedBeforeExecution();
                 if (retryable && attempt <= options.readRetries()) {
                     backoff(attempt, e, options.requestTimeout());
                     continue;
@@ -825,7 +825,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                             .setDeclaredSha256(orEmpty(meta.declaredSha256()))
                             .setMediaType(orEmpty(meta.mediaType()))
                             .setFilename(orEmpty(meta.filename()))
-                            .setShapeRef(orEmpty(meta.shapeRef())))
+                            .setShapeRef(orEmpty(meta.shapeRef()))
+                            .setDocumentDate(orEmpty(meta.documentDate())))
                     .build());
             try (InputStream in = data.open()) {
                 byte[] buf = new byte[CHUNK_BYTES];
@@ -875,7 +876,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         }
         return new Ingesting.PutSourceResult(
                 resp.getSourceId(), resp.getContentHash(), unsigned("bytes_len", resp.getBytesLen()),
-                resp.getAlreadyExisted());
+                resp.getAlreadyExisted(), optStr(resp.getDocumentDate()),
+                resp.getDocumentDateRemoved());
     }
 
     @Override
@@ -948,7 +950,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                     .setFilename(f.filename())
                     .setMediaType(orEmpty(f.mediaType()))
                     .setContent(ByteString.copyFrom(content))
-                    .setSha256(orEmpty(f.sha256()));
+                    .setSha256(orEmpty(f.sha256()))
+                    .setDocumentDate(orEmpty(f.documentDate()));
             if (f.collections() != null) {
                 fb.addAllCollections(f.collections());
             }
@@ -960,14 +963,15 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
             var req = reqB.build();
             // Content-addressed and per-item idempotent, but a batch can
             // partially apply — send once, like the REST file plane.
-            // DEADLINE-EXEMPT like the REST file/bulk sends: a 500-file body
+            // DEADLINE-EXEMPT like the REST file/bulk sends: a 5,000-file body
             // runs to the 256 MiB ceiling.
             var resp = once(() -> prepare(IngestServiceGrpc.newBlockingStub(channel), null, false)
                     .ingestFiles(req));
             for (Ingest.IngestResult r : resp.getResultsList()) {
                 serverResults.add(new Ingesting.IngestResult(
                         r.getFilename(), optStr(r.getSourceId()), optStr(r.getSha256()),
-                        r.getExisted(), r.getBoundToList(), optStr(r.getError())));
+                        r.getExisted(), r.getBoundToList(), optStr(r.getError()),
+                        optStr(r.getDocumentDate()), r.getDocumentDateRemoved()));
             }
         }
         int sentCount = (int) sentSlot.stream().filter(b -> b).count();
@@ -1394,6 +1398,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         // ClearView C1: "" is the v1.4 behavior (no policy).
         b.setFilterJson(o.filter() == null ? "" : o.filter().toString());
         b.setCollectionAvailability(orEmpty(o.collectionAvailability()));
+        b.setDeclineCertified(Boolean.TRUE.equals(o.declineCertified()));
         var req = b.build();
         // Send-once, never auto-retried, and DEADLINE-EXEMPT like the REST
         // twin: aborting client-side does not stop the paid completion.
@@ -1470,7 +1475,9 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                     c.getWasOverride(), c.getText(), unsigned("input_tokens", c.getInputTokens()),
                     unsigned("output_tokens", c.getOutputTokens()),
                     verification, support,
-                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null, context);
+                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null, context,
+                    c.hasCertification() ? new SessionsApi.Certification(c.getCertification().getId(),
+                            c.getCertification().getReviewedAt()) : null);
         }
         // Present only when a research profile ran; a legacy turn leaves the
         // message unset and the record member null, matching REST.
@@ -1618,19 +1625,26 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
 
     @Override
     public List<Tokens.TokenInfo> list(Params.TokenListQuery q) {
+        return listResult(q).tokens();
+    }
+
+    @Override
+    public Tokens.TokenList listResult(Params.TokenListQuery q) {
         var req = Admin.ListAccessTokensRequest.newBuilder()
                 .setUid(orEmpty(q.uid()))
                 // proto3 bool: false = "all" — identical to the REST default,
                 // so null and FALSE land on the same wire value by design.
                 .setActive(Boolean.TRUE.equals(q.active()))
                 .build();
-        return read(() -> adminSvc().listAccessTokens(req)).getTokensList().stream()
+        var resp = read(() -> adminSvc().listAccessTokens(req));
+        var tokens = resp.getTokensList().stream()
                 .map(t -> new Tokens.TokenInfo(t.getJti(), t.getUid(), t.getAccessLevel(),
                         t.getCompartmentsList(), t.getScopesList(),
                         t.getRunbookRefsList().isEmpty() ? null : t.getRunbookRefsList(),
                         t.getIssuedBy(), t.getIssuedAt(), t.getExpiresAt(),
                         optStr(t.getRevokedAt())))
                 .toList();
+        return new Tokens.TokenList(tokens, resp.getTruncated());
     }
 
     @Override

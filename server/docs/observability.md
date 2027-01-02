@@ -110,22 +110,49 @@ comes from authenticated reports over the shared database.
 
 The counter `munarium_limit_refusals_total{limit="request.bytes"}` records
 refusals on one replica since startup. Its only label is a compiled limit
-name. A clamp, skipped cache write or truncated OCR result does not count
-as a refusal. Operators can also see these totals on
+name. A skipped cache write or truncated OCR result does not count as a
+refusal. `munarium_limit_notices_total` has the same label and counts
+requests that this release still answers and that
+[Server 1.8 refuses](api/rest.md#requests-that-server-18-refuses). It should
+stay at zero before you upgrade to 1.8. Operators can also see both totals on
 `/admin/settings?product=limits`. The [caller report](api/rest.md#server-limits)
 omits process totals.
 
 The [large buffer pool](ops/admission.md#memory-for-large-requests-and-replies)
 reports current bytes in `munarium_request_memory_bytes`, the highest concurrent
 reservation since startup in `munarium_request_memory_peak_bytes` and refusals
-in `munarium_request_memory_refusals_total`. These series have no labels.
+in `munarium_request_memory_refusals_total`. Replies that were larger than the
+memory reserved for them are counted in
+`munarium_request_memory_replies_above_total`. These series have no labels.
 Compare each replica with its own `request.memory_bytes` value.
+
+For [original downloads](ops/admission.md#temporary-disk-for-original-downloads)
+and [raw evidence uploads](ops/admission.md#raw-evidence-uploads),
+compare `munarium_download_disk_bytes` and `munarium_download_disk_peak_bytes`
+with the replica's `download.disk_bytes`. Both count bytes requested for
+staging. The peak covers the time since startup. Each refusal increments
+`munarium_download_disk_refusals_total` and the `download.disk_bytes` series of
+`munarium_limit_refusals_total`.
+
+#### Direct build capacity
+
+The process pool includes `munarium_direct_build_memory_bytes`, the bytes
+reserved for spooled direct builds. The limits page at
+`/admin/settings?product=limits` also shows these replica totals since startup.
+
+| Counter | What it counts |
+|---|---|
+| `munarium_direct_build_memory_waits_total` | Times the builder began waiting for memory before taking a claim |
+| `munarium_direct_build_space_stops_total` | Builds stopped before extraction for insufficient staging space |
+| `munarium_direct_build_space_unknown_total` | Builds that continued because available space could not be read |
 
 ### 2.2 Correlated requests and structured logs
 
 The server instruments REST and gRPC requests with tracing spans and can emit
-structured JSON lines. Every REST response carries a generated request ID; that
-same identifier appears in the request span and interaction row. The middleware
+structured JSON lines. Every REST response carries a request ID. The same
+identifier appears in the request span and any recorded interaction.
+See [Following a request](../../docs/reference/telemetry-profile.md#following-a-request)
+for the header format, trace trust and upgrade order. The middleware
 measures Server-side latency, including authentication and request-body capture.
 Ordinary REST interaction timing ends when the handler returns, while the RED
 histogram includes subsequent response-body buffering. Streamed measurements

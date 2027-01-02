@@ -14,9 +14,10 @@ import sys
 import tarfile
 from pathlib import Path
 
-REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance (plaintext)', 'conformance (tls)', 'private material, licences and notices'})
+REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'compute', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance (plaintext)', 'conformance (tls)', 'private material, licences and notices'})
 FIRST_TARGET = '1.6.0'
 BASELINE = 'docker.io/iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb'
+PLATFORMS = ('amd64', 'arm64')
 PLATFORM_CHECKS = frozenset({'oci-audit', 'readiness', 'version', 'rest-auth', 'grpc-auth', 'cli', 'persistence', 'vulnerabilities', 'secrets', 'ollama'})
 UPGRADE_CHECKS = frozenset({
     'pre-upgrade-backup', 'previous-release-restore', 'upgrade-preservation',
@@ -46,8 +47,8 @@ def hash_file(path):
     return 'sha256:' + digest.hexdigest()
 
 
-def audit_archive(archive, version, revision):
-    """Hash every referenced blob and validate the two runnable manifests."""
+def audit_archive(archive, version, revision, platforms=PLATFORMS, entrypoint='/munarium-server'):
+    """Hash every referenced blob and validate exactly one runnable manifest for each platform."""
     with tarfile.open(archive, 'r:*') as tar:
         members = tar.getmembers()
         require(len({m.name for m in members}) == len(members), 'duplicate archive member')
@@ -80,7 +81,7 @@ def audit_archive(archive, version, revision):
             platform = desc.get('platform', {})
             arch = platform.get('architecture')
             manifest = json.loads(blob(desc))
-            if arch not in ('amd64', 'arm64') or platform.get('os') != 'linux':
+            if arch not in platforms or platform.get('os') != 'linux':
                 annotations = desc.get('annotations', {})
                 require(annotations.get('vnd.docker.reference.type') == 'attestation-manifest', 'unexpected index descriptor')
                 subject = annotations.get('vnd.docker.reference.digest')
@@ -109,14 +110,14 @@ def audit_archive(archive, version, revision):
             labels = config.get('config', {}).get('Labels', {})
             require(labels.get('org.opencontainers.image.revision') == revision and labels.get('org.opencontainers.image.version') == version, 'image labels mismatch')
             require(config.get('config', {}).get('User') in ('nonroot', '65532:65532'), 'image must run as nonroot')
-            require(config.get('config', {}).get('Entrypoint') == ['/munarium-server'], 'unexpected entrypoint')
+            require(config.get('config', {}).get('Entrypoint') == [entrypoint], 'unexpected entrypoint')
             require(labels.get('org.opencontainers.image.source') == 'https://github.com/iokaio/munarium' and labels.get('org.opencontainers.image.licenses') == 'Apache-2.0', 'image source or licence mismatch')
             layers = manifest.get('layers')
             require(isinstance(layers, list) and bool(layers), 'image layers missing')
             for layer in layers:
                 blob(layer)
             found[arch] = desc['digest']
-        require(set(found) == {'amd64', 'arm64'}, 'archive lacks both platforms')
+        require(set(found) == set(platforms), 'archive lacks a required platform')
         require(set(attestations) == set(found.values()), 'attestation subjects mismatch')
         for subject in found.values():
             predicates = attestations[subject]
@@ -124,11 +125,11 @@ def audit_archive(archive, version, revision):
         return index_digest, found
 
 
-def validate(evidence, archive, version, revision):
-    require(VERSION.fullmatch(version) is not None and version == FIRST_TARGET, 'version is not the reviewed target')
+def validate_candidate(evidence, archive, version, revision, required, platforms=PLATFORMS, entrypoint='/munarium-server'):
+    """Bind source CI and one receipt for each platform to this exact archive."""
+    require(VERSION.fullmatch(version) is not None, 'invalid version')
     require(REVISION.fullmatch(revision) is not None, 'invalid revision')
     require(evidence.get('version') == version and evidence.get('revision') == revision, 'source identity mismatch')
-    require(evidence.get('baseline') == BASELINE, 'wrong upgrade baseline')
     source = evidence.get('source_ci')
     require(isinstance(source, dict) and source.get('revision') == revision and source.get('version') == version, 'source CI identity mismatch')
     ci_checks = source.get('checks')
@@ -137,17 +138,23 @@ def validate(evidence, archive, version, revision):
     require({item.get('name') for item in ci_checks} == REQUIRED_CI, 'source CI checks mismatch')
     require(evidence.get('archive_sha256') == hash_file(archive), 'archive digest mismatch')
     require(DIGEST.fullmatch(str(evidence.get('index_digest', ''))) is not None, 'invalid index digest')
-    actual_index, actual_manifests = audit_archive(archive, version, revision)
+    actual_index, actual_manifests = audit_archive(archive, version, revision, platforms, entrypoint)
     require(evidence['index_digest'] == actual_index, 'index digest mismatch')
-    platforms = evidence.get('platforms')
-    require(isinstance(platforms, dict) and set(platforms) == {'amd64', 'arm64'}, 'both platforms required')
-    for name, item in platforms.items():
+    receipts = evidence.get('platforms')
+    require(isinstance(receipts, dict) and set(receipts) == set(platforms), 'exactly the released platforms required')
+    for name, item in receipts.items():
         require(isinstance(item, dict), f'{name}: invalid record')
         require(item.get('revision') == revision and item.get('index_digest') == evidence['index_digest'] and item.get('architecture') == name and item.get('stage') == 'local', f'{name}: identity mismatch')
         require(item.get('manifest_digest') == actual_manifests[name], f'{name}: manifest digest mismatch')
         checks = item.get('checks')
-        require(isinstance(checks, dict) and set(checks) == PLATFORM_CHECKS, f'{name}: incomplete checks')
+        require(isinstance(checks, dict) and set(checks) == required, f'{name}: incomplete checks')
         require(all(value is True for value in checks.values()), f'{name}: failed check')
+
+
+def validate(evidence, archive, version, revision):
+    require(version == FIRST_TARGET, 'version is not the reviewed target')
+    require(evidence.get('baseline') == BASELINE, 'wrong upgrade baseline')
+    validate_candidate(evidence, archive, version, revision, PLATFORM_CHECKS)
     upgrade = evidence.get('upgrade')
     require(isinstance(upgrade, dict) and upgrade.get('baseline') == BASELINE, 'upgrade baseline mismatch')
     require(upgrade.get('revision') == revision and upgrade.get('index_digest') == evidence['index_digest'], 'upgrade identity mismatch')

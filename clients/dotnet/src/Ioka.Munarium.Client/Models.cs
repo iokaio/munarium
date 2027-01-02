@@ -172,10 +172,14 @@ public sealed record PutSourceResult
     [JsonPropertyName("content_hash")] public required string ContentHash { get; init; }
     [JsonPropertyName("bytes_len")] public ulong BytesLen { get; init; }
     /// <summary>
-    /// True only when this path already held these exact bytes. Re-uploading a
-    /// path with NEW content is an update and reports false.
+    /// True only when this path already held these exact bytes with the same
+    /// document date. NEW content or another date is an update, reported false.
     /// </summary>
     [JsonPropertyName("already_existed")] public bool AlreadyExisted { get; init; }
+    /// <summary>Calendar date stored with the source, YYYY-MM-DD. Null = none was stated.</summary>
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
+    /// <summary>True when the path had a document date and this upload stated none.</summary>
+    [JsonPropertyName("document_date_removed")] public bool DocumentDateRemoved { get; init; }
 }
 
 public sealed record RecordIngestResult
@@ -475,6 +479,7 @@ internal sealed record Problem
     [JsonPropertyName("id")] public string? Id { get; init; }
     /// <summary>ClearView R11 retry guidance; absent from v1.4 servers.</summary>
     [JsonPropertyName("retryable")] public bool? Retryable { get; init; }
+    [JsonPropertyName("quota")] public string? Quota { get; init; }
     [JsonPropertyName("retry_action")] public string? RetryAction { get; init; }
 }
 

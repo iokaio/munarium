@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::result_large_err)]
 
+pub mod audit_export;
 pub mod budget;
 pub mod document_sources;
 pub mod journal;
@@ -23,6 +24,7 @@ pub mod query_documents;
 pub mod queue;
 pub mod registry;
 pub mod reports;
+pub mod session;
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -64,29 +66,8 @@ impl std::fmt::Debug for MatrixStore {
 
 impl MatrixStore {
     pub async fn connect(url: &str, max_conns: u32) -> Result<Self> {
-        let pool = PgPoolOptions::new()
+        let pool = session::pool_options(session::IDLE_TRANSACTION)
             .max_connections(max_conns)
-            // Every connection lands in `matrix` FIRST.
-            //
-            // This is not a convenience. `sqlx::migrate!` creates its
-            // `_sqlx_migrations` bookkeeping table in whatever the search path
-            // resolves to, and `matrix_owner` is deliberately denied `public`
-            // — that denial is a tested guarantee, not an oversight. Without
-            // this the service cannot migrate against its own designed role
-            // posture, which is exactly what happened the first time the binary
-            // was pointed at a real database (2026-08-28).
-            //
-            // `public` stays on the path so extension functions resolve; the
-            // role still cannot write there, and the isolation scenario still
-            // proves it.
-            .after_connect(|conn, _meta| {
-                Box::pin(async move {
-                    sqlx::query("SET search_path TO matrix, public")
-                        .execute(conn)
-                        .await?;
-                    Ok(())
-                })
-            })
             .connect(url)
             .await?;
         Ok(Self { pool })

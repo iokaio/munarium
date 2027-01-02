@@ -50,6 +50,8 @@ API baseline rules, from the first release that includes P15:
 - `PreparedChunk` stays constructible with a struct literal; its fields are
   frozen. New build inputs arrive as a new type.
 - A new `ArtifactStore` method must have a default body.
+- A reader that maps its files (`LocalFileStore::mapped`) needs files that
+  nobody changes while they are open. `LocalFileStore::new` copies them.
 - The on-disk artifact format is governed separately, by
   [the datastore contract](../contract/datastore/README.md) and its vectors.
 

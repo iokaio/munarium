@@ -193,8 +193,11 @@ class RestIngest:
         media_type: str | None = None,
         filename: str | None = None,
         shape_ref: str | None = None,
+        document_date: str | None = None,
     ) -> m.PutSourceResult:
-        raw = self._t.put_source(data, declared_sha256, media_type, filename, shape_ref)
+        raw = self._t.put_source(
+            data, declared_sha256, media_type, filename, shape_ref, document_date
+        )
         return m.PutSourceResult.model_validate(raw)
 
     def record_ingest(
@@ -208,7 +211,7 @@ class RestIngest:
         return self._t.run(s.ingest(m.coerce(m.IngestFile, file)))
 
     def ingest_batch(self, files: list[m.IngestFile | dict[str, Any]]) -> list[m.IngestResult]:
-        """Batch ingest (1..=500 files, client-guarded) with per-item
+        """Batch ingest (1..=5,000 files, client-guarded) with per-item
         outcomes — one failed file does not fail the batch."""
         return self._t.run(s.ingest_batch([m.coerce(m.IngestFile, f) for f in files]))
 
@@ -468,6 +471,7 @@ class RestSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> m.TurnResult:
         """One retrieval turn (+ optional completion when the runbook
         declares one). ``model_override`` is honored only under the
@@ -499,6 +503,7 @@ class RestSessions:
                 research_profile,
                 collection_availability,
                 filter,
+                decline_certified,
             )
         )
 
@@ -513,6 +518,7 @@ class RestSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> Iterator[m.TurnStreamEvent]:
         """The same turn, streamed over SSE: N :class:`models.TurnProgress`
         events at real stage boundaries, then exactly one
@@ -535,6 +541,7 @@ class RestSessions:
                 research_profile,
                 collection_availability,
                 filter,
+                decline_certified,
             ),
         )
 
@@ -575,6 +582,11 @@ class RestTokens:
     def list(self, *, uid: str | None = None, active: bool | None = None) -> list[m.TokenInfo]:
         """The issuance audit — metadata only, never token material.
         ``active=True`` = unexpired + unrevoked only."""
+        return self.list_result(uid=uid, active=active).tokens
+
+    def list_result(self, *, uid: str | None = None, active: bool | None = None) -> m.TokenList:
+        """Like :meth:`list`, and says in ``truncated`` whether Server left
+        tokens out."""
         return self._t.run(s.list_tokens(uid, active))
 
     def revoke(self, jti: str) -> m.RevokeResult:
@@ -906,8 +918,11 @@ class AsyncRestIngest:
         media_type: str | None = None,
         filename: str | None = None,
         shape_ref: str | None = None,
+        document_date: str | None = None,
     ) -> m.PutSourceResult:
-        raw = await self._t.put_source(data, declared_sha256, media_type, filename, shape_ref)
+        raw = await self._t.put_source(
+            data, declared_sha256, media_type, filename, shape_ref, document_date
+        )
         return m.PutSourceResult.model_validate(raw)
 
     async def record_ingest(
@@ -923,7 +938,7 @@ class AsyncRestIngest:
     async def ingest_batch(
         self, files: list[m.IngestFile | dict[str, Any]]
     ) -> list[m.IngestResult]:
-        """Batch ingest (1..=500 files, client-guarded) with per-item
+        """Batch ingest (1..=5,000 files, client-guarded) with per-item
         outcomes — one failed file does not fail the batch."""
         return await self._t.run(s.ingest_batch([m.coerce(m.IngestFile, f) for f in files]))
 
@@ -1164,6 +1179,7 @@ class AsyncRestSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> m.TurnResult:
         return await self._t.run(
             s.turn(
@@ -1175,6 +1191,7 @@ class AsyncRestSessions:
                 research_profile,
                 collection_availability,
                 filter,
+                decline_certified,
             )
         )
 
@@ -1189,6 +1206,7 @@ class AsyncRestSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> AsyncIterator[m.TurnStreamEvent]:
         """The streamed turn as an async iterator: N TurnProgress events,
         then exactly one TurnResult — always the LAST item yielded. Typed
@@ -1203,6 +1221,7 @@ class AsyncRestSessions:
                 research_profile,
                 collection_availability,
                 filter,
+                decline_certified,
             ),
         )
 
@@ -1236,6 +1255,11 @@ class AsyncRestTokens:
     async def list(
         self, *, uid: str | None = None, active: bool | None = None
     ) -> list[m.TokenInfo]:
+        return (await self.list_result(uid=uid, active=active)).tokens
+
+    async def list_result(
+        self, *, uid: str | None = None, active: bool | None = None
+    ) -> m.TokenList:
         return await self._t.run(s.list_tokens(uid, active))
 
     async def revoke(self, jti: str) -> m.RevokeResult:

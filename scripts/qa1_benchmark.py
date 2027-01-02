@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import sys
 from time import monotonic
 
 from frozen_eval import STATUSES, grader as lab_grader
@@ -37,7 +38,7 @@ EXPECT_FIELDS = EVIDENCE_FIELDS | ANSWER_FIELDS
 REFUSAL_FORMS = ("Insufficient evidence.", "Insufficient evidence")
 
 
-def _read_json(path: Path) -> object:
+def strict_json(text: str, **options) -> object:
     def unique(pairs):
         out = {}
         for key, value in pairs:
@@ -49,6 +50,10 @@ def _read_json(path: Path) -> object:
     def reject_constant(value):
         raise ValueError(f"invalid JSON constant: {value}")
 
+    return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant, **options)
+
+
+def _read_json(path: Path) -> object:
     if not path.is_file():
         raise ValueError(f"input is not a regular file: {path}")
     try:
@@ -59,9 +64,7 @@ def _read_json(path: Path) -> object:
     if len(raw) > MAX_JSON_BYTES:
         raise ValueError(f"JSON input exceeds {MAX_JSON_BYTES} bytes: {path}")
     try:
-        return json.loads(
-            raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
-        )
+        return strict_json(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"invalid JSON in {path}") from exc
 
@@ -509,8 +512,48 @@ def main(argv=None):
     grade = commands.add_parser("grade", help="grade saved benchmark results")
     grade.add_argument("--key", type=Path, required=True)
     grade.add_argument("--raw", type=Path, required=True)
+    check = commands.add_parser("cm-check", help="verify the Code Mode fixtures and keys offline")
+    check.add_argument("--key", type=Path)
+    qualify = commands.add_parser("cm-qualify", help="check the worked example on loopback")
+    qualify.add_argument("directory", type=Path)
+    native_plan = commands.add_parser("cm-native-plan", help="freeze the native tool check on loopback")
+    native_plan.add_argument("directory", type=Path)
+    native_plan.add_argument("--candidate", type=Path, required=True)
+    native_run = commands.add_parser("cm-native-run", help="run the separate native tool check once")
+    native_run.add_argument("directory", type=Path)
+    native_run.add_argument("--start", type=Path, required=True)
+    seed = commands.add_parser("cm-seed", help="seal the four exports on a loopback candidate")
+    seed.add_argument("candidate", type=Path)
+    for field in ("tenant", "revision", "server", "worker"):
+        seed.add_argument("--" + field, required=True)
+    freeze = commands.add_parser("cm-plan", help="freeze both arms before running")
+    freeze.add_argument("directory", type=Path)
+    freeze.add_argument("--mode", choices=("offline", "trial", "paid"), default="offline")
+    freeze.add_argument("--candidate", type=Path)
+    run = commands.add_parser("cm-run", help="execute a frozen Code Mode plan")
+    run.add_argument("directory", type=Path)
+    run.add_argument("--start", type=Path)
+    run.add_argument("--resume", action="store_true")
+    run.add_argument("--native", type=Path, help="accepted native tool batch for this paid candidate")
+    score = commands.add_parser("cm-grade", help="grade the private Code Mode traces offline")
+    score.add_argument("directory", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "cm-check":
+            from qa1_codemode import verify
+            print(json.dumps(verify(args.key)))
+            return 0
+        if args.command.startswith("cm-"):
+            from qa1_mcp import TransportStop, qualify
+            try:
+                if args.command == "cm-qualify":
+                    print(json.dumps(qualify(args.directory)))
+                    return 0
+                import qa1_run as cm
+                return cm.command(args)
+            except TransportStop:
+                print("Candidate request interrupted.", file=sys.stderr)
+                return 3
         if args.command == "plan":
             approved = plan_corpus(args.corpus, args.inventory, args.key)
             print(json.dumps(approved))

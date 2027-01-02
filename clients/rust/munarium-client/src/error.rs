@@ -66,6 +66,16 @@ pub enum MunariumError {
         retry_action: Option<String>,
     },
 
+    /// A tenant or application quota refused the request before execution.
+    #[error("quota exceeded: {detail}")]
+    QuotaExceeded {
+        quota: String,
+        detail: String,
+        retry_after: Option<Duration>,
+        retryable: Option<bool>,
+        retry_action: Option<String>,
+    },
+
     /// Load-shed / graceful drain (503 / `overloaded`) — transient, retried
     /// automatically on read paths.
     #[error("server overloaded: {detail}")]
@@ -141,6 +151,7 @@ impl MunariumError {
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::WithProblemDetails { retry_after, .. }
+            | Self::QuotaExceeded { retry_after, .. }
             | Self::RateLimited { retry_after, .. } => *retry_after,
             _ => None,
         }
@@ -177,6 +188,11 @@ impl MunariumError {
                 retry_action,
                 ..
             }
+            | Self::QuotaExceeded {
+                retryable,
+                retry_action,
+                ..
+            }
             | Self::Overloaded {
                 retryable,
                 retry_action,
@@ -209,6 +225,7 @@ impl MunariumError {
             MunariumError::Unauthenticated { .. } => "unauthenticated",
             MunariumError::Forbidden { .. } => "forbidden",
             MunariumError::RateLimited { .. } => "rate-limited",
+            Self::QuotaExceeded { .. } => "quota-exceeded",
             MunariumError::Overloaded { .. } => "overloaded",
             MunariumError::RunLocked { .. } => "run-locked",
             MunariumError::Storage { .. } => "storage-error",
@@ -222,28 +239,35 @@ impl MunariumError {
     /// server shed it before executing. Strictly narrower than
     /// `is_transient` — see the `Transport::may_have_reached_server` note.
     pub fn is_command_retry_safe(&self) -> bool {
-        matches!(
-            self.problem(),
-            MunariumError::Transport {
-                may_have_reached_server: false,
-                ..
-            } | MunariumError::Overloaded { .. }
-        )
+        self.retry_minute_quota()
+            || matches!(
+                self.problem(),
+                MunariumError::Transport {
+                    may_have_reached_server: false,
+                    ..
+                } | MunariumError::Overloaded { .. }
+            )
+    }
+
+    fn retry_minute_quota(&self) -> bool {
+        matches!(self.problem(), Self::QuotaExceeded{quota, retry_after: Some(delay), ..}
+            if quota == "requests_per_minute" && !delay.is_zero() && *delay <= Duration::from_secs(60))
     }
 
     /// Head conflicts are retryable too but need a REBUILT request — see
     /// `propose_claim_with_retry`. Rate limits are NOT transient: honor
     /// `retry_after` in your own pacing.
     pub fn is_transient(&self) -> bool {
-        matches!(
-            self.problem(),
-            MunariumError::Transport { .. }
-                | MunariumError::Overloaded { .. }
-                | MunariumError::Unexpected {
-                    status: Some(502..=504),
-                    ..
-                }
-        )
+        self.retry_minute_quota()
+            || matches!(
+                self.problem(),
+                MunariumError::Transport { .. }
+                    | MunariumError::Overloaded { .. }
+                    | MunariumError::Unexpected {
+                        status: Some(502..=504),
+                        ..
+                    }
+            )
     }
 
     /// Decode a REST error response (problem+json) into a typed error.
@@ -273,6 +297,7 @@ impl MunariumError {
 
 /// Extension members carried beside the slug — same names on both transports.
 pub(crate) struct ProblemExt {
+    pub quota: Option<String>,
     pub expected: Option<u64>,
     pub actual: Option<u64>,
     pub gate_findings: Vec<GateFindingDto>,
@@ -287,12 +312,12 @@ pub(crate) struct ProblemExt {
 
 impl ProblemExt {
     fn from_json(body: &serde_json::Value) -> Self {
-        use serde::Deserialize;
         let gate_findings = body
             .get("gate_findings")
-            .and_then(|v| Vec::<GateFindingDto>::deserialize(v).ok())
+            .and_then(crate::response::problem_findings)
             .unwrap_or_default();
         Self {
+            quota: body["quota"].as_str().map(String::from),
             expected: body["expected"].as_u64(),
             actual: body["actual"].as_u64(),
             findings_total: Some(gate_findings.len() as u64),
@@ -308,13 +333,14 @@ impl ProblemExt {
 
     #[cfg(feature = "grpc")]
     pub(crate) fn from_metadata(md: &std::collections::HashMap<String, String>) -> Self {
-        use serde::Deserialize;
         let gate_findings = md
             .get("gate_findings")
             .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
-            .and_then(|v| Vec::<GateFindingDto>::deserialize(&v).ok())
+            .as_ref()
+            .and_then(crate::response::problem_findings)
             .unwrap_or_default();
         Self {
+            quota: md.get("quota").cloned(),
             expected: md.get("expected").and_then(|v| v.parse().ok()),
             actual: md.get("actual").and_then(|v| v.parse().ok()),
             findings_total: md.get("findings_total").and_then(|v| v.parse().ok()),
@@ -374,6 +400,13 @@ pub(crate) fn from_parts(
                 retry_action,
             }
         }
+        "quota-exceeded" => MunariumError::QuotaExceeded {
+            detail,
+            quota: ext.quota.unwrap_or_default(),
+            retry_after,
+            retryable,
+            retry_action,
+        },
         "overloaded" => MunariumError::Overloaded {
             detail,
             retryable,
@@ -886,6 +919,25 @@ mod tests {
     }
 
     #[test]
+    fn only_minute_quota_with_a_delay_allows_repeating_a_command() {
+        for (quota, delay, repeats) in [
+            ("requests_per_minute", Some(3), true),
+            ("requests_per_minute", None, false),
+            ("ingested_bytes_per_day", Some(1), false),
+            ("stored_bytes", Some(2), false),
+            ("unknown", Some(1), false),
+        ] {
+            let body = serde_json::json!({"type":"quota-exceeded","quota":quota});
+            let delay = delay.map(Duration::from_secs);
+            let err = MunariumError::from_problem(429, delay, &body);
+            assert_eq!(err.slug(), Some("quota-exceeded"));
+            assert_eq!(err.retry_after(), delay);
+            assert_eq!(err.is_transient(), repeats);
+            assert_eq!(err.is_command_retry_safe(), repeats);
+        }
+    }
+
+    #[test]
     fn overloaded_is_typed_and_transient() {
         let body = serde_json::json!({
             "type": "https://munarium.ioka.io/problems/overloaded",
@@ -936,6 +988,38 @@ mod tests {
             } => {}
             other => panic!("expected HeadConflict from ErrorInfo, got {other:?}"),
         }
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn grpc_future_severity_keeps_known_findings_and_truncation() {
+        use crate::dto::SeverityDto;
+        let mut metadata = std::collections::HashMap::from([
+            (
+                "gate_findings".to_owned(),
+                serde_json::json!([
+                    {"rule_id":"a", "severity":"warn", "message":"first"},
+                    {"rule_id":"b", "severity":"future", "message":"second", "extra":true}
+                ])
+                .to_string(),
+            ),
+            ("findings_total".to_owned(), "7".to_owned()),
+            ("findings_truncated".to_owned(), "true".to_owned()),
+        ]);
+        let problem = ProblemExt::from_metadata(&metadata);
+        assert_eq!(problem.findings_total, Some(7));
+        assert!(problem.findings_truncated);
+        assert_eq!(problem.gate_findings.len(), 2);
+        assert_eq!(problem.gate_findings[0].severity, SeverityDto::Warn);
+        assert_eq!(problem.gate_findings[1].severity, SeverityDto::Block);
+
+        metadata.insert(
+            "gate_findings".to_owned(),
+            r#"[{"rule_id":"b","severity":true,"message":"invalid"}]"#.to_owned(),
+        );
+        assert!(ProblemExt::from_metadata(&metadata)
+            .gate_findings
+            .is_empty());
     }
 
     #[cfg(feature = "grpc")]

@@ -8,7 +8,7 @@
 # The build fetches the locked crates. Base image digests:
 # Rust: sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 # Debian 12 slim: sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-# Runtime packages: snapshot.debian.org at 20261205T000000Z.
+# Runtime packages: snapshot.debian.org at 20261209T000000Z.
 # Update a digest deliberately and record it in the changelog.
 
 FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
@@ -31,7 +31,7 @@ RUN cargo build --locked --release \
 FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime-deps
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
- && printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261205T000000Z bookworm main' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261205T000000Z bookworm-security main' > /etc/apt/sources.list \
+ && printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261209T000000Z bookworm main' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261209T000000Z bookworm-security main' > /etc/apt/sources.list \
  && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libstdc++6 libgcc-s1 ca-certificates \
  && rm -rf /var/lib/apt/lists/*

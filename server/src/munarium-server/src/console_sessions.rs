@@ -40,10 +40,17 @@
 
 use crate::dashboard::{Operator, SignInKind};
 use crate::state::{AppState, TenantCtx};
+pub(crate) use munarium_core::console_sessions::{
+    constant_time_eq, is_reentry_nonce, Reentry as ProxyReentry, SessionEnd as ProxySessionEnd,
+    SessionRecord,
+};
+use munarium_core::console_sessions::{
+    Bearer, ConsoleSessionStore, Created, Entry, Found, Identity, Limits, NewSession, Target,
+};
 use munarium_core::KernelError;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Mutex;
+use munarium_store_mem::console_sessions::MemConsoleSessions;
+use munarium_store_pg::console_sessions::PgConsoleSessions;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, KernelError>;
 
@@ -65,9 +72,6 @@ pub const DEFAULT_IDLE_SECS: u64 = 1_800;
 pub const DEFAULT_MAX_SECS: u64 = 28_800;
 const IDLE_RANGE: (u64, u64) = (60, 86_400);
 const MAX_RANGE: (u64, u64) = (300, 604_800);
-/// How long a row outlives its absolute expiry before pruning, so a
-/// revocation or sign-out stays visible on the sessions page for a week.
-pub const PRUNE_AFTER_DAYS: i64 = 7;
 /// The sessions page shows at most this many rows, newest first.
 pub const LIST_LIMIT: i64 = 100;
 
@@ -307,33 +311,6 @@ fn cookie_posture(var: &impl Fn(&str) -> Option<String>) -> std::result::Result<
     Ok(configured || crate::listener_tls::browser_path_secure(var)?)
 }
 
-/// One stored session, as the sessions page shows it. Never the handle.
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-pub struct SessionRecord {
-    pub session_id: String,
-    pub tenant_id: String,
-    pub role: String,
-    pub auth_kind: String,
-    pub issuer: Option<String>,
-    pub subject: Option<String>,
-    pub display_name: Option<String>,
-    pub created_by: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub last_seen_at: chrono::DateTime<chrono::Utc>,
-    pub idle_secs: i64,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub revoked_reason: Option<String>,
-    /// Whether the session would be honoured now, by this replica's settings
-    /// and the fleet epoch.
-    pub live: bool,
-    /// Issued under an earlier console fleet epoch (or another environment),
-    /// so it is never honoured again: the fleet was switched back to
-    /// `legacy` since (PostgreSQL only).
-    #[sqlx(skip)]
-    pub superseded: bool,
-}
-
 /// A resolved, live session.
 #[derive(Debug, Clone)]
 pub struct LiveSession {
@@ -344,24 +321,15 @@ pub struct LiveSession {
     pub(crate) bootstrap: bool,
 }
 
-#[derive(Debug, Clone)]
-struct MemSession {
-    record: SessionRecord,
-    credential_digest: String,
-    binding_secret: String,
-}
-
-/// The session store of one replica: the settings, and — on the memory store
-/// only — the sessions themselves.
+/// The console of one replica: the settings, and — on the memory store only —
+/// the sessions themselves.
 #[derive(Debug, Default)]
 pub struct ConsoleSessions {
     pub settings: ConsoleSessionSettings,
     pub(crate) proxy: Option<ProxySignIn>,
+    pub(crate) sign_in: crate::sign_in_settings::SignIn,
     deployment: std::sync::OnceLock<(crate::listener_tls::Transport, bool)>,
-    mem: Mutex<MemSessions>,
-    /// Seconds added to the process clock (memory store only). Always zero
-    /// outside tests; PostgreSQL uses the database clock.
-    skew_secs: AtomicI64,
+    mem: Arc<MemConsoleSessions>,
 }
 
 #[derive(Debug)]
@@ -374,31 +342,12 @@ pub(crate) struct ProxySignIn {
     pub(crate) sign_out_url: Option<reqwest::Url>,
 }
 
-#[derive(Debug, Default)]
-struct MemSessions {
-    sessions: HashMap<String, MemSession>,
-    watermarks: HashMap<(String, String, String), ProxyReentry>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProxySessionEnd {
-    SignedOut,
-    Revoked,
-}
-
-impl ProxySessionEnd {
-    fn reason(self) -> &'static str {
-        match self {
-            Self::SignedOut => "sign-out",
-            Self::Revoked => "revoked",
-        }
-    }
-
-    pub(crate) fn refusal_code(self) -> &'static str {
-        match self {
-            Self::SignedOut => "signed_out",
-            Self::Revoked => "session_revoked",
-        }
+/// The audit code of a refusal that asks for a new sign-in.
+pub(crate) fn refusal_code(reentry: &ProxyReentry) -> &'static str {
+    match reentry.end {
+        None => "session_required",
+        Some(ProxySessionEnd::SignedOut) => "signed_out",
+        Some(ProxySessionEnd::Revoked) => "session_revoked",
     }
 }
 
@@ -417,101 +366,23 @@ impl SessionCreation {
     }
 }
 
-type ProxyIdentity<'a> = (&'a str, &'a str, &'a str);
-// The watermark read must see the commit of whoever last held the lock.
-const SESSION_TRANSACTION: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
-
-/// A verified ID token can open a replacement session only by echoing this
-/// nonce from a new authorization request. Token refresh cannot add it.
-#[derive(Clone, Debug)]
-pub(crate) struct ProxyReentry {
-    pub(crate) end: Option<ProxySessionEnd>,
-    pub(crate) nonce: String,
-    required: bool,
-}
-
-impl ProxyReentry {
-    pub(crate) fn matches(&self, nonce: Option<&str>) -> bool {
-        nonce.is_some_and(|nonce| constant_time_eq(&self.nonce, nonce))
-    }
-
-    pub(crate) fn refusal_code(&self) -> &'static str {
-        self.end
-            .map_or("session_required", ProxySessionEnd::refusal_code)
+/// The store that keeps the sessions of this replica.
+fn store(state: &AppState) -> Arc<dyn ConsoleSessionStore> {
+    match state.pg_pool() {
+        Some(pool) => Arc::new(PgConsoleSessions::new(
+            pool.clone(),
+            state.fleet.environment(),
+        )),
+        None => state.console.mem.clone(),
     }
 }
 
-fn new_reentry_nonce() -> String {
-    format!("mcs-{}", uuid::Uuid::new_v4().simple())
-}
-
-pub(crate) fn is_reentry_nonce(nonce: &str) -> bool {
-    nonce.strip_prefix("mcs-").is_some_and(|digits| {
-        digits.len() == 32
-            && digits
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    })
-}
-
-impl MemSessions {
-    fn reentry(&mut self, (tenant, issuer, subject): ProxyIdentity<'_>) -> &mut ProxyReentry {
-        // A restart forgets every explicit end. Require a new authorization
-        // whenever a handle cannot be resolved, even for the first session.
-        self.watermarks
-            .entry((tenant.to_owned(), issuer.to_owned(), subject.to_owned()))
-            .or_insert_with(|| ProxyReentry {
-                end: None,
-                nonce: new_reentry_nonce(),
-                required: true,
-            })
+fn identity<'a>(tenant: &'a TenantCtx, operator: &'a Operator) -> Identity<'a> {
+    Identity {
+        tenant: &tenant.tenant_id,
+        issuer: &operator.issuer,
+        subject: &operator.subject,
     }
-}
-
-async fn pg_reentry<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    (tenant, issuer, subject): ProxyIdentity<'_>,
-) -> Result<Option<ProxyReentry>> {
-    sqlx::query_as::<_, (bool, String)>(
-        "SELECT signed_out, reentry_nonce FROM console_proxy_session_watermarks
-          WHERE tenant_id = $1 AND issuer = $2 AND subject = $3 AND reentry_pending",
-    )
-    .bind(tenant)
-    .bind(issuer)
-    .bind(subject)
-    .fetch_optional(executor)
-    .await
-    .map(|found| {
-        found.map(|(signed_out, nonce)| ProxyReentry {
-            end: Some(if signed_out {
-                ProxySessionEnd::SignedOut
-            } else {
-                ProxySessionEnd::Revoked
-            }),
-            nonce,
-            required: true,
-        })
-    })
-    .map_err(storage)
-}
-
-// Serialize proxy session creation with explicit session ends for this
-// identity across replicas, including before its first watermark exists.
-async fn lock_proxy_identity(
-    conn: &mut sqlx::PgConnection,
-    (tenant, issuer, subject): ProxyIdentity<'_>,
-) -> Result<()> {
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended(
-             jsonb_build_array('console_proxy_session', $1::text, $2::text, $3::text)::text, 0))",
-    )
-    .bind(tenant)
-    .bind(issuer)
-    .bind(subject)
-    .execute(conn)
-    .await
-    .map_err(storage)?;
-    Ok(())
 }
 
 pub(crate) async fn proxy_reentry(
@@ -519,19 +390,7 @@ pub(crate) async fn proxy_reentry(
     tenant: &TenantCtx,
     operator: &Operator,
 ) -> Result<Option<ProxyReentry>> {
-    let identity = (
-        tenant.tenant_id.as_str(),
-        operator.issuer.as_str(),
-        operator.subject.as_str(),
-    );
-    match state.pg_pool() {
-        Some(pool) => pg_reentry(pool, identity).await,
-        None => {
-            let mut mem = state.console.lock();
-            let reentry = mem.reentry(identity);
-            Ok(reentry.required.then(|| reentry.clone()))
-        }
-    }
+    store(state).reentry(identity(tenant, operator)).await
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -580,14 +439,6 @@ fn credential_digest(session_id: &str, credential: &str) -> String {
     ))
 }
 
-pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
-}
-
 /// The replica's own idle and absolute bounds that liveness applies on top
 /// of each row's recorded values, in seconds.
 ///
@@ -606,69 +457,6 @@ fn liveness_bounds(s: &ConsoleSessionSettings) -> (i64, i64) {
     } else {
         (IDLE_RANGE.1 as i64, MAX_RANGE.1 as i64)
     }
-}
-
-/// The memory store's liveness rule — the same predicate the PostgreSQL
-/// query applies: not revoked, before the recorded absolute expiry, within
-/// this replica's absolute lifetime, and used within the stricter idle bound
-/// ([`liveness_bounds`]).
-fn live_at(
-    r: &SessionRecord,
-    now: chrono::DateTime<chrono::Utc>,
-    s: &ConsoleSessionSettings,
-) -> bool {
-    let secs = chrono::Duration::seconds;
-    let (idle_bound, max_bound) = liveness_bounds(s);
-    let idle = r.idle_secs.min(idle_bound);
-    r.revoked_at.is_none()
-        && now < r.expires_at
-        && now < r.created_at + secs(max_bound)
-        && now < r.last_seen_at + secs(idle)
-}
-
-const PG_RECORD_COLUMNS: &str = "session_id, tenant_id, role, created_by, created_at, \
-     last_seen_at, idle_secs, expires_at, revoked_at, revoked_reason, \
-     CASE WHEN bootstrap THEN 'bootstrap' WHEN EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id) THEN 'oidc' ELSE auth_kind END AS auth_kind, issuer, subject, display_name";
-
-/// The PostgreSQL liveness predicate (`$2` idle seconds, `$3` absolute
-/// seconds of this replica). Kept identical to [`live_at`]; the fleet epoch
-/// is checked separately ([`pg_current_epoch`]).
-const PG_LIVE: &str = "revoked_at IS NULL \
-     AND now() < expires_at \
-     AND now() < created_at + make_interval(secs => $3::double precision) \
-     AND now() < last_seen_at + make_interval(secs => LEAST(idle_secs, $2)::double precision)";
-
-/// Whether a row was issued under its environment's current fleet epoch
-/// (`$n` is this replica's environment). With `enabled_only`, the fleet must
-/// also be `enabled` now: the rule for honouring a handle. Rows written
-/// before migration 0087 have NULLs and never match.
-fn pg_current_epoch(n: usize, enabled_only: bool) -> String {
-    format!(
-        "COALESCE(fleet_environment = ${n} AND fleet_epoch = (
-             SELECT f.epoch FROM console_fleet_mode f
-              WHERE f.environment_id = ${n}{}), false)",
-        if enabled_only {
-            " AND f.mode = 'enabled'"
-        } else {
-            ""
-        }
-    )
-}
-
-#[derive(sqlx::FromRow)]
-struct PgRecord {
-    #[sqlx(flatten)]
-    record: SessionRecord,
-    current: bool,
-}
-
-fn from_pg(mut r: PgRecord) -> SessionRecord {
-    r.record.superseded = !r.current;
-    r.record
-}
-
-fn storage(e: sqlx::Error) -> KernelError {
-    KernelError::Storage(e.to_string())
 }
 
 impl ConsoleSessions {
@@ -697,30 +485,28 @@ impl ConsoleSessions {
         }
     }
 
-    fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::Utc::now() + chrono::Duration::seconds(self.skew_secs.load(Ordering::Relaxed))
-    }
-
     /// Moves the memory store's clock (tests only).
     #[cfg(test)]
     pub fn advance_clock(&self, secs: i64) {
-        self.skew_secs.fetch_add(secs, Ordering::Relaxed);
+        self.mem.advance_clock(secs);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, MemSessions> {
-        self.mem.lock().unwrap_or_else(|e| e.into_inner())
+    /// The limits that a session of this replica gets, and has to meet.
+    fn own_limits(&self) -> Limits {
+        Limits {
+            idle: self.settings.idle_secs as i64,
+            max: self.settings.max_secs as i64,
+        }
     }
 
-    fn idle(&self) -> i64 {
-        self.settings.idle_secs as i64
+    /// The limits for showing stored sessions ([`liveness_bounds`]).
+    fn shown_limits(&self) -> Limits {
+        let (idle, max) = self.bounds();
+        Limits { idle, max }
     }
 
-    fn max(&self) -> i64 {
-        self.settings.max_secs as i64
-    }
-
-    /// The `$2` and `$3` bounds of [`PG_LIVE`] ([`liveness_bounds`]).
-    fn bounds(&self) -> (i64, i64) {
+    /// The idle and absolute bounds ([`liveness_bounds`]).
+    pub(crate) fn bounds(&self) -> (i64, i64) {
         liveness_bounds(&self.settings)
     }
 }
@@ -793,9 +579,6 @@ pub(crate) async fn create_direct(
     identity: serde_json::Value,
     session_id: String,
 ) -> Result<SessionCreation> {
-    if state.pg_pool().is_none() {
-        return Ok(SessionCreation::Unavailable);
-    }
     create_bound(
         state,
         ctx,
@@ -817,178 +600,64 @@ async fn create_bound(
     oidc: Option<serde_json::Value>,
     session_id: String,
 ) -> Result<SessionCreation> {
-    let sessions = &state.console;
     let handle = new_handle();
     let bound = if ctx.disabled_mode {
         DISABLED_CREDENTIAL
     } else {
         credential
     };
-    let credential_digest = if proxy.is_some() {
-        String::new()
-    } else {
-        credential_digest(&session_id, bound)
-    };
-    let auth_kind = kind.as_str();
     let operator = proxy.map(|(operator, _)| operator);
-    let issuer = operator.map(|o| o.issuer.as_str());
-    let subject = operator.map(|o| o.subject.as_str());
-    let display_name = operator.map(|o| o.display.as_str());
-    let binding_secret = random_hex64();
-    let created_by = state.config.instance_id.clone();
     // Only the forwarded-token path requires the proxy's re-entry challenge.
     // A direct callback has already redeemed a fresh browser-bound nonce.
-    let proxy_check = proxy.filter(|_| oidc.is_none()).map(|(o, nonce)| {
-        (
-            (
-                ctx.tenant_id.as_str(),
-                o.issuer.as_str(),
-                o.subject.as_str(),
-            ),
-            nonce,
-        )
-    });
-    match state.pg_pool() {
-        Some(pool) => {
-            sqlx::query(
-                "DELETE FROM console_sessions
-                  WHERE expires_at < now() - make_interval(days => $1::int)",
-            )
-            .bind(PRUNE_AFTER_DAYS as i32)
-            .execute(pool)
-            .await
-            .map_err(storage)?;
-            let mut tx = pool
-                .begin_with(SESSION_TRANSACTION)
-                .await
-                .map_err(storage)?;
-            if let Some((identity, nonce)) = proxy_check {
-                lock_proxy_identity(&mut tx, identity).await?;
-                if let Some(reentry) = pg_reentry(&mut *tx, identity).await? {
-                    if !reentry.matches(nonce) {
-                        return Ok(SessionCreation::Blocked(Some(reentry)));
-                    }
-                    // Rotate in the same transaction as the insert, so a
-                    // concurrent request cannot redeem the same nonce.
-                    sqlx::query(
-                        "UPDATE console_proxy_session_watermarks
-                            SET reentry_nonce = $4, reentry_pending = FALSE
-                          WHERE tenant_id = $1 AND issuer = $2 AND subject = $3",
-                    )
-                    .bind(identity.0)
-                    .bind(identity.1)
-                    .bind(identity.2)
-                    .bind(new_reentry_nonce())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage)?;
-                } else if nonce.is_some_and(is_reentry_nonce) {
-                    return Ok(SessionCreation::Blocked(None));
-                }
-            }
-            let inserted = sqlx::query(
-                "INSERT INTO console_sessions
-                   (handle_digest, session_id, tenant_id, role, credential_digest,
-                    binding_secret, created_by, idle_secs, expires_at,
-                    fleet_environment, fleet_epoch, auth_kind, issuer, subject, display_name, bootstrap)
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8::bigint,
-                        now() + make_interval(secs => $9::double precision),
-                        f.environment_id, f.epoch, $11, $12, $13, $14, $15
-                   FROM console_fleet_mode f
-                  WHERE f.environment_id = $10 AND f.mode = 'enabled'",
-            )
-            .bind(handle_digest(&handle))
-            .bind(&session_id)
-            .bind(&ctx.tenant_id)
-            .bind(ctx.role.as_str())
-            .bind(&credential_digest)
-            .bind(&binding_secret)
-            .bind(&created_by)
-            .bind(sessions.idle())
-            .bind(sessions.max())
-            .bind(state.fleet.environment())
-            .bind(match kind {
-                SignInKind::Bootstrap => "token",
-                SignInKind::Oidc => "proxy",
-                _ => auth_kind,
-            })
-            .bind(issuer)
-            .bind(subject)
-            .bind(display_name)
-            .bind((kind == SignInKind::Bootstrap).then_some(true))
-            .execute(&mut *tx)
-            .await
-            .map_err(storage)?;
-            if inserted.rows_affected() != 1 {
-                return Ok(SessionCreation::Unavailable);
-            }
-            if let Some(inputs) = oidc {
-                sqlx::query(
-                    "INSERT INTO console_oidc_identities (session_id, mapping_inputs) VALUES ($1, $2)",
-                )
-                .bind(&session_id)
-                .bind(inputs)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            }
-            tx.commit().await.map_err(storage)?;
-        }
-        None => {
-            let now = sessions.now();
-            let mut mem = sessions.lock();
-            if let Some((identity, nonce)) = proxy_check {
-                let reentry = mem.reentry(identity);
-                if reentry.required {
-                    if !reentry.matches(nonce) {
-                        return Ok(SessionCreation::Blocked(Some(reentry.clone())));
-                    }
-                    *reentry = ProxyReentry {
-                        end: None,
-                        nonce: new_reentry_nonce(),
-                        required: false,
-                    };
-                } else if nonce.is_some_and(is_reentry_nonce) {
-                    return Ok(SessionCreation::Blocked(None));
-                }
-            }
-            mem.sessions.retain(|_, s| {
-                s.record.expires_at + chrono::Duration::days(PRUNE_AFTER_DAYS) >= now
-            });
-            mem.sessions.insert(
-                handle_digest(&handle),
-                MemSession {
-                    record: SessionRecord {
-                        session_id,
-                        tenant_id: ctx.tenant_id.clone(),
-                        role: ctx.role.as_str().to_owned(),
-                        auth_kind: auth_kind.to_owned(),
-                        issuer: issuer.map(str::to_owned),
-                        subject: subject.map(str::to_owned),
-                        display_name: display_name.map(str::to_owned),
-                        created_by,
-                        created_at: now,
-                        last_seen_at: now,
-                        idle_secs: sessions.idle(),
-                        expires_at: now + chrono::Duration::seconds(sessions.max()),
-                        revoked_at: None,
-                        revoked_reason: None,
-                        live: true,
-                        superseded: false,
-                    },
-                    credential_digest,
-                    binding_secret,
-                },
-            );
-        }
-    }
-    Ok(SessionCreation::Created(handle))
+    let entry = match proxy {
+        Some((_, nonce)) if oidc.is_none() => Entry::Forwarded { nonce },
+        _ => Entry::Plain,
+    };
+    let new = NewSession {
+        handle_digest: handle_digest(&handle),
+        tenant_id: ctx.tenant_id.clone(),
+        role: ctx.role.as_str().to_owned(),
+        auth_kind: kind.as_str(),
+        credential_digest: if proxy.is_some() {
+            String::new()
+        } else {
+            credential_digest(&session_id, bound)
+        },
+        binding_secret: random_hex64(),
+        created_by: state.config.instance_id.clone(),
+        issuer: operator.map(|o| o.issuer.clone()),
+        subject: operator.map(|o| o.subject.clone()),
+        display_name: operator.map(|o| o.display.clone()),
+        mapping_inputs: oidc,
+        session_id,
+    };
+    let limits = state.console.own_limits();
+    Ok(match store(state).create(new, limits, entry).await? {
+        Created::Yes => SessionCreation::Created(handle),
+        Created::Blocked(reentry) => SessionCreation::Blocked(reentry),
+        Created::Unavailable => SessionCreation::Unavailable,
+    })
+}
+
+/// A digest that recognizes the credential of `ctx` in a later check with
+/// [`current_authority`] under the same salt.
+pub(crate) fn bound_digest(ctx: &TenantCtx, salt: &str, credential: &str) -> String {
+    let bound = if ctx.disabled_mode {
+        DISABLED_CREDENTIAL
+    } else {
+        credential
+    };
+    credential_digest(salt, bound)
 }
 
 /// The authority a session's credential has on this replica NOW: the static
 /// token whose salted digest matches, resolved through the same
 /// `authenticate` every request uses.
-fn current_authority(state: &AppState, session_id: &str, digest: &str) -> Option<TenantCtx> {
+pub(crate) fn current_authority(
+    state: &AppState,
+    session_id: &str,
+    digest: &str,
+) -> Option<TenantCtx> {
     match &state.config.auth {
         crate::config::AuthMode::Disabled => {
             constant_time_eq(&credential_digest(session_id, DISABLED_CREDENTIAL), digest)
@@ -1034,15 +703,10 @@ pub(crate) async fn resolve_direct(
     if !well_formed(handle) {
         return Ok(None);
     }
-    let pool = state.pg_pool().ok_or("session_unavailable")?;
-    let identity: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT mapping_inputs FROM console_sessions JOIN console_oidc_identities USING (session_id)
-          WHERE handle_digest = $1 AND revoked_at IS NULL AND expires_at > now()",
-    )
-    .bind(handle_digest(handle))
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| "session_unavailable")?;
+    let identity = store(state)
+        .mapping_inputs(&handle_digest(handle))
+        .await
+        .map_err(|_| "session_unavailable")?;
     let Some(identity) = identity else {
         return Ok(None);
     };
@@ -1050,7 +714,9 @@ pub(crate) async fn resolve_direct(
         return Err("wrong_registration");
     }
     let claims = serde_json::from_value(identity).map_err(|_| "session_unavailable")?;
-    let (tenant, mut operator) = auth.mapping.resolve(&claims).await.map_err(|e| e.code())?;
+    let (tenant, mut operator) = crate::sign_in_settings::resolve(state, auth, &claims)
+        .await
+        .map_err(|e| e.code())?;
     operator.sign_in = SignInKind::Oidc;
     let live = resolve_proxy(state, handle, using, &tenant, &operator)
         .await
@@ -1077,82 +743,37 @@ async fn resolve_bound(
     if !well_formed(handle) {
         return Ok(None);
     }
-    let sessions = &state.console;
-    let digest = handle_digest(handle);
-    let touch = using == Use::Active;
-    let expected = if proxy.is_some() { "proxy" } else { "token" };
-    let identity = proxy.map(|(ctx, op)| {
-        (
-            ctx.tenant_id.as_str(),
-            ctx.role,
-            op.issuer.as_str(),
-            op.subject.as_str(),
-        )
-    });
-    let predicate = format!(
-        "handle_digest = $1 AND {PG_LIVE} AND {} AND auth_kind = $5
-         AND EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id) = $10
-         AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
-        pg_current_epoch(4, true)
-    );
-    let found: Option<(String, String, String, String, String, bool)> = match state.pg_pool() {
-        Some(pool) => sqlx::query_as(&if touch {
-            format!(
-                "UPDATE console_sessions SET last_seen_at = now()
-                  WHERE {predicate}
-              RETURNING session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)"
-            )
-        } else {
-            format!(
-                "SELECT session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)
-                   FROM console_sessions WHERE {predicate}"
-            )
-        })
-        .bind(&digest)
-        .bind(sessions.idle())
-        .bind(sessions.max())
-        .bind(state.fleet.environment())
-        .bind(expected)
-        .bind(identity.map(|i| i.0))
-        .bind(identity.map(|i| i.1.as_str()))
-        .bind(identity.map(|i| i.2))
-        .bind(identity.map(|i| i.3))
-        .bind(proxy.is_some_and(|(_, o)| o.sign_in == SignInKind::Oidc))
-        .fetch_optional(pool)
-        .await
-        .map_err(storage)?,
-        None => {
-            let now = sessions.now();
-            let mut mem = sessions.lock();
-            match mem.sessions.get_mut(&digest) {
-                Some(s)
-                    if live_at(&s.record, now, &sessions.settings)
-                        && s.record.auth_kind == expected
-                        && identity.is_none_or(|(tenant, role, issuer, subject)| {
-                            s.record.tenant_id == tenant
-                                && crate::config::ServerRole::parse_persisted(&s.record.role)
-                                    == Some(role)
-                                && s.record.issuer.as_deref() == Some(issuer)
-                                && s.record.subject.as_deref() == Some(subject)
-                        }) =>
-                {
-                    if touch {
-                        s.record.last_seen_at = now;
-                    }
-                    Some((
-                        s.record.session_id.clone(),
-                        s.record.tenant_id.clone(),
-                        s.record.role.clone(),
-                        s.credential_digest.clone(),
-                        s.binding_secret.clone(),
-                        false,
-                    ))
-                }
-                _ => None,
-            }
-        }
+    // A named session binds the identity, not a snapshot of its permissions.
+    // Reject inconsistent callers and malformed stored roles. Token sessions
+    // still require an exact credential and role match below.
+    if proxy.is_some_and(|(ctx, op)| ctx.role != op.role.server_role()) {
+        return Ok(None);
+    }
+    let bearer = match proxy {
+        Some((tenant, operator)) => Bearer::Operator {
+            identity: identity(tenant, operator),
+            role: tenant.role.as_str(),
+            direct: operator.sign_in == SignInKind::Oidc,
+        },
+        None => Bearer::Token,
     };
-    let Some((session_id, tenant_id, role, credential, binding_secret, bootstrap)) = found else {
+    let found = store(state)
+        .resolve(
+            &handle_digest(handle),
+            bearer,
+            state.console.own_limits(),
+            using == Use::Active,
+        )
+        .await?;
+    let Some(Found {
+        session_id,
+        tenant_id,
+        role,
+        credential_digest: credential,
+        binding_secret,
+        bootstrap,
+    }) = found
+    else {
         return Ok(None);
     };
     if let Some((tenant, _)) = proxy {
@@ -1191,206 +812,59 @@ pub async fn sign_out(state: &AppState, handle: &str) -> Result<Option<String>> 
     if !well_formed(handle) {
         return Ok(None);
     }
-    end_session(
-        state,
-        None,
-        &handle_digest(handle),
-        ProxySessionEnd::SignedOut,
-    )
-    .await
+    let digest = handle_digest(handle);
+    let target = Target::Handle { digest: &digest };
+    store(state).end(target, ProxySessionEnd::SignedOut).await
 }
 
-/// A tenant scopes revocation by public session id; sign-out uses the
-/// authenticated cookie's digest. The session and watermark change together.
-async fn end_session(
-    state: &AppState,
-    tenant: Option<&str>,
+pub(crate) async fn revoke_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
     key: &str,
-    end: ProxySessionEnd,
-) -> Result<Option<String>> {
-    let nonce = new_reentry_nonce();
-    match state.pg_pool() {
-        Some(pool) => {
-            let target = if tenant.is_some() {
-                "session_id = $1 AND tenant_id = $2"
-            } else {
-                "handle_digest = $1 AND $2::text IS NULL"
-            };
-            let mut tx = pool
-                .begin_with(SESSION_TRANSACTION)
-                .await
-                .map_err(storage)?;
-            let identity: Option<(String, String, String)> = sqlx::query_as(&format!(
-                "SELECT tenant_id, issuer, subject FROM console_sessions
-                  WHERE {target} AND revoked_at IS NULL AND auth_kind = 'proxy'
-                    AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id)"
-            ))
-            .bind(key)
-            .bind(tenant)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(storage)?;
-            if let Some((tenant, issuer, subject)) = &identity {
-                lock_proxy_identity(&mut tx, (tenant, issuer, subject)).await?;
-            }
-            let changed: bool = sqlx::query_scalar(&format!(
-                "WITH ended AS (
-                     UPDATE console_sessions
-                        SET revoked_at = clock_timestamp(), revoked_reason = $3
-                      WHERE {target} AND revoked_at IS NULL
-                      RETURNING tenant_id, issuer, subject, revoked_at, auth_kind, session_id
-                 ), watermark AS (
-                     INSERT INTO console_proxy_session_watermarks
-                         (tenant_id, issuer, subject, ended_at, signed_out, reentry_nonce)
-                     SELECT tenant_id, issuer, subject, revoked_at, $3 = 'sign-out', $4
-                       FROM ended WHERE auth_kind = 'proxy'
-                         AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = ended.session_id)
-                     ON CONFLICT (tenant_id, issuer, subject) DO UPDATE
-                         SET ended_at = EXCLUDED.ended_at, signed_out = EXCLUDED.signed_out,
-                             reentry_nonce = EXCLUDED.reentry_nonce, reentry_pending = TRUE
-                 )
-                 SELECT EXISTS (SELECT FROM ended)"
-            ))
-            .bind(key)
-            .bind(tenant)
-            .bind(end.reason())
-            .bind(&nonce)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-            Ok(changed.then_some(nonce))
-        }
-        None => {
-            let mut mem = state.console.lock();
-            let now = state.console.now();
-            let session = match tenant {
-                Some(tenant) => mem
-                    .sessions
-                    .values_mut()
-                    .find(|s| s.record.tenant_id == tenant && s.record.session_id == key),
-                None => mem.sessions.get_mut(key),
-            };
-            let Some(record) = session
-                .map(|s| &mut s.record)
-                .filter(|r| r.revoked_at.is_none())
-            else {
-                return Ok(None);
-            };
-            record.revoked_at = Some(now);
-            record.revoked_reason = Some(end.reason().into());
-            if let (Some(issuer), Some(subject)) = (&record.issuer, &record.subject) {
-                let key = (record.tenant_id.clone(), issuer.clone(), subject.clone());
-                mem.watermarks.insert(
-                    key,
-                    ProxyReentry {
-                        end: Some(end),
-                        nonce: nonce.clone(),
-                        required: true,
-                    },
-                );
-            }
-            Ok(Some(nonce))
-        }
-    }
+) -> Result<bool> {
+    let target = Target::Session { tenant, id: key };
+    munarium_store_pg::console_sessions::end_in(tx, target, ProxySessionEnd::Revoked)
+        .await
+        .map(|nonce| nonce.is_some())
 }
 
 /// The tenant's sessions, newest first, at most [`LIST_LIMIT`].
 pub async fn list(state: &AppState, tenant: &str) -> Result<Vec<SessionRecord>> {
-    let sessions = &state.console;
-    match state.pg_pool() {
-        Some(pool) => {
-            let current = pg_current_epoch(5, false);
-            let rows: Vec<PgRecord> = sqlx::query_as(&format!(
-                "SELECT {PG_RECORD_COLUMNS}, ({PG_LIVE} AND {current}) AS live, {current} AS current
-                   FROM console_sessions WHERE tenant_id = $1
-                  ORDER BY created_at DESC, session_id DESC LIMIT $4"
-            ))
-            .bind(tenant)
-            .bind(sessions.bounds().0)
-            .bind(sessions.bounds().1)
-            .bind(LIST_LIMIT)
-            .bind(state.fleet.environment())
-            .fetch_all(pool)
-            .await
-            .map_err(storage)?;
-            let mut rows: Vec<_> = rows.into_iter().map(from_pg).collect();
-            if rows
-                .iter()
-                .any(|row| row.live && row.auth_kind == "bootstrap")
-                && crate::console_bootstrap::active_hash(state)
-                    .await?
-                    .is_none()
-            {
-                for row in rows.iter_mut().filter(|row| row.auth_kind == "bootstrap") {
-                    row.live = false;
-                }
-            }
-            Ok(rows)
-        }
-        None => {
-            let now = sessions.now();
-            let mut out: Vec<SessionRecord> = sessions
-                .lock()
-                .sessions
-                .values()
-                .filter(|s| s.record.tenant_id == tenant)
-                .map(|s| SessionRecord {
-                    live: live_at(&s.record, now, &sessions.settings),
-                    ..s.record.clone()
-                })
-                .collect();
-            out.sort_by(|a, b| (b.created_at, &b.session_id).cmp(&(a.created_at, &a.session_id)));
-            out.truncate(LIST_LIMIT as usize);
-            Ok(out)
+    let limits = state.console.shown_limits();
+    let mut rows = store(state).list(tenant, limits, LIST_LIMIT).await?;
+    if rows
+        .iter()
+        .any(|row| row.live && row.auth_kind == "bootstrap")
+        && crate::console_bootstrap::active_hash(state)
+            .await?
+            .is_none()
+    {
+        for row in rows.iter_mut().filter(|row| row.auth_kind == "bootstrap") {
+            row.live = false;
         }
     }
+    Ok(rows)
 }
 
 /// One of the tenant's sessions by its public id.
 pub async fn get(state: &AppState, tenant: &str, session_id: &str) -> Result<SessionRecord> {
-    let sessions = &state.console;
-    let not_found = || KernelError::NotFound {
+    let limits = state.console.shown_limits();
+    let found = store(state).get(tenant, session_id, limits).await?;
+    found.ok_or_else(|| KernelError::NotFound {
         kind: "console session",
         id: session_id.to_string(),
-    };
-    match state.pg_pool() {
-        Some(pool) => {
-            let current = pg_current_epoch(5, false);
-            let row: Option<PgRecord> = sqlx::query_as(&format!(
-                "SELECT {PG_RECORD_COLUMNS}, ({PG_LIVE} AND {current}) AS live, {current} AS current
-                   FROM console_sessions WHERE tenant_id = $1 AND session_id = $4"
-            ))
-            .bind(tenant)
-            .bind(sessions.bounds().0)
-            .bind(sessions.bounds().1)
-            .bind(session_id)
-            .bind(state.fleet.environment())
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?;
-            row.map(from_pg).ok_or_else(not_found)
-        }
-        None => {
-            let now = sessions.now();
-            sessions
-                .lock()
-                .sessions
-                .values()
-                .find(|s| s.record.tenant_id == tenant && s.record.session_id == session_id)
-                .map(|s| SessionRecord {
-                    live: live_at(&s.record, now, &sessions.settings),
-                    ..s.record.clone()
-                })
-                .ok_or_else(not_found)
-        }
-    }
+    })
 }
 
 /// Revokes one of the tenant's sessions if it is not revoked yet. The write
 /// is conditional, so a duplicate or racing revocation acts at most once.
 pub async fn revoke_if_unrevoked(state: &AppState, tenant: &str, session_id: &str) -> Result<bool> {
-    end_session(state, Some(tenant), session_id, ProxySessionEnd::Revoked)
+    let target = Target::Session {
+        tenant,
+        id: session_id,
+    };
+    store(state)
+        .end(target, ProxySessionEnd::Revoked)
         .await
         .map(|nonce| nonce.is_some())
 }
@@ -1399,32 +873,6 @@ pub async fn revoke_if_unrevoked(state: &AppState, tenant: &str, session_id: &st
 mod tests {
     use super::*;
 
-    #[test]
-    fn proxy_reentry_is_scoped_to_tenant_issuer_and_subject() {
-        let mut mem = MemSessions::default();
-        let nonce = new_reentry_nonce();
-        mem.watermarks.insert(
-            ("a".into(), "issuer".into(), "subject".into()),
-            ProxyReentry {
-                end: Some(ProxySessionEnd::Revoked),
-                nonce: nonce.clone(),
-                required: true,
-            },
-        );
-        let reentry = mem.reentry(("a", "issuer", "subject"));
-        assert!(reentry.matches(Some(&nonce)));
-        assert!(!reentry.matches(None));
-        assert!(!reentry.matches(Some(&new_reentry_nonce())));
-        for different in [
-            ("b", "issuer", "subject"),
-            ("a", "other", "subject"),
-            ("a", "issuer", "other"),
-        ] {
-            let reentry = mem.reentry(different);
-            assert!(reentry.end.is_none());
-            assert!(!reentry.matches(Some(&nonce)));
-        }
-    }
     fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| {
             pairs
@@ -1687,6 +1135,15 @@ mod tests {
         }
     }
 
+    /// The rule with the limits that these settings give for shown sessions.
+    fn live_at(
+        r: &SessionRecord,
+        now: chrono::DateTime<chrono::Utc>,
+        settings: &ConsoleSessionSettings,
+    ) -> bool {
+        r.live_at(now, ConsoleSessions::new(*settings).shown_limits())
+    }
+
     /// Each clause of the liveness rule, alone, ends a session.
     #[test]
     fn liveness_enforces_revocation_idle_and_absolute_expiry() {
@@ -1792,20 +1249,35 @@ mod tests {
             .unwrap()
             .is_some());
 
-        // A corrupted stored role string fails the session match instead of
-        // matching an enum variant.
-        {
-            let mut mem = state.console.lock();
-            mem.sessions
-                .get_mut(&handle_digest(&handle))
-                .unwrap()
-                .record
-                .role = "unknown-role".into();
+        // A malformed stored role fails the session match instead of matching
+        // an enum variant.
+        let stored = async |kind: SignInKind, role: &str, operator: Option<&Operator>| {
+            let handle = new_handle();
+            let session_id = new_session_id();
+            let new = NewSession {
+                handle_digest: handle_digest(&handle),
+                tenant_id: "t".into(),
+                role: role.into(),
+                auth_kind: kind.as_str(),
+                credential_digest: credential_digest(&session_id, "m"),
+                session_id,
+                binding_secret: random_hex64(),
+                created_by: "i".into(),
+                issuer: operator.map(|o| o.issuer.clone()),
+                subject: operator.map(|o| o.subject.clone()),
+                display_name: None,
+                mapping_inputs: None,
+            };
+            let limits = state.console.own_limits();
+            let created = store(&state).create(new, limits, Entry::Plain).await;
+            assert!(matches!(created, Ok(Created::Yes)));
+            handle
+        };
+        for (role, found) in [("mgmt", true), ("unknown-role", false)] {
+            let handle = stored(SignInKind::Token, role, None).await;
+            let live = resolve(&state, &handle, Use::Passive).await.unwrap();
+            assert_eq!(live.is_some(), found, "{role}");
         }
-        assert!(resolve(&state, &handle, Use::Passive)
-            .await
-            .unwrap()
-            .is_none());
 
         // Proxy view role resolves for View and fails for Mgmt or corrupted role.
         let view_ctx = TenantCtx {
@@ -1847,19 +1319,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        {
-            let mut mem = state.console.lock();
-            mem.sessions
-                .get_mut(&handle_digest(&proxy_handle))
-                .unwrap()
-                .record
-                .role = "VIEW".into();
+        for (role, found) in [("view", true), ("VIEW", false)] {
+            let handle = stored(SignInKind::Proxy, role, Some(&op)).await;
+            let live = resolve_proxy(&state, &handle, Use::Passive, &view_ctx, &op).await;
+            assert_eq!(live.unwrap().is_some(), found, "{role}");
         }
-        assert!(
-            resolve_proxy(&state, &proxy_handle, Use::Passive, &view_ctx, &op)
-                .await
-                .unwrap()
-                .is_none()
-        );
     }
 }

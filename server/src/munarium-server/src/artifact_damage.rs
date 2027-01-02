@@ -29,7 +29,7 @@
 use munarium_core::artifact_verifier::VerifierSigningKey;
 use munarium_store_pg::artifact_damage::{
     enroll_verifier, revoke_verifier, verifier_keys, ArtifactDamageLedger, Incident, PinState,
-    VerifierKeyRecord,
+    VerifierKeyRecord, LIST_ROWS,
 };
 
 use crate::config::{Config, StoreKind};
@@ -191,23 +191,34 @@ pub async fn execute(pool: &sqlx::PgPool, args: &[String]) -> Result<serde_json:
             .map_err(|e| e.to_string());
         }
         "list-verifiers" => {
-            let keys = verifier_keys(pool).await.map_err(|e| e.to_string())?;
-            return Ok(serde_json::json!({
+            let mut keys = verifier_keys(pool).await.map_err(|e| e.to_string())?;
+            let more = crate::report_page::cut(&mut keys, LIST_ROWS);
+            let mut out = serde_json::json!({
                 "verifiers": keys.iter().map(key_json).collect::<Vec<_>>(),
-            }));
+            });
+            if more {
+                out["truncated"] = true.into();
+            }
+            return Ok(out);
         }
         _ => {}
     }
     let ledger = ArtifactDamageLedger::new(pool.clone(), need(&flags, "tenant")?);
     match command.as_str() {
         "list" => {
-            let pins = ledger.pins().await.map_err(|e| e.to_string())?;
-            let incidents = ledger.incidents().await.map_err(|e| e.to_string())?;
-            Ok(serde_json::json!({
+            let mut pins = ledger.pins().await.map_err(|e| e.to_string())?;
+            let mut incidents = ledger.incidents().await.map_err(|e| e.to_string())?;
+            let more_pins = crate::report_page::cut(&mut pins, LIST_ROWS);
+            let more_incidents = crate::report_page::cut(&mut incidents, LIST_ROWS);
+            let mut out = serde_json::json!({
                 "pins": pins.iter().map(pin_json).collect::<Vec<_>>(),
                 "incidents": incidents.iter().map(incident_json).collect::<Vec<_>>(),
                 "history_entries": ledger.history_len().await.map_err(|e| e.to_string())?,
-            }))
+            });
+            if more_pins || more_incidents {
+                out["truncated"] = true.into();
+            }
+            Ok(out)
         }
         "authorize-repair" => {
             let attempt = ledger
@@ -255,18 +266,17 @@ pub async fn run(config: &Config, args: &[String]) -> i32 {
         eprintln!("artifact-damage requires MUNARIUM_STORE=postgres");
         return 2;
     }
-    let Some(url) = config.database_url.as_deref() else {
+    let Some(url) = crate::settings::direct_database_url().or(config.database_url.clone()) else {
         eprintln!("artifact-damage requires a database URL");
         return 2;
     };
-    let store =
-        match munarium_store_pg::PgStore::connect(url, munarium_store_pg::DEFAULT_TENANT).await {
-            Ok(s) => s,
-            Err(_) => {
-                eprintln!("artifact-damage: database unavailable");
-                return 1;
-            }
-        };
+    let store = match crate::migrate::current_store(&url).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("artifact-damage: {e}");
+            return 1;
+        }
+    };
     match execute(store.pool(), args).await {
         Ok(out) => {
             println!("{out}");

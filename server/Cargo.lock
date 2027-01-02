@@ -474,6 +474,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2369,8 +2378,8 @@ version = "1.6.0"
 dependencies = [
  "base64",
  "hex",
+ "munarium-evaluation",
  "rcgen",
- "regex",
  "reqwest 0.12.28",
  "rustls",
  "serde",
@@ -2382,11 +2391,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "munarium-compute-wire"
+version = "1.6.0"
+dependencies = [
+ "hyper-util",
+ "prost",
+ "protoc-bin-vendored",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "tower 0.5.3",
+]
+
+[[package]]
 name = "munarium-core"
 version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
+ "bytes",
  "chrono",
  "ed25519-dalek",
  "hex",
@@ -2407,6 +2435,7 @@ dependencies = [
  "diskann",
  "diskann-vector",
  "hex",
+ "memmap2",
  "rust-stemmers",
  "serde",
  "serde_json",
@@ -2434,11 +2463,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "munarium-evaluation"
+version = "1.6.0"
+dependencies = [
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "munarium-extract"
 version = "1.6.0"
 dependencies = [
  "calamine",
  "cfb",
+ "codepage",
+ "encoding_rs",
  "flate2",
  "image",
  "lopdf",
@@ -2495,6 +2537,7 @@ dependencies = [
  "munarium-core",
  "rcgen",
  "reqwest 0.12.28",
+ "ring",
  "rustls",
  "serde",
  "serde-saphyr",
@@ -2502,6 +2545,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
+ "uuid",
 ]
 
 [[package]]
@@ -2509,6 +2553,7 @@ name = "munarium-retrieval"
 version = "1.6.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "hex",
  "munarium-core",
  "munarium-datastore",
@@ -2529,6 +2574,7 @@ name = "munarium-retrieval-pg"
 version = "1.6.0"
 dependencies = [
  "async-trait",
+ "fs4",
  "hex",
  "munarium-core",
  "munarium-extract",
@@ -2557,6 +2603,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "munarium-search-wire"
+version = "1.6.0"
+dependencies = [
+ "prost",
+ "protoc-bin-vendored",
+ "tonic",
+ "tonic-build",
+]
+
+[[package]]
 name = "munarium-server"
 version = "1.6.0"
 dependencies = [
@@ -2564,8 +2620,11 @@ dependencies = [
  "axum 0.8.9",
  "base64",
  "bytes",
+ "caseless",
  "chrono",
  "ed25519-dalek",
+ "futures-util",
+ "h2",
  "hex",
  "hickory-resolver",
  "http-body",
@@ -2575,9 +2634,11 @@ dependencies = [
  "munarium-api-conv",
  "munarium-api-types",
  "munarium-authoring",
+ "munarium-compute-wire",
  "munarium-core",
  "munarium-datastore",
  "munarium-docintel-az",
+ "munarium-evaluation",
  "munarium-extract",
  "munarium-limits",
  "munarium-platform-identity",
@@ -2586,10 +2647,12 @@ dependencies = [
  "munarium-retrieval",
  "munarium-retrieval-pg",
  "munarium-runbooks",
+ "munarium-search-wire",
  "munarium-shapes",
  "munarium-store-mem",
  "munarium-store-objects",
  "munarium-store-pg",
+ "object_store",
  "prost",
  "rcgen",
  "reqwest 0.12.28",
@@ -2613,8 +2676,10 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "utoipa",
  "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -2648,13 +2713,16 @@ name = "munarium-store-objects"
 version = "1.6.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "munarium-core",
  "munarium-datastore",
  "object_store",
  "reqwest 0.13.4",
  "rustls",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -2671,6 +2739,8 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-stream",
+ "tracing",
  "uuid",
 ]
 
@@ -4032,6 +4102,12 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
 name = "same-file"

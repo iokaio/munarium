@@ -22,6 +22,10 @@ impl ServerApiClient {
     pub async fn compose_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ComposeAnswer", "POST", "/v1.2/answers", "application/json", request).await
     }
+    /// PUT /v1.2/collections/{id}/certified-answers
+    pub async fn set_certified_answers(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("SetCertifiedAnswers", "PUT", "/v1.2/collections/{id}/certified-answers", "application/json", request).await
+    }
     /// GET /v1.2/collections/{id}/governance
     pub async fn get_collection_governance(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetCollectionGovernance", "GET", "/v1.2/collections/{id}/governance", "application/json", request).await
@@ -93,6 +97,10 @@ impl ServerApiClient {
     /// POST /v1/answer-feedback
     pub async fn create_answer_feedback(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request).await
+    }
+    /// POST /v1/application-grants
+    pub async fn manage_application_grants(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ManageApplicationGrants", "POST", "/v1/application-grants", "application/json", request).await
     }
     /// POST /v1/application-tokens
     pub async fn exchange_application_key(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -166,6 +174,22 @@ impl ServerApiClient {
     pub async fn get_capabilities(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request).await
     }
+    /// GET /v1/certified-answers
+    pub async fn list_certified_answers(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListCertifiedAnswers", "GET", "/v1/certified-answers", "application/json", request).await
+    }
+    /// POST /v1/certified-answers
+    pub async fn certify_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("CertifyAnswer", "POST", "/v1/certified-answers", "application/json", request).await
+    }
+    /// GET /v1/certified-answers/{id}
+    pub async fn get_certified_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetCertifiedAnswer", "GET", "/v1/certified-answers/{id}", "application/json", request).await
+    }
+    /// POST /v1/certified-answers/{id}/withdraw
+    pub async fn withdraw_certified_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("WithdrawCertifiedAnswer", "POST", "/v1/certified-answers/{id}/withdraw", "application/json", request).await
+    }
     /// POST /v1/chronology-rules
     pub async fn apply_rules(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request).await
@@ -221,6 +245,14 @@ impl ServerApiClient {
     /// GET /v1/command-recovery/receipt
     pub async fn command_recovery_receipt(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("CommandRecoveryReceipt", "GET", "/v1/command-recovery/receipt", "application/json", request).await
+    }
+    /// GET /v1/evaluations
+    pub async fn list_evaluations(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListEvaluations", "GET", "/v1/evaluations", "application/json", request).await
+    }
+    /// GET /v1/evaluations/{id}
+    pub async fn get_evaluation(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetEvaluation", "GET", "/v1/evaluations/{id}", "application/json", request).await
     }
     /// POST /v1/evidence
     pub async fn seal(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -326,9 +358,17 @@ impl ServerApiClient {
     pub async fn bulk_open(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkOpen", "POST", "/v1/ingest/bulk", "application/json", request).await
     }
+    /// POST /v1/ingest/bulk/manifest
+    pub async fn bulk_manifest(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json", request).await
+    }
     /// GET /v1/ingest/bulk/{bulk_id}
     pub async fn bulk_status(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json", request).await
+    }
+    /// POST /v1/ingest/bulk/{bulk_id}/cancel
+    pub async fn bulk_cancel(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json", request).await
     }
     /// POST /v1/ingest/bulk/{bulk_id}/chunk
     pub async fn bulk_chunk(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -337,6 +377,18 @@ impl ServerApiClient {
     /// POST /v1/ingest/bulk/{bulk_id}/complete
     pub async fn bulk_complete(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request).await
+    }
+    /// GET /v1/ingest/bulk/{bulk_id}/needed
+    pub async fn bulk_needed(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json", request).await
+    }
+    /// POST /v1/ingest/bulk/{bulk_id}/parts
+    pub async fn bulk_parts(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json", request).await
+    }
+    /// POST /v1/ingest/bulk/{bulk_id}/seal
+    pub async fn bulk_seal(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json", request).await
     }
     /// GET /v1/limits
     pub async fn get_limits(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -409,6 +461,14 @@ impl ServerApiClient {
     /// GET /v1/providers/{name}/inference-status
     pub async fn inference_status(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request).await
+    }
+    /// GET /v1/quotas
+    pub async fn get_quotas(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetQuotas", "GET", "/v1/quotas", "application/json", request).await
+    }
+    /// PUT /v1/quotas
+    pub async fn set_quota(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("SetQuota", "PUT", "/v1/quotas", "application/json", request).await
     }
     /// GET /v1/reports/audit
     pub async fn audit(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -533,6 +593,14 @@ impl ServerApiClient {
     /// POST /v1/search
     pub async fn hybrid_search(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("HybridSearch", "POST", "/v1/search", "application/json", request).await
+    }
+    /// GET /v1/session-holds
+    pub async fn list_session_holds(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListSessionHolds", "GET", "/v1/session-holds", "application/json", request).await
+    }
+    /// POST /v1/session-holds
+    pub async fn change_session_hold(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ChangeSessionHold", "POST", "/v1/session-holds", "application/json", request).await
     }
     /// GET /v1/sessions/{id}
     pub async fn get_session(&self, request: ApiRequest) -> Result<ApiResponse> {

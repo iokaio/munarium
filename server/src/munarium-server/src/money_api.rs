@@ -326,7 +326,7 @@ impl Observer {
 }
 
 pub(crate) async fn capture<T>(
-    state: &AppState,
+    calls: &crate::providers_api::ProviderCalls,
     tenant: &str,
     entry: &crate::providers_api::ProviderEntry,
     model: &str,
@@ -342,19 +342,19 @@ pub(crate) async fn capture<T>(
             (
                 ctx,
                 bound,
-                crate::replica_fleet::McpPolicyIdentity::from_state(state),
+                crate::replica_fleet::McpPolicyIdentity::new(&calls.fleet, &calls.mcp_policy),
             )
         })
     });
-    if state.pg_pool().is_none() && limit.is_none() && mcp.is_none() {
+    if calls.pool.is_none() && limit.is_none() && mcp.is_none() {
         return (work.await, true);
     }
     // For opt-in admission, tell the logical tier ledger when no attempt was
     // permitted at all. Legacy configurations retain their settlement rules.
     let admitted = Arc::new(std::sync::atomic::AtomicBool::new(limit.is_none()));
     let observer = Arc::new(Observer {
-        store: state.pg_pool().map(|pool| MoneyStore(pool.clone())),
-        budgets: state.budgets().clone(),
+        store: calls.pool.clone().map(MoneyStore),
+        budgets: calls.daily_spend.store().clone(),
         config: entry.doc.metadata.name.clone(),
         limit,
         reservations: Default::default(),
@@ -366,8 +366,8 @@ pub(crate) async fn capture<T>(
         estimate,
         mcp,
         mcp_attempts: Default::default(),
-        pool: state.pg_pool().cloned(),
-        metrics: state.metrics.clone(),
+        pool: calls.pool.clone(),
+        metrics: calls.metrics.clone(),
     });
     let result = CONTEXT
         .scope(
@@ -385,17 +385,12 @@ pub(crate) async fn capture<T>(
 pub async fn monetary_prices(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> std::result::Result<Json<Vec<dto::MonetaryPrice>>, ApiError> {
+) -> std::result::Result<axum::response::Response, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        store(&state)?
-            .prices(&ctx.tenant_id)
-            .await?
-            .into_iter()
-            .map(convert)
-            .collect(),
-    ))
+    let prices = store(&state)?.prices(&ctx.tenant_id).await?;
+    let reply: Vec<dto::MonetaryPrice> = prices.into_iter().map(convert).collect();
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[utoipa::path(post, path = "/v1/monetary/prices", request_body = dto::MonetaryPrice, responses((status = 200, body = dto::MonetaryPriceReceipt)), tag = "reports")]
@@ -447,16 +442,37 @@ pub struct MoneyQuery {
     to: DateTime<Utc>,
 }
 
-#[utoipa::path(get, path = "/v1/reports/money", params(("from" = String, Query, description = "Required RFC 3339 inclusive submission bound"), ("to" = String, Query, description = "Required RFC 3339 exclusive submission bound")), responses((status = 200, body = dto::MonetaryReport)), tag = "reports")]
+#[utoipa::path(get, path = "/v1/reports/money", params(crate::report_page::PageQuery,("from" = String, Query, description = "Required RFC 3339 inclusive submission bound"), ("to" = String, Query, description = "Required RFC 3339 exclusive submission bound")), responses((status = 200, body = dto::MonetaryReport)), tag = "reports")]
 pub async fn monetary_report(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<MoneyQuery>,
+    Query(query): Query<crate::report_page::PageQuery>,
 ) -> std::result::Result<Json<dto::MonetaryReport>, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let report = store(&state)?.report(&ctx.tenant_id, q.from, q.to).await?;
+    let page = query.bind(
+        &ctx.tenant_id,
+        "money",
+        "submitted_id",
+        (q.from, q.to),
+        munarium_limits::Limit::ReportList,
+        None,
+    )?;
+    let (report, more) = store(&state)?
+        .report_page(&ctx.tenant_id, q.from, q.to, page.after.as_ref(), page.size)
+        .await?;
+    let next_cursor = if more {
+        let last = report.attempts.last().ok_or_else(|| {
+            KernelError::Storage("monetary report has no continuation key".into())
+        })?;
+        Some(page.encode((last.submitted_at, last.id.clone()))?)
+    } else {
+        None
+    };
     Ok(Json(dto::MonetaryReport {
+        next_cursor,
+        totals_scope: page.size.map(|_| "page".into()),
         scope: report.scope.into(),
         entire_tenant_bill: report.entire_tenant_bill,
         unrecorded_attempts: report.unrecorded_attempts,

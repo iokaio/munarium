@@ -17,6 +17,7 @@ fn entry(filename: &str, text: &str) -> dto::BulkManifestEntry {
         sha256: hex::encode(sha2::Sha256::digest(text.as_bytes())),
         bytes_len: text.len() as u64,
         media_type: "text/markdown".into(),
+        document_date: None,
     }
 }
 
@@ -26,6 +27,7 @@ fn file(filename: &str, text: &str) -> dto::IngestFileRequest {
         media_type: "text/markdown".into(),
         content_base64: base64::engine::general_purpose::STANDARD.encode(text),
         sha256: None,
+        document_date: None,
         collections: None,
     }
 }
@@ -61,7 +63,7 @@ async fn main() -> munarium_client::Result<()> {
         open.needed.len()
     );
 
-    // 2. Upload ONLY what is owed (≤500 files per chunk).
+    // 2. Upload ONLY what is owed (≤5,000 files per chunk).
     if !open.needed.is_empty() {
         let chunk: Vec<_> = docs
             .iter()

@@ -1346,11 +1346,25 @@ async fn throttling_retries_both_wire_codes_and_stops_at_the_cap() {
     ];
     steps.extend((0..4).map(|_| throttle("ThrottlingException")));
     let fake = Fake::new(steps).await;
-    let adapter = fake.adapter(config());
+    static STATS: munarium_matrix_adapter::source_metrics::SourceMetrics =
+        munarium_matrix_adapter::source_metrics::SourceMetrics::new();
+    let config = config();
+    let mut transport = Transport::local(&fake.endpoint, &config.egress).unwrap();
+    transport.metrics = &STATS;
+    let adapter = DynamoAdapter::with_transport(config, transport).unwrap();
     let mode = ReadMode::of(SyncMode::Snapshot);
     assert_eq!(
         read(&adapter, &start(), mode).await.unwrap().records.len(),
         1
+    );
+    assert_eq!(STATS.throttles(), 2);
+    assert_eq!(
+        STATS.bytes(),
+        Some(
+            serde_json::to_vec(&page(&[("item-1", 1)], 1, None))
+                .unwrap()
+                .len() as u64
+        )
     );
     let err = adapter
         .read_batch(
@@ -1368,6 +1382,7 @@ async fn throttling_retries_both_wire_codes_and_stops_at_the_cap() {
         .unwrap_err();
     assert_eq!(err.code, "source_unavailable");
     assert!(!format!("{err:?} {err}").contains("fictional echo"));
+    assert_eq!(STATS.throttles(), 6);
     fake.complete();
 }
 
@@ -1396,13 +1411,19 @@ async fn transient_scan_errors_follow_retry_after_and_permanent_errors_stop() {
         scan_step(request(), page(&[("item-2", 2)], 1, None)),
     ])
     .await;
-    let adapter = fake.adapter(config());
+    static STATS: munarium_matrix_adapter::source_metrics::SourceMetrics =
+        munarium_matrix_adapter::source_metrics::SourceMetrics::new();
+    let config = config();
+    let mut transport = Transport::local(&fake.endpoint, &config.egress).unwrap();
+    transport.metrics = &STATS;
+    let adapter = DynamoAdapter::with_transport(config, transport).unwrap();
     let mode = ReadMode::of(SyncMode::Snapshot);
     let begun = std::time::Instant::now();
     assert_eq!(
         read(&adapter, &start(), mode).await.unwrap().records.len(),
         1
     );
+    assert_eq!(STATS.throttles(), 0);
     assert!(begun.elapsed() >= std::time::Duration::from_secs(1));
     assert_eq!(
         read(&adapter, &start(), mode)
@@ -1419,6 +1440,7 @@ async fn transient_scan_errors_follow_retry_after_and_permanent_errors_stop() {
         read(&adapter, &start(), mode).await.unwrap().records[0].row_key,
         r#"["item-2"]"#
     );
+    assert_eq!(STATS.throttles(), 1);
     fake.complete();
 }
 

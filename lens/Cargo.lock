@@ -712,6 +712,7 @@ dependencies = [
  "axum",
  "ort",
  "rcgen",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
