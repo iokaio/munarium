@@ -39,6 +39,7 @@ munarium-store-pg/src/document_defaults/adoption.rs snapshot index_build_jobs 1:
 munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scans expiry and declared erasures across tenants
 munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID
+munarium-store-pg/src/interaction_archive.rs page {} 1: the verified export copies one whole expired range of every tenant, in the order of tenant and record
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
@@ -68,7 +69,6 @@ munarium-store-pg/src/original_moves.rs page evidence_grants 1: operator compari
 munarium-store-pg/src/original_moves.rs page source_retention 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs page sources 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_restore.rs abandoned_targets original_move_locations 1: operator status totals open target obligations per abandoned move across tenants
-munarium-store-pg/src/original_restore.rs authorized_delete original_delete_retries 1: only the named tenant and artifact can reuse a recorded DELETE
 munarium-store-pg/src/original_restore.rs compatible original_move_locations 2: compare open locations by tenant and object across two physical stores during recovery
 munarium-store-pg/src/original_restore.rs compatible original_restore_records 1: a return can recover a declared loss of the same tenant and object
 munarium-store-pg/src/original_restore.rs extras evidence_artifacts 1: match restored keys to unpurged artifacts by tenant and path
