@@ -766,6 +766,7 @@ async fn a_cancelled_queued_build_kills_its_isolated_child_and_frees_the_builder
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: Some(fence.clone()),
         job_signal: Some(signal.clone()),

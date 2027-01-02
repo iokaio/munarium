@@ -2900,6 +2900,7 @@ async fn datastore_mode_searches_semantic_collections_on_both_engines() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -3107,8 +3108,10 @@ async fn a_semantic_index_has_its_passages_only_in_parts() {
         tenant_path_hash: "t0000".into(),
         faults: None,
         observer: None,
+        // Above the 3 passages of a part and below the 8 of the version.
         vector_policy: VectorPolicy {
-            approx_threshold: None,
+            approx_threshold: Some(5),
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -3193,6 +3196,29 @@ async fn a_semantic_index_has_its_passages_only_in_parts() {
     let first = first["index_version_id"].as_str().unwrap();
     assert!(pg.in_parts(first).await.unwrap());
     assert_eq!(stored(first).await, (0, 0));
+    // The threshold counts the version: every part has the approximate index,
+    // where the build has it compiled in.
+    let sealed = ctx.catalog.artifacts_for_version(first).await.unwrap();
+    assert!(sealed.len() > 2);
+    let engines: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT artifact_plan->'vector'->>'engine_id' FROM index_artifacts
+          WHERE tenant_id=$1 AND index_version_id=$2",
+    )
+    .bind(&h.tenant)
+    .bind(first)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(engines.len(), sealed.len());
+    let engine = if cfg!(feature = "vector-diskann") {
+        "diskann"
+    } else {
+        "munarium-flat"
+    };
+    assert!(
+        engines.iter().all(|e| e.as_deref() == Some(engine)),
+        "{engines:?}"
+    );
     let changed = pg.changed_documents(col, rows, first).await;
     assert!(changed.unwrap().is_empty());
     serve(first).await;

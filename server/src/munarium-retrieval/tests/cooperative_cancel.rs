@@ -148,6 +148,7 @@ impl Fixture {
             observer: None,
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: fence.cloned(),
             job_signal: signal.cloned(),

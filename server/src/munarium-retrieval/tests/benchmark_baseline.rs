@@ -112,6 +112,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
         observer: None,
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

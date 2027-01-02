@@ -29,7 +29,7 @@ RUN apk add --no-cache musl-dev clang lld
 WORKDIR /build
 COPY . .
 # FEATURES: extra cargo features for the server build. `vector-diskann` is ON
-# by default. The engine stays inert until a direct build's chunk count crosses
+# by default. The engine stays inert until the passages of a version reach
 # MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD; artifacts below it remain
 # exact, and per-collection rollback is a selector write.
 ARG FEATURES="vector-diskann"

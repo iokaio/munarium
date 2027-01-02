@@ -95,6 +95,7 @@ async fn filters_agree(older_artifact: bool) {
         // build has the engine. The older one is exact.
         vector_policy: VectorPolicy {
             approx_threshold: (!older_artifact).then_some(1),
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

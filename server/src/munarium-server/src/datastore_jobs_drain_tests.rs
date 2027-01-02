@@ -647,6 +647,7 @@ async fn a_drain_in_the_last_backfill_version_releases_the_job() {
             observer: None,
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: Some(fence.clone()),
             job_signal: Some(signal.clone()),
@@ -1545,6 +1546,7 @@ async fn direct_trial(trial: Trial) {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: Some(JobFence::of_claim(&job, node)),
         job_signal: Some(JobSignal::new()),

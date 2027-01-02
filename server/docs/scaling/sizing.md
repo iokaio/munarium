@@ -18,6 +18,24 @@ about 1 GB for 250,000 passages and about 8 GB for 2 million (c: a vector of
 collection belongs in parts is assumed at 100,000 passages for learned
 vectors and 2 million for words (a) until it is measured.
 
+**Learned vectors in parts: exact, or a graph.** A build of fewer than 500,000
+passages keeps its vectors exact: a search compares every passage and finds
+what a full comparison finds. This covers the collections of small and medium.
+A larger build makes a graph. On synthetic vectors with topics or few free
+directions it found 0.95 to 0.99 of the ten nearest passages with a search list
+of 100, and 0.99 to 1.00 with the 200 that new graphs record; on random vectors,
+which embeddings of text are not, 0.10 and 0.18. No real embeddings were
+measured (m, 768 numbers, up to 250,000 passages). The number is counted for
+the passages of the whole index version, not of one part, and a deployer can set it
+([Datastore guide](../guides/datastore.md#exact-or-approximate-vectors), which
+also says how to compare both with your own questions). An exact search took
+0.018 s of Server processor at 100,000 passages, 0.029 s at 250,000 and
+0.042 s at 500,000, with p95 of 62 to 72 ms at 500,000 on 4 processors and one
+search at a time (m, 768 numbers). All vectors are read in every search, so a
+search Server needs about 3 KB of page cache for each passage of a 768-number
+model: 1.55 GB for 500,000 (m), 3 GB for the ten collections of 100,000
+passages of medium (c).
+
 **The index in parts at large.** One copy of the index for 60 million
 passages is 153 to 155 GB on disk, and 399 to 401 GB with full vectors (c).
 About 69 GB of it, the codes and the graph of all collections, must stay in

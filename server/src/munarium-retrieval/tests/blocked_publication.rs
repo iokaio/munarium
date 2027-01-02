@@ -159,6 +159,7 @@ impl Fixture {
             observer: Some(self.reports.clone()),
             vector_policy: VectorPolicy {
                 approx_threshold: None,
+                ..Default::default()
             },
             job_fence: None,
             job_signal: None,

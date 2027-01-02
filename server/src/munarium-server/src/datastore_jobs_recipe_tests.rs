@@ -241,6 +241,7 @@ async fn shape_and_queued_recipes_select_exact_only_on_opt_in() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

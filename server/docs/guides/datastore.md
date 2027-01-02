@@ -91,7 +91,8 @@ on malformed input. Environment changes require container recreation.
 | `MUNARIUM_DATASTORE_ARTIFACT_PREFIX` | `v1` | Object-key prefix for published artifacts; keep consistent across readers and builders |
 | `MUNARIUM_DATASTORE_ARTIFACT_ROOT` | `<LOCAL_ROOT>/l2` | Durable directory for the `file` artifact store; explicit value allows a separate volume |
 | `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage. Only a process that builds needs it |
-| `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | Direct builds and copies of PostgreSQL indexes (backfill, rebuild) with vectors select DiskANN when the chunk count is **at least** this threshold and `vector-diskann` is compiled in. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts. A version that already has an exact copy keeps it |
+| `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `500000` | A direct build or a copy of a PostgreSQL index (backfill, rebuild) with vectors selects DiskANN when the **version** has at least this many passages and `vector-diskann` is compiled in; below it the vectors are exact. A version that is divided into parts is counted whole, also where one part holds few passages. A part that is kept from an earlier version keeps its vector index. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts. A version that already has an exact copy keeps it. See [exact or approximate vectors](#exact-or-approximate-vectors) |
+| `MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST` | `200` | Search list that a new DiskANN index records: how many candidates a search keeps while it walks the graph. A longer list finds more and costs processor time. A value that is not a positive number warns and keeps 200. An artifact keeps the list that it was built with, 100 for one built before 1.7.0. A search of a file-backed artifact walks at least twice the candidates that it asks for, so a shorter list changes nothing there. It asks for the runbook's `session.candidate_n`, 50 by default, which makes that floor 100. Neither length goes beyond the number of passages of the part. A filtered search sizes its list from the share of permitted passages, and compares them all where they are few |
 | `MUNARIUM_DATASTORE_PART_PASSAGES` | `500000` | Largest number of passages in one part of an [index in parts](#indexes-in-parts). `off` gives every new version one complete artifact. A value that is neither a positive number nor `off` makes the build fail |
 
 The `file` artifact store is a useful single-machine choice. Keep L2 separate
@@ -276,6 +277,7 @@ MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES=8
 MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES=1073741824
 MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES=68719476736
 MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES=17179869184
+# Bounded sealing writes exact vectors only, also for a large version.
 MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off
 ```
 
@@ -534,7 +536,6 @@ data:
   MUNARIUM_DATASTORE_SHADOW_SAMPLE_RATE: "100"
   MUNARIUM_DATASTORE_SHADOW_MAX_CONCURRENT: "4"
   MUNARIUM_DATASTORE_QUERY_TIMEOUT_MS: "10000"
-  MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD: "8192"
   MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID: production-us-east-1
   MUNARIUM_DEPLOYMENT_PLANE: rest
   MUNARIUM_DEPLOYMENT_REVISION: datastore-r1
@@ -545,8 +546,10 @@ idle sessions, a twenty-four-hour horizon and forty-eight-hour retention. The
 derived minimum is fourteen hours, so both lifetime constraints hold. The
 five-minute hydration deadline accommodates a larger cold cache; size it from
 measured downloads rather than treating a larger deadline as a repair for failed
-storage access. Builds may use approximate vectors at 8192 chunks;
-validate recall before promoting those artifacts. Shadow mode samples 1 in 100
+storage access. A version of 500,000 passages or more gets approximate
+vectors, unless you set another threshold; check what they find with your own
+questions before you promote such an artifact
+([exact or approximate vectors](#exact-or-approximate-vectors)). Shadow mode samples 1 in 100
 eligible turns, up to four concurrent comparisons with a ten-second deadline.
 
 Inject this ConfigMap and private credentials into the Server container using
@@ -1282,8 +1285,46 @@ Size disk for durable artifacts, hydrated active/historical versions and peak
 concurrent build workspace. L1 watermarks do not cap L2 or staging growth. Size
 open-shard capacity from the working set and memory/file-handle measurements;
 increasing it blindly can trade disk thrashing for memory pressure. Changing the
-approximate-vector threshold only affects eligible future builds. Validate
+approximate-vector threshold or the search list only affects future builds. Validate
 recall and ranking on held-out queries before promoting their physical artifacts.
+
+### Exact or approximate vectors
+
+An exact search compares the query with every passage of a version and finds
+the nearest ones. The graph of an approximate index (DiskANN) compares a few
+thousand and misses some. How many it misses depends on the vectors:
+
+| Vectors of 768 numbers, made for the measurement | Passages | Of the ten nearest, list 100 | list 200 |
+|---|---:|---:|---:|
+| about 250 passages around each of many centres | 100,000 | 0.99 | 1.00 |
+| 32 free directions in the 768 numbers, and noise | 100,000 | 0.97 | 1.00 |
+| the same | 250,000 | 0.95 | 0.99 |
+| random directions | 100,000 | 0.10 | 0.18 |
+
+Embeddings of real text are not random, and no real embeddings were measured.
+Builds of 1.7.0 record a list of 200 (`MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST`).
+
+An exact search takes processor time for every passage. One search took
+0.018 s of a Server's processor at 100,000 passages, 0.029 s at 250,000 and
+0.042 s at 500,000, and about 0.01 s of the database beside it (768 numbers,
+4 processors, one search at a time). At 500,000 passages its p95 was 62 to
+72 ms, and it found all of the ten nearest passages in 100 questions. The
+graph with a list of 100 took 0.01 s of the Server at 250,000. The operating
+system must keep the vectors in its file cache, about 3 KB for a passage of
+768 numbers: 1.55 GB at 500,000. Below the threshold, 500,000 passages of a
+version by default, a build is exact.
+
+To see what the graph finds with your questions, compare it with exact vectors
+in a second collection. The first collection has a graph only if its version
+reaches the threshold. Ingest the same documents into the second collection and
+build it on a builder started with
+`MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off`. Then
+[promote the artifacts of both collections and select Datastore](#6-prewarm-promote-and-select-datastore-serving)
+for both: until then PostgreSQL answers, which is exact for both. Ask both the
+same questions with `POST /v1/search` and `disclose_execution: true`, check that
+every answer reports `execution.engine` `datastore`, and compare the passages
+by source path and text. Building the same version again does not do this: a
+version whose index is in parts keeps the plan that it was built with.
 
 ### Memory of open indexes
 

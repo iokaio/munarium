@@ -588,6 +588,8 @@ async fn seal_collection<'a>(
         Some(_) => None,
         None => divide(ctx, pg, &spec.scope.id, version, spec, passages, base).await?,
     };
+    // The threshold counts the version's passages, also where a part holds
+    // only some of them: an exact search reads every part.
     let plan_for = |passages: u64| {
         let mut plan = direct_plan(true, passages, &ctx.vector_policy);
         if let Some(learned) = &learned {
@@ -596,7 +598,7 @@ async fn seal_collection<'a>(
         plan
     };
     let plan_of = |division: &Division| -> Result<ArtifactBuildPlan> {
-        let mut plan = plan_for(division.own_passages);
+        let mut plan = plan_for(division.passages);
         division.record(&mut plan)?;
         Ok(plan)
     };

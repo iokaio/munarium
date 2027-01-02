@@ -325,7 +325,8 @@ async fn seal_division(
     facts: &VersionFacts,
     division: &Division,
 ) -> Result<MirrorOutcome> {
-    let mut plan = copy_plan(ctx, index_version_id, facts, division.own_passages).await?;
+    // Counted whole: an exact search reads every part of the version.
+    let mut plan = copy_plan(ctx, index_version_id, facts, division.passages).await?;
     division.record(&mut plan)?;
     let division = Some(division);
     mirror_index_in(ctx, pg, target, index_version_id, spec, &plan, division).await

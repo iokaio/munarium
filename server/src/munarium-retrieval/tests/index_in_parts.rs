@@ -203,6 +203,7 @@ async fn fixture(url: &str, dir: &Path) -> Fixture {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

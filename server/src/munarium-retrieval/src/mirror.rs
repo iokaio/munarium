@@ -199,7 +199,7 @@ pub struct MirrorContext {
     pub faults: Option<FaultHook>,
     /// Where build cost is reported. `None` records nothing.
     pub observer: Option<Observer>,
-    /// The exact-vs-approximate vector decision for DIRECT builds (§6.3).
+    /// The exact-vs-approximate vector decision for builds (§6.3).
     /// Mirror builds ignore it: the mirror is the reference reconstruction
     /// and stays exact. Lives here rather than in an env read inside the
     /// build, so a test can pin it and the server reads env at its edge.
@@ -2364,29 +2364,35 @@ pub fn reconstructed_spec(
     }
 }
 
-/// The exact-vs-approximate decision for a direct build's vector leg.
+/// The exact-vs-approximate decision for the vector leg of a build, and the
+/// search list that a new approximate index records.
 ///
-/// One number, deliberately: §6.3's initial deterministic build policy is
+/// One threshold, deliberately: §6.3's initial deterministic build policy is
 /// "exact below a benchmark-derived count threshold, approved approximate
 /// above it", and nothing here may read transient runtime load.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VectorPolicy {
-    /// Chunk count at or above which a direct build uses the approximate
-    /// engine. `None` = never (exact always) — the value when the engine is
-    /// not compiled in, or when the operator sets the env var to `off`.
+    /// Passages of a version at or above which its build uses the
+    /// approximate engine. `None` = never (exact always) — the value when the
+    /// engine is not compiled in, or when the operator sets the env var to
+    /// `off`. A version divided into parts is counted whole.
     pub approx_threshold: Option<u64>,
+    /// `l_search` of the graph that a new approximate index records: how many
+    /// candidates a search keeps while it walks the graph. An artifact keeps
+    /// the value that it was built with.
+    pub search_list: u32,
 }
 
-/// The benchmark-derived default (the recorded baseline,
-/// "The exact/approximate crossover", measured 2026-08-31). NOT the raw
-/// latency crossover — the graph beat the scan at every measured size with
-/// recall 1.000 on clustered (embedding-shaped) data — but the point where
-/// the exact scan stops being ignorable: at the measured ~0.72 ms per 1k
-/// vectors, an exact leg alone crosses the entire measured all-in datastore
-/// query p50 (3.35 ms) at ≈4.6k vectors. Derived there, rounded down to a
-/// power of two. Below it, exactness is free quality; above it, the scan is
-/// the budget.
-pub const DEFAULT_APPROX_THRESHOLD: u64 = 4_096;
+/// Where an exact search becomes too dear. It finds every near passage; the
+/// graph does not, and how many it finds depends on the vectors (measured
+/// 2027-01-02: 0.95 to 0.99 of ten on structured synthetic vectors at a list
+/// of 100, about a tenth on random ones). An exact search of a file-backed
+/// artifact cost about 0.075 µs of processor for each passage, which is
+/// about 0.05 s at this number.
+pub const DEFAULT_APPROX_THRESHOLD: u64 = 500_000;
+
+/// The search list of a new graph.
+pub const DEFAULT_SEARCH_LIST: u32 = 200;
 
 // Not derivable in BOTH configurations: with the feature the default carries
 // the measured threshold, and one impl serving both keeps them side by side.
@@ -2397,12 +2403,14 @@ impl Default for VectorPolicy {
         {
             Self {
                 approx_threshold: Some(DEFAULT_APPROX_THRESHOLD),
+                search_list: DEFAULT_SEARCH_LIST,
             }
         }
         #[cfg(not(feature = "vector-diskann"))]
         {
             Self {
                 approx_threshold: None,
+                search_list: DEFAULT_SEARCH_LIST,
             }
         }
     }
@@ -2420,6 +2428,28 @@ impl VectorPolicy {
                 .ok()
                 .as_deref(),
         )
+        .with_search_list(
+            std::env::var("MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST")
+                .ok()
+                .as_deref(),
+        )
+    }
+
+    /// `MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST`. Unset or anything but a
+    /// positive number keeps the default, and says so if it was set.
+    pub fn with_search_list(mut self, raw: Option<&str>) -> Self {
+        self.search_list = match raw.map(str::trim) {
+            None | Some("") => DEFAULT_SEARCH_LIST,
+            Some(v) => v.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| {
+                tracing::warn!(
+                    value = v,
+                    "MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST is not a positive number; \
+                     using the default"
+                );
+                DEFAULT_SEARCH_LIST
+            }),
+        };
+        self
     }
 
     /// The pure half of `from_env`, so the parsing is testable without
@@ -2429,10 +2459,12 @@ impl VectorPolicy {
             None | Some("") => Self::default(),
             Some("off") => Self {
                 approx_threshold: None,
+                ..Self::default()
             },
             Some(v) => match v.parse::<u64>() {
                 Ok(n) => Self {
                     approx_threshold: Some(n.max(1)),
+                    ..Self::default()
                 },
                 Err(_) => {
                     tracing::warn!(
@@ -2442,6 +2474,7 @@ impl VectorPolicy {
                     );
                     Self {
                         approx_threshold: None,
+                        ..Self::default()
                     }
                 }
             },
@@ -2482,7 +2515,13 @@ pub fn direct_plan(
                 engine_revision: vd::ENGINE_REVISION.into(),
                 kind: VectorKind::Approximate,
                 quantization: None, // full precision, and the plan says so
-                graph: Some(vd::GraphParams::default().to_plan_map()),
+                graph: Some(
+                    vd::GraphParams {
+                        l_search: policy.search_list,
+                        ..Default::default()
+                    }
+                    .to_plan_map(),
+                ),
                 rescore_depth: None, // traversal distances are already exact
             });
         }
@@ -2609,6 +2648,7 @@ mod plan_policy_tests {
     fn below_the_threshold_the_plan_is_exact_with_the_count_recorded() {
         let policy = VectorPolicy {
             approx_threshold: Some(1_000),
+            ..Default::default()
         };
         let plan = direct_plan(true, 999, &policy);
         let v = plan.vector.as_ref().unwrap();
@@ -2619,11 +2659,32 @@ mod plan_policy_tests {
         assert_eq!(d.chosen, Param::Text("exact".into()));
     }
 
+    #[test]
+    fn a_new_graph_records_the_search_list_that_is_set() {
+        let set = |raw| VectorPolicy::default().with_search_list(raw).search_list;
+        assert_eq!(set(None), DEFAULT_SEARCH_LIST);
+        assert_eq!(set(Some(" 400 ")), 400);
+        // A value that says nothing keeps the default.
+        assert_eq!(set(Some("0")), DEFAULT_SEARCH_LIST);
+        assert_eq!(set(Some("long")), DEFAULT_SEARCH_LIST);
+        #[cfg(feature = "vector-diskann")]
+        {
+            let policy = VectorPolicy {
+                approx_threshold: Some(1),
+                search_list: 400,
+            };
+            let plan = direct_plan(true, 10, &policy);
+            let graph = plan.vector.unwrap().graph.unwrap();
+            assert_eq!(graph["l_search"], Param::Int(400));
+        }
+    }
+
     #[cfg(feature = "vector-diskann")]
     #[test]
     fn at_the_threshold_the_plan_names_the_approximate_engine_in_full() {
         let policy = VectorPolicy {
             approx_threshold: Some(1_000),
+            ..Default::default()
         };
         let plan = direct_plan(true, 1_000, &policy);
         let v = plan.vector.as_ref().unwrap();
@@ -2636,7 +2697,7 @@ mod plan_policy_tests {
         assert!(graph.contains_key("max_degree"));
         assert!(graph.contains_key("l_build"));
         assert!(graph.contains_key("alpha"));
-        assert!(graph.contains_key("l_search"));
+        assert_eq!(graph["l_search"], Param::Int(200));
         assert_eq!(v.quantization, None);
         assert_eq!(v.rescore_depth, None);
         // The envelope requires the reader feature bit.
@@ -2657,6 +2718,7 @@ mod plan_policy_tests {
         // not seal — the decision records WHY it stayed exact.
         let policy = VectorPolicy {
             approx_threshold: Some(1),
+            ..Default::default()
         };
         let plan = direct_plan(true, 1_000_000, &policy);
         assert_eq!(plan.vector.as_ref().unwrap().engine_id, "munarium-flat");
@@ -2669,6 +2731,7 @@ mod plan_policy_tests {
     fn a_vectorless_plan_is_untouched_by_the_policy() {
         let policy = VectorPolicy {
             approx_threshold: Some(1),
+            ..Default::default()
         };
         let plan = direct_plan(false, 1_000_000, &policy);
         assert!(plan.vector.is_none());

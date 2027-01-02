@@ -98,15 +98,15 @@ pub struct GraphParams {
 
 impl Default for GraphParams {
     fn default() -> Self {
-        // Calibrated on the corpus sizes this tier actually serves (see
-        // the recorded benchmark baseline): R=32/L=100 is the
-        // literature's robust middle ground for <10M vectors, and alpha 1.2
-        // is the DiskANN paper's default.
+        // R=32 and a build list of 100 are the literature's robust middle
+        // ground for <10M vectors, and alpha 1.2 is the DiskANN paper's
+        // default. A search list of 200 found 0.992 of ten where 100 found
+        // 0.945 (250,000 synthetic vectors of 32 free directions, 2027-01-02).
         Self {
             max_degree: 32,
             l_build: 100,
             alpha: 1.2,
-            l_search: 100,
+            l_search: 200,
         }
     }
 }
@@ -1032,7 +1032,9 @@ impl VectorIndex for DiskAnnVectorIndex {
             Some(_) => k.saturating_mul(2).min(self.len()),
             None => k,
         };
-        let l = (self.params.l_search as usize).max(wide);
+        // A list longer than the index finds nothing more, and the search
+        // would still set aside room for all of it.
+        let l = (self.params.l_search as usize).min(self.len()).max(wide);
         let (mut found, mut computed) = self.nearest(embedding, k, l)?;
         computed += self.accessor(embedding)?.settle(&mut found, k);
         let candidates = self.ranked(found, k);
@@ -1239,7 +1241,13 @@ mod tests {
     fn a_filter_applies_before_the_limit_and_agrees_with_the_exact_index() {
         let (dims, n, k) = (16, 6_000, 5);
         let entries = corpus(n, dims);
-        let approx = DiskAnnVectorIndex::build(dims, &entries, GraphParams::default()).unwrap();
+        // The graph answers a filter where the list times the neighbours is
+        // under the permitted passages, so a short list keeps the corpus small.
+        let params = GraphParams {
+            l_search: 100,
+            ..GraphParams::default()
+        };
+        let approx = DiskAnnVectorIndex::build(dims, &entries, params).unwrap();
         let mut exact = FlatVectorIndex::new(dims);
         for (id, v) in &entries {
             exact.push(id.clone(), v).unwrap();
@@ -1430,6 +1438,39 @@ mod tests {
             Err(Error::Invalid(msg)) => assert!(msg.contains("l_build"), "{msg}"),
             other => panic!("partial map gave {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_index_is_searched_with_the_list_that_it_was_built_with() {
+        let dims = 8;
+        let entries = corpus(300, dims);
+        // 100 is what a build before 1.7.0 recorded.
+        for l_search in [100, GraphParams::default().l_search] {
+            let params = GraphParams {
+                l_search,
+                ..GraphParams::default()
+            };
+            let built = DiskAnnVectorIndex::build(dims, &entries, params).unwrap();
+            let read = DiskAnnVectorIndex::from_bytes(&built.to_bytes().unwrap()).unwrap();
+            assert_eq!(read.params().l_search, l_search);
+            let got = read
+                .vector_candidates_diagnosed(&synth(1, dims), 50)
+                .unwrap();
+            assert_eq!(got.candidates.len(), 50);
+            assert_eq!(got.diagnostics.search_list, Some(l_search as usize));
+        }
+        assert_eq!(GraphParams::default().l_search, 200);
+        // The longest list that a setting can name.
+        let params = GraphParams {
+            l_search: u32::MAX,
+            ..GraphParams::default()
+        };
+        let built = DiskAnnVectorIndex::build(dims, &entries, params).unwrap();
+        let got = built
+            .vector_candidates_diagnosed(&synth(1, dims), 50)
+            .unwrap();
+        assert_eq!(got.candidates.len(), 50);
+        assert_eq!(got.diagnostics.search_list, Some(entries.len()));
     }
 
     #[test]

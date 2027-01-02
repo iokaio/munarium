@@ -5349,11 +5349,11 @@ header).
    re-offers a lapsed lease (`MUNARIUM_DATASTORE_JOB_LEASE_SECS`) up to an
    attempt ceiling, and completes it idempotently as the holder. Outcomes:
    `published`, `converged`, `already_built`, `deferred` (another node holds
-   the build). A direct build seals exactly the engine the plan names; only
-   the direct build decides exact-vs-approximate vectors, at or above
-   `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` (4,096 chunks) when the binary
-   carries `vector-diskann`; `off` selects exact vectors. Changing the setting
-   does not alter existing artifacts or mirror plans.
+   the build). A build seals exactly the engine the plan names. A direct build
+   and a backfill or rebuild choose approximate vectors at or above
+   `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` (500,000 passages of the
+   version) when the binary carries `vector-diskann`; `off` selects exact
+   vectors. Changing the setting does not alter existing artifacts.
 2. **Verify.** `POST /v1/index-artifacts/{index_version_id}/verify` re-reads
    the stored bytes and re-checks the manifest and every component;
    `GET /v1/index-artifacts/{index_version_id}` shows the catalogued

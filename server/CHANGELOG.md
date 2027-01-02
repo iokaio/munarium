@@ -49,6 +49,14 @@ for registry availability, digests and public signing instructions. The detailed
   own wait for a lock before the Server gives them up, so they no longer leave
   sessions waiting for locks in PostgreSQL. Requests still wait for the standby.
 
+- Index artifacts are built with exact vectors up to 499,999 passages of a version;
+  the default of `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` was 4,096. An exact
+  search finds the nearest passages; the graph does not find all of them. The count
+  is the version's, also where the version is divided into parts. New graphs record
+  a search list of 200, not 100, set by `MUNARIUM_DATASTORE_VECTOR_SEARCH_LIST`.
+  Artifacts that exist keep their vectors and their list. See
+  [exact or approximate vectors](docs/guides/datastore.md#exact-or-approximate-vectors).
+
 - A Server without a build workspace refused to read, verify, bind and promote
   index artifacts with 400, and the console's promotion failed. A Server that
   only answers requests has no such directory, so a chart installation with

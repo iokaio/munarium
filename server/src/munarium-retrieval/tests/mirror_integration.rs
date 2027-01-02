@@ -131,6 +131,7 @@ async fn harness_with_binding(tenant: &str, docs: usize, prefix: bool) -> Harnes
         observer: Some(builds.clone()),
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -1908,6 +1909,7 @@ async fn a_selected_legacy_shape_serves_from_the_datastore() {
         observer: None,
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -2065,6 +2067,7 @@ async fn direct_harness(tenant: &str, docs: usize) -> Harness {
         observer: Some(builds.clone()),
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
@@ -2421,6 +2424,7 @@ async fn an_engine_upgrade_promotes_staged_to_serving_with_pins_intact() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: Some(1),
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,

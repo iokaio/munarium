@@ -238,7 +238,8 @@ settings! {
         DATASTORE_L0_BYTES: Bytes, "one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 256 MiB", Value, "Memory per process for open Datastore indexes. The index used longest ago is closed first. The last one used stays open, also if it is larger.";
         DATASTORE_ROLLOUT_REFRESH_MS: Milliseconds, "15000", Value, "Interval between checks for changed retrieval rollout selections.";
         DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS: Milliseconds, "120000", Value, "Time allowed for startup artifact hydration before readiness reports a problem.";
-        DATASTORE_VECTOR_APPROX_THRESHOLD: CountOrOff, "4096 when compiled with approximate vector search", Value, "Chunk threshold for approximate vector search in direct builds when compiled in.", console = UNSET;
+        DATASTORE_VECTOR_APPROX_THRESHOLD: CountOrOff, "500000 when compiled with approximate vector search", Value, "Passages of a version from which a new build gets an approximate vector index. Off builds exact vectors always.", console = UNSET;
+        DATASTORE_VECTOR_SEARCH_LIST: UnsignedInteger, "200", Value, "Search list that a new approximate vector index records. A longer list finds more and costs processor time.", console = UNSET;
         DATASTORE_PART_PASSAGES: CountOrOff, "500000", Value, "Largest number of passages in one part of an index. A new version keeps the parts whose documents did not change. Off gives every version one complete artifact.";
         ARTIFACT_DAMAGE_MODE: Choice, "off", Value, "Controls recording and enforcement of damaged artifact status.", console = UNSET;
         ARTIFACT_DAMAGE_REPLICAS: Choice, "multi", Value, "Selects how many verifier identities must confirm damaged artifact status.", console = UNSET;

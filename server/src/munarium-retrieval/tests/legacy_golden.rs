@@ -91,6 +91,7 @@ async fn legacy_collection_shape_and_direct_match_wave_one() {
         observer: None,
         vector_policy: VectorPolicy {
             approx_threshold: None,
+            ..Default::default()
         },
         job_fence: None,
         job_signal: None,
