@@ -5,79 +5,73 @@ use super::{esc, states, Panel, INFERENCE};
 use crate::dashboard::{inference as console_inference, link, AdminCtx, DOCS_BASE};
 use crate::inference::inference_status_for_config;
 use crate::state::AppState;
-use chrono::{DateTime, Utc};
 use munarium_store_pg::provider_configs::PgProviderConfigs;
+use munarium_store_pg::stored_settings::Setting;
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
 struct RecordType {
     title: &'static str,
-    read: &'static str,
+    setting: Setting,
     write: &'static str,
     cli: Option<&'static str>,
 }
 
-// Explicit projections leave credentials, provider YAML, and audit payloads
-// in their owning stores. Each query uses the session tenant as its only bind.
 const RECORDS: &[RecordType] = &[
     RecordType {
         title: "Collection inference bindings",
-        read: "SELECT collection_id, jsonb_build_object('provider', provider_config, 'state', state, 'revision', revision, 'embedding', embedding, 'rerank', rerank, 'timeout_ms', timeout_ms), updated_at FROM collection_inference_bindings WHERE tenant_id = $1 ORDER BY collection_id",
+        setting: Setting::InferenceBindings,
         write: "PUT /v1/collections/{id}/inference",
         cli: None,
     },
     RecordType {
         title: "Active index versions",
-        read: "SELECT id, jsonb_build_object('collection', collection_id, 'shape', shape_ref), activated_at FROM index_versions WHERE tenant_id = $1 AND active ORDER BY id",
+        setting: Setting::ActiveIndexes,
         write: "POST /v1/collections/{id}/activate-index",
         cli: None,
     },
     RecordType {
         title: "Token budget overrides",
-        read: "SELECT 'Tenant token budgets'::text, budgets, updated_at FROM max_tokens_budgets WHERE tenant_id = $1",
+        setting: Setting::TokenBudgets,
         write: "POST /v1/max-tokens",
         cli: None,
     },
     RecordType {
         title: "Vocabulary settings",
-        read: "SELECT 'Tenant vocabulary settings'::text, settings || jsonb_build_object('revision', revision), NULL::timestamptz FROM vocabulary_settings WHERE tenant_id = $1",
+        setting: Setting::Vocabulary,
         write: "PUT /v1.2/vocabulary-settings",
         cli: None,
     },
     RecordType {
         title: "Collection governance",
-        read: "SELECT DISTINCT ON (collection_id) collection_id, jsonb_build_object('revision', revision, 'policy', policy), recorded_at FROM collection_governance WHERE tenant_id = $1 ORDER BY collection_id, revision DESC",
+        setting: Setting::Governance,
         write: "PUT /v1.2/collections/{id}/governance",
         cli: None,
     },
     RecordType {
         title: "Monetary prices",
-        read: "SELECT id, snapshot, NULL::timestamptz FROM monetary_prices WHERE tenant_id = $1 ORDER BY id",
+        setting: Setting::Prices,
         write: "POST /v1/monetary/prices",
         cli: None,
     },
     RecordType {
         title: "Command recovery policy",
-        // Migration 0039 stores activation as row presence. There is no boolean
-        // column, and a tenant without an activation row uses legacy mode.
-        read: "SELECT 'Command recovery'::text, jsonb_build_object('enabled', count(*) > 0), max(activated_at) FROM command_recovery_policies WHERE tenant_id = $1",
+        setting: Setting::CommandRecovery,
         write: "POST /v1/command-recovery",
         cli: None,
     },
     RecordType {
         title: "Source retention",
-        read: "SELECT source_id, jsonb_build_object('denied', denied, 'hold', hold, 'cleanup_state', cleanup_state), updated_at FROM source_retention WHERE tenant_id = $1 ORDER BY source_id",
+        setting: Setting::SourceRetention,
         write: "POST /v1/source-retention",
         cli: None,
     },
     RecordType {
         title: "Capability tokens",
-        read: "SELECT jti, jsonb_build_object('scopes', scopes, 'expires_at', expires_at, 'revoked_at', revoked_at), COALESCE(revoked_at, issued_at) FROM access_tokens WHERE tenant_id = $1 ORDER BY issued_at DESC, jti",
+        setting: Setting::AccessTokens,
         write: "POST /v1/access-tokens",
         cli: Some("mmctl token issue <uid> <level> <scopes,csv>"),
     },
 ];
-
-type StoredRow = (String, Option<serde_json::Value>, Option<DateTime<Utc>>);
 
 fn read_error(message: &str) -> String {
     Panel::Error {
@@ -265,11 +259,7 @@ pub(super) async fn server(state: &AppState, tenant: &str) -> String {
             let _ = write!(html, " · <code>{}</code>", esc(cli));
         }
         html.push_str("</p>");
-        match sqlx::query_as::<_, StoredRow>(record.read)
-            .bind(tenant)
-            .fetch_all(pool)
-            .await
-        {
+        match record.setting.read(pool, tenant).await {
             Ok(records) => {
                 let rows = records
                     .iter()

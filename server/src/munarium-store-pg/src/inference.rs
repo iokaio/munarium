@@ -186,6 +186,19 @@ pub async fn record_stage_event(pool: &PgPool, tenant: &str, event: StageEvent<'
     Ok(())
 }
 
+/// How often a stage used its fallback since then.
+pub async fn fallbacks(pool: &PgPool, tenant: &str, since: DateTime<Utc>) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM inference_stage_events
+         WHERE tenant_id = $1 AND outcome = 'fallback' AND recorded_at >= $2",
+    )
+    .bind(tenant)
+    .bind(since)
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err)
+}
+
 /// What a candidate would have answered beside the index that served.
 pub struct ShadowComparison<'a> {
     pub collection: &'a str,
@@ -523,7 +536,8 @@ pub async fn bindings(
 pub async fn enrolled(pool: &PgPool, tenant: &str) -> Result<Vec<(String, i64)>> {
     sqlx::query_as(
         "SELECT provider_config, count(*) FROM collection_inference_bindings
-         WHERE tenant_id = $1 AND state = 'enrolled' GROUP BY provider_config",
+         WHERE tenant_id = $1 AND state = 'enrolled' GROUP BY provider_config
+         ORDER BY provider_config",
     )
     .bind(tenant)
     .fetch_all(pool)

@@ -10,6 +10,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::collections;
 use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -95,49 +96,22 @@ pub async fn op_get_collection(
 /// Index versions on the collection page of the console.
 pub const INDEX_VERSIONS_SHOWN: i64 = 50;
 
-/// One built index version of a collection, for the /admin collection
-/// viewer (2026-08-27). Manifests stay resolvable after `retireOld` reclaims
-/// chunk storage, so a retired version still lists here — the operator sees
-/// the whole build history, not just what is currently searchable.
-pub struct IndexVersionRow {
-    pub id: String,
-    pub active: bool,
-    pub watermark_seq: i64,
-    pub built_at: String,
-    pub manifest: serde_json::Value,
-}
-
 /// The newest `INDEX_VERSIONS_SHOWN`, or only `version`.
 pub async fn op_collection_indexes(
     state: &AppState,
     tenant_id: &str,
     collection_id: &str,
     version: Option<&str>,
-) -> Result<Vec<IndexVersionRow>> {
-    let rows: Vec<(String, bool, i64, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, active, watermark_seq, built_at::text, manifest FROM index_versions
-          WHERE tenant_id = $1 AND collection_id = $2 AND ($3::text IS NULL OR id = $3)
-          ORDER BY built_at DESC LIMIT $4",
+) -> Result<Vec<collections::IndexVersion>> {
+    let pool = crate::runbooks_api::pool(state)?;
+    collections::index_versions(
+        pool,
+        tenant_id,
+        collection_id,
+        version,
+        INDEX_VERSIONS_SHOWN,
     )
-    .bind(tenant_id)
-    .bind(collection_id)
-    .bind(version)
-    .bind(INDEX_VERSIONS_SHOWN)
-    .fetch_all(crate::runbooks_api::pool(state)?)
     .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, active, watermark_seq, built_at, manifest)| IndexVersionRow {
-                id,
-                active,
-                watermark_seq,
-                built_at,
-                manifest,
-            },
-        )
-        .collect())
 }
 
 // ---------------------------------------------------------------------------

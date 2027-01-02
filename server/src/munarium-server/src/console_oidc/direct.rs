@@ -5,6 +5,7 @@
 use super::{Claims, Direct, Verifier};
 use crate::console_sessions::{constant_time_eq, random_hex64};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use munarium_store_pg::console_oidc_attempts as attempts;
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -133,47 +134,17 @@ pub(crate) async fn new_attempt(
     let binding = random_hex64();
     let pkce = random_hex64();
     let nonce = random_hex64();
-    // Serialize admission across replicas. Each statement sees commits made
-    // before it acquired the lock. Keep used rows briefly to diagnose reuse.
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+    let attempt = attempts::NewAttempt {
+        state_hash: &digest(&state),
+        browser_hash: &digest(&binding),
+        registration: &registration(client, verifier, fleet),
+        nonce: &nonce,
+        verifier: &pkce,
+        page,
+    };
+    attempts::add(pool, attempt, LIMIT)
         .await
         .map_err(|_| STORAGE)?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('munarium.console_oidc_attempts', 0))",
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| STORAGE)?;
-    // Bound cleanup after an idle period. At capacity always make room for
-    // the new browser, even if every older attempt is still live.
-    sqlx::query(
-        "WITH oldest AS (
-            SELECT state_hash, expires_at FROM console_oidc_attempts
-            ORDER BY expires_at, state_hash LIMIT 64
-         ), pruned AS (
-            DELETE FROM console_oidc_attempts WHERE state_hash IN (
-                SELECT state_hash FROM oldest WHERE expires_at <= statement_timestamp()
-                UNION ALL
-                (SELECT state_hash FROM oldest
-                 WHERE (SELECT count(*) FROM console_oidc_attempts) >= $7
-                 ORDER BY expires_at, state_hash LIMIT 1)
-            )
-         )
-         INSERT INTO console_oidc_attempts (state_hash, browser_hash, registration, nonce, verifier, page)
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(digest(&state))
-    .bind(digest(&binding))
-    .bind(registration(client, verifier, fleet))
-    .bind(&nonce)
-    .bind(&pkce)
-    .bind(page)
-    .bind(LIMIT)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| STORAGE)?;
-    tx.commit().await.map_err(|_| STORAGE)?;
     authorize
         .query_pairs_mut()
         .append_pair("response_type", "code")
@@ -201,16 +172,6 @@ struct Tokens {
     error: Option<String>,
 }
 
-#[derive(sqlx::FromRow)]
-struct Attempt {
-    browser_hash: String,
-    registration: String,
-    expired: bool,
-    nonce: Option<String>,
-    verifier: Option<String>,
-    page: String,
-}
-
 pub(crate) async fn redeem(
     pool: &PgPool,
     fleet: &str,
@@ -222,19 +183,11 @@ pub(crate) async fn redeem(
     let axum::extract::Query(reply) =
         axum::extract::Query::<Callback>::try_from_uri(uri).map_err(|_| "invalid_state")?;
     let state_hash = digest(&reply.state);
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+    let mut tx = attempts::begin(pool).await.map_err(|_| STORAGE)?;
+    let row = attempts::lock(&mut tx, &state_hash)
         .await
-        .map_err(|_| STORAGE)?;
-    let row: Attempt = sqlx::query_as(
-        "SELECT browser_hash, registration, expires_at <= clock_timestamp() AS expired, nonce, verifier, page
-           FROM console_oidc_attempts WHERE state_hash = $1 FOR UPDATE",
-    )
-    .bind(&state_hash)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| STORAGE)?
-    .ok_or("invalid_state")?;
+        .map_err(|_| STORAGE)?
+        .ok_or("invalid_state")?;
     if !constant_time_eq(&row.browser_hash, &digest(binding)) {
         return Err("wrong_browser");
     }
@@ -246,16 +199,11 @@ pub(crate) async fn redeem(
     }
     let nonce = row.nonce.ok_or("attempt_reused")?;
     let pkce = row.verifier.ok_or("attempt_reused")?;
-    let consumed = sqlx::query(
-        "UPDATE console_oidc_attempts SET nonce = NULL, verifier = NULL
-          WHERE state_hash = $1 AND expires_at > clock_timestamp()",
-    )
-    .bind(&state_hash)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| STORAGE)?;
+    let used = attempts::use_up(&mut tx, &state_hash)
+        .await
+        .map_err(|_| STORAGE)?;
     tx.commit().await.map_err(|_| STORAGE)?;
-    if consumed.rows_affected() != 1 {
+    if !used {
         return Err("attempt_expired");
     }
     if reply.error.is_some() {

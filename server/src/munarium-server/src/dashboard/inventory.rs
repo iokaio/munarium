@@ -807,22 +807,9 @@ async fn collection_action_plan(
                 "This index is already active.".into(),
             ));
         }
-        let documents: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT c.source_id) FROM collection_chunks c
-              WHERE c.tenant_id = $1 AND c.collection_id = $2
-                AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
-                AND NOT EXISTS (
-                    SELECT FROM index_version_replaced r
-                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
-                       AND c.index_version_id <> $3)",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(tenant)
-        .bind(id)
-        .bind(version)
-        .fetch_one(crate::runbooks_api::pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let pool = crate::runbooks_api::pool(state)?;
+        let documents =
+            munarium_store_pg::collections::indexed_documents(pool, tenant, id, version).await?;
         let details = kv(&[
             ("collection", esc(id)),
             (

@@ -22,6 +22,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, TimeDelta, Utc};
+use munarium_store_pg::inference as store;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -588,13 +589,7 @@ async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> (String, Vec<Chec
             to: Some(now + TimeDelta::minutes(1)),
         },
     );
-    let fallbacks = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM inference_stage_events
-         WHERE tenant_id = $1 AND outcome = 'fallback' AND recorded_at >= $2",
-    )
-    .bind(tenant)
-    .bind(now - TimeDelta::hours(1))
-    .fetch_one(pool);
+    let fallbacks = store::fallbacks(pool, tenant, now - TimeDelta::hours(1));
     let (report, fallbacks, observations, probes) = tokio::join!(
         tokio::time::timeout_at(deadline, report),
         tokio::time::timeout_at(deadline, fallbacks),
@@ -772,28 +767,15 @@ async fn probe_checks(
     pool: &sqlx::PgPool,
     tenant: &str,
     configs: &[LoadedConfig],
-) -> Result<Vec<Check>, sqlx::Error> {
-    let enrolled: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT provider_config, count(*) FROM collection_inference_bindings
-         WHERE tenant_id = $1 AND state = 'enrolled' GROUP BY provider_config ORDER BY provider_config",
-    ).bind(tenant).fetch_all(pool).await?;
+) -> munarium_core::Result<Vec<Check>> {
+    let enrolled = store::enrolled(pool, tenant).await?;
     let mut checks = Vec::new();
     for (name, count) in enrolled {
         let current =
             if let Some(config) = configs.iter().find(|item| item.doc.metadata.name == name) {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT passed FROM inference_probes
-                 WHERE tenant_id = $1 AND provider_config = $2 AND config_hash = $3
-                   AND probed_at > $4
-                 ORDER BY probed_at DESC, probe_id DESC LIMIT 1",
-                )
-                .bind(tenant)
-                .bind(&name)
-                .bind(&config.hash)
-                .bind(config.text_changed_at)
-                .fetch_optional(pool)
-                .await?
-                .unwrap_or(false)
+                store::current_probe(pool, tenant, &name, &config.hash, config.text_changed_at)
+                    .await?
+                    .is_some_and(|(_, passed)| passed)
             } else {
                 false
             };

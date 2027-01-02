@@ -455,15 +455,11 @@ pub(crate) async fn check_report_access(
     if names.is_empty() {
         return Ok(());
     }
-    let allowed: Vec<(i32, Vec<String>)> = sqlx::query_as(
-        "SELECT access_level, compartments FROM collections
-         WHERE tenant_id=$1 AND status='active' AND name=ANY($2)",
-    )
-    .bind(&access.tenant_id)
-    .bind(names.iter().map(String::as_str).collect::<Vec<_>>())
-    .fetch_all(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|_| denied())?;
+    let pool = crate::runbooks_api::pool(state)?;
+    let wanted: Vec<_> = names.iter().map(String::as_str).collect();
+    let allowed = munarium_store_pg::collections::access(pool, &access.tenant_id, &wanted)
+        .await
+        .map_err(|_| denied())?;
     if allowed.len() != names.len()
         || !allowed
             .iter()

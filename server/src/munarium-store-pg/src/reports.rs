@@ -775,3 +775,70 @@ pub async fn session_activity(
     .await
     .map_err(storage_err)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Runs,
+    Builds,
+    /// Commands and operations whose outcome is not known.
+    Unknown,
+}
+
+/// Recent work as time, state and number, the newest first, before this time
+/// and state.
+pub async fn work(
+    pool: &PgPool,
+    tenant: &str,
+    kind: Work,
+    at: Option<DateTime<Utc>>,
+    key: Option<&str>,
+    limit: i64,
+) -> Result<Vec<(DateTime<Utc>, String, i64)>> {
+    // The inclusive time bound lets a prepared plan seek directly to the
+    // cursor. The strict pair comparison then handles ties at that time.
+    // Only fixed SELECTs are interpolated. All inputs remain bound.
+    let page = |source: &str| {
+        format!(
+            "SELECT at,label,count(*) FROM ({source}) AS work
+             WHERE at <= COALESCE($2::timestamptz,'infinity')
+               AND ($2 IS NULL OR (at,label)<($2,$3))
+             GROUP BY at,label ORDER BY at DESC,label DESC LIMIT $4"
+        )
+    };
+    let sql = match kind {
+        Work::Runs => page(
+            "SELECT created_at AS at,
+                    CASE WHEN state IN ('running','awaiting_approval','done','failed')
+                         THEN state ELSE 'unknown' END AS label
+             FROM runbook_runs WHERE tenant_id=$1",
+        ),
+        Work::Builds => page(
+            "SELECT updated_at AS at,
+                    CASE WHEN state IN ('pending','running','succeeded','failed','cancelled','superseded')
+                         THEN state ELSE 'unknown' END AS label
+             FROM index_build_jobs WHERE tenant_id=$1",
+        ),
+        Work::Unknown => {
+            // The two labels are disjoint. No group past the first page of
+            // either input can reach the merged page. Count ties before LIMIT.
+            let commands = page(
+                "SELECT created_at AS at,'unresolved' AS label
+                 FROM command_receipts WHERE tenant_id=$1 AND state='unresolved'",
+            );
+            let operations = page(
+                "SELECT created_at AS at,'unknown' AS label
+                 FROM mcp_operations WHERE tenant_id=$1
+                 AND (state='unknown' OR (state='pending' AND deadline_at<=now()))",
+            );
+            format!("({commands}) UNION ALL ({operations}) ORDER BY at DESC,label DESC LIMIT $4")
+        }
+    };
+    sqlx::query_as(&sql)
+        .bind(tenant)
+        .bind(at)
+        .bind(key)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(storage_err)
+}

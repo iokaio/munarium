@@ -11,6 +11,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use munarium_access::AccessCtx;
 use munarium_core::KernelError;
+use munarium_store_pg::reports::{self, Work};
 use serde_json::{json, Map, Value};
 use std::{sync::atomic::Ordering, time::Duration};
 use tokio::time::timeout;
@@ -253,52 +254,13 @@ async fn work(
     key: Option<&str>,
     limit: usize,
 ) -> Option<Vec<(DateTime<Utc>, String, i64)>> {
-    // The inclusive time bound lets a prepared plan seek directly to the
-    // cursor. The strict pair comparison then handles ties at that time.
-    // Only fixed SELECTs are interpolated. All inputs remain bound.
-    let page = |source: &str| {
-        format!(
-            "SELECT at,label,count(*) FROM ({source}) AS work
-             WHERE at <= COALESCE($2::timestamptz,'infinity')
-               AND ($2 IS NULL OR (at,label)<($2,$3))
-             GROUP BY at,label ORDER BY at DESC,label DESC LIMIT $4"
-        )
-    };
-    let sql = match kind {
-        "runs" => page(
-            "SELECT created_at AS at,
-                    CASE WHEN state IN ('running','awaiting_approval','done','failed')
-                         THEN state ELSE 'unknown' END AS label
-             FROM runbook_runs WHERE tenant_id=$1",
-        ),
-        "builds" => page(
-            "SELECT updated_at AS at,
-                    CASE WHEN state IN ('pending','running','succeeded','failed','cancelled','superseded')
-                         THEN state ELSE 'unknown' END AS label
-             FROM index_build_jobs WHERE tenant_id=$1",
-        ),
-        "unknown" => {
-            // The two labels are disjoint. No group past the first page of
-            // either input can reach the merged page. Count ties before LIMIT.
-            let commands = page(
-                "SELECT created_at AS at,'unresolved' AS label
-                 FROM command_receipts WHERE tenant_id=$1 AND state='unresolved'",
-            );
-            let operations = page(
-                "SELECT created_at AS at,'unknown' AS label
-                 FROM mcp_operations WHERE tenant_id=$1
-                 AND (state='unknown' OR (state='pending' AND deadline_at<=now()))",
-            );
-            format!("({commands}) UNION ALL ({operations}) ORDER BY at DESC,label DESC LIMIT $4")
-        }
+    let kind = match kind {
+        "runs" => Work::Runs,
+        "builds" => Work::Builds,
+        "unknown" => Work::Unknown,
         _ => return None,
     };
-    sqlx::query_as(&sql)
-        .bind(tenant)
-        .bind(at)
-        .bind(key)
-        .bind(limit as i64 + 1)
-        .fetch_all(state.pg_pool()?)
+    reports::work(state.pg_pool()?, tenant, kind, at, key, limit as i64 + 1)
         .await
         .ok()
 }

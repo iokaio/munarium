@@ -14,6 +14,11 @@ const READERS: &[(&str, &str, &str)] = &[
         include_str!("../src/original_reads.rs"),
         "pub async fn is_indexed(",
     ),
+    (
+        "collections.rs",
+        include_str!("../src/collections.rs"),
+        "pub async fn indexed_documents(",
+    ),
 ];
 
 #[test]
