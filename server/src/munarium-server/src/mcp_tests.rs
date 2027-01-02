@@ -9415,15 +9415,6 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
     let uid = "mcp-completed-write";
     let tok = f.reader(uid);
     let session = native_session(&f, &tok, uid, "handbook").await;
-    let record_count = || {
-        crate::interactions::TEST_TAP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(id, _, _)| id == uid)
-            .count()
-    };
-    let setup = record_count();
     let returned = session.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let writes = count.clone();
@@ -9485,7 +9476,20 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
             .contains("overloaded")
     );
     assert_eq!(count.load(Ordering::Relaxed), 1);
-    assert_eq!(record_count() - setup, 1);
+    // The audit record is complete before the caller has the reply.
+    let records: Vec<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT method, status FROM interactions
+          WHERE tenant_id = $1 AND uid = $2 AND plane = 'mcp'",
+    )
+    .bind(&f.tenant)
+    .bind(uid)
+    .fetch_all(f.a.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        records,
+        [("tools/call close_session".to_owned(), Some(200))]
+    );
     drop(reply);
     assert_eq!(f.a.memory.current.load(Ordering::Relaxed), f.a.memory.limit);
     drop(busy);
