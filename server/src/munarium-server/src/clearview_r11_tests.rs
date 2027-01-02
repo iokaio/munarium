@@ -33,6 +33,7 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("daily-cap-reached", Some((false, "retry_later"))),
     ("provider-error", None),
     ("storage-error", None),
+    ("originals-paused", Some((false, "retry_later"))),
     ("database-busy", Some((false, "retry_later"))),
     ("datastore-unavailable", Some((false, "retry_later"))),
     ("issuer-keys-unavailable", Some((false, "retry_later"))),
