@@ -7,7 +7,11 @@ type DbResult<T> = Result<T, sqlx::Error>;
 // Transactions with later commits, including subtransactions, stay on
 // the unread side. Rollbacks leave harmless holes in the identity.
 const PAGE: &str = "SELECT writer, serial, source, tenant_id, recorded_at,
-    CASE WHEN source='interactions' AND metadata->>'plane'='grpc'
+    CASE WHEN source='interactions' AND (
+             SELECT r.lower_at<=e.recorded_at FROM interaction_retirements r
+             WHERE r.upper_at>e.recorded_at ORDER BY r.upper_at LIMIT 1
+         ) THEN NULL
+         WHEN source='interactions' AND metadata->>'plane'='grpc'
          THEN metadata || jsonb_build_object('method',(
             SELECT CASE WHEN octet_length(i.method)<=256 THEN i.method END
             FROM interactions i WHERE i.tenant_id=e.tenant_id AND i.id=e.row_key))

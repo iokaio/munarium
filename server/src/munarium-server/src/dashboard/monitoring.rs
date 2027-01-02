@@ -821,7 +821,27 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
     let counter = |metric: &str, needle: &str| {
         charts::esc(&state.metrics.counter_sum(metric, needle).to_string())
     };
+    let coverage = if state.pg_pool().is_none() {
+        "memory store"
+    } else if crate::interactions::ranges::short(&state.metrics) {
+        "warning, fewer than two days prepared"
+    } else {
+        "at least two days prepared"
+    };
     let mcp = kv(&[
+        ("audit ranges", coverage.into()),
+        (
+            "oldest overdue audit range ends",
+            match state
+                .metrics
+                .audit_overdue
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                0 => "none".into(),
+                t => chrono::DateTime::from_timestamp(t as i64, 0)
+                    .map_or_else(|| "unavailable".into(), |v| v.to_rfc3339()),
+            },
+        ),
         (
             "audit admission refusals",
             counter("munarium_mcp_audit_refusals_total", ""),

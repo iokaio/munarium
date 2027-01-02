@@ -141,12 +141,23 @@ pod termination window leaves 9.5 seconds for that overhead even if requests
 use the entire 20 seconds. Include any sleep for endpoint deregistration in
 that overhead.
 
-Once the listeners stop, a PostgreSQL replica closes its interaction queue
-to new rows and spends up to 500 ms writing accepted rows. This also applies
-when a listener fails and the process exits with status 1. The memory store
-and failed startup skip the flush. A process killed before the flush finishes
-loses its unwritten queue. Interaction reports and audit exports can therefore
-be incomplete.
+A PostgreSQL replica reserves audit space from
+`MUNARIUM_AUDIT_MEMORY_BYTES` before dispatch. The default is one eighth of
+request memory, with a minimum default of 128 MiB. A full budget refuses
+work before it starts. Retry after one second. Refusal counts are grouped
+by tenant, reason and minute. When a writer exits without its final flush,
+the audit page warns about potentially incomplete counts for that interval.
+
+For requests using durable capture, a read records its result before success.
+An operation with an effect or model cost first commits an admission. The
+result replaces it atomically. After a crash, an admission without a result
+means **outcome unknown**. Check the operation before retrying it. Even reads
+served by another replica need the primary to record their outcome. Protecting
+acknowledged records against loss of the database host requires a synchronous
+standby. The memory store provides no durable interaction history.
+
+On shutdown the replica allows up to 500 ms for queued writes. A hard kill
+can interrupt unfinished work. An outstanding admission remains visible.
 
 If writes remain unconfirmed at shutdown, the replica adds their count to
 `munarium_interactions_dropped_total` and logs the count without row contents.
@@ -217,6 +228,84 @@ each run. `MUNARIUM_DB_MAX_CONNS` has a floor of 2: the append
 path holds a pool connection for its `FOR UPDATE` transaction, and a pool
 of 1 deadlocks writers against any concurrent work. Two instances at the
 default 10 fit comfortably under 100.
+
+## PostgreSQL interaction history
+
+Migration 0142 attaches the existing rows as the oldest range. Without
+preparation the migration blocks audited requests while it builds a key
+and checks the history. The pause grows with the number of rows and
+depends on storage speed. We have no timing for a large installation.
+
+For a large history, run the following in the Server schema **before
+0142**, with autocommit on. Allow space for the second index. Keep
+Servers running during the concurrent build and validation. Adding the
+check needs a brief exclusive lock. If that lock times out, retry the
+DO block and validation after the conflicting reader finishes. Record
+the cutoff and finish the upgrade well before it.
+
+```sql
+CREATE UNIQUE INDEX CONCURRENTLY interactions_range_key
+    ON interactions (tenant_id, id, created_at);
+SET lock_timeout = '2s';
+DO $$
+BEGIN
+    EXECUTE format('ALTER TABLE interactions ADD CONSTRAINT prior_end
+        CHECK (created_at < %L::timestamptz) NOT VALID',
+        clock_timestamp() + interval '7 days');
+END $$;
+ALTER TABLE interactions VALIDATE CONSTRAINT prior_end;
+RESET lock_timeout;
+SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+WHERE conrelid='interactions'::regclass AND conname='prior_end';
+```
+
+The check immediately rejects new rows at or beyond its cutoff, even
+before validation. If the upgrade slips, remove that check with
+`ALTER TABLE interactions DROP CONSTRAINT prior_end` before the cutoff,
+then repeat the DO block and validation with a later bound. If the cutoff
+has passed, old Servers cannot record current requests until the check is
+removed or the upgrade completes. The migration can still use the old
+bound and makes current and future ranges before readiness.
+
+The migration reuses each valid preparation independently. A missing or
+invalid index or an unvalidated check entails work under the exclusive
+lock. Resolve unexpected definitions of the reserved names before retrying.
+The migration waits up to two seconds for each lock and keeps the
+exclusive lock from rename through attachment until commit. Rehearse on
+a populated copy and retry after conflicting readers finish.
+
+There is no default
+partition. Attaching a future range therefore avoids taking an exclusive
+lock on a catch-all partition that an open audit read could hold.
+
+Before readiness, each Server makes sure at least seven days are covered.
+The daily sweep adapts future range widths from one hour to one day using
+the last completed range size. Health and `munarium_audit_ranges_low` warn
+when fewer than two days remain. A missing range triggers one coordinated
+repair and retry. A failed admission prevents dispatch.
+
+Leave `MUNARIUM_INTERACTION_RETENTION_DAYS` unset to keep history. Use the
+same positive number of days on every replica to expire whole ranges. Removal permanently deletes the database rows,
+including captured bodies, and clears matching monitoring export metadata. A
+range stays while any admission in its time window lacks a result or any
+row is held. Database operators place a hold by inserting the original
+`(tenant_id, id, created_at)` in `interaction_holds` and release it by
+deleting that key. Detachment waits up to 100 ms per lock. A timeout rolls back the pass
+and the sweep retries after a random five to 30 seconds. Health shows
+the oldest overdue end time, including held ranges. Monitor
+`munarium_audit_oldest_overdue_range_end_timestamp_seconds` and
+`munarium_audit_retention_retries_total`. Once detached, the range
+cannot take another hold. Export readers see empty metadata immediately
+but keep their positions. Cleanup resumes after restart in batches of
+512 using the child key and the existing export index. A separate
+transaction drops the cleared child once its readers leave.
+
+At the extra-large level, hourly ranges with no retention can add
+8,760 partitions a year. A report without a time constraint can plan
+and lock every range. Planning time and lock counts at that size
+have not been measured.
+Retention is independent of monitoring delivery and does not expire writer
+generations or refusal totals.
 
 ## Replica, pool and queue diagnostics
 

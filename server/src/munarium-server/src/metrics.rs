@@ -179,6 +179,17 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Age of the oldest pending durable build job across all tenants; 0 when none is pending.",
     ),
     (
+        "munarium_audit_retention_retries_total","counter","Audit maintenance passes deferred after errors, including lock timeouts.",
+    ),
+    (
+        "munarium_audit_oldest_overdue_range_end_timestamp_seconds","gauge","Unix end time of oldest overdue audit range including holds, zero if none.",
+    ),
+    (
+        "munarium_audit_ranges_low",
+        "gauge",
+        "One when this replica last confirmed less than two days of remaining PostgreSQL audit ranges.",
+    ),
+    (
         "munarium_interactions_queue_depth",
         "gauge",
         "Interaction records waiting in the bounded writer channel.",
@@ -342,6 +353,9 @@ type Key = (&'static str, String);
 
 #[derive(Default)]
 pub struct Metrics {
+    pub(crate) audit_retries: AtomicU64,
+    pub(crate) audit_overdue: AtomicU64,
+    pub(crate) audit_horizon: AtomicU64,
     pub(crate) export: crate::audit_export::Monitor,
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
@@ -754,6 +768,24 @@ pub fn render_with(
         }
     }
 
+    if state.pg_pool().is_some() {
+        for (key, value) in [
+            (
+                "munarium_audit_retention_retries_total",
+                &state.metrics.audit_retries,
+            ),
+            (
+                "munarium_audit_oldest_overdue_range_end_timestamp_seconds",
+                &state.metrics.audit_overdue,
+            ),
+        ] {
+            help_type_once(&mut out, key, &mut emitted);
+            out.push_str(&format!("{key} {}\n", value.load(Ordering::Relaxed)));
+        }
+        help_type_once(&mut out, "munarium_audit_ranges_low", &mut emitted);
+        let low = u8::from(crate::interactions::ranges::short(&state.metrics));
+        out.push_str(&format!("munarium_audit_ranges_low {low}\n"));
+    }
     let tx = &state.interactions_tx;
     let depth = tx.max_capacity().saturating_sub(tx.capacity());
     help_type_once(&mut out, "munarium_interactions_queue_depth", &mut emitted);

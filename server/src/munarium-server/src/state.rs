@@ -784,7 +784,13 @@ impl Ledger {
         Ok(platform)
     }
 
-    fn start(&self, workers: &crate::lifecycle::Workers, cleanup: Vec<crate::cleanup::Plan>) {
+    fn start(
+        &self,
+        workers: &crate::lifecycle::Workers,
+        cleanup: Vec<crate::cleanup::Plan>,
+        metrics: Arc<crate::metrics::Metrics>,
+        retention: Option<u32>,
+    ) {
         // Old records and idle sessions. One Server of the installation deals
         // with each kind at a time.
         if let StoreRegistry::Pg(base) = &self.stores {
@@ -809,6 +815,11 @@ impl Ledger {
                             tracing::error!(error = %e, "ledger partition maintenance failed");
                             pause = 300;
                         }
+                    }
+                    if let Err(error)=crate::interactions::ranges::sweep(&pool,&metrics,retention).await {
+                        tracing::warn!(%error,"audit range maintenance will retry");
+                        metrics.audit_retries.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                        pause=5+u64::from(uuid::Uuid::new_v4().as_bytes()[0]%26);
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                 }
@@ -1188,7 +1199,11 @@ impl AppState {
         }
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
-        ledger.start(&workers, cleanup);
+        let retention = match ledger.pg_pool() {
+            Some(pool) => crate::interactions::ranges::startup(pool, &metrics).await?,
+            None => None,
+        };
+        ledger.start(&workers, cleanup, metrics.clone(), retention);
         let documents = Documents::initialize(&config, stores, &workers)?;
         let run_leases = Arc::new(crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool()));
         let defaults = match ledger.pg_pool() {

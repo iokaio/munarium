@@ -12159,9 +12159,13 @@ client that stops when it receives fewer rows than requested can miss
 entries. Follow [the report cursor](../api/rest.md#audit-pages-with-bodies)
 on every page until it is absent.
 
-Under overload, capture is best-effort by design. Records travel through a
-bounded channel to one writer task. When the channel fills, the system
-drops a record with a warning instead of slowing the data plane.
+PostgreSQL reserves audit memory before dispatch for REST and native gRPC.
+A full audit budget refuses the request before it runs. A successful read
+requires a committed result. An operation with an effect first records an
+admission. If the Server stops before it records the result, the audit
+trail shows an unknown outcome. Check the operation before retrying it.
+Pre-dispatch audit refusals are counted by tenant, reason and minute.
+The memory store has no durable audit history.
 
 One body deserves a close look because it proves a security property you
 should test in your environment. The manager's token mint is itself a
@@ -12229,13 +12233,19 @@ spans. Every trace in your observability stack can then join to a
 uid-attributed row in the mesh audit trail. The server's tracing spans use
 the same id. When the March question arrives, the join is already built.
 
-Carry two retention notes into your design review. First, the audit trail
-lives in the same tenant-scoped database as everything else. Your Postgres
-backup and access controls cover it; it is not a separate logging pipeline.
-Second, the retention/TTL policy for interaction rows is yours to define
-**[gap]** under the M14 governance item. Until then, the table grows without
-a limit. Put a DBA-owned archive policy for `interactions` in the same
-change-control document as the deletion runbook below.
+Interaction history lives in the same PostgreSQL database as the tenant
+data. Leave `MUNARIUM_INTERACTION_RETENTION_DAYS` unset to keep all history.
+A positive value removes entire time ranges after their newest time is
+older than that many days. A hold or an unresolved admission protects the
+whole range. Once removed, its request identifiers, attribution, statuses,
+timings and captured bodies are gone from the live database and reports.
+Backups and copies already sent elsewhere have their own lifetimes.
+
+Read the [upgrade and retention notes](../ops/clustering.md#postgresql-interaction-history)
+before upgrading a populated database. The migration holds an exclusive
+lock while it rebuilds the key and validates the old range. Its duration
+depends on the size of the history and storage performance and has not
+been measured at production scale.
 
 ### Data lifecycle: what "delete" means here
 

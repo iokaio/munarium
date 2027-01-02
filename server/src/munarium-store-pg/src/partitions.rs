@@ -129,6 +129,46 @@ fn parse_upper_bound(bound: &str) -> Option<i64> {
         .ok()
 }
 
+pub async fn prepare_audit(
+    pool: &PgPool,
+    at: chrono::DateTime<chrono::Utc>,
+    ahead: bool,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar("SELECT prepare_interaction_ranges($1,$2)")
+        .bind(at)
+        .bind(ahead)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)
+}
+
+pub async fn expire_audit(pool: &PgPool, days: u32) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT retire_interaction_ranges(clock_timestamp() - $1 * interval '1 day')",
+    )
+    .bind(f64::from(days))
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err)
+}
+
+pub async fn cleanup_audit(pool: &PgPool) -> Result<bool> {
+    sqlx::query_scalar("SELECT finish_interaction_retirement()")
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)
+}
+
+pub async fn overdue_audit(
+    pool: &PgPool,
+    days: u32,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+    sqlx::query_scalar("SELECT min(upper_at) FROM (
+        SELECT upper_at FROM interaction_ranges WHERE upper_at<=clock_timestamp()-$1*interval '1 day'
+        UNION ALL SELECT upper_at FROM interaction_retirements
+    ) due").bind(f64::from(days)).fetch_one(pool).await.map_err(storage_err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

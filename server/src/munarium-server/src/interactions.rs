@@ -8,6 +8,9 @@
 
 pub(crate) mod client;
 mod durable;
+#[cfg(test)]
+mod range_tests;
+pub(crate) mod ranges;
 mod refusals;
 pub(crate) use durable::{unavailable, Ticket};
 use durable::{Phase, Write as Pending};
@@ -412,12 +415,26 @@ async fn persist(
     rows: &[Pending],
     online: &AtomicBool,
 ) -> Result<(), sqlx::Error> {
+    let mut repaired = false;
     let mut delay = std::time::Duration::from_millis(25);
     loop {
         match insert(pool, instance, rows).await {
             Ok(()) => {
                 online.store(true, Ordering::Release);
                 return Ok(());
+            }
+            Err(e)
+                if !repaired
+                    && matches!(&e,sqlx::Error::Database(d) if d.code().as_deref()==Some("23514") && d.table()==Some("interactions")) =>
+            {
+                online.store(true, Ordering::Release);
+                repaired = true;
+                if ranges::repair(pool, rows.iter().map(|item| item.stamp.at))
+                    .await
+                    .is_err()
+                {
+                    return Err(e);
+                }
             }
             Err(e) if matches!(&e,sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("22") || c.starts_with("23"))) =>
             {

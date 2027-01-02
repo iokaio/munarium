@@ -36,7 +36,8 @@ class RetentionInventoryTests(unittest.TestCase):
         sql = """
             ALTER TABLE interactions RENAME TO interactions_prior;
             ALTER TABLE interactions_prior DROP CONSTRAINT interactions_pkey;
-            ALTER TABLE interactions_prior ADD PRIMARY KEY(tenant_id, id, created_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS interactions_range_key ON interactions_prior (tenant_id,id,created_at);
+            ALTER TABLE interactions_prior ADD PRIMARY KEY USING INDEX interactions_range_key;
             CREATE TABLE interactions (
                 LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE,
                 PRIMARY KEY (tenant_id, id, created_at)
@@ -63,7 +64,8 @@ class RetentionInventoryTests(unittest.TestCase):
         for old, new in (
             ("RENAME TO interactions_prior", "RENAME TO unrelated"),
             ("DROP CONSTRAINT interactions_pkey", "DROP CONSTRAINT other_key"),
-            ("ADD PRIMARY KEY(tenant_id, id, created_at)", "ADD PRIMARY KEY(id)"),
+            ("ON interactions_prior (tenant_id,id,created_at)", "ON interactions_prior (id)"),
+            ("USING INDEX interactions_range_key", "USING INDEX unrelated"),
             ("LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE", "tenant_id text, id text, created_at timestamptz"),
         ):
             with self.subTest(old=old), self.assertRaises(ValueError):
