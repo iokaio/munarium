@@ -132,7 +132,7 @@ for registry availability, digests and public signing instructions. The detailed
   longer update an older database without saying so. See
   [Update the database first](docs/ops/deployment-runbook.md#update-the-database-first).
 
-- `munarium-server migrate --prepare` does the long work of ten migrations while 1.6
+- `munarium-server migrate --prepare` does the long work of eleven migrations while 1.6
   Servers still run, so that large tables are locked only for moments. See
   [Prepare large tables](docs/ops/deployment-runbook.md#prepare-large-tables).
 

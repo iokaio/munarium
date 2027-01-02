@@ -84,7 +84,18 @@ INSERT INTO access_tokens (tenant_id, jti, uid, access_level, compartments, scop
     VALUES ('lake', 'tok-1', 'reader', 1, '{}', ARRAY['query'], 'op', now() + interval '1 hour');
 INSERT INTO mcp_invocations (invocation_id, tenant_id, uid, token_jti, request_id, tool,
                              protocol_version, form, instance_id)
-    VALUES ('mci-1', 'lake', 'reader', 'tok-1', 'req', 'list', '2026-07-28', 'read', 'one');";
+    VALUES ('mci-1', 'lake', 'reader', 'tok-1', 'req', 'list', '2026-07-28', 'read', 'one');
+INSERT INTO index_versions (tenant_id, id, shape_ref, manifest, collection_id)
+    VALUES ('lake', 'idx-1', 'survey@1', '{}', 'north');
+INSERT INTO index_artifacts (tenant_id, index_version_id, artifact_id, engine_id, state,
+                             format_version, artifact_uri, artifact_plan, artifact_plan_sha256,
+                             artifact_manifest, bytes_len, file_count)
+    VALUES ('lake', 'idx-1', 'art-1', 'tantivy', 'verified', 1, 'mem://art-1', '{}', 'plan', '{}', 1, 1);
+INSERT INTO index_build_attempts (tenant_id, attempt_id, index_version_id, artifact_plan_sha256,
+                                  mode, state, owner_node_id, lease_expires_at)
+    VALUES ('lake', 'att-1', 'idx-1', 'plan', 'direct', 'sealed', 'one', now());
+INSERT INTO source_retention (tenant_id, source_id, path, hold)
+    VALUES ('lake', 'src-1', 'survey/north.txt', true);";
 
 /// What a 1.6 Server writes after the preparation, with a higher number.
 const LATER: &str = "
@@ -117,6 +128,8 @@ UPDATE pg_constraint SET convalidated = false
  WHERE conname = 'mcp_invocations_tool_set_source_check';
 DROP INDEX gate_finding_identity;
 UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'access_tokens_age'::regclass;
+UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'index_versions_of_collection'::regclass;
+DROP INDEX source_retention_holds;
 UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'gate_findings_matrix_time'::regclass;";
 
 /// Without the time of the run, which is in the names and the bounds of partitions.
@@ -292,7 +305,8 @@ async fn prepare(conn: &mut PgConnection, way: Way) {
     .unwrap();
     assert!(apart, "an old finding could get the number of a new one");
     for table in &after.tables {
-        let changed = table.migration == 184
+        // No former file of these two is kept: no release has 0175 or 0184.
+        let changed = [175, 184].contains(&table.migration)
             || table.migration != 142
                 && FORMER
                     .iter()
@@ -307,10 +321,25 @@ async fn prepare(conn: &mut PgConnection, way: Way) {
         .tables
         .iter()
         .any(|t| t.migration == 142 && t.prepared));
+    if way == Way::Prepared {
+        // A second start builds an index that was left invalid, and finds the rest done.
+        conn.execute(
+            "UPDATE pg_index SET indisvalid = false
+              WHERE indexrelid = 'index_artifacts_kept'::regclass",
+        )
+        .await
+        .unwrap();
+        let again = prepare::run(conn, None).await.unwrap();
+        let prepared = again
+            .tables
+            .iter()
+            .filter(|t| t.migration == 175 && t.prepared);
+        assert_eq!(prepared.count(), 4);
+    }
     if way == Way::Interrupted {
         conn.execute(INTERRUPTED).await.unwrap();
         let status = migrate::status(conn).await.unwrap();
-        for version in [104, 118, 145, 162, 184] {
+        for version in [104, 118, 145, 162, 175, 184] {
             let table = status.tables.iter().find(|t| t.migration == version);
             assert!(!table.unwrap().prepared, "{version}");
         }

@@ -25,7 +25,7 @@ const RELEASED: i64 = 103;
 const LOCK: &str = "hashtextextended('munarium-server migrate', 0)";
 
 /// Migration and name of each index on a table that 1.6 fills.
-const INDEXES: [(i64, &str); 14] = [
+const INDEXES: [(i64, &str); 18] = [
     (114, "mcp_operations_turn"),
     (116, "runbook_runs_tenant_created"),
     (116, "index_build_jobs_tenant_updated"),
@@ -37,6 +37,10 @@ const INDEXES: [(i64, &str); 14] = [
     (138, "runbook_runs_lease_until"),
     (162, "idempotency_keys_age"),
     (162, "access_tokens_age"),
+    (175, "index_artifacts_kept"),
+    (175, "index_versions_of_collection"),
+    (175, "index_build_attempts_open"),
+    (175, "source_retention_holds"),
     (184, "gate_findings_severity_time"),
     (184, "gate_findings_gate_time"),
     (184, "gate_findings_matrix_time"),

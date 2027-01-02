@@ -39,11 +39,12 @@ CREATE INDEX index_artifact_removals_open
     ON index_artifact_removals (removed_at) WHERE removed_at IS NOT NULL AND closed_at IS NULL;
 
 -- The search for unused files follows what is there, not the whole history.
-CREATE INDEX index_artifacts_kept
+-- `munarium-server migrate --prepare` can have made these four indexes before.
+CREATE INDEX IF NOT EXISTS index_artifacts_kept
     ON index_artifacts (tenant_id, index_version_id) WHERE state <> 'retired';
-CREATE INDEX index_versions_of_collection
+CREATE INDEX IF NOT EXISTS index_versions_of_collection
     ON index_versions (tenant_id, collection_id, built_at) WHERE collection_id IS NOT NULL;
-CREATE INDEX index_build_attempts_open
+CREATE INDEX IF NOT EXISTS index_build_attempts_open
     ON index_build_attempts (tenant_id, index_version_id) WHERE state IN ('running', 'sealed');
-CREATE INDEX source_retention_holds
+CREATE INDEX IF NOT EXISTS source_retention_holds
     ON source_retention (tenant_id, source_id) WHERE hold;

@@ -160,7 +160,7 @@ docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
 ```
 
 It adds the columns, checks and indexes of the migrations 0104, 0109, 0114, 0116,
-0118, 0121, 0138, 0145, 0162 and 0184 to the tables that 1.6 fills. It changes rows in small
+0118, 0121, 0138, 0145, 0162, 0175 and 0184 to the tables that 1.6 fills. It changes rows in small
 parts and builds indexes beside the writers. A table is locked only for a moment, and
 if it is in use, the command tries again after a pause of 5 seconds. Then `migrate`
 finds the work done.
