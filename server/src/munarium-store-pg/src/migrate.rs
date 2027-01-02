@@ -30,7 +30,7 @@ const PAUSE: Duration = Duration::from_secs(5);
 const WAIT_REPORT: Duration = Duration::from_secs(30);
 
 /// Migrations whose time grows with the rows of existing tables.
-const GROWING: [(i64, &[&str]); 13] = [
+const GROWING: [(i64, &[&str]); 14] = [
     (104, &["mcp_invocations"]),
     (114, &["mcp_operations"]),
     (
@@ -55,6 +55,7 @@ const GROWING: [(i64, &[&str]); 13] = [
     (157, &["source_retention"]),
     (161, &["retrieval_node_snapshots"]),
     (162, &["access_tokens", "idempotency_keys"]),
+    (184, &["gate_findings"]),
 ];
 
 /// Checksums of files that changed before 1.7.0. Somebody who built a Server

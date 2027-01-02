@@ -116,7 +116,8 @@ ALTER TABLE gate_findings ADD CONSTRAINT gate_findings_prepared
 UPDATE pg_constraint SET convalidated = false
  WHERE conname = 'mcp_invocations_tool_set_source_check';
 DROP INDEX gate_finding_identity;
-UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'access_tokens_age'::regclass;";
+UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'access_tokens_age'::regclass;
+UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'gate_findings_matrix_time'::regclass;";
 
 /// Without the time of the run, which is in the names and the bounds of partitions.
 const SCHEMA: &str = r"
@@ -291,10 +292,11 @@ async fn prepare(conn: &mut PgConnection, way: Way) {
     .unwrap();
     assert!(apart, "an old finding could get the number of a new one");
     for table in &after.tables {
-        let changed = table.migration != 142
-            && FORMER
-                .iter()
-                .any(|(version, _)| *version == table.migration);
+        let changed = table.migration == 184
+            || table.migration != 142
+                && FORMER
+                    .iter()
+                    .any(|(version, _)| *version == table.migration);
         assert_eq!(table.prepared, changed, "{table:?}");
     }
     for statement in AUDIT {
@@ -308,7 +310,7 @@ async fn prepare(conn: &mut PgConnection, way: Way) {
     if way == Way::Interrupted {
         conn.execute(INTERRUPTED).await.unwrap();
         let status = migrate::status(conn).await.unwrap();
-        for version in [104, 118, 145, 162] {
+        for version in [104, 118, 145, 162, 184] {
             let table = status.tables.iter().find(|t| t.migration == version);
             assert!(!table.unwrap().prepared, "{version}");
         }

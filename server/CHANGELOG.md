@@ -21,13 +21,19 @@ for registry availability, digests and public signing instructions. The detailed
   returns: with `disclose_execution: true`, and for a collection with inference
   stages also without it. Before, it returned none.
 
+- The console page of findings is fast with many findings. Migration 0184 adds indexes
+  by severity and time, of all findings and of those of gate and Matrix rules, which
+  `migrate --prepare` builds before the update without stopping writes. Without them, one
+  page of 9.5 million findings took 8 seconds; with them, under 0.1 seconds. The lists of
+  findings, sessions and tokens now count up to 10,000 rows and say "of more than 10,000"
+  above that.
+
 - The audit report of a large installation was slow, in 1.6 too: its statement sorted
   by the text of the time, so that PostgreSQL read and sorted every audit record. It
   now reads the index on the time. On 22 million records a page took 91 seconds with
-  bodies and 37 seconds without; now it takes 0.1 seconds with
-  bodies and 0.06 seconds without, and the next page the same. The lists of findings, runs,
-  tokens, drafts and index versions sorted the same way and are corrected. The findings report has no index on its time and still reads
-  all findings of the tenant.
+  bodies and 37 seconds without; now it takes 0.1 seconds with bodies and 0.06 seconds
+  without, and the next page the same. The lists of findings, runs, tokens, drafts and
+  index versions sorted the same way and are corrected.
 
 - A search statement no longer runs on without a limit after the deadline of its
   request. Server gives it the time left as its `statement_timeout` and sends
@@ -114,7 +120,7 @@ for registry availability, digests and public signing instructions. The detailed
   longer update an older database without saying so. See
   [Update the database first](docs/ops/deployment-runbook.md#update-the-database-first).
 
-- `munarium-server migrate --prepare` does the long work of nine migrations while 1.6
+- `munarium-server migrate --prepare` does the long work of ten migrations while 1.6
   Servers still run, so that large tables are locked only for moments. See
   [Prepare large tables](docs/ops/deployment-runbook.md#prepare-large-tables).
 

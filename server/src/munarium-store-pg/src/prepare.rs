@@ -25,7 +25,7 @@ const RELEASED: i64 = 103;
 const LOCK: &str = "hashtextextended('munarium-server migrate', 0)";
 
 /// Migration and name of each index on a table that 1.6 fills.
-const INDEXES: [(i64, &str); 11] = [
+const INDEXES: [(i64, &str); 14] = [
     (114, "mcp_operations_turn"),
     (116, "runbook_runs_tenant_created"),
     (116, "index_build_jobs_tenant_updated"),
@@ -37,6 +37,9 @@ const INDEXES: [(i64, &str); 11] = [
     (138, "runbook_runs_lease_until"),
     (162, "idempotency_keys_age"),
     (162, "access_tokens_age"),
+    (184, "gate_findings_severity_time"),
+    (184, "gate_findings_gate_time"),
+    (184, "gate_findings_matrix_time"),
 ];
 
 const TOOL_SETS: &str = "
@@ -186,6 +189,9 @@ async fn work(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<()
             .map_err(storage_err)?;
         }
     }
+    if pending.contains(&184) {
+        report_other_severities(conn).await.map_err(storage_err)?;
+    }
     if pending.contains(&145) && !done(conn, 145).await? {
         raise_lineages(conn).await.map_err(storage_err)?;
         conn.execute(
@@ -193,6 +199,24 @@ async fn work(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<()
         )
         .await
         .map_err(storage_err)?;
+    }
+    Ok(())
+}
+
+/// The console lists findings by the three severities that a Server writes. The
+/// table does not refuse another one, so such rows are reported.
+async fn report_other_severities(conn: &mut PgConnection) -> sqlx::Result<()> {
+    let findings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM gate_findings WHERE severity NOT IN ('info', 'warn', 'block')",
+    )
+    .fetch_one(conn)
+    .await?;
+    if findings > 0 {
+        tracing::warn!(
+            findings,
+            "findings have a severity other than info, warn and block; the console does not list \
+             them, GET /v1/versions/{{id}}/findings returns them"
+        );
     }
     Ok(())
 }

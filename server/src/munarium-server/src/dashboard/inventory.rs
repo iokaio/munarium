@@ -22,8 +22,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use munarium_api_types as dto;
-use munarium_core::KernelError;
+use munarium_core::{types::Severity, KernelError};
 use munarium_limits::Limit;
+use munarium_store_pg::reports;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -54,8 +55,14 @@ fn list_href(path: &str, params: &[(&str, Option<&str>)]) -> String {
 
 /// The bound under every paginated list (ClearView U8): how many rows this
 /// page shows of how many match, a link back to the newest page when this
-/// is not it, and an "older" link when more rows exist.
+/// is not it, and an "older" link when more rows exist. The lists count up to
+/// [`reports::COUNTED`] only.
 fn pager(shown: usize, total: i64, newest: Option<String>, older: Option<String>) -> String {
+    let total = if total > reports::COUNTED {
+        "more than 10,000".to_string()
+    } else {
+        total.to_string()
+    };
     let newest = newest
         .map(|h| format!(r#" · <a href="{}">← newest</a>"#, esc(&h)))
         .unwrap_or_default();
@@ -2422,16 +2429,21 @@ pub(super) async fn findings(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let severity = q
-        .severity
-        .as_deref()
-        .filter(|s| matches!(*s, "info" | "warn" | "block"));
     // Closed vocabulary on purpose: the picker links are the only values this
-    // page ever queries with, so a crafted `?rule=` cannot reach the SQL.
-    let rule = q
-        .rule
-        .as_deref()
-        .filter(|r| matches!(*r, "gate." | "matrix."));
+    // page ever queries with, so a crafted value cannot reach the SQL.
+    let kind = match q.severity.as_deref() {
+        Some("info") => Some(Severity::Info),
+        Some("warn") => Some(Severity::Warn),
+        Some("block") => Some(Severity::Block),
+        _ => None,
+    };
+    let severity = q.severity.as_deref().filter(|_| kind.is_some());
+    let family = match q.rule.as_deref() {
+        Some("gate.") => Some(reports::RuleFamily::Gate),
+        Some("matrix.") => Some(reports::RuleFamily::Matrix),
+        _ => None,
+    };
+    let rule = q.rule.as_deref().filter(|_| family.is_some());
     let rule_qs = rule.map(|r| format!("&rule={r}")).unwrap_or_default();
     let picker: String = ["all", "block", "warn", "info"]
         .iter()
@@ -2476,8 +2488,8 @@ pub(super) async fn findings(
     let table = match reports_api::op_findings_page(
         &state,
         &admin.tenant.tenant_id,
-        severity,
-        rule,
+        kind,
+        family,
         q.before.as_deref(),
         limit,
     )
@@ -2523,6 +2535,13 @@ pub(super) async fn findings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_beyond_the_counted_rows_says_more_than() {
+        let shown = |total| pager(50, total, None, None);
+        assert!(shown(reports::COUNTED).contains("showing 50 of 10000,"));
+        assert!(shown(reports::COUNTED + 1).contains("showing 50 of more than 10,000,"));
+    }
 
     fn collection(status: &str, active: Option<&str>) -> dto::CollectionDto {
         dto::CollectionDto {

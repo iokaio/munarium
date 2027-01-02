@@ -139,6 +139,7 @@ munarium-store-pg/src/prepare.rs raise_lineages lineage_heads 1: the upgrade rai
 munarium-store-pg/src/prepare.rs raise_lineages memory_versions 1: the upgrade visits every version in tenant and version order to rebuild lineage sequences
 munarium-store-pg/src/prepare.rs raise_lineages mesh_counters 1: each counter contributes only to the matching tenant and version in the upgrade batch
 munarium-store-pg/src/prepare.rs raise_lineages promises 1: promise and fulfillment sequences are counted only for the matching tenant and version
+munarium-store-pg/src/prepare.rs report_other_severities gate_findings 1: upgrade preparation counts the findings of all tenants whose severity the console does not list, and logs only the number
 munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
 munarium-store-pg/src/reports.rs usage sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant

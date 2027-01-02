@@ -30,6 +30,10 @@ database of the size of a level. Rehearse on a restored copy and take the time t
    space: for `gate_findings` once more, for new indexes, and for the WAL of all this. The second
    index on the old audit records stays until their range is removed. After the date, 1.6 Servers cannot
    record requests until you finish the update or remove the check.
+   `migrate --prepare` also builds the three indexes of findings by severity and time, without stopping writes. On
+   9.5 million findings, half of them of gate rules and none of Matrix, they took 30 seconds to build and 0.7 GB. It
+   warns if findings have a severity other than `info`, `warn` and `block`; the console's list of findings does not show
+   those.
 5. **Migrate** with `migrate`. Before this, set the [number of parts for claims](server-1.7.md#claims-in-parts) on
    every 1.7 Server, because it is read only once. End long transactions first, such as reports and
    `pg_dump`. The Helm chart does this step in `helm upgrade`.
@@ -61,7 +65,7 @@ database of the size of a level. Rehearse on a restored copy and take the time t
 |---|---|---|---|---|
 | Prepare (step 4) | not needed if a pause of some minutes is acceptable, except for large audit records (step 5) | yes | yes | yes |
 | Requests that wait in step 5 if you **prepared** | for moments | for moments | for moments | for moments |
-| Total work under locks if you did **not**, without the audit records (c) | 1 to 4 minutes | 8 to 34 minutes | 0.6 to 2.6 hours | 5 to 19 hours |
+| Total work under locks if you did **not**, without the audit records (c) | 1 to 4 minutes | 10 to 39 minutes | 0.7 to 3 hours | 6 to 22 hours |
 | The same for 30 days of audit records (c) | 6 to 28 minutes | 1 to 5 hours | 5 to 23 hours | 33 to 163 hours |
 | How to migrate | the first 1.7 Server does it at its start unless step 5 says otherwise, or step 5 | step 5, or the job of the chart | as medium, with a `--timeout` of Helm that is long enough | run `migrate` by hand, see that it is complete, then upgrade the chart |
 | Parts for claims, `MUNARIUM_CLAIM_PARTS` (c) | 16, the default | 16 | 32 | 192 |
@@ -89,6 +93,7 @@ They assume one year at the [full load of the level](../scaling/README.md#the-fo
 | 0121 | `access_tokens` | 1 to 5 | new tokens, and every request with a token if `MUNARIUM_TOKEN_REVOCATION_CHECK` is on |
 | 0162 | `access_tokens`, `idempotency_keys` | 1 to 3 | new tokens, writes with an idempotency key |
 | 0145 | `anchors`, `promises`, `mesh_counters` | 1 to 3 | every write of facts |
+| 0184 | `gate_findings` | 1 to 3 | writes of facts that record a finding |
 | 0142 | `interactions` | three reads of the table at the speed of your storage | every audited request |
 
 0114, 0116 and 0138 build indexes on `mcp_operations`, `runbook_runs`, `index_build_jobs`

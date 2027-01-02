@@ -5,7 +5,7 @@
 
 use crate::storage_err;
 use chrono::{DateTime, Utc};
-use munarium_core::Result;
+use munarium_core::{types::Severity, Result};
 use serde_json::Value;
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
@@ -386,21 +386,6 @@ pub async fn recent_runs(
     .map_err(storage_err)
 }
 
-/// The page of findings; see [`INTERACTIONS_SQL`] for the qualified sort.
-fn findings_sql() -> String {
-    format!(
-        "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text,
-            to_char(recorded_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL}) AS at
-       FROM gate_findings
-      WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
-        AND ($4::text IS NULL OR rule_id LIKE $4 || '%')
-        AND ($5::timestamptz IS NULL OR recorded_at <= $5)
-      ORDER BY gate_findings.recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
-               severity DESC, scope_path DESC NULLS LAST, message DESC
-      LIMIT $3 OFFSET $6"
-    )
-}
-
 #[derive(sqlx::FromRow)]
 pub struct Finding {
     pub version_id: String,
@@ -414,15 +399,98 @@ pub struct Finding {
     pub at: String,
 }
 
-/// The findings of all lineages of a tenant, newest first.
-#[derive(Clone, Copy)]
-pub struct Findings<'a> {
-    pub severity: Option<&'a str>,
-    /// Escaped for LIKE.
-    pub rule_prefix: Option<&'a str>,
+/// A list of the console counts its rows up to this number. An exact count
+/// reads every matching row of the tenant, and these rows only grow.
+pub const COUNTED: i64 = 10_000;
+
+/// Every severity that a finding can have. The match does not compile until a
+/// new one is listed.
+fn severities() -> impl Iterator<Item = Severity> {
+    std::iter::successors(Some(Severity::Info), |severity| match severity {
+        Severity::Info => Some(Severity::Warn),
+        Severity::Warn => Some(Severity::Block),
+        Severity::Block => None,
+    })
 }
 
-impl Findings<'_> {
+/// The rules that the console filters by. Each has an index of its findings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RuleFamily {
+    Gate,
+    Matrix,
+}
+
+impl RuleFamily {
+    const fn condition(self) -> &'static str {
+        match self {
+            Self::Gate => " AND rule_id LIKE 'gate.%'",
+            Self::Matrix => " AND rule_id LIKE 'matrix.%'",
+        }
+    }
+}
+
+/// The findings of all lineages of a tenant, newest first.
+#[derive(Clone, Copy)]
+pub struct Findings {
+    pub severity: Option<Severity>,
+    pub rule: Option<RuleFamily>,
+}
+
+impl Findings {
+    /// The conditions of the parts that a statement reads, besides the
+    /// tenant: one for each severity that is asked for. Each part has an index
+    /// in the order of time. The conditions are written into the statement,
+    /// because one plan for any value could not use those indexes.
+    fn parts(&self) -> Vec<String> {
+        let rule = self.rule.map_or("", RuleFamily::condition);
+        severities()
+            .filter(|severity| self.severity.is_none_or(|asked| asked == *severity))
+            .map(|severity| format!(" AND severity = '{}'{rule}", crate::severity_text(severity)))
+            .collect()
+    }
+
+    /// $1 tenant, $2 rows, $3 until, $4 rows to leave out, $5 the rows that
+    /// each part reads: both numbers together. See [`INTERACTIONS_SQL`] for
+    /// the qualified sort.
+    fn page_sql(&self) -> String {
+        const ORDER: &str = "recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
+            severity DESC, scope_path DESC NULLS LAST, message DESC";
+        let parts: Vec<String> = self
+            .parts()
+            .into_iter()
+            .map(|part| {
+                format!(
+                    "(SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at
+                        FROM gate_findings
+                       WHERE tenant_id = $1{part} AND ($3::timestamptz IS NULL OR recorded_at <= $3)
+                       ORDER BY {ORDER} LIMIT $5)"
+                )
+            })
+            .collect();
+        format!(
+            "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text,
+                to_char(recorded_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL}) AS at
+           FROM ({}) AS found
+          ORDER BY found.recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
+                   severity DESC, scope_path DESC NULLS LAST, message DESC
+          LIMIT $2 OFFSET $4",
+            parts.join(" UNION ALL ")
+        )
+    }
+
+    /// $1 tenant, $2 the most rows to count.
+    fn count_sql(&self) -> String {
+        let parts: Vec<String> = self
+            .parts()
+            .into_iter()
+            .map(|part| format!("(SELECT FROM gate_findings WHERE tenant_id = $1{part} LIMIT $2)"))
+            .collect();
+        format!(
+            "SELECT count(*) FROM (SELECT FROM ({}) AS found LIMIT $2) AS matching",
+            parts.join(" UNION ALL ")
+        )
+    }
+
     /// Up to this time, without the first `skip` of them.
     pub async fn page(
         &self,
@@ -432,30 +500,26 @@ impl Findings<'_> {
         skip: i64,
         limit: i64,
     ) -> Result<Vec<Finding>> {
-        sqlx::query_as(&findings_sql())
+        sqlx::query_as(&self.page_sql())
             .bind(tenant)
-            .bind(self.severity)
             .bind(limit)
-            .bind(self.rule_prefix)
             .bind(until)
             .bind(skip)
+            // A cursor can name any number of rows.
+            .bind(limit.saturating_add(skip))
             .fetch_all(pool)
             .await
             .map_err(storage_err)
     }
 
+    /// How many match, or [`COUNTED`] plus one if there are more.
     pub async fn count(&self, pool: &PgPool, tenant: &str) -> Result<i64> {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM gate_findings
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
-            AND ($3::text IS NULL OR rule_id LIKE $3 || '%')",
-        )
-        .bind(tenant)
-        .bind(self.severity)
-        .bind(self.rule_prefix)
-        .fetch_one(pool)
-        .await
-        .map_err(storage_err)
+        sqlx::query_scalar(&self.count_sql())
+            .bind(tenant)
+            .bind(COUNTED + 1)
+            .fetch_one(pool)
+            .await
+            .map_err(storage_err)
     }
 }
 
@@ -881,11 +945,10 @@ mod tests {
                 .bind(None::<&str>)
                 .bind(true),
             _ => query
-                .bind(None::<&str>)
                 .bind(51i64)
-                .bind(None::<&str>)
                 .bind(None::<DateTime<Utc>>)
-                .bind(0i64),
+                .bind(0i64)
+                .bind(51i64),
         };
         let plan: Vec<String> = query.fetch_all(&mut *db).await.unwrap();
         sqlx::query("RESET enable_seqscan")
@@ -916,14 +979,207 @@ mod tests {
         db.drop(store).await;
     }
 
-    /// `gate_findings` has no index on its time, so only the sort is checked.
     #[tokio::test]
-    async fn the_findings_page_sorts_by_the_time_and_not_by_its_text() {
+    async fn the_findings_page_reads_the_newest_of_each_severity_by_its_index() {
         let Some((db, store)) = Database::create().await else {
             return;
         };
-        let plan = plan(store.pool(), &findings_sql(), 6).await;
-        assert!(!sorts_by_text(&plan), "{}", plan.join("\n"));
+        let findings = |severity, rule| Findings { severity, rule };
+        for (filter, index, reads) in [
+            (findings(None, None), "gate_findings_severity_time", 3),
+            (
+                findings(Some(Severity::Warn), None),
+                "gate_findings_severity_time",
+                1,
+            ),
+            (
+                findings(None, Some(RuleFamily::Gate)),
+                "gate_findings_gate_time",
+                3,
+            ),
+            (
+                findings(None, Some(RuleFamily::Matrix)),
+                "gate_findings_matrix_time",
+                3,
+            ),
+        ] {
+            let plan = plan(store.pool(), &filter.page_sql(), 3).await;
+            let text = plan.join("\n");
+            assert!(!sorts_by_text(&plan), "{text}");
+            assert_eq!(text.matches(index).count(), reads, "{text}");
+        }
+        db.drop(store).await;
+    }
+
+    /// Findings of every severity and of both rules, several at each time.
+    #[tokio::test]
+    async fn a_findings_page_in_parts_is_the_page_of_the_plain_statement() {
+        let Some((db, store)) = Database::create().await else {
+            return;
+        };
+        let pool = store.pool();
+        sqlx::query(
+            "INSERT INTO gate_findings (tenant_id, version_id, seq, rule_id, severity, message, recorded_at)
+             SELECT 'parts', 'v' || n % 4, n % 11,
+                    CASE n % 5 WHEN 0 THEN 'matrix.r' WHEN 1 THEN 'plain.r' ELSE 'gate.r' END,
+                    (ARRAY['info', 'warn', 'block'])[1 + n % 3], 'm' || n % 7,
+                    timestamptz '2027-01-01' + (n / 6) * interval '1 second'
+               FROM generate_series(1, 300) AS n",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let until: DateTime<Utc> = "2027-01-01T00:00:30Z".parse().unwrap();
+        for severity in [
+            None,
+            Some(Severity::Info),
+            Some(Severity::Warn),
+            Some(Severity::Block),
+        ] {
+            for rule in [None, Some(RuleFamily::Gate), Some(RuleFamily::Matrix)] {
+                for (until, skip) in [(None, 0i64), (Some(until), 4)] {
+                    let page = Findings { severity, rule }
+                        .page(pool, "parts", until, skip, 40)
+                        .await
+                        .unwrap();
+                    let plain: Vec<(String, i64, String, String)> = sqlx::query_as(
+                        "SELECT version_id, seq, severity, message FROM gate_findings
+                          WHERE tenant_id = 'parts' AND ($1::text IS NULL OR severity = $1)
+                            AND ($2::text IS NULL OR rule_id LIKE $2)
+                            AND ($3::timestamptz IS NULL OR recorded_at <= $3)
+                          ORDER BY recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
+                                   severity DESC, scope_path DESC NULLS LAST, message DESC
+                          LIMIT 40 OFFSET $4",
+                    )
+                    .bind(severity.map(crate::severity_text))
+                    .bind(rule.map(|rule| match rule {
+                        RuleFamily::Gate => "gate.%",
+                        RuleFamily::Matrix => "matrix.%",
+                    }))
+                    .bind(until)
+                    .bind(skip)
+                    .fetch_all(pool)
+                    .await
+                    .unwrap();
+                    let page: Vec<_> = page
+                        .into_iter()
+                        .map(|f| (f.version_id, f.seq, f.severity, f.message))
+                        .collect();
+                    assert!(!plain.is_empty());
+                    assert_eq!(page, plain, "{severity:?} {rule:?} {skip}");
+                }
+            }
+        }
+        db.drop(store).await;
+    }
+
+    /// One finding of each rule and severity, all at one time, so that every
+    /// page ends between findings of equal time.
+    #[tokio::test]
+    async fn a_finding_of_each_rule_and_severity_is_on_the_pages_once() {
+        let Some((db, store)) = Database::create().await else {
+            return;
+        };
+        let pool = store.pool();
+        sqlx::query(
+            "INSERT INTO gate_findings (tenant_id, version_id, seq, rule_id, severity, message, recorded_at)
+             SELECT 'once', 'v', n, (ARRAY['gate.r', 'matrix.r', 'plain.r'])[1 + (n - 1) / 3],
+                    (ARRAY['info', 'warn', 'block'])[1 + (n - 1) % 3], 'm', timestamptz '2027-01-01'
+               FROM generate_series(1, 9) AS n",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let at: DateTime<Utc> = "2027-01-01T00:00:00Z".parse().unwrap();
+        // The sequence numbers of the rules and severities in their order.
+        let rules = [
+            (None, 1..10),
+            (Some(RuleFamily::Gate), 1..4),
+            (Some(RuleFamily::Matrix), 4..7),
+        ];
+        let severities = [
+            None,
+            Some(Severity::Info),
+            Some(Severity::Warn),
+            Some(Severity::Block),
+        ];
+        for (rule, seqs) in rules {
+            for (nth, severity) in severities.into_iter().enumerate() {
+                let filter = Findings { severity, rule };
+                let mut shown = Vec::new();
+                loop {
+                    let skip = shown.len() as i64;
+                    let until = (skip > 0).then_some(at);
+                    let page = filter.page(pool, "once", until, skip, 2).await.unwrap();
+                    if page.is_empty() {
+                        break;
+                    }
+                    shown.extend(page.into_iter().map(|finding| finding.seq));
+                }
+                let expected: Vec<i64> = seqs
+                    .clone()
+                    .rev()
+                    .filter(|seq| nth == 0 || (seq - 1) % 3 == nth as i64 - 1)
+                    .collect();
+                assert_eq!(shown, expected, "{severity:?} {rule:?}");
+            }
+        }
+        let far = Findings {
+            severity: None,
+            rule: None,
+        };
+        let past = far.page(pool, "once", Some(at), i64::MAX, 2).await.unwrap();
+        assert!(past.is_empty());
+        db.drop(store).await;
+    }
+
+    #[tokio::test]
+    async fn the_console_lists_count_their_rows_up_to_a_limit() {
+        let Some((db, store)) = Database::create().await else {
+            return;
+        };
+        let pool = store.pool();
+        for rows in [
+            "INSERT INTO gate_findings (tenant_id, version_id, seq, rule_id, severity, message)
+             SELECT 'many', 'v', n, 'gate.r', CASE WHEN n <= 3 THEN 'block' ELSE 'warn' END, 'm'
+               FROM generate_series(1, $1) AS n",
+            "INSERT INTO sessions (tenant_id, id, uid, runbook_ref, access_level, state)
+             SELECT 'many', 'ses-' || n, 'u', 'r@1', 0, CASE WHEN n <= 3 THEN 'closed' ELSE 'open' END
+               FROM generate_series(1, $1) AS n",
+            "INSERT INTO access_tokens
+                 (tenant_id, jti, uid, access_level, scopes, issued_by, expires_at)
+             SELECT 'many', 'tok-' || n, CASE WHEN n <= 3 THEN 'few' ELSE 'u' END, 0, '{query}',
+                    'op', now() + interval '1 hour'
+               FROM generate_series(1, $1) AS n",
+        ] {
+            sqlx::query(rows)
+                .bind(COUNTED + 5)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let findings = |severity| Findings {
+            severity,
+            rule: None,
+        };
+        let total = findings(None).count(pool, "many").await.unwrap();
+        assert_eq!(total, COUNTED + 1);
+        let few = findings(Some(Severity::Block))
+            .count(pool, "many")
+            .await
+            .unwrap();
+        assert_eq!(few, 3);
+        let sessions = |state| crate::sessions::count(pool, "many", state);
+        assert_eq!(sessions(None).await.unwrap(), COUNTED + 1);
+        assert_eq!(sessions(Some("closed")).await.unwrap(), 3);
+        let tokens = |uid| crate::access_tokens::Tokens {
+            pool,
+            tenant: "many",
+            uid,
+            active: true,
+        };
+        assert_eq!(tokens(None).count().await.unwrap(), COUNTED + 1);
+        assert_eq!(tokens(Some("few")).count().await.unwrap(), 3);
         db.drop(store).await;
     }
 }

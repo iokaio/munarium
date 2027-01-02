@@ -156,14 +156,16 @@ impl Tokens<'_> {
 
     pub async fn count(&self) -> Result<i64> {
         sqlx::query_scalar(
-            "SELECT count(*) FROM access_tokens
+            "SELECT count(*) FROM (SELECT FROM access_tokens
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))",
+            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
+          LIMIT $4) AS matching",
         )
         .bind(self.tenant)
         .bind(self.uid)
         .bind(self.active)
+        .bind(crate::reports::COUNTED + 1)
         .fetch_one(self.pool)
         .await
         .map_err(storage_err)

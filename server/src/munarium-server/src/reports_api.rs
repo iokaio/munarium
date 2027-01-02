@@ -13,7 +13,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::budget::{reported_tokens, tokens_left, MAX_TOKEN_ALLOWANCE};
-use munarium_core::{KernelError, Result};
+use munarium_core::{types::Severity, KernelError, Result};
 use munarium_limits::Limit;
 use munarium_store_pg::access_tokens::{self, Token, Tokens};
 use munarium_store_pg::reports::{self, UsageBy};
@@ -888,8 +888,8 @@ pub struct FindingRow {
 pub async fn op_findings_page(
     state: &AppState,
     tenant: &str,
-    severity: Option<&str>,
-    rule_prefix: Option<&str>,
+    severity: Option<Severity>,
+    rule: Option<reports::RuleFamily>,
     before: Option<&str>,
     limit: i64,
 ) -> Result<ListPage<FindingRow>> {
@@ -902,19 +902,8 @@ pub async fn op_findings_page(
         })?,
         None => 0,
     };
-    // The prefix is a plain string prefix, escaped for LIKE so an underscore
-    // in a rule id matches itself. Kept as a literal `||` concatenation so
-    // the planner can use the index on rule_id when one exists.
-    let prefix = rule_prefix.map(|p| {
-        p.replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    });
     let pool = pool(state)?;
-    let filter = reports::Findings {
-        severity,
-        rule_prefix: prefix.as_deref(),
-    };
+    let filter = reports::Findings { severity, rule };
     let until = cursor.as_ref().map(|c| c.0);
     let rows = filter.page(pool, tenant, until, skip, limit + 1).await?;
     let total = filter.count(pool, tenant).await?;
@@ -1375,8 +1364,8 @@ pub async fn op_revoke_token_if_unrevoked(
 // ---------------------------------------------------------------------------
 
 /// One page of a console list: the rows, how many rows match the filter in
-/// total (the cursor aside), and the cursor for the next, older page when
-/// one exists.
+/// total (the cursor aside, and counted up to [`reports::COUNTED`] only), and
+/// the cursor for the next, older page when one exists.
 pub struct ListPage<T> {
     pub rows: Vec<T>,
     pub total: i64,

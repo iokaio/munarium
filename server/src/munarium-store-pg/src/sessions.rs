@@ -142,11 +142,13 @@ pub async fn page(
 
 pub async fn count(db: impl PgExecutor<'_>, tenant: &str, state: Option<&str>) -> Result<i64> {
     sqlx::query_scalar(
-        "SELECT count(*) FROM sessions
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR state = $2)",
+        "SELECT count(*) FROM (SELECT FROM sessions
+          WHERE tenant_id = $1 AND ($2::text IS NULL OR state = $2)
+          LIMIT $3) AS matching",
     )
     .bind(tenant)
     .bind(state)
+    .bind(crate::reports::COUNTED + 1)
     .fetch_one(db)
     .await
     .map_err(storage_err)

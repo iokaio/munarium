@@ -1765,7 +1765,7 @@ fn escape_like(prefix: &str) -> String {
         .replace('_', "\\_")
 }
 
-fn severity_text(s: munarium_core::types::Severity) -> &'static str {
+pub(crate) fn severity_text(s: munarium_core::types::Severity) -> &'static str {
     match s {
         munarium_core::types::Severity::Info => "info",
         munarium_core::types::Severity::Warn => "warn",
