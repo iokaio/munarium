@@ -83,7 +83,10 @@ pub async fn beat(state: &AppState) -> Result<()> {
         Ok(Err(e)) => tracing::warn!(error = %e, "sign-in settings could not be compared"),
         Err(_) => tracing::warn!("sign-in settings could not be compared in time"),
     }
-    if write(state, upkeep).await? {
+    mount::prepare(state).await;
+    let changed = write(state, upkeep).await?;
+    mount::observe(state, upkeep).await;
+    if changed {
         let agreed = check(state, pool, CHECK_TIMEOUT).await?;
         if !agreed {
             tracing::warn!("a tenant has a quota and MUNARIUM_QUOTA_OPERATORS does not name its operator here. This replica counts it; restart it with the setting");
@@ -160,9 +163,11 @@ pub async fn join(state: &AppState) -> Result<()> {
         return Ok(());
     };
     state.fleet.contact().joined = true;
+    mount::prepare(state).await;
     if let Err(e) = write(state, upkeep).await {
         tracing::warn!(error = %e, "first replica heartbeat failed");
     }
+    mount::observe(state, upkeep).await;
     if check(state, pool, START_TIMEOUT).await? {
         return Ok(());
     }
@@ -180,7 +185,9 @@ pub async fn sign_off(state: &AppState) {
     let environment = state.fleet.environment();
     let removal = fleet::sign_off(upkeep, &environment, &state.fleet.replica_id);
     match tokio::time::timeout(READ_TIMEOUT, removal).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => {
+            let _ = tokio::time::timeout(READ_TIMEOUT, mount::remove(state)).await;
+        }
         Ok(Err(e)) => tracing::warn!(error = %e, "this replica could not sign off"),
         Err(_) => tracing::warn!("this replica could not sign off in time"),
     }

@@ -109,6 +109,20 @@ pub async fn beat(upkeep: &PgPool, heartbeat: Heartbeat) -> Result<bool> {
         .map_err(crate::storage_err)
 }
 
+/// File mount checks span every environment on this catalog. The database
+/// assigns started_at on the first heartbeat and preserves it on renewal.
+pub type FilePeer = (String, String, Vec<String>);
+
+pub async fn file_peers(pool: &sqlx::PgPool, grace: i64) -> Option<Vec<FilePeer>> {
+    let query = sqlx::query_scalar::<_, sqlx::types::Json<Vec<FilePeer>>>(
+        "SELECT coalesce(jsonb_agg(jsonb_build_array(replica_id,instance_id,capabilities)
+         ORDER BY started_at, replica_id COLLATE \"C\"),'[]'::jsonb) FROM server_replica_heartbeats
+         WHERE expires_at>statement_timestamp()-make_interval(secs=>$1::double precision)",
+    )
+    .bind(grace as f64);
+    crate::upkeep::scalar(pool, query).await.ok().map(|v| v.0)
+}
+
 /// Removes heartbeats of Servers that count as gone.
 pub async fn prune(upkeep: &PgPool, environment: &str) -> Result<()> {
     let statement = sqlx::query(

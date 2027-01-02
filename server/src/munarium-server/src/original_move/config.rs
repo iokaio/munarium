@@ -49,7 +49,7 @@ fn secret(name: &'static str) -> Result<Option<String>> {
         .map_err(|_| name)
 }
 
-pub(super) fn source(pool: &PgPool) -> Result<(Arc<dyn SourceStore>, String)> {
+pub(super) async fn source(pool: &PgPool) -> Result<(Arc<dyn SourceStore>, String)> {
     match required("MUNARIUM_SOURCE_STORE")?.as_str() {
         "pg" => Ok((
             Arc::new(munarium_store_pg::PgSourceStore::new(pool.clone())),
@@ -58,6 +58,7 @@ pub(super) fn source(pool: &PgPool) -> Result<(Arc<dyn SourceStore>, String)> {
         "file" => {
             let root = std::fs::canonicalize(required("MUNARIUM_FILE_ROOT")?)
                 .map_err(|_| "source root unavailable")?;
+            crate::replica_fleet::mount::require(pool, &root, 0).await?;
             if !matches!(root.join(MARKER).try_exists(), Ok(false)) {
                 return Err("source root contains a destination marker or is unreadable");
             }

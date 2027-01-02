@@ -50,6 +50,7 @@ use utoipa::ToSchema;
 mod contact;
 #[cfg(test)]
 mod contact_tests;
+pub(crate) mod mount;
 pub(crate) mod operator;
 pub(crate) use contact::{beat, join, sign_off, spawn_heartbeat};
 
@@ -80,6 +81,7 @@ pub struct FleetIdentity {
     /// heartbeats and of the console fleet mode.
     environment: std::sync::RwLock<String>,
     contact: std::sync::Mutex<Contact>,
+    pub(crate) mount: mount::Mount,
 }
 
 impl FleetIdentity {
@@ -88,6 +90,7 @@ impl FleetIdentity {
             replica_id: format!("r-{}", uuid::Uuid::new_v4().simple()),
             environment: std::sync::RwLock::new(environment),
             contact: Default::default(),
+            mount: Default::default(),
         }
     }
 
@@ -167,6 +170,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         crate::document_adoption::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
     ];
+    mount::advertise(state, &mut caps);
     caps.extend(state.quotas.capability());
     caps.extend(state.console.sign_in.capability());
     if state.fleet.misses_quota_setting() {

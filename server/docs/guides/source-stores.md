@@ -96,9 +96,25 @@ credential — a key id without `MUNARIUM_S3_SECRET_KEY_REF`, or the reverse —
 refused too, because a half-configured credential is a misconfiguration, not
 a fallback to ambient.
 
-`file` is honest single-node storage: bytes land under
-`MUNARIUM_FILE_ROOT/{tenant}/{logical path}`. It is the right answer for
-air-gapped evaluation and the wrong answer the moment a second replica exists.
+The file backend writes `MUNARIUM_FILE_ROOT/{tenant}/{logical path}`.
+Use private storage only with a single Server. Multiple Servers sharing a
+PostgreSQL catalog must see the same files, even when each declares one
+replica. Each creates a fresh `.munarium-root-*` marker outside the tenant
+directories, reads the other markers on each heartbeat and reports which
+set it could read. Clean shutdown removes the marker. A marker left by a
+crash grants no authority after the corresponding heartbeat expires.
+
+A missing marker can indicate a delayed network mount. A new Server waits
+for its first check before becoming ready. If it cannot see an earlier
+Server's marker, it stays unready. Once ready, it allows about 30 seconds
+for a missing marker to reappear. The database orders starts by its own
+clock, breaking ties by replica ID. Only the later Server loses readiness.
+The earlier Server can have the wrong directory. It logs both instances
+if it cannot see the later marker. Either discrepancy blocks a move or
+retirement. Restore the shared mount and allow the heartbeats to converge.
+Do not copy marker files between private directories. The check runs at
+startup and continues while the process is unready. See the
+[upgrade guide](server-1.7.md#shared-file-storage) for mixed versions.
 
 ## Azure specifics
 

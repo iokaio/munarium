@@ -127,6 +127,7 @@ pub(crate) fn compiled_engines() -> Vec<String> {
 /// signals. Neither handler needs the tenant registries or credentials.
 #[derive(Clone)]
 pub(crate) struct Readiness {
+    mount_unavailable: Arc<std::sync::atomic::AtomicBool>,
     pool: Option<sqlx::PgPool>,
     draining: Arc<std::sync::atomic::AtomicBool>,
     datastore: Arc<crate::datastore_serving::DatastoreReadiness>,
@@ -137,6 +138,7 @@ impl axum::extract::FromRef<Arc<AppState>> for Readiness {
         Self {
             pool: state.pg_pool().cloned(),
             draining: state.draining.clone(),
+            mount_unavailable: state.fleet.mount.unavailable.clone(),
             datastore: state.retrieval.readiness.clone(),
         }
     }
@@ -148,7 +150,11 @@ impl Readiness {
     }
 
     pub(crate) async fn ready(&self) -> bool {
-        store_ready(self.pool.as_ref()).await && self.datastore.admits()
+        !self
+            .mount_unavailable
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && store_ready(self.pool.as_ref()).await
+            && self.datastore.admits()
     }
 }
 

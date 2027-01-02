@@ -6,6 +6,20 @@ you start, preserve a [tested backup](../ops/backup-restore.md) of the 1.6
 database and the matching source and artifact stores. Keep the 1.6 image
 and configuration. Rehearse on a restored copy with your data and storage.
 
+## Shared file storage
+
+No new setting is required for a shared `MUNARIUM_FILE_ROOT`. Keep the
+mount writable and shared throughout a rolling upgrade. While a Server
+without marker support is still live, upgraded Servers warn and continue
+to serve reads and uploads. File-store moves and retirement require the
+last older Server to stop and all file Servers to confirm mutual marker
+visibility. A Server unable to create and read back its marker reports that
+proof is pending. If two marked Servers disagree, the later one stays
+unready even when the earlier one has the wrong directory. Check both
+instances and their mounts. The [source store guide](source-stores.md) explains how to
+diagnose a failed readiness check. For one Server using private files,
+plan for the normal restart gap.
+
 ## Check evidence upload speed and temporary space
 
 Server 1.7.0 adds two receive limits to raw REST evidence PUTs. Clients

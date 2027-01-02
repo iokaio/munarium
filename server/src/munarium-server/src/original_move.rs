@@ -113,7 +113,7 @@ async fn execute(req: Request) -> Result<()> {
         .filter(|n| *n as usize <= tokio::sync::Semaphore::MAX_PERMITS)
         .ok_or("parallelism exceeds pool capacity")?;
     let pool = connect(connections).await?;
-    let (source, from) = config::source(&pool)?;
+    let (source, from) = config::source(&pool).await?;
     let (target, to) = config::target()?;
     rehearse(req, pool, source, target, from, to).await
 }
