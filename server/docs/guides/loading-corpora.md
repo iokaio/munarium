@@ -19,7 +19,7 @@ role/IRSA, `GOOGLE_APPLICATION_CREDENTIALS`) unless a static override is
 configured. See the README's env-var table for the per-backend variables.
 Whatever the backend, the row records `storage_backend` and a credential-free
 `blob_uri`, so `GET /v1/sources/{id}` always tells you where the bytes went.
-Per-backend setup — MinIO for local dev, the ambient-credential posture for
+Per-backend setup — SeaweedFS for local dev, the ambient-credential posture for
 each cloud, the Azure specifics — is worked through in
 [source-stores.md](source-stores.md).
 

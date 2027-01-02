@@ -127,7 +127,7 @@ Every receipt names one of these profiles. All of them run on the workstation; L
 
 | Profile | Purpose | Topology |
 |---|---|---|
-| **L1 · compose cluster** | Two-replica Server rehearsals without Kubernetes | `docker compose --profile cluster up` from `server/`: one pgvector PostgreSQL, `munarium-server` and `munarium-server-b`, round-robin Envoy on `:8443`. Add `--profile s3` for MinIO as an authoritative object store. [Cluster guide](../ops/clustering.md#how-to-run-it) |
+| **L1 · compose cluster** | Two-replica Server rehearsals without Kubernetes | `docker compose --profile cluster up` from `server/`: one pgvector PostgreSQL, `munarium-server` and `munarium-server-b`, round-robin Envoy on `:8443`. Add `--profile s3` for SeaweedFS as an authoritative object store. [Cluster guide](../ops/clustering.md#how-to-run-it) |
 | **L2 · kind or k3d** | Chart, rollout, drain, mixed-image and Helm upgrade/rollback rehearsals | One control-plane and three workers (k3d agents), CNPG operator, the chart with `gateway.enabled=false` and `directGrpc.enabled=false` as in the chart's [validated kind install](../../deploy/helm/munarium/README.md). Images loaded locally (`kind load docker-image` or `k3d image import`). MinIO in-cluster for the S3 source and artifact store. |
 | **L3 · workstation Docker Desktop Kubernetes** | Every cluster receipt; see [the qualification environment](#the-qualification-environment-the-maintainer-workstation) | The maintainer's workstation (Windows, 128 GB RAM, Docker Desktop Kubernetes on WSL2), sized as in that section. Every rehearsal below that names L2 runs on L3 as well. |
 | **L3R · restricted root on L3** | The restricted workspace root only | L3 with its own namespace and Lens deployment, under the corpus owner's separate authorization. Its details stay inside that boundary. Without that authorization the root is recorded as a limitation. |
@@ -400,7 +400,7 @@ Attach raw metric exports, `kubectl` snapshots and logs to the evidence location
 
 **Teardown.** Drop the cell and buckets; delete backups taken for the run.
 
-**Rehearsal.** Fully on L1 (compose, with MinIO) or L2; the `VersionMissing` negative control has already been rehearsed locally ([local receipt](compat-local-receipts.md#compat-t3)).
+**Rehearsal.** Fully on L1 (compose, with its S3 service) or L2; the `VersionMissing` negative control has already been rehearsed locally ([local receipt](compat-local-receipts.md#compat-t3)).
 
 
 <a id="plan-login1"></a>
@@ -531,7 +531,7 @@ Where the code for a receipt is not yet complete, the parts that exist can still
 | Need | Exists | To be written |
 |---|---|---|
 | Two Server replicas on one PostgreSQL | `docker compose --profile cluster up` ([compose file](../../docker-compose.yml)); `./test.ps1 -Cluster` runs `mmp-conformance --cluster` coordination checks | Variant with two different images (v1.4 and candidate) for mixed-replica rehearsals |
-| Local S3 object store | `docker compose --profile s3 up minio` | — |
+| Local S3 object store | `docker compose --profile s3 up --wait s3` | — |
 | Single-host stack with persistent volumes | `server/localdeploy.ps1` | — |
 | Chart render checks | `scripts/test_helm_chart.py` (8 cases, byte comparison with v1.4.0) | — |
 | Workstation Docker Desktop Kubernetes (L3) | Docker Desktop's built-in cluster; the chart, CNPG and MinIO install manually as in [steps](#steps) | A bootstrap script for L3 (CNPG at a pinned version, MinIO and Azurite, local values template, post-render overlay, teardown) and a receipt template with the `local-cluster` fields |

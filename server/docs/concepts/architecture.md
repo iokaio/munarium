@@ -530,7 +530,7 @@ Cross-cutting: idempotency keys on all command paths (stateless replicas require
 | Profile | Purpose | Shape |
 |---|---|---|
 | **compose** (default) | evaluation; laptop parity | `docker compose up`: pgvector Postgres + one server; document bytes in Postgres (`MUNARIUM_SOURCE_STORE=pg`) so no object store is needed |
-| **compose `gateway` / `cluster` / `s3`** | exercise the gateway plane, two replicas behind Envoy, the S3 backend against MinIO | `docker compose --profile <name> up` |
+| **compose `gateway` / `cluster` / `s3`** | exercise the gateway plane, two replicas behind Envoy, the S3 backend against SeaweedFS | `docker compose --profile <name> up` |
 | **Helm chart** | a real cluster, no cloud account required | one CNPG cell + N replicas; kind or minikube through a managed Kubernetes |
 | **example-aks** | a cloud deployment with managed identity and blob storage | the Terraform module — illustrative; read its README before relying on it |
 

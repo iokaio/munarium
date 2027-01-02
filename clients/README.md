@@ -530,9 +530,10 @@ Turns, provider calls and the complete `ServerApiClient` remain single-send.
 Upload ceiling: `PUT /v1/sources` and the gRPC `PutSource` accept one document
 up to `document.bytes` of `GET /v1/limits`: **256 MiB** before Server 1.7.3 and
 with the PostgreSQL store, otherwise **1 GiB** by default. The chunk helpers
-frame at 1 MiB so no single message approaches the gRPC limit. The file/batch/bulk ingest planes cap at **500
-files per request** — the clients reject an over-cap list locally, before it
-ships a body the server would refuse.
+frame at 1 MiB so no single message approaches the gRPC limit. One request of the
+file, batch and bulk ingest planes takes at most **5,000 files**, and **500**
+before Server 1.7.3. The clients refuse a list of more than 5,000 files
+before they send it.
 
 ## Development
 

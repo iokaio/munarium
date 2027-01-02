@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Gated S3 smoke against an isolated object store.
 //!
-//! Bring up the target and bucket once:
+//! Start the target. It creates the bucket:
 //!
 //! ```powershell
-//! docker compose --profile s3 up -d minio
-//! docker compose exec minio mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
-//! docker compose exec minio mc mb --ignore-existing local/sources
+//! docker compose --profile s3 up -d --wait s3
 //! $env:MUNARIUM_TEST_S3_ENDPOINT = 'http://127.0.0.1:9000'
 //! cargo test -p munarium-store-objects --test s3_integration
 //! ```
@@ -35,8 +33,8 @@ fn test_store() -> Option<ObjectSourceStore> {
             region: env_or("MUNARIUM_TEST_S3_REGION", "us-east-1"),
             endpoint: Some(endpoint),
             force_path_style: true,
-            access_key_id: Some(env_or("MUNARIUM_TEST_S3_ACCESS_KEY", "minioadmin")),
-            secret_access_key: Some(env_or("MUNARIUM_TEST_S3_SECRET_KEY", "minioadmin")),
+            access_key_id: Some(env_or("MUNARIUM_TEST_S3_ACCESS_KEY", "s3dev")),
+            secret_access_key: Some(env_or("MUNARIUM_TEST_S3_SECRET_KEY", "s3dev-secret")),
         })
         .expect("store"),
     )
@@ -56,7 +54,7 @@ async fn s3_integration_roundtrip() {
     let uri = store
         .put(&key, "text/markdown", b"s3 smoke bytes")
         .await
-        .expect("put (is the bucket created? mc mb local/sources)");
+        .expect("put (is the bucket created?)");
     assert!(uri.starts_with("s3://"), "recorded URI: {uri}");
     assert!(
         !uri.contains('?'),

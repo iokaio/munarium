@@ -54,7 +54,7 @@ def ch2_port_map() -> Svg:
          mono_body=True)
     node(s, 590, 60, 250, 118, "Test tiers",
          ["18080/15051/19090  black-box", "18081/19091  platform",
-          "5433  Postgres (host)", "9000/9001  MinIO"], mono_body=True)
+          "5433  Postgres (host)", "9000  S3 (host)"], mono_body=True)
     node(s, 40, 205, 800, 62, "The reaping rule",
          ["A script reaps only a stale munarium-server on the ALTERNATE ports,",
           "and refuses to touch anything else on the machine."], kind="warn")

@@ -101,6 +101,13 @@ for registry availability, digests and public signing instructions. The detailed
   more than 500 files at once, also with `mmctl bulk upload --chunk-files`. See
   [upgrading request limits](docs/api/rest.md#upgrading-request-limits).
 
+- The profile `s3` of `docker-compose.yml` now starts SeaweedFS instead of
+  MinIO, whose pinned image can no longer be downloaded. The service is called
+  `s3`, creates its bucket itself and has new
+  [test credentials](docs/guides/source-stores.md#local-dev-with-an-s3-service-end-to-end).
+  `MUNARIUM_HOST_S3` replaces `MUNARIUM_HOST_MINIO`. The volume `miniodata` of an
+  earlier start stays and is not read.
+
 - A bulk upload with its manifest in parts can no longer start while a Server of an
   earlier release runs. That Server could not find the session, so a long upload
   could fail in the middle. The refusal names it. See

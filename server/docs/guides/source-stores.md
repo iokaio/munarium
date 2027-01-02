@@ -39,19 +39,18 @@ The env-var semantics above are copied from the
 [README env table](../../README.md#configuration-env-vars) — that table is the
 contract; this one is the tour.
 
-## Local dev with MinIO, end to end
+## Local dev with an S3 service, end to end
 
-The compose file ships an S3-compatible target behind a profile, so the normal
-dev loop and CI never start it:
+The compose file has SeaweedFS, an S3-compatible store, behind a profile, so the
+normal dev loop and CI never start it:
 
 ```powershell
 cd server
-docker compose --profile s3 up -d minio
-
-# Create the bucket once (mc ships inside the MinIO image):
-docker compose exec minio mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
-docker compose exec minio mc mb --ignore-existing local/sources
+docker compose --profile s3 up -d --wait s3
 ```
+
+The command returns when the bucket `sources` is there and takes uploads. `MUNARIUM_HOST_S3`
+changes the host port 9000.
 
 Run the server against it — static credentials, with the secret as a **ref**
 (an env-var *name*), never inline:
@@ -60,14 +59,14 @@ Run the server against it — static credentials, with the secret as a **ref**
 $env:MUNARIUM_SOURCE_STORE = 's3'
 $env:MUNARIUM_S3_BUCKET = 'sources'
 $env:MUNARIUM_S3_ENDPOINT = 'http://127.0.0.1:9000'   # http allowed for loopback tooling
-$env:MUNARIUM_S3_ACCESS_KEY_ID = 'minioadmin'
-$env:MINIO_SECRET = 'minioadmin'
-$env:MUNARIUM_S3_SECRET_KEY_REF = 'MINIO_SECRET'      # the NAME of the var, not the value
+$env:MUNARIUM_S3_ACCESS_KEY_ID = 's3dev'
+$env:S3_DEV_SECRET = 's3dev-secret'
+$env:MUNARIUM_S3_SECRET_KEY_REF = 'S3_DEV_SECRET'      # the NAME of the var, not the value
 cargo run -p munarium-server
 ```
 
-Path-style addressing defaults on when an endpoint is set (MinIO needs it;
-AWS prefers virtual-hosted), so there is nothing else to flip.
+Path-style addressing defaults on when an endpoint is set (SeaweedFS and MinIO
+need it; AWS prefers virtual-hosted), so there is nothing else to flip.
 
 The gated integration test proves the round trip — put/exists/get/delete plus
 the credential-free-URI assertion — and skips vacuously when the endpoint var

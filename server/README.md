@@ -90,7 +90,7 @@ release's published limitations.
 | **Sessions + turns** | multiturn data plane: session pins name@version + snapshots token level/compartments; turns = access-filtered multi-collection retrieval (per-collection ProvenanceEnvelopes) + optional RAG completion through the shared model resolver (`model_override` policy-gated); JWT `query` scope + uid; `POST /v1/sessions/{id}/turns/stream` for the same turn as SSE phase-progress events | Complete |
 | **Ingestion + lifecycle** | `POST /v1/ingest(+/batch)` (`ingest` scope; explicit or matcher auto-bind; clearance-checked writes), double-pass soft removal (`remove-request` → `remove-confirm`, 15-min TTL, 410 afterwards, data retained), DBA-only physical deletion runbook | Complete |
 | **Reporting + hardening** | `GET /v1/reports/usage\|audit\|cost` (mgmt), token issuance audit + revoke (enforced by default in PostgreSQL, with an HS256 opt-out), idempotency table-backed in pg mode (restart/replica-safe) | Complete on REST and the native `ServerApiService` gRPC surface |
-| **Storage + extraction** | multi-cloud source stores: `SourceStore` seam + `munarium-store-objects` over `object_store` 0.14 (Azure Blob / S3(-compatible) / GCS / local file), local DOCX/PDF text extraction (`munarium-extract`), Azure Document Intelligence escalation (`munarium-docintel-az`, off by default), MinIO `--profile s3` smoke target | Complete |
+| **Storage + extraction** | multi-cloud source stores: `SourceStore` seam + `munarium-store-objects` over `object_store` 0.14 (Azure Blob / S3(-compatible) / GCS / local file), local DOCX/PDF text extraction (`munarium-extract`), Azure Document Intelligence escalation (`munarium-docintel-az`, off by default), SeaweedFS `--profile s3` smoke target | Complete |
 | **Embedded datastore library** | `munarium-datastore` as a supported Rust library: a declared public surface under semantic versioning, four qualified feature sets, minimum Rust 1.92, checked from an isolated consumer outside the workspace ([docs/embedded-support.md](docs/embedded-support.md)). Every other crate is internal: no Rust API promise | Supported as pinned source; not published to a registry |
 
 ## Quickstart (dev profile)
@@ -110,7 +110,7 @@ cd server
 docker compose up --build          # postgres+pgvector, a generated TLS set, munarium-server
 # optional profiles:
 docker compose --profile gateway up      # + Envoy gateway plane on :8443
-docker compose --profile s3 up -d minio  # + MinIO, the s3 source-store smoke target
+docker compose --profile s3 up -d --wait s3  # + SeaweedFS, the s3 source-store smoke target
 # + the compute worker for Code Mode; docker-compose.code-mode.yml names the setting it needs
 docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
 

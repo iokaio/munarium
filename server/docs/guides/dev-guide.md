@@ -1180,7 +1180,7 @@ The full kit for a platform developer:
   `$env:USERPROFILE\.cargo\bin\cargo.exe`. This lets the test ladder work even
   in a shell whose profile never loaded the cargo environment. The scripts
   are written for the machine you have, not the one the docs imagine.
-- **Docker Desktop.** Postgres, MinIO, the Envoy gateway profile, and the
+- **Docker Desktop.** Postgres, the S3 service, the Envoy gateway profile, and the
   image build all live in compose. Have it running before the ladder below.
   The compose CLI errors are vague when the daemon is down.
 - **The `py` launcher.** The drift checks are scripts that verify the
@@ -1204,7 +1204,7 @@ Read this section before your first mystery failure. The cause is usually a
 port. The Introduction's standards stated the two-world rule. Here is the
 whole map, followed by the reasons.
 
-![The port landscape: canonical ports 443, 8080, 50051 and 9090; from-source alternates 18080, 15051, 19090 and 18443; test tiers on 18080/15051/19090 for black-box and 18081/19091 for the platform surface, with Postgres on host 5433 and MinIO on 9000/9001. A script reaps only a stale munarium-server on the alternate ports and refuses to touch anything else](images/ch2-port-map.svg)
+![The port landscape: canonical ports 443, 8080, 50051 and 9090; from-source alternates 18080, 15051, 19090 and 18443; test tiers on 18080/15051/19090 for black-box and 18081/19091 for the platform surface, with Postgres on host 5433 and the S3 service on 9000. A script reaps only a stale munarium-server on the alternate ports and refuses to touch anything else](images/ch2-port-map.svg)
 
 The **canonical world** is what the server considers its own defaults and
 what compose publishes: REST on 8080, direct gRPC on 50051, ops on 9090,
@@ -1239,10 +1239,10 @@ and the cluster tier's two instances take 18082/19092 and 18083/19093
 Backing services get the same treatment. Compose publishes Postgres on host
 **5433** and maps it to the container's 5432. This prevents a collision with
 a native Postgres install on 5432. That is why every connection string in
-the scripts reads `localhost:5433`. MinIO takes 9000 for its S3 API and 9001
-for its console when you enable `--profile s3`.
+the scripts reads `localhost:5433`. The S3 service takes 9000 when you
+enable `--profile s3`.
 
-The server, gateway, and MinIO host ports are all variables in
+The server, gateway, and S3 host ports are all variables in
 `docker-compose.yml`, such as `${MUNARIUM_HOST_HTTP:-8080}`. A machine with
 different conflicts can remap them with environment variables instead of
 editing the file. `localdeploy.ps1` sets those variables from its parameters.
@@ -1314,7 +1314,7 @@ The many `0 passed` lines are normal. Every crate gets a doc-test harness,
 even if it has no doc-tests. Binary targets get empty harnesses too.
 
 The suite passing without a database is also expected. Tests that need
-external state, such as Postgres, MinIO, or provider keys, skip when their
+external state, such as Postgres, S3, or provider keys, skip when their
 gate environment variable is unset. Section 3 names this practice, and §7
 examines it. A red bare run is *always* a real failure.
 
@@ -1925,47 +1925,47 @@ cargo test -p munarium-store-objects --test s3_integration -- --nocapture
 ```
 
 ```text
-running 1 test
-skipping s3_integration_roundtrip: MUNARIUM_TEST_S3_ENDPOINT is not set
-test s3_integration_roundtrip ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 3 tests
+test s3_artifact_reads_bind_bytes_to_storage_generation ... skipping live S3: MUNARIUM_TEST_S3_ENDPOINT is not set
+ok
+test s3_integration_roundtrip ... skipping live S3: MUNARIUM_TEST_S3_ENDPOINT is not set
+ok
+test s3_large_original_appears_only_when_complete ... skipping live S3: MUNARIUM_TEST_S3_ENDPOINT is not set
+ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ```
 
 You get `ok`, `0.00s`, and a clear explanation. Without `--nocapture`, you
 get the same `ok` with no message. That is how this harness appeared in the
 tier 1 transcript above.
 
-**Half 2: the world is provided.** MinIO is one compose profile away. The
-the test file's own doc comment is the recipe, reproduced and executed
-here:
+**Half 2: the world is provided.** SeaweedFS, an
+S3-compatible store, is one compose profile away. The test file's own doc
+comment is the recipe, reproduced and executed here:
 
 ```powershell
-docker compose --profile s3 up -d minio
-docker compose exec minio mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
-docker compose exec minio mc mb --ignore-existing local/sources
+docker compose --profile s3 up -d --wait s3
 $env:MUNARIUM_TEST_S3_ENDPOINT = 'http://127.0.0.1:9000'
 cargo test -p munarium-store-objects --test s3_integration
 ```
 
 ```text
-Added `local` successfully.
-Bucket created successfully `local/sources`.
-…
-running 1 test
+running 3 tests
+test s3_artifact_reads_bind_bytes_to_storage_generation ... ok
 test s3_integration_roundtrip ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test s3_large_original_appears_only_when_complete ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.63s
 ```
 
-The result is still `ok`, but now it includes a real S3 round trip against a
-real bucket in `0.03s`. The timing is a clue again.
+The result is still `ok`, but now it includes real S3 round trips against a
+real bucket in `2.63s`. The timing is a clue again.
 
-This run found one first-run detail. If compose must *pull* the MinIO image,
-the container may not accept connections when the first `mc alias set`
-checks it. A connection-refused error means you should retry the two `mc`
-commands a few seconds later. Then leave things as you found them:
+The service creates the bucket `sources` itself. `--wait` returns when
+an upload can succeed, also when compose first has to *pull* the image. Then leave
+things as you found them:
 
 ```powershell
-docker compose stop minio
+docker compose --profile s3 stop s3
 Remove-Item Env:MUNARIUM_TEST_S3_ENDPOINT
 ```
 
@@ -1979,9 +1979,9 @@ The three families, for the record:
   set this one by hand. `test.ps1 -Postgres` sets and unsets it for you.
 - **`MUNARIUM_TEST_S3_ENDPOINT`** is the object-store family demonstrated
   above; companion vars (`MUNARIUM_TEST_S3_BUCKET`, `_REGION`, access keys)
-  default to the MinIO throwaways (s3_integration.rs:31-36). No tier sets
-  it: CI is network-free and never starts MinIO (docker-compose.yml:47,
-  the `s3` profile is off by default), so this family is strictly
+  default to the throwaways of the compose service (s3_integration.rs:31-36). No tier sets
+  it: CI is network-free and never starts the S3 service (the
+  `s3` profile is off by default), so this family is strictly
   on-demand.
 - **`MUNARIUM_LIVE_PROVIDER_TESTS`** is the paid family. The contract
   tests in `src/munarium-providers/tests/contract.rs` run against an
@@ -2017,9 +2017,8 @@ The three families, for the record:
   gRPC-over-HTTP/2 by content type, the same shape deployed environments
   put on :443. Reach for it when you are debugging something that only
   reproduces *through* the gateway plane.
-- **`--profile s3`** adds MinIO, as just demonstrated. It is off by default;
-  "CI and
-  the normal dev loop never start it" (docker-compose.yml:44-47).
+- **`--profile s3`** adds SeaweedFS, as just demonstrated. It is off by default:
+  CI and the normal dev loop never start it.
 
 Profiles keep the default posture minimal: what you did not ask for does
 not start, does not take ports, and does not appear in `docker compose
@@ -3858,7 +3857,7 @@ the freshest war story in the book.
    `MUNARIUM_*` variable (README.md:93 onward) and a section in
    [docs/guides/source-stores.md](source-stores.md).
 6. **Tests:** the S3 integration test's doc header is itself the
-   runnable recipe (s3_integration.rs:1-14, per §4). It uses MinIO through the
+   runnable recipe (s3_integration.rs:1-14, per §4). It uses SeaweedFS through the
    compose profile, no cloud account needed. Give your backend the
    equivalent.
 
@@ -5173,10 +5172,10 @@ The dev-seat map of the six backends:
   holding the metadata row."
 - **`mem`** is in-process for the memory-store mode and unit tests. Bytes
   vanish with the process, which is the point.
-- **`s3` against MinIO** is the path to exercise real object-store code
+- **`s3` against SeaweedFS** is the path to exercise real object-store code
   without a cloud account. §3 already executed it end to end (the
-  `--profile s3` compose profile, the two `mc` commands, the gated
-  integration test flipping from a 0.00 s vacuous skip to a 0.03 s real
+  `--profile s3` compose profile, the gated
+  integration test flipping from a 0.00 s vacuous skip to a 2.63 s real
   round trip), so it is not repeated here.
 - **`az`, `gcs`, `file`** are production and air-gapped variants of the same
   `munarium-store-objects` adapter. Their env contracts, auth modes, and
@@ -14034,8 +14033,8 @@ never reads. Each variable was verified at its source.
 | Var | Read by | Default | Meaning |
 |---|---|---|---|
 | `MUNARIUM_TEST_DATABASE_URL` | [pg_integration.rs](../../src/munarium-store-pg/tests/pg_integration.rs), [collections_integration.rs](../../src/munarium-retrieval-pg/tests/collections_integration.rs); set/unset around the run by `test.ps1 -Postgres` | unset; the gated tests skip vacuously | Un-skips the pg integration tests against the compose Postgres (§3). You rarely set it by hand |
-| `MUNARIUM_TEST_S3_ENDPOINT` | [s3_integration.rs](../../src/munarium-store-objects/tests/s3_integration.rs) | unset; skip vacuously | Opts into the MinIO object-store roundtrip (§3). No tier sets it, and CI never starts MinIO |
-| `MUNARIUM_TEST_S3_BUCKET` / `_REGION` / `_ACCESS_KEY` / `_SECRET_KEY` | s3_integration.rs:31–36 | `sources` / `us-east-1` / `minioadmin` / `minioadmin` | Companions to the endpoint var. These are the compose MinIO throwaways |
+| `MUNARIUM_TEST_S3_ENDPOINT` | [s3_integration.rs](../../src/munarium-store-objects/tests/s3_integration.rs) | unset; skip vacuously | Opts into the S3 object-store roundtrip (§3). No tier sets it, and CI never starts the service |
+| `MUNARIUM_TEST_S3_BUCKET` / `_REGION` / `_ACCESS_KEY` / `_SECRET_KEY` | s3_integration.rs:31–36 | `sources` / `us-east-1` / `s3dev` / `s3dev-secret` | Companions to the endpoint var. These are the throwaways of the compose service |
 | `MUNARIUM_TEST_PROVIDER_KEY` | [contract.rs](../../src/munarium-providers/tests/contract.rs):91 | set *by* the tests | **Not a live gate**. It is a fake credential that exercises the `CredentialRef::Env` resolution seam. The real live smokes (§3) gate on `MUNARIUM_LIVE_PROVIDER_TESTS=1` plus the family's `MUNARIUM_SECRET_*` key |
 | `MUNARIUM_LIVE_PROVIDER_TESTS` | contract.rs live smokes | unset; the smokes skip vacuously | `1` arms the paid provider live smokes; each additionally requires its family's `MUNARIUM_SECRET_ANTHROPIC` / `_OPENAI` / `_OPENROUTER` key (§3). Never set in CI |
 | `MUNARIUMCTL_URL` | [munarium-cli main.rs](../../src/munarium-cli/src/main.rs) | `https://localhost:8080` (since 1.6.0) | Base URL for `mmctl` (§4, [ops/mmctl.md](../ops/mmctl.md)) |
@@ -14060,7 +14059,7 @@ bind or connect, suspect the port before the code** (§2).
 | 50051 | canonical | direct gRPC (`MUNARIUM_GRPC_ADDR`; literal `disabled` turns it off) |
 | 9090 | canonical | ops: metrics + health, never exposed via ingress (`MUNARIUM_OPS_ADDR`) |
 | 5433 | compose host | Postgres, mapped to container 5432. This is the one hardcoded mapping. Every script connection string reads `localhost:5433` |
-| 9000 / 9001 | compose `--profile s3` | MinIO S3 API / console |
+| 9000 | compose `--profile s3` | S3 API of SeaweedFS |
 | 8443 | compose gateway default host port | **Windows-reserved** on many machines (WinNAT exclusion ranges; `netsh interface ipv4 show excludedportrange protocol=tcp`). This fact created the alternate world |
 | 18080 / 15051 / 19090 / 18443 | +10000 alternates | from-source boots, the local scripts, and the black-box conformance tier (REST / gRPC / ops / gateway) |
 | 18081 / 19091 | platform test tier | runs beside a black-box run so the two coexist (test.ps1:10–11) |
