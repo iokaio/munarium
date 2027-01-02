@@ -160,6 +160,7 @@ impl CapabilityTokens {
 
     /// Code Mode requires an issuance row for every token even when general
     /// checks are disabled.
+    #[cfg(feature = "code-mode")]
     pub(crate) async fn require_recorded<'a>(
         db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
         access: &AccessCtx,
