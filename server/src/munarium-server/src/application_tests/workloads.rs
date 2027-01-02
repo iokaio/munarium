@@ -180,9 +180,11 @@ async fn workload_token_takes_the_place_of_a_key_once() {
     let token = f.token("uid-1");
     post(&f.a, EXCHANGE, &token, &f.request("early"), 401).await;
     assert_eq!(f.refusals("exchange_refused_unknown").await, 1);
-    let bound = f.bind("bind", "uid-1").await;
+    // One body sent twice: a later expiry time would make it another request.
+    let binding = f.binding("bind", JOB, "uid-1");
+    let bound = post(&f.a, MANAGE, "admin", &binding, 200).await;
     let workload = bound["workload_id"].as_str().unwrap();
-    assert_eq!(f.bind("bind", "uid-1").await, bound);
+    assert_eq!(post(&f.a, MANAGE, "admin", &binding, 200).await, bound);
 
     // A request wider than the registration does not use up the token.
     for (field, value) in [
