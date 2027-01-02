@@ -36,6 +36,7 @@ use tokio::io::{AsyncReadExt, BufReader};
 
 use munarium_core::retrieval::CollectionInfo;
 use munarium_core::{KernelError, Result};
+use munarium_extract::{PageRegions, RegionMissing};
 
 use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
@@ -770,6 +771,8 @@ impl SpoolSourceBudget {
             (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
             (_, Some(note)) => Some(note[..note.floor_char_boundary(MAX_NOTE_BYTES)].to_owned()),
         };
+        let text_len = extracted.text.len();
+        let regions_bytes = extracted.layout.bytes();
         let charge = extracted
             .text
             .capacity()
@@ -779,9 +782,17 @@ impl SpoolSourceBudget {
                     .capacity()
                     .saturating_mul(size_of::<munarium_extract::PageSpan>()),
             )
-            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity))
-            .saturating_add(located.coordinate_bytes());
-        if charge > self.slot_bytes / 2 {
+            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity));
+        let limit = self.slot_bytes / 2;
+        // Rectangles are an addition to the text. Leave them out before
+        // refusing a document that fits without them.
+        if let munarium_extract::Layout::Measured(regions) = &mut located.extracted.layout {
+            if charge.saturating_add(regions_bytes) > limit {
+                **regions = PageRegions::missing(text_len, RegionMissing::TooManyLines);
+            }
+        }
+        let charge = charge.saturating_add(located.coordinate_bytes());
+        if charge > limit {
             return Err(KernelError::Storage(format!(
                 "extraction exceeds direct-build output limit per slot: {}",
                 munarium_limits::Limit::BuildMemory

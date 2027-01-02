@@ -3,7 +3,10 @@
 use crate::passages::{placed, Placed, PLACED_PAGE};
 use crate::{chunk_text, storage_err, PgRetrieval, EXACT_CHUNKER_VERSION};
 use munarium_core::{retrieval::SearchHit, KernelError, Result};
-use munarium_extract::{CellSpan, Coordinates, Extracted, ExtractionMethod, Located};
+use munarium_extract::{
+    CellSpan, Coordinates, Extracted, ExtractionMethod, Layout, LineRegion, Located, PageRegions,
+    RegionMissing,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -149,6 +152,180 @@ fn cell_address(mut column: u32, row: u32) -> String {
     cell
 }
 
+/// More rectangles than this do not help a reader to find a passage.
+const MAX_CITATION_LINES: usize = 200;
+
+/// Record the rectangles of the lines that a chunk touches, or the reason why
+/// there are none. Where the chunk begins or ends inside a line, the rectangle
+/// holds only the whole words of the chunk. `region_missing` beside `lines`
+/// says why one rectangle around all of them could enclose other text, or that
+/// a line of the chunk is not among them.
+fn record_regions(
+    page: &mut Value,
+    text: &str,
+    regions: &PageRegions,
+    block: &Range<usize>,
+    chunk: Range<usize>,
+) {
+    let (lines, reason) = chunk_lines(text, regions, block, &chunk);
+    if !lines.is_empty() {
+        page["lines"] = lines_record(&lines).into();
+    }
+    if let Some(reason) = reason {
+        page["region_missing"] = reason.into();
+    }
+}
+
+fn chunk_lines(
+    text: &str,
+    regions: &PageRegions,
+    block: &Range<usize>,
+    chunk: &Range<usize>,
+) -> (Vec<LineRegion>, Option<&'static str>) {
+    fn within<T>(
+        items: &[T],
+        span: impl Fn(&T) -> (u32, u32),
+        range: &Range<usize>,
+    ) -> Range<usize> {
+        let first = items.partition_point(|item| span(item).1 as usize <= range.start);
+        let last = items.partition_point(|item| (span(item).0 as usize) < range.end);
+        first..last.max(first)
+    }
+    let line_span = |line: &LineRegion| (line.start, line.end);
+    let gap_span = |gap: &munarium_extract::RegionGap| (gap.start, gap.end);
+    let own_gaps = within(&regions.gaps, gap_span, chunk);
+    if let Some(gap) = regions
+        .gaps
+        .get(own_gaps.start)
+        .filter(|_| !own_gaps.is_empty())
+    {
+        return (Vec::new(), Some(gap.reason.as_str()));
+    }
+    let own = within(&regions.lines, line_span, chunk);
+    let touched = &regions.lines[own.clone()];
+    // Every letter of the chunk has to lie in one of the lines.
+    let mut seen = chunk.start;
+    let mut complete = !touched.is_empty();
+    for line in touched {
+        let before = text.get(seen..(line.start as usize).max(seen));
+        complete &= before.is_some_and(|between| between.trim().is_empty());
+        seen = line.end as usize;
+    }
+    complete &= seen >= chunk.end
+        || text
+            .get(seen..chunk.end)
+            .is_some_and(|t| t.trim().is_empty());
+    if !complete {
+        return (Vec::new(), Some(RegionMissing::NotMeasured.as_str()));
+    }
+    if touched.len() > MAX_CITATION_LINES {
+        return (Vec::new(), Some(RegionMissing::TooManyLines.as_str()));
+    }
+    let lines: Vec<LineRegion> = own
+        .clone()
+        .filter_map(|index| regions.part(index, text, chunk))
+        .collect();
+    if lines.len() < touched.len() {
+        return (lines, Some("part_of_line"));
+    }
+    // Text of this page without a known place could lie between the lines.
+    // Text outside the page does not, because every rectangle ends at its edge.
+    let unplaced = regions.gaps[within(&regions.gaps, gap_span, block)]
+        .iter()
+        .any(|gap| gap.reason != RegionMissing::TextOutsidePage);
+    if unplaced {
+        return (lines, Some("other_text_unplaced"));
+    }
+    let on_page = within(&regions.lines, line_span, block);
+    let around = lines.iter().skip(1).fold(lines[0], |a, b| LineRegion {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+        ..a
+    });
+    // The rectangles of neighboring lines overlap a little in tight text.
+    // Allow a quarter of the lower one of the two lines.
+    let height = |line: &LineRegion| line.bottom - line.top;
+    let lowest = lines.iter().map(height).min().unwrap_or(0);
+    let inside = |line: &LineRegion| {
+        let shared = line
+            .bottom
+            .min(around.bottom)
+            .saturating_sub(line.top.max(around.top));
+        shared.saturating_mul(4) > height(line).min(lowest)
+            && line.left < around.right
+            && line.right > around.left
+    };
+    // The words of a cut line that the chunk does not contain.
+    let rest = touched.iter().zip(&lines).flat_map(|(line, part)| {
+        let before = LineRegion {
+            right: part.left,
+            ..*line
+        };
+        let after = LineRegion {
+            left: part.right,
+            ..*line
+        };
+        [before, after]
+    });
+    let enclosed = regions.lines[on_page.start..own.start]
+        .iter()
+        .chain(&regions.lines[own.end..on_page.end.max(own.end)])
+        .copied()
+        .chain(rest.filter(|rest| rest.left < rest.right))
+        .any(|line| inside(&line));
+    (lines, enclosed.then_some("other_text_inside"))
+}
+
+/// `x y width height` of each line in points, separated by semicolons. As a
+/// JSON array of numbers the same values take three times the space.
+fn lines_record(lines: &[LineRegion]) -> String {
+    let mut out = String::with_capacity(lines.len() * 22);
+    for line in lines {
+        if !out.is_empty() {
+            out.push(';');
+        }
+        let values = [
+            line.left,
+            line.top,
+            line.right - line.left,
+            line.bottom - line.top,
+        ];
+        for (index, tenths) in values.into_iter().enumerate() {
+            if index > 0 {
+                out.push(' ');
+            }
+            out.push_str(&(tenths / 10).to_string());
+            if tenths % 10 > 0 {
+                out.push('.');
+                out.push_str(&(tenths % 10).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The page of a Word passage when the file was last saved.
+fn record_saved_page(location: &mut Value, layout: &Layout, chunk: Range<usize>) {
+    let missing = match layout {
+        Layout::LastSaved(breaks) => {
+            let before = breaks.partition_point(|at| *at as usize <= chunk.start);
+            if breaks
+                .get(before)
+                .is_none_or(|at| *at as usize >= chunk.end)
+            {
+                location["page"] = json!({ "number": before + 1, "basis": "last_saved_layout" });
+                return;
+            }
+            "several_pages"
+        }
+        Layout::NoPages(reason) => reason.as_str(),
+        _ => return,
+    };
+    location["page_missing"] = missing.into();
+}
+
 /// Visit text and metadata together. Exact chunks are contiguous slices of a
 /// parser block. The byte limit can be exceeded only by a single UTF-8 scalar.
 pub(crate) fn visit_index_chunks(
@@ -222,6 +399,19 @@ pub(crate) fn visit_index_chunks(
                         "number": n, "utf8_start": cursor - range.start, "utf8_length": len,
                         "character_start": page_scalar, "character_length": character_length,
                     });
+                    let chunk = cursor..cursor + len;
+                    match &extracted.layout {
+                        Layout::Measured(regions) => {
+                            record_regions(&mut location["page"], text, regions, &range, chunk);
+                        }
+                        _ => {
+                            location["page"]["region_missing"] =
+                                RegionMissing::NotMeasured.as_str().into();
+                        }
+                    }
+                }
+                Block::Paragraph(_) => {
+                    record_saved_page(&mut location, &extracted.layout, cursor..cursor + len);
                 }
                 Block::Cell(cell) => {
                     location["cell"] = json!({
@@ -831,6 +1021,236 @@ mod tests {
         assert_eq!(chunks[1].1["utf8_start"], 12);
         assert_eq!(chunks[1].1["character_start"], 8);
         assert_eq!(chunks[1].1["numbers"], json!([2]));
+    }
+
+    /// A page of text whose lines have the given corners, in tenths.
+    fn page_of(text: &str, lines: &[(&str, [u32; 4])]) -> Located {
+        let mut regions = PageRegions::default();
+        let mut from = 0;
+        for (words, [left, top, right, bottom]) in lines {
+            let start = from + text[from..].find(words).unwrap();
+            from = start + words.len();
+            regions.lines.push(LineRegion {
+                start: start as u32,
+                end: from as u32,
+                left: *left,
+                top: *top,
+                right: *right,
+                bottom: *bottom,
+                first_cut: 0,
+            });
+        }
+        let mut source = Located::unknown(Extracted {
+            text: text.into(),
+            status: ExtractionStatus::Ok,
+            method: ExtractionMethod::PdfTextLayer,
+            pages: vec![PageSpan {
+                number: 1,
+                start: 0,
+                end: text.len(),
+            }],
+            layout: Layout::Measured(Box::new(regions)),
+            note: None,
+            failure: None,
+        });
+        source.coordinates = Coordinates::Page;
+        source
+    }
+
+    fn page_records(source: &Located, max_chars: usize) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        visit_index_chunks(source, true, max_chars, |text, metadata| {
+            out.push((text, metadata["location"]["page"].clone()));
+            Ok(())
+        })
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_passage_records_the_lines_it_touches() {
+        let text = "one line\n\ntwo lines\n\nthree";
+        let source = page_of(
+            text,
+            &[
+                ("one line", [720, 645, 1105, 756]),
+                ("two lines", [720, 800, 1200, 911]),
+                ("three", [720, 1000, 980, 1111]),
+            ],
+        );
+        let all = page_records(&source, 100);
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            all[0].1["lines"],
+            "72 64.5 38.5 11.1;72 80 48 11.1;72 100 26 11.1"
+        );
+        assert!(all[0].1.get("region_missing").is_none());
+        let each = page_records(&source, 10);
+        assert_eq!(each.len(), 3);
+        assert_eq!(each[1].0, "two lines\n");
+        assert_eq!(each[1].1["lines"], "72 80 48 11.1");
+    }
+
+    #[test]
+    fn a_passage_that_cuts_a_line_keeps_to_its_own_words() {
+        let text = "one two three\n\nfour five";
+        let mut source = page_of(
+            text,
+            &[
+                ("one two three", [100, 100, 800, 200]),
+                ("four five", [100, 300, 600, 400]),
+            ],
+        );
+        let Layout::Measured(regions) = &mut source.extracted.layout else {
+            unreachable!()
+        };
+        regions.cuts = vec![200, 400, 250];
+        regions.lines[1].first_cut = 2;
+        // "one tw", "o thre", "e\n\nfou" and "r five".
+        let chunks = page_records(&source, 6);
+        assert_eq!(chunks[0].1["lines"], "10 10 20 10");
+        assert_eq!(chunks[1].1["region_missing"], "part_of_line");
+        assert!(chunks[1].1.get("lines").is_none());
+        assert_eq!(chunks[2].1["region_missing"], "part_of_line");
+        assert_eq!(chunks[3].1["lines"], "35 30 25 10");
+        assert!(chunks[3].1.get("region_missing").is_none());
+        // One rectangle around "two three" and "four" would hold "one" too.
+        let Layout::Measured(regions) = &source.extracted.layout else {
+            unreachable!()
+        };
+        let (lines, reason) = chunk_lines(text, regions, &(0..text.len()), &(4..19));
+        assert_eq!(lines_record(&lines), "30 10 50 10;10 30 25 10");
+        assert_eq!(reason, Some("other_text_inside"));
+    }
+
+    #[test]
+    fn one_rectangle_needs_a_passage_without_other_text_inside() {
+        // Two columns: the passage runs from the left one into the right one.
+        let text = "left top\n\nleft end\n\nright top\n\nright end";
+        let left = [
+            ("left top", [100, 100, 500, 210]),
+            ("left end", [100, 300, 500, 410]),
+        ];
+        let mut lines = left.to_vec();
+        lines.extend([
+            ("right top", [700, 100, 1100, 210]),
+            ("right end", [700, 300, 1100, 410]),
+        ]);
+        let source = page_of(text, &lines);
+        let chunks = page_records(&source, 20);
+        assert_eq!(chunks[0].0, "left top\n\nleft end\n\n");
+        assert!(chunks[0].1.get("region_missing").is_none());
+        // The middle two lines alone would enclose both others.
+        let Layout::Measured(regions) = &source.extracted.layout else {
+            unreachable!()
+        };
+        let (touched, reason) = chunk_lines(text, regions, &(0..text.len()), &(10..29));
+        assert_eq!(touched.len(), 2);
+        assert_eq!(reason, Some("other_text_inside"));
+    }
+
+    #[test]
+    fn a_line_of_another_size_counts_when_it_reaches_into_the_passage() {
+        let text = "cited\n\nother";
+        let reason = |other: [u32; 4]| {
+            let source = page_of(text, &[("cited", [720, 833, 1000, 945]), ("other", other)]);
+            let Layout::Measured(regions) = &source.extracted.layout else {
+                unreachable!()
+            };
+            chunk_lines(text, regions, &(0..text.len()), &(0..5)).1
+        };
+        // 36 points high. Its middle lies below the cited line.
+        assert_eq!(reason([720, 861, 2000, 1195]), Some("other_text_inside"));
+        // The next line of tight text, and the same line in another column.
+        assert_eq!(reason([720, 930, 2000, 1042]), None);
+        assert_eq!(reason([1100, 833, 2000, 945]), None);
+        // Small text between the lines.
+        assert_eq!(reason([800, 915, 900, 955]), Some("other_text_inside"));
+    }
+
+    #[test]
+    fn text_outside_the_page_leaves_the_one_rectangle() {
+        let text = "cited\n\nother";
+        let mut source = page_of(text, &[("cited", [720, 833, 1000, 945])]);
+        for (reason, expected) in [
+            (RegionMissing::TextOutsidePage, None),
+            (RegionMissing::RotatedText, Some("other_text_unplaced")),
+        ] {
+            let Layout::Measured(regions) = &mut source.extracted.layout else {
+                unreachable!()
+            };
+            regions.gaps = vec![munarium_extract::RegionGap {
+                start: 7,
+                end: 12,
+                reason,
+            }];
+            let (lines, seen) = chunk_lines(text, regions, &(0..text.len()), &(0..5));
+            assert_eq!((lines.len(), seen), (1, expected));
+        }
+    }
+
+    #[test]
+    fn a_missing_position_is_named_and_never_filled_in() {
+        let text = "know\n\nlost\n\nknow again";
+        let mut source = page_of(
+            text,
+            &[
+                ("know", [100, 100, 500, 210]),
+                ("know again", [100, 500, 500, 610]),
+            ],
+        );
+        // No record at all about the middle part.
+        let chunks = page_records(&source, 6);
+        assert_eq!(chunks[1].0, "lost\n\n");
+        assert_eq!(chunks[1].1["region_missing"], "not_measured");
+        assert!(chunks[1].1.get("lines").is_none());
+        let whole = page_records(&source, 100);
+        assert_eq!(whole[0].1["region_missing"], "not_measured");
+        assert!(whole[0].1.get("lines").is_none());
+        // With a recorded reason its neighbors keep their own lines only.
+        if let Layout::Measured(regions) = &mut source.extracted.layout {
+            regions.gaps.push(munarium_extract::RegionGap {
+                start: 6,
+                end: 10,
+                reason: RegionMissing::RotatedText,
+            });
+        }
+        let chunks = page_records(&source, 6);
+        assert_eq!(chunks[1].1["region_missing"], "rotated_text");
+        assert_eq!(chunks[0].1["region_missing"], "other_text_unplaced");
+        assert_eq!(chunks[0].1["lines"], "10 10 40 11");
+        // Recognized pages have no layout.
+        source.extracted.layout = Layout::None;
+        let chunks = page_records(&source, 100);
+        assert_eq!(chunks[0].1["number"], 1);
+        assert_eq!(chunks[0].1["region_missing"], "not_measured");
+    }
+
+    #[test]
+    fn a_word_passage_names_a_page_only_when_it_lies_on_one() {
+        let text = "First\n\nBefore after\n\nLast";
+        let place = |layout: &Layout, chunk: Range<usize>| {
+            let mut location = json!({});
+            record_saved_page(&mut location, layout, chunk);
+            location
+        };
+        let saved = Layout::LastSaved(vec![13, 19]);
+        let on = |number: usize| json!({"page": {"number": number, "basis": "last_saved_layout"}});
+        assert_eq!(place(&saved, 0..5), on(1));
+        assert_eq!(place(&saved, 0..13), on(1));
+        assert_eq!(place(&saved, 13..19), on(2));
+        assert_eq!(place(&saved, 21..text.len()), on(3));
+        assert_eq!(
+            place(&saved, 7..19),
+            json!({"page_missing": "several_pages"})
+        );
+        for reason in munarium_extract::PageMissing::ALL {
+            assert_eq!(
+                place(&Layout::NoPages(*reason), 0..5),
+                json!({"page_missing": reason.as_str()})
+            );
+        }
+        assert_eq!(place(&Layout::None, 0..5), json!({}));
     }
 
     #[test]

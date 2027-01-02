@@ -1018,3 +1018,144 @@ async fn a_given_up_version_without_passages_is_not_built_again() {
     let told = f.search(&in_rows, "orchid").await.unwrap_err();
     assert!(told.contains(anew) && !told.contains(rebuild), "{told}");
 }
+
+/// A PDF of one page with two lines, whose font gives the size of each letter.
+fn two_lines(first: &str, second: &str) -> Vec<u8> {
+    let content = format!("BT /F1 12 Tf 72 720 Td ({first}) Tj 0 -16 Td ({second}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F1 3 0 R >> >> >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for offset in offsets {
+        out.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    out.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    out.into_bytes()
+}
+
+/// The page that the one passage with `word` records.
+fn page_of(hits: &[SearchHit], word: &str) -> serde_json::Value {
+    let hit = hits.iter().find(|h| h.text.contains(word)).unwrap();
+    hit.metadata.as_ref().unwrap()["location"]["page"].clone()
+}
+
+/// The recorded rectangles of that passage.
+fn lines_of(hits: &[SearchHit], word: &str) -> String {
+    let page = page_of(hits, word);
+    assert!(page.get("region_missing").is_none(), "{page}");
+    page["lines"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_passage_in_parts_keeps_the_rectangles_of_its_lines() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("UNAVAILABLE: requires MUNARIUM_TEST_DATABASE_URL");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let mut f = fixture(&url, dir.path()).await;
+    // Every document has one passage. Which part a version keeps then does
+    // not depend on the order of the random document IDs.
+    f.ctx.part_passages = Some(20);
+    let put_pdf = async |f: &Fixture, word: &str| {
+        let bytes = two_lines(&format!("{word} harbor letter"), "kept for the archive");
+        let path = format!("notes/{word}.pdf");
+        let put = f.pg.put_source("", "application/pdf", &path, None, &bytes);
+        let id = put.await.unwrap().0;
+        f.pg.bind_sources_with_origin(&f.collection, std::slice::from_ref(&id), None, false)
+            .await
+            .unwrap();
+        id
+    };
+    for i in 0..12 {
+        f.put(&format!("n{i}"), &format!("orchid number{i}")).await;
+    }
+    let first_pdf = put_pdf(&f, "saffron").await;
+
+    // A version as a release before rectangles left it, in PostgreSQL and in
+    // its artifact. The build stops before it seals, and the copy then seals
+    // what the rows hold.
+    f.ctx.faults = Some(Arc::new(|phase| match phase {
+        BuildPhase::AfterLogicalCommit => Err(munarium_core::KernelError::Storage("stop".into())),
+        _ => Ok(()),
+    }));
+    f.queued_within(1, Some(1_000), None).await.unwrap_err();
+    f.ctx.faults = None;
+    let tenant = f.ctx.catalog.tenant_id();
+    let rows: String = sqlx::query_scalar("SELECT id FROM index_versions WHERE tenant_id = $1")
+        .bind(tenant)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+    for statement in [
+        "UPDATE chunk_provenance SET metadata = metadata #- '{location,page,lines}'
+          WHERE tenant_id = $1",
+        "UPDATE index_filter_sources SET passages = NULL, passages_sha256 = NULL
+          WHERE tenant_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(tenant)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+    }
+    f.copy(&rows).await;
+    f.promote(&rows).await;
+    f.activate(&rows).await;
+    let page = page_of(&f.search(&rows, "saffron harbor").await.unwrap(), "saffron");
+    assert!(page["number"] == 1 && page.get("lines").is_none(), "{page}");
+
+    // The next build reads the first PDF into a part of its own, together
+    // with two new ones, and keeps what did not change.
+    put_pdf(&f, "juniper").await;
+    put_pdf(&f, "lantern").await;
+    let second = f.queued(2, Some(1)).await.index_version_id;
+    assert!(f.pg.in_parts(&second).await.unwrap());
+    let changed = f.pg.changed_documents(&f.collection, &rows, &second).await;
+    assert!(changed.unwrap().contains(&first_pdf));
+    let head = f.promote(&second).await;
+    let parts = f.ctx.catalog.parts(&second, &head.artifact_id);
+    let parts = parts.await.unwrap();
+    assert!(parts.iter().any(|p| p.index_version_id == rows));
+    f.activate(&second).await;
+    let found = f.search(&second, "saffron harbor").await.unwrap();
+    let expected = lines_of(&found, "saffron");
+    assert_eq!(expected.split(';').count(), 2, "{expected}");
+
+    // The first PDF now comes from a part that the next version keeps, and the
+    // last one from a part that it seals itself.
+    put_pdf(&f, "meadow").await;
+    let third = f.queued(3, Some(1)).await.index_version_id;
+    let head = f.promote(&third).await;
+    let parts = f.ctx.catalog.parts(&third, &head.artifact_id);
+    let parts = parts.await.unwrap();
+    assert!(parts.iter().any(|p| p.index_version_id == second));
+    f.activate(&third).await;
+    let found = f.search(&third, "saffron harbor").await.unwrap();
+    assert_eq!(lines_of(&found, "saffron"), expected);
+    let found = f.search(&third, "meadow harbor").await.unwrap();
+    assert_eq!(lines_of(&found, "meadow").split(';').count(), 2);
+}

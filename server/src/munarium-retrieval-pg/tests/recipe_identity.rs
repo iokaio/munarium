@@ -16,6 +16,8 @@ use munarium_retrieval_pg::{PgRetrieval, CHUNKER_VERSION, DEFERRED_SOURCES_MEMBE
 use munarium_store_pg::{source_retention, PgStore};
 use serde_json::json;
 
+#[path = "recipe_identity/carried.rs"]
+mod carried;
 #[path = "recipe_identity/reuse.rs"]
 mod reuse;
 

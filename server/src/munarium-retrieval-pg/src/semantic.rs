@@ -178,7 +178,11 @@ impl PgRetrieval {
         }))
     }
 
-    async fn semantic_dimensions(&self, collection_id: &str, index_id: &str) -> Result<usize> {
+    pub(crate) async fn semantic_dimensions(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<usize> {
         let dims: Option<i32> = sqlx::query_scalar(
             "SELECT (manifest->'semantic'->>'dims')::int FROM index_versions
               WHERE tenant_id = $1 AND collection_id = $2 AND id = $3",

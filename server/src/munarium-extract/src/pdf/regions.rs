@@ -521,12 +521,20 @@ impl Outline {
     }
 
     fn start(&mut self, point: (f64, f64)) {
+        // A point that no line leaves encloses nothing, so it is held only
+        // with the line.
         self.end();
         self.open.push(point);
-        self.hold(&[point]);
+    }
+
+    fn hold_start(&mut self) {
+        if let Some(start) = self.open.first().copied() {
+            self.hold(&[start]);
+        }
     }
 
     fn straight(&mut self, point: (f64, f64)) {
+        self.hold_start();
         // A rectangle has four corners and returns to the first.
         if (1..5).contains(&self.open.len()) {
             self.open.push(point);
@@ -538,6 +546,7 @@ impl Outline {
 
     fn curve(&mut self, points: &[(f64, f64)]) {
         self.other = true;
+        self.hold_start();
         self.hold(points);
     }
 

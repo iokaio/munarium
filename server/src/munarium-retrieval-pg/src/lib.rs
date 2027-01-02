@@ -58,6 +58,7 @@ enum AfterBuild {
 /// Borrowed by the facade when activation is part of a larger decision.
 pub type ActivationTransaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
+mod carried;
 pub mod changed_rows;
 mod collection_retention;
 mod collections;
@@ -99,6 +100,10 @@ pub use munarium_store_pg::PgSourceStore;
 pub const CHUNKER_VERSION: &str = "para@2";
 pub const EXACT_CHUNKER_VERSION: &str = munarium_shapes::EXACT_SPAN_CHUNKER;
 pub const REUSE_RECIPE_VERSION: &str = "reuse@1";
+/// What an exact build records about the place of a text in its file. Since
+/// version 5 this includes rectangles of PDF lines and saved Word pages.
+const LOCATED_VERSION: &str = "located@5";
+const PREVIOUS_LOCATED_VERSION: &str = "located@4";
 pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
 
@@ -608,7 +613,9 @@ impl PgRetrieval {
         let registry = self.extractors.version();
         match self.exact_max_chars {
             Some(max_chars) => {
-                format!("{registry}|located@4|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
+                format!(
+                    "{registry}|{LOCATED_VERSION}|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}"
+                )
             }
             None => registry,
         }
@@ -616,10 +623,14 @@ impl PgRetrieval {
 
     /// Digest of configuration shared by all extraction descriptors in this build.
     pub fn extraction_profile_sha256(&self) -> String {
+        self.extraction_profile(self.exact_max_chars.map(|_| LOCATED_VERSION))
+    }
+
+    fn extraction_profile(&self, located: Option<&str>) -> String {
         let policy = self.extractors.isolated_policy();
         let profile = serde_json::json!([
             munarium_extract::EXTRACTOR_SET_VERSION,
-            self.exact_max_chars.is_some().then_some("located@4"),
+            located,
             self.extractors.reuse_extractors(),
             self.extractors.reuse_workbook_worker(),
             policy.deferred.as_str(),
@@ -839,15 +850,22 @@ impl PgRetrieval {
         path: &str,
         bytes: Arc<Vec<u8>>,
         stop: Option<&Cancellation>,
-    ) -> munarium_extract::Located {
-        self.extract_index_source(
-            media_type,
-            path,
-            bytes,
-            stop,
-            self.exact_max_chars.is_some(),
-        )
-        .await
+        carried: Option<carried::CarriedSource<'_>>,
+    ) -> Result<munarium_extract::Located> {
+        if let Some(source) = carried {
+            if let Some(text) = self.carried_service_text(&source).await? {
+                return Ok(text);
+            }
+        }
+        Ok(self
+            .extract_index_source(
+                media_type,
+                path,
+                bytes,
+                stop,
+                self.exact_max_chars.is_some(),
+            )
+            .await)
     }
 
     /// The id a recipe-hash (`idx-`) build of `identity` uses, and whether
@@ -1587,8 +1605,19 @@ impl PgRetrieval {
                         let bytes = self.sources.get(&key).await?;
                         timer.source_fetched(bytes.len());
                         self.assert_build_bytes(&bytes, &hash)?;
-                        self.extract_build_source(&media_type, &path, Arc::new(bytes), None)
-                            .await
+                        self.extract_build_source(
+                            &media_type,
+                            &path,
+                            Arc::new(bytes),
+                            None,
+                            Some(carried::CarriedSource {
+                                scope: carried::Scope::Shape(shape_ref),
+                                source_id: &sid,
+                                content_hash: &hash,
+                                media_type: &media_type,
+                            }),
+                        )
+                        .await?
                     }
                     Err(refused) => munarium_extract::Located::unknown(refused),
                 };

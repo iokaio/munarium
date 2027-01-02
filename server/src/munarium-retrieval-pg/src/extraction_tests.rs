@@ -335,6 +335,7 @@ async fn spreadsheet_wait_stops_on_cancellation_and_retries_on_release() {
             "lake.csv",
             Arc::new(b"Lake,Open".to_vec()),
             Some(&stop),
+            None,
         );
         tokio::pin!(work);
         assert!(tokio::time::timeout(Duration::from_millis(80), &mut work)
@@ -347,6 +348,7 @@ async fn spreadsheet_wait_stops_on_cancellation_and_retries_on_release() {
         };
         let output = tokio::time::timeout(Duration::from_secs(2), work)
             .await
+            .unwrap()
             .unwrap();
         if cancelled {
             assert_eq!(output.extracted.failure, Some(FailureClass::Cancelled));

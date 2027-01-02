@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use munarium_core::{sources::SourceKey, KernelError, Result};
 use munarium_extract::{
-    Coordinates, Extracted, ExtractionMethod, ExtractionStatus, Located, PageSpan,
+    Coordinates, Extracted, ExtractionMethod, ExtractionStatus, Layout, Located, PageSpan,
 };
 use munarium_store_pg::source_retention;
 use sha2::{Digest, Sha256};
@@ -31,7 +31,38 @@ struct CacheKey<'a> {
 }
 
 type CachedRow = (Vec<u8>, Vec<u8>);
-type CoordinatesRecord = (ExtractionMethod, Vec<PageSpan>, Coordinates);
+
+/// The coordinates of an entry. A layout is the fourth item of the array and
+/// left out when there is none. Only a located profile records one, so every
+/// other profile keeps the record that earlier releases write and read.
+struct CoordinatesRecord(ExtractionMethod, Vec<PageSpan>, Coordinates, Layout);
+
+impl<'de> serde::Deserialize<'de> for CoordinatesRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> std::result::Result<Self, D::Error> {
+        struct Items;
+        impl<'de> serde::de::Visitor<'de> for Items {
+            type Value = CoordinatesRecord;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("an array of three or four items")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut items: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let missing = |at| <A::Error as serde::de::Error>::invalid_length(at, &"3 or 4");
+                Ok(CoordinatesRecord(
+                    items.next_element()?.ok_or_else(|| missing(0))?,
+                    items.next_element()?.ok_or_else(|| missing(1))?,
+                    items.next_element()?.ok_or_else(|| missing(2))?,
+                    items.next_element()?.unwrap_or_default(),
+                ))
+            }
+        }
+        reader.deserialize_seq(Items)
+    }
+}
 
 impl PgRetrieval {
     pub(crate) fn observe_cache(&self, reason: ExtractionCacheReason) {
@@ -135,8 +166,14 @@ impl PgRetrieval {
                 &source.filename,
                 Arc::clone(&bytes),
                 stop,
+                Some(crate::carried::CarriedSource {
+                    scope: crate::carried::Scope::Collection(collection),
+                    source_id: &source.source_id,
+                    content_hash: &source.content_hash,
+                    media_type: &source.media_type,
+                }),
             )
-            .await;
+            .await?;
         let cache = cache.filter(|key| {
             cacheable_extraction(
                 &result,
@@ -340,9 +377,20 @@ impl PgRetrieval {
         .fetch_one(&mut *tx)
         .await
         .map_err(storage_err)?;
-        let (method, pages, coordinates) = decode_cache_coordinates(&coordinates)?;
+        let CoordinatesRecord(method, pages, coordinates, layout) =
+            decode_cache_coordinates(&coordinates)?;
         let text = String::from_utf8(text)
             .map_err(|_| KernelError::Storage("invalid extraction cache text".into()))?;
+        let fits = match &layout {
+            Layout::Measured(regions) => regions.fits(&text),
+            Layout::LastSaved(breaks) => breaks.is_sorted(),
+            Layout::None | Layout::NoPages(_) => true,
+        };
+        if !fits {
+            return Err(KernelError::Storage(
+                "invalid extraction cache layout".into(),
+            ));
+        }
         self.link_cache_source(tx, key, stop).await?;
         Ok(Some(Located {
             extracted: Extracted {
@@ -350,7 +398,7 @@ impl PgRetrieval {
                 status: ExtractionStatus::Ok,
                 method,
                 pages,
-                layout: munarium_extract::Layout::None,
+                layout,
                 note: None,
                 failure: None,
             },
@@ -487,14 +535,17 @@ fn coordinate_bytes(result: &Located, larger_cache: bool) -> Option<usize> {
 }
 
 fn write_coordinates(out: impl std::io::Write, result: &Located) -> serde_json::Result<()> {
-    serde_json::to_writer(
-        out,
-        &(
-            result.extracted.method,
-            &result.extracted.pages,
-            &result.coordinates,
-        ),
-    )
+    let Extracted {
+        method,
+        pages,
+        layout,
+        ..
+    } = &result.extracted;
+    let coordinates = &result.coordinates;
+    match layout {
+        Layout::None => serde_json::to_writer(out, &(method, pages, coordinates)),
+        layout => serde_json::to_writer(out, &(method, pages, coordinates, layout)),
+    }
 }
 
 fn encode_cache_coordinates(result: &Located, larger_cache: bool) -> Option<Vec<u8>> {
@@ -512,9 +563,11 @@ fn encode_cache_coordinates(result: &Located, larger_cache: bool) -> Option<Vec<
 }
 
 fn decode_cache_coordinates(bytes: &[u8]) -> Result<CoordinatesRecord> {
-    let (method, mut pages, mut coordinates): CoordinatesRecord = serde_json::from_slice(bytes)
-        .map_err(|_| KernelError::Storage("invalid extraction cache coordinates".into()))?;
+    let CoordinatesRecord(method, mut pages, mut coordinates, mut layout) =
+        serde_json::from_slice(bytes)
+            .map_err(|_| KernelError::Storage("invalid extraction cache coordinates".into()))?;
     pages.shrink_to_fit();
+    layout.shrink();
     if let Coordinates::Cells(cells) = &mut coordinates {
         cells.shrink_to_fit();
         // Serde reconstructs an Arc for every name. Restore the contiguous
@@ -527,7 +580,7 @@ fn decode_cache_coordinates(bytes: &[u8]) -> Result<CoordinatesRecord> {
             previous = Some(&cell.sheet);
         }
     }
-    Ok((method, pages, coordinates))
+    Ok(CoordinatesRecord(method, pages, coordinates, layout))
 }
 
 fn decode_snapshot_sha256(hash: &str) -> Result<[u8; 32]> {
@@ -572,6 +625,33 @@ fn cacheable_extraction(result: &Located, exact: bool, bytes: &[u8], larger_cach
 mod tests {
     use super::*;
     use munarium_extract::{CellSpan, CellValueKind};
+
+    #[test]
+    fn a_record_without_layout_keeps_the_form_of_earlier_releases() {
+        let mut result = Located::unknown(Extracted {
+            text: "Pier".into(),
+            status: ExtractionStatus::Ok,
+            method: ExtractionMethod::PdfTextLayer,
+            pages: vec![PageSpan {
+                number: 1,
+                start: 0,
+                end: 4,
+            }],
+            layout: Layout::None,
+            note: None,
+            failure: None,
+        });
+        let (method, pages) = (result.extracted.method, result.extracted.pages.clone());
+        let earlier = serde_json::to_vec(&(method, &pages, &result.coordinates)).unwrap();
+        assert_eq!(encode_cache_coordinates(&result, false).unwrap(), earlier);
+        let CoordinatesRecord(_, seen, _, layout) = decode_cache_coordinates(&earlier).unwrap();
+        assert_eq!((seen, layout), (pages, Layout::None));
+        result.extracted.layout = Layout::LastSaved(vec![2]);
+        let record = encode_cache_coordinates(&result, false).unwrap();
+        let CoordinatesRecord(_, _, _, layout) = decode_cache_coordinates(&record).unwrap();
+        assert_eq!(layout, Layout::LastSaved(vec![2]));
+        assert!(decode_cache_coordinates(b"[\"text\"]").is_err());
+    }
 
     #[test]
     fn larger_cache_text_boundary() {

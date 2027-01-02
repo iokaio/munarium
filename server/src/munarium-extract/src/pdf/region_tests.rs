@@ -453,6 +453,8 @@ fn an_outline_hides_all_shows_all_or_leaves_the_text_uncertain() {
         ("90 690 50 50 re W n", None),
         ("90 690 m 140 690 l 140 740 l 90 740 l h W n", None),
         ("90 690 m 90 740 l 140 740 l 140 690 l 90 690 l W* n", None),
+        // A point that no line leaves does not make the rectangle larger.
+        ("10 720 m 300 690 50 50 re W n", outside),
         // The letter touches both of two clips that share nothing.
         ("0 0 100 792 re W n 105 0 95 792 re W n", outside),
         ("100 0 0 792 re W n", outside),

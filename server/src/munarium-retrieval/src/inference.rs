@@ -1422,6 +1422,19 @@ impl crate::Retrieval {
         timer: &mut IndexBuildTimer<'_>,
     ) -> Result<munarium_retrieval_pg::semantic::SemanticCoverage> {
         let stopped = || stop_if_signalled(fence, signal);
+        timer.phase(IndexBuildPhase::Write);
+        let carried = self
+            .pg
+            .carry_semantic_vectors(collection_id, index_id, fence, signal)
+            .await?;
+        if carried > 0 {
+            tracing::info!(
+                collection = collection_id,
+                index = index_id,
+                carried,
+                "kept the vectors of unchanged chunks from an earlier index version"
+            );
+        }
         loop {
             stopped()?;
             timer.phase(IndexBuildPhase::Prepare);
