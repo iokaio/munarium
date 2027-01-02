@@ -1708,13 +1708,7 @@ impl AppState {
             }
         }
         if let Some(pool) = self.pg_pool() {
-            let rows: Vec<(String,)> =
-                sqlx::query_as("SELECT yaml FROM shapes WHERE tenant_id = $1")
-                    .bind(tenant_id)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| KernelError::Storage(e.to_string()))?;
-            for (yaml,) in rows {
+            for yaml in munarium_store_pg::shapes::texts(pool, tenant_id).await? {
                 // Persisted rows already passed apply-time validation; a
                 // re-apply of an already-loaded ref is a no-op error.
                 let _ = self.shapes.apply(tenant_id, &yaml);
@@ -1736,17 +1730,7 @@ impl AppState {
         yaml_hash: &str,
     ) -> Result<()> {
         if let Some(pool) = self.pg_pool() {
-            sqlx::query(
-                "INSERT INTO shapes (tenant_id, shape_ref, yaml, yaml_hash)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, shape_ref) DO NOTHING",
-            )
-            .bind(tenant_id)
-            .bind(shape_ref)
-            .bind(yaml)
-            .bind(yaml_hash)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            munarium_store_pg::shapes::put(pool, tenant_id, shape_ref, yaml, yaml_hash).await?;
         }
         Ok(())
     }
@@ -1759,16 +1743,7 @@ impl AppState {
         yaml: &str,
     ) -> Result<()> {
         if let Some(pool) = self.pg_pool() {
-            sqlx::query(
-                "INSERT INTO chronology_rules (tenant_id, name, yaml) VALUES ($1, $2, $3)
-                 ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml",
-            )
-            .bind(tenant_id)
-            .bind(name)
-            .bind(yaml)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            munarium_store_pg::chronology_rules::put(pool, tenant_id, name, yaml).await?;
         } else {
             self.ledger
                 .chrono_rules_mem
@@ -1785,15 +1760,7 @@ impl AppState {
         name: &str,
     ) -> Result<Option<String>> {
         if let Some(pool) = self.pg_pool() {
-            let row: Option<(String,)> = sqlx::query_as(
-                "SELECT yaml FROM chronology_rules WHERE tenant_id = $1 AND name = $2",
-            )
-            .bind(tenant_id)
-            .bind(name)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-            Ok(row.map(|(y,)| y))
+            munarium_store_pg::chronology_rules::text(pool, tenant_id, name).await
         } else {
             Ok(self
                 .ledger
@@ -1813,14 +1780,7 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<Vec<(String, Option<String>)>> {
         if let Some(pool) = self.pg_pool() {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT name, created_at::text FROM chronology_rules
-                  WHERE tenant_id = $1 ORDER BY name",
-            )
-            .bind(tenant_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            let rows = munarium_store_pg::chronology_rules::list(pool, tenant_id).await?;
             Ok(rows.into_iter().map(|(n, c)| (n, Some(c))).collect())
         } else {
             let map = self.ledger.chrono_rules_mem.lock().await;

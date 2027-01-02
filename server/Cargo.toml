@@ -75,7 +75,6 @@ ring = "=0.17.14"
 base64 = "0.22"
 # errors, ids, hashing, time
 thiserror = "2"
-anyhow = "1"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 sha2 = "0.10"
 hex = "0.4"
