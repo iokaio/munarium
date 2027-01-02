@@ -149,6 +149,10 @@ impl Readiness {
         self.draining.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn search_wait(&self) -> Option<String> {
+        self.datastore.search_wait()
+    }
+
     pub(crate) async fn ready(&self) -> bool {
         !self
             .mount_unavailable
@@ -529,7 +533,7 @@ impl Retrieval {
         if self.capabilities.effective_mode == munarium_retrieval::RetrievalMode::Datastore {
             match &self.parts {
                 Some(_) if self.role.searches_elsewhere() => {
-                    self.readiness.mark_held_elsewhere();
+                    self.await_search_servers(state);
                     if self.role.asks_groups() {
                         let watch = crate::search_servers::watch_groups(Arc::downgrade(state));
                         state.workers.start(watch);
@@ -546,6 +550,27 @@ impl Retrieval {
                 }
             }
         }
+    }
+}
+
+impl Retrieval {
+    /// A Server that holds no index is ready at once, unless it has to wait for
+    /// the search Servers that are live now.
+    fn await_search_servers(&self, state: &Arc<AppState>) {
+        self.readiness.mark_held_elsewhere();
+        let (Some(calls), Some(pool)) = (self.role.calls(), state.pg_pool()) else {
+            return;
+        };
+        self.readiness.wait_for_search_servers("");
+        let gate = self.role.gate(state.deployment_environment_id());
+        state
+            .workers
+            .start(crate::search_servers::await_search_servers(
+                calls.clone(),
+                gate,
+                pool.clone(),
+                self.readiness.clone(),
+            ));
     }
 }
 

@@ -23,11 +23,13 @@ use munarium_retrieval::holders::{
     HeldIndexes, IndexHolders, IndexQuery, NamedArtifact, Unanswered,
 };
 use munarium_retrieval::mirror::{ArtifactStoreFactory, LocalStoreFactory};
+use munarium_store_pg::search_servers::SearchServer as LiveRow;
 use sha2::Digest as _;
 
+use super::startup::first_answers;
 use super::*;
 use crate::artifact_damage_tests::{plan, prepared, spec, Fleet};
-use crate::datastore_serving::DatastoreParts;
+use crate::datastore_serving::{DatastoreParts, DatastoreReadiness};
 use crate::state::AppState;
 use crate::test_support::certs::{Leaf, LeafFault, RunPki};
 
@@ -1366,4 +1368,119 @@ async fn a_version_waits_until_every_live_search_server_has_it_open() {
     assert!(again[0].ended_because.is_none());
     report("two", "open").await;
     assert_eq!(wait().await, Activation::Active);
+}
+
+/// A live search Server as the table shows it.
+fn live_server(group: Option<&str>, list: Option<&list::List>) -> LiveRow {
+    LiveRow {
+        node_id: "node".into(),
+        zone: None,
+        ready: true,
+        group: group.map(str::to_owned),
+        lists: list.iter().map(|list| list.to_report().id()).collect(),
+        bytes: 0,
+        largest: None,
+        free: None,
+    }
+}
+
+/// A new Server can be refused for a while, by each search Server separately.
+/// It is not ready until every one of them has answered, one answer in a group
+/// is not enough, and a later loss does not make it unready.
+#[tokio::test]
+async fn a_new_server_is_ready_once_the_search_servers_have_answered() {
+    let (dir, pki, state) = (
+        tempfile::tempdir().unwrap(),
+        RunPki::generate(),
+        state().await,
+    );
+    let files = files(dir.path(), "node", &pki, pki.leaf(LeafFault::None));
+    // Two ports on which nothing listens yet.
+    let ports: Vec<_> = (0..2)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let addrs: Vec<_> = ports.iter().map(|p| p.local_addr().unwrap()).collect();
+    drop(ports);
+    let origins: Vec<_> = addrs.iter().map(|addr| format!("https://{addr}")).collect();
+    let listen_on = |addr, disk: &str| {
+        let listener = Listener {
+            addr,
+            client: "127.0.0.1".try_into().unwrap(),
+            files: files.clone(),
+            group: None,
+        };
+        let (state, held) = (&state, nothing_held(&dir.path().join(disk)));
+        async move {
+            let (_, server) = listen(state, &listener, held, 4, std::future::pending::<()>)
+                .await
+                .unwrap();
+            (addr, tokio::spawn(server))
+        }
+    };
+    let first = listen_on(addrs[0], "l1").await;
+    let readiness = Arc::new(DatastoreReadiness::default());
+    let asking = Arc::new(servers(&files, &[&origins[0], &origins[1]]));
+    let wait = {
+        let readiness = Arc::clone(&readiness);
+        tokio::spawn(async move {
+            let live = || std::future::ready(Ok(vec![live_server(None, None)]));
+            first_answers(asking, live, &readiness, Duration::from_secs(30)).await
+        })
+    };
+    let named = "the search Servers that hold every index";
+    while !wait.is_finished()
+        && !readiness
+            .search_wait()
+            .is_some_and(|why| why.contains(named))
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!readiness.admits(), "one of two has answered");
+
+    let second = listen_on(addrs[1], "l2").await;
+    assert!(wait.await.unwrap().is_empty());
+    assert!(readiness.admits());
+    assert_eq!(readiness.search_wait(), None);
+
+    for (_, server) in [first, second] {
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+    assert!(readiness.admits());
+}
+
+/// A group that never answers holds a Server back only for the given time, and
+/// a group without a live search Server does not hold it back at all.
+#[tokio::test]
+async fn a_silent_group_holds_a_new_server_back_only_for_the_given_time() {
+    let (dir, pki) = (tempfile::tempdir().unwrap(), RunPki::generate());
+    let files = files(dir.path(), "node", &pki, pki.leaf(LeafFault::None));
+    let list = list::List::parse("l: a=https://a:1; b=https://b:1").unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let origin = format!("https://{closed}");
+    let asking = Arc::new(divided(&files, &[&origin, &origin], vec![list.clone()]));
+    let readiness = DatastoreReadiness::default();
+    let live = || std::future::ready(Ok(vec![live_server(Some("b"), Some(&list))]));
+    let wait = Duration::from_millis(400);
+    let started = std::time::Instant::now();
+    let silent = first_answers(Arc::clone(&asking), live, &readiness, wait).await;
+    assert!(started.elapsed() >= wait);
+    assert!(readiness.admits());
+    let [one] = silent.as_slice() else {
+        panic!("{silent:?}");
+    };
+    assert_eq!(
+        (&one.group, &one.server),
+        (&"search group b".to_owned(), &origin)
+    );
+    assert!(one.why.starts_with("Unavailable"), "{}", one.why);
+
+    let none = || std::future::ready(Ok(Vec::new()));
+    let started = std::time::Instant::now();
+    let silent = first_answers(asking, none, &readiness, Duration::from_secs(30)).await;
+    assert!(silent.is_empty() && readiness.admits());
+    assert!(started.elapsed() < Duration::from_secs(5));
 }

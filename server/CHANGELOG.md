@@ -7,6 +7,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A new serving pod could get searches before the network let it reach the
+  search Servers, and answered them with 503 during a rollout. A Server that
+  asks search Servers is now ready once every listed search Server of each
+  live group has answered it, or after 60 seconds with a warning. It does not
+  become unready by this later.
+
 - A Server without a build workspace refused to read, verify, bind and promote
   index artifacts with 400, and the console's promotion failed. A Server that
   only answers requests has no such directory, so a chart installation with

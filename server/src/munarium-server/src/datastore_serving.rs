@@ -339,6 +339,8 @@ impl DatastoreParts {
 // Readiness
 // ---------------------------------------------------------------------------
 
+const SEARCH_WAIT: &str = "waiting for an answer of the search Servers";
+
 /// The maintained readiness state the probe reads. No I/O in the getters —
 /// §13.3's rule that the readiness endpoint reads state rather than checking
 /// it.
@@ -405,6 +407,26 @@ impl DatastoreReadiness {
     /// This process opens no index, so none can keep it from serving.
     pub(crate) fn mark_held_elsewhere(&self) {
         self.record(0, Vec::new());
+    }
+
+    /// A Server that holds no index and starts is not ready before the search
+    /// Servers of `groups` have answered it.
+    pub(crate) fn wait_for_search_servers(&self, groups: &str) {
+        let why = match groups {
+            "" => SEARCH_WAIT.to_owned(),
+            groups => format!("{SEARCH_WAIT}: {groups}"),
+        };
+        self.record(0, vec![why]);
+    }
+
+    pub(crate) fn end_search_wait(&self) {
+        self.record(0, Vec::new());
+    }
+
+    /// What `/readyz` names while this Server waits for search Servers.
+    pub(crate) fn search_wait(&self) -> Option<String> {
+        let first = self.blocking_list().first().cloned();
+        first.filter(|why| !self.admits() && why.starts_with(SEARCH_WAIT))
     }
 
     fn record(&self, selected: i64, blocking: Vec<String>) {

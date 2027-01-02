@@ -113,7 +113,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `migrateJob.enabled` | `true` | 1.7.0: a job that [updates the database](#the-database-in-an-upgrade) before `helm upgrade` replaces a pod |
 | `migrateJob.unprepared` | `false` | Allow 0142 without preparing a large interaction history. This can block requests for a long time. |
 | `migrateJob.resources` / `migrateJob.nodeSelector` | `{}` | container resources and nodes of that job. Without resources of its own it has those of the serving pods |
-| `startupProbe.periodSeconds` / `startupProbe.failureThreshold` | `5` / `120` | 1.7.0: how long a pod may start before Kubernetes starts it again: the product of both, in seconds |
+| `startupProbe.periodSeconds` / `startupProbe.failureThreshold` | `5` / `120` | 1.7.0: how long a pod may start before Kubernetes starts it again: the product of both, in seconds. A new serving or builder pod can take 60 seconds to be ready while a search pod is down ([order of the start](../../../docs/ops/search-servers.md#order-of-the-start)); this probe asks `/healthz`, which that wait does not hold |
 | `podDisruptionBudget.*` | disabled | zone mode always enables this budget. Set one limit for voluntary disruptions, `maxUnavailable` (`1`) or `minAvailable` |
 | `topologySpreadConstraints` | `[]` | spread of serving pods over nodes or zones. Zone mode adds a required zone rule and refuses conflicting entries. An entry without a `labelSelector` gets the one of the serving pods |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty allows one surge pod and zero unavailable with the queue, otherwise the Kubernetes default (25% surge) |
@@ -589,6 +589,13 @@ be 0 for a time.
 2. Set the artifact container and the disk size, then upgrade the release. The
    search Servers start together and fetch the indexes. A serving pod does not
    need to wait for them, but its searches get 503 until one is ready.
+
+A new serving or builder pod is ready once every listed search Server of each
+live group has answered it, or
+[after 60 seconds](../../../docs/ops/search-servers.md#order-of-the-start).
+The startup and liveness probes ask `/healthz`, so no pod restarts while it
+waits, and a rollout has 10 minutes for each step before Kubernetes reports it
+as stuck.
 3. Check `search_servers` in `GET /v1/reports/scale`, or the Health page of the
    console.
 

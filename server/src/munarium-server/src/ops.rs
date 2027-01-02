@@ -17,6 +17,7 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 async fn healthz() -> &'static str {
@@ -25,7 +26,8 @@ async fn healthz() -> &'static str {
 
 async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoResponse {
     if state.draining() {
-        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining");
+        let why = Cow::Borrowed("draining");
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, why);
     }
     // The same three terms as the REST plane's /readyz — store readiness AND
     // datastore admission (§9.2). The two planes must not disagree: an
@@ -33,9 +35,12 @@ async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoRespon
     // replica whose selected scopes are not yet hydrated, which is exactly
     // the wedge the readiness warmer exists to prevent.
     if state.ready().await {
-        (axum::http::StatusCode::OK, "ok")
+        (axum::http::StatusCode::OK, Cow::Borrowed("ok"))
     } else {
-        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "not ready")
+        // Internal port only: the names of search groups may show here.
+        let why = state.search_wait();
+        let why = why.map_or(Cow::Borrowed("not ready"), Cow::Owned);
+        (axum::http::StatusCode::SERVICE_UNAVAILABLE, why)
     }
 }
 

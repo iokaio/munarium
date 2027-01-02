@@ -176,6 +176,27 @@ with a single group is the way back: its search Servers hold everything.
 1. Start the search Servers and wait until `/readyz` of each one is ready.
 2. Start the serving Servers.
 
+A serving Server that starts is not ready until every listed search Server of
+each group with a live one has answered it on the search port, with the
+certificates of both sides; search Servers that hold every index count as one
+group. A network can refuse a new pod there for some seconds, and each search
+Server separately, so one answer in a group is not enough. Meanwhile `/readyz`
+on port 9090 names the groups that it waits for. After 60 seconds it is ready
+in any case, and its log warns about each search Server that did not answer and
+gives the class of the error, so look there for a wrong certificate. Its log
+also says how long it waited. A group without a live search Server does not
+hold it back.
+
+The cost: while one of those search Servers is down, a serving Server that
+starts is ready only after the 60 seconds. A probe that keeps a starting Server
+alive must allow more than that. The startup probe of the chart asks
+`/healthz`, which this wait does not hold.
+
+It waits only when it starts. A search Server or a connection that is lost
+later does not make it unready. If a search needs a search Server that cannot
+be reached, and no other of its group can take its place, it gets 503
+`datastore-unavailable` and can be repeated.
+
 To return to combined Servers, remove `MUNARIUM_SERVER_ROLE` and the
 `MUNARIUM_SEARCH_*` settings and give each Server a local directory. Nothing in
 the database or in the artifact store has to change.

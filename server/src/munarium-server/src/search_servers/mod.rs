@@ -13,6 +13,7 @@ mod client;
 mod holder;
 mod list;
 pub(crate) mod report;
+mod startup;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -26,6 +27,7 @@ use munarium_store_pg::search_servers::Gate;
 
 pub(crate) use client::SearchServers;
 pub(crate) use holder::listen;
+pub(crate) use startup::await_search_servers;
 
 /// A question with the longest query text and filter.
 pub(crate) const REQUEST_BYTES: usize =
@@ -309,6 +311,14 @@ impl Role {
                 Some(("the search Servers that hold every index", SERVERS))
             }
             _ => None,
+        }
+    }
+
+    /// What a Server that asks search Servers needs to reach them.
+    pub(crate) fn calls(&self) -> Option<&Calls> {
+        match self {
+            Self::Serving(calls) => Some(calls),
+            Self::Combined | Self::Search(_) => None,
         }
     }
 

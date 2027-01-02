@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The side that asks. Each search Server is tried once, the free one first.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -15,6 +15,7 @@ use munarium_search_wire::v1::{
     search_client::SearchClient, PartReply, PartRequest, QueryReply, QueryRequest, ReadyReply,
     ReadyRequest,
 };
+use munarium_store_pg::search_servers::SearchServer as LiveServer;
 use prost::Message;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
 use tonic::{Code, Status};
@@ -70,6 +71,30 @@ pub(super) struct SearchServer {
 struct Link {
     channel: Option<(Instant, Channel)>,
     failed: Option<Instant>,
+}
+
+/// Whether a search Server itself refused with this code.
+fn responded(code: Code) -> bool {
+    matches!(
+        code,
+        Code::InvalidArgument
+            | Code::OutOfRange
+            | Code::ResourceExhausted
+            | Code::FailedPrecondition
+    )
+}
+
+/// The class of a failed question and what is at its root, as a certificate
+/// that is not accepted or a connection that is refused.
+fn cause(status: &Status) -> String {
+    let mut root = None;
+    let mut next = std::error::Error::source(status);
+    while let Some(error) = next {
+        root = Some(error.to_string());
+        next = error.source();
+    }
+    let root = root.unwrap_or_else(|| status.message().to_owned());
+    format!("{:?}: {root}", status.code())
 }
 
 /// Every origin and the files can be used now.
@@ -175,6 +200,77 @@ impl SearchServers {
             }
         }
         ready
+    }
+
+    /// Each group that has a live search Server: its name and the places of its
+    /// members. Those that hold every index count as one group.
+    pub(super) fn awaited(&self, live: &[LiveServer]) -> Vec<(String, Vec<usize>)> {
+        let mut all: Vec<(String, Vec<usize>)> = Vec::new();
+        for list in &self.lists {
+            let id = format!("{}:{}", list.division.name(), list.division.digest());
+            for (name, members) in &list.groups {
+                let here = live
+                    .iter()
+                    .any(|s| s.group.as_ref() == Some(name) && s.lists.contains(&id));
+                let group = (format!("search group {name}"), members.clone());
+                if here && !all.contains(&group) {
+                    all.push(group);
+                }
+            }
+        }
+        if !self.whole.is_empty() && live.iter().any(|s| s.group.is_none()) {
+            let name = "the search Servers that hold every index";
+            all.push((name.into(), self.whole.clone()));
+        }
+        all
+    }
+
+    /// Those of `members` that do not answer on the search port, each with the
+    /// cause. A refusal of the question is an answer too: both sides accepted
+    /// the certificates.
+    pub(super) async fn silent(
+        self: &Arc<Self>,
+        members: &BTreeSet<usize>,
+    ) -> BTreeMap<usize, String> {
+        let mut asked = tokio::task::JoinSet::new();
+        for &at in members {
+            let servers = Arc::clone(self);
+            asked.spawn(async move {
+                let Some(server) = servers.servers.get(at) else {
+                    return (at, Some("no such search Server".to_owned()));
+                };
+                let division = String::new();
+                let question = server.ask(&servers.files, ReadyRequest { division });
+                let why = match tokio::time::timeout(REST, question).await {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(status)) if responded(status.code()) => None,
+                    Ok(Err(status)) => Some(cause(&status)),
+                    Err(_) => Some("no answer in time".to_owned()),
+                };
+                (at, why)
+            });
+        }
+        // A task that ends without a result counts as no answer.
+        let ended = "the question was not asked".to_owned();
+        let mut silent: BTreeMap<usize, String> =
+            members.iter().map(|&at| (at, ended.clone())).collect();
+        while let Some(done) = asked.join_next().await {
+            match done {
+                Ok((at, Some(why))) => {
+                    silent.insert(at, why);
+                }
+                Ok((at, None)) => {
+                    silent.remove(&at);
+                }
+                Err(error) => tracing::error!(%error, "a question to a search Server failed"),
+            }
+        }
+        silent
+    }
+
+    /// The address of a search Server, for a message.
+    pub(super) fn origin(&self, at: usize) -> &str {
+        self.servers.get(at).map_or("", |server| &server.origin)
     }
 
     /// The order in which they are asked. While something changes there are
@@ -490,17 +586,11 @@ impl SearchServer {
             Q::send(request, client).await
         };
         let answer = asked.await.map(tonic::Response::into_inner);
-        let responded = !answer.as_ref().is_err_and(|status| {
-            !matches!(
-                status.code(),
-                Code::InvalidArgument
-                    | Code::OutOfRange
-                    | Code::ResourceExhausted
-                    | Code::FailedPrecondition
-            )
-        });
+        let heard = !answer
+            .as_ref()
+            .is_err_and(|status| !responded(status.code()));
         let mut link = self.link();
-        if responded {
+        if heard {
             link.failed = None;
         } else {
             link.failed = Some(Instant::now());
