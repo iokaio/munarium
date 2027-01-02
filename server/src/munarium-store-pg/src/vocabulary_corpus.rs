@@ -11,6 +11,7 @@
 //! document and needs neither sorting nor a large value. Servers before 1.7.3
 //! know only the old form and would pay for another vocabulary when they see
 //! the new one, so [`read`] stores it only where that cannot happen.
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 
@@ -41,6 +42,7 @@ pub struct Corpus {
     pub fingerprint: String,
     /// Whether the stored fingerprint describes them, in either form.
     pub unchanged: bool,
+    pub documents: i64,
     /// Number of documents of each media type.
     types: BTreeMap<String, i64>,
     /// From [`Limits`].
@@ -133,9 +135,44 @@ async fn read_within(
             _ => new,
         },
         unchanged,
+        documents,
         types,
         few_documents: limits.few_documents,
     })
+}
+
+/// What a vocabulary was generated from, so that a later look can tell how much
+/// has changed since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Basis {
+    /// That of the vocabulary. With another one, this describes an older one.
+    pub fingerprint: String,
+    pub documents: i64,
+    /// Digest of the sampled documents and their hashes.
+    pub sampled: String,
+    /// Digest of the rules for the sample and the model.
+    pub rules: String,
+}
+
+/// The basis of the vocabulary with this `fingerprint`, if it is known.
+pub async fn basis(
+    pool: &PgPool,
+    tenant: &str,
+    collection: &str,
+    fingerprint: &str,
+) -> sqlx::Result<Option<Basis>> {
+    let stored: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+        "SELECT generated_from FROM collection_vocabularies
+          WHERE tenant_id = $1 AND collection_id = $2",
+    )
+    .bind(tenant)
+    .bind(collection)
+    .fetch_optional(pool)
+    .await?;
+    Ok(stored
+        .flatten()
+        .and_then(|value| serde_json::from_value::<Basis>(value).ok())
+        .filter(|basis| basis.fingerprint == fingerprint))
 }
 
 /// Stores the other form of a fingerprint that describes the same documents.
@@ -151,7 +188,9 @@ pub async fn rewrite(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE collection_vocabularies
-            SET vocabulary = jsonb_set(vocabulary, '{corpus_fingerprint}', to_jsonb($5::text))
+            SET vocabulary = jsonb_set(vocabulary, '{corpus_fingerprint}', to_jsonb($5::text)),
+                generated_from = CASE WHEN generated_from->>'fingerprint' = $4
+                    THEN jsonb_set(generated_from, '{fingerprint}', to_jsonb($5::text)) END
           WHERE tenant_id = $1 AND collection_id = $2 AND revision = $3
             AND vocabulary->>'corpus_fingerprint' = $4",
     )

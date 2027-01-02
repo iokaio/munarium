@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::vocabulary_corpus::{self, Corpus};
+use munarium_store_pg::vocabulary_corpus::{self, Basis, Corpus};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -713,13 +713,16 @@ async fn generate(
             return Err(invalid("sampled source changed during generation"));
         }
         if retrieval.collection_by_id(collection).await?.status != "active" {return Err(invalid("collection retired during generation"));}
+        let basis=Basis {fingerprint:corpus.fingerprint.clone(),documents:corpus.documents,sampled:digest(&read)?,
+            rules:rules(&config,&sampling,governance.as_ref().map(|g|g.revision))?};
         value.groups=generated.groups;value.origin="generated".into();value.status="ready".into();value.sampled_sources=chosen.clone();value.corpus_fingerprint=corpus.fingerprint.clone();
         let mut tx=crate::runbooks_api::pool(state)?.begin().await.map_err(storage)?;
         index::lock_active(&mut tx,tenant,collection).await?;
         check_fleet(&state.fleet,&mut tx,&value.groups).await?;
-        let next:Option<i64>=sqlx::query_scalar("UPDATE collection_vocabularies SET vocabulary=$4,revision=revision+1,lease_id=NULL,lease_until=NULL
+        let next:Option<i64>=sqlx::query_scalar("UPDATE collection_vocabularies SET vocabulary=$4,generated_from=$6,revision=revision+1,lease_id=NULL,lease_until=NULL
             WHERE tenant_id=$1 AND collection_id=$2 AND revision=$3 AND lease_id=$5 RETURNING revision")
             .bind(tenant).bind(collection).bind(revision).bind(crate::error::to_json(&value,"collection vocabulary")?).bind(&lease)
+            .bind(crate::error::to_json(&basis,"basis of a vocabulary")?)
             .fetch_optional(&mut *tx).await.map_err(storage)?;
         value.revision=next.ok_or_else(|| invalid("vocabulary changed during generation; result discarded"))?;
         index::build(&mut tx,tenant,collection,value.revision,&value).await?;
@@ -794,6 +797,72 @@ pub async fn refresh(
     Ok(Json(result))
 }
 
+fn digest(value: &impl Serialize) -> Result<String> {
+    use sha2::Digest;
+    let text = crate::error::to_json(value, "basis of a vocabulary")?.to_string();
+    Ok(hex::encode(sha2::Sha256::digest(text)))
+}
+
+/// Digest of all that decides about the sample and the model, apart from the
+/// documents.
+fn rules(
+    config: &VocabularySettings,
+    sampling: &Sampling,
+    governance: Option<i64>,
+) -> Result<String> {
+    let VocabularySettings {
+        provider,
+        tier,
+        max_groups,
+        ..
+    } = config;
+    digest(&(sampling, provider, tier, max_groups, governance))
+}
+
+/// Whether the number of documents has changed by less than `percent`. If that
+/// share is one document or less, as in a small collection, every change counts.
+fn below_share(before: i64, now: i64, percent: f64) -> bool {
+    let share = before as f64 * percent / 100.0;
+    share > 1.0 && (now.abs_diff(before) as f64) < share
+}
+
+/// Whether the change of a collection is too small for another generation. A
+/// vocabulary comes from a few sampled documents, so one more among many
+/// millions does not make it worse.
+async fn held_back(
+    state: &AppState,
+    tenant: &str,
+    collection: &str,
+    value: &Vocabulary,
+    config: &VocabularySettings,
+    now: &Corpus,
+) -> Result<bool> {
+    let pool = crate::runbooks_api::pool(state)?;
+    let stored = &value.corpus_fingerprint;
+    let Some(basis) = vocabulary_corpus::basis(pool, tenant, collection, stored)
+        .await
+        .map_err(storage)?
+    else {
+        return Ok(false);
+    };
+    if !below_share(
+        basis.documents,
+        now.documents,
+        state.vocabulary_change_percent,
+    ) {
+        return Ok(false);
+    }
+    let governance = crate::governance_api::load(state, tenant, collection).await?;
+    let sampling = value.sampling.as_ref().unwrap_or(&config.sampling);
+    if rules(config, sampling, governance.map(|g| g.revision))? != basis.rules {
+        return Ok(false);
+    }
+    let sampled = vocabulary_corpus::hashes(pool, tenant, collection, &value.sampled_sources, &[])
+        .await
+        .map_err(storage)?;
+    Ok(digest(&sampled)? == basis.sampled)
+}
+
 /// How many collections one look at a tenant reads.
 const BATCH: i64 = 50;
 
@@ -866,6 +935,9 @@ pub(crate) async fn automatic_batch(
                 }
                 continue;
             }
+            if held_back(state, tenant, &collection, &value, &config, &now).await? {
+                continue;
+            }
             seen = Some(now);
         }
         match tokio::time::timeout(
@@ -910,6 +982,29 @@ mod tests {
         assert_eq!(sample(candidates, &sampling), vec!["d", "a", "b"]);
     }
     #[test]
+    fn only_a_small_share_of_a_large_collection_is_held_back() {
+        for (before, now, percent, held) in [
+            (1_000, 1_009, 1.0, true),
+            (1_000, 1_010, 1.0, false),
+            (1_000, 991, 1.0, true),
+            (1_000, 990, 1.0, false),
+            // The same number with other documents.
+            (1_000, 1_000, 1.0, true),
+            // One document is the share of a hundred, so each change counts.
+            (100, 100, 1.0, false),
+            (101, 101, 1.0, true),
+            (0, 1, 100.0, false),
+            (20_000_000, 20_000_001, 0.0, false),
+            (20_000_000, 20_000_000, 0.0, false),
+        ] {
+            assert_eq!(
+                below_share(before, now, percent),
+                held,
+                "{before} {now} {percent}"
+            );
+        }
+    }
+    #[test]
     fn overlapping_or_instruction_shaped_groups_are_bounded() {
         assert!(validate_groups(&[vec!["request".into(), "application".into()]]).is_ok());
         assert!(validate_groups(&[vec!["request".into(), "REQUEST".into()]]).is_err());
@@ -918,5 +1013,7 @@ mod tests {
 }
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod share_tests;
 #[cfg(test)]
 mod turns_tests;

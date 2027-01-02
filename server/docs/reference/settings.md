@@ -254,6 +254,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_SECRET_ANTHROPIC` | credential | unset | yes | yes | Default Anthropic provider credential. |
 | `MUNARIUM_SECRET_OPENAI` | credential | unset | yes | yes | Default OpenAI provider credential. |
 | `MUNARIUM_SECRET_OPENROUTER` | credential | unset | yes | yes | Default OpenRouter provider credential. |
+| `MUNARIUM_VOCABULARY_CHANGE_PERCENT` | percentage | 1 | no | yes | Automatic vocabulary generation starts again once the number of documents in a collection has changed by this share since the last generation, or if a sampled document has changed. 0 starts it after every change. |
 
 ## MCP
 

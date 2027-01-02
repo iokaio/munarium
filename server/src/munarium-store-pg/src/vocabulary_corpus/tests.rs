@@ -119,8 +119,11 @@ async fn the_form_of_a_fingerprint_changes_only_where_no_server_pays_for_it() {
     }
 
     sqlx::query(
-        "INSERT INTO collection_vocabularies (tenant_id, collection_id, vocabulary, revision)
-         VALUES ($1, $2, jsonb_build_object('corpus_fingerprint', $3::text, 'status', 'ready'), 7)",
+        "INSERT INTO collection_vocabularies
+                (tenant_id, collection_id, vocabulary, revision, generated_from)
+         VALUES ($1, $2, jsonb_build_object('corpus_fingerprint', $3::text, 'status', 'ready'), 7,
+                 jsonb_build_object('fingerprint', $3::text, 'documents', 5,
+                                    'sampled', 's', 'rules', 'r'))",
     )
     .bind(&tenant)
     .bind(COLLECTION)
@@ -142,7 +145,12 @@ async fn the_form_of_a_fingerprint_changes_only_where_no_server_pays_for_it() {
         .await
         .unwrap();
         assert_eq!(stored, (expected.clone(), "ready".into(), 7));
+        let found = basis(pool, &tenant, COLLECTION, expected).await.unwrap();
+        assert_eq!(found.unwrap().documents, 5);
     }
+    // It belongs to the vocabulary with its fingerprint only.
+    let found = basis(pool, &tenant, COLLECTION, &old).await.unwrap();
+    assert_eq!(found, None);
 
     // Each change is seen in both forms, and undoing it is seen as well.
     for (change, undo) in [

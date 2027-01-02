@@ -1359,6 +1359,15 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(automatic_result.origin, "generated");
     assert_eq!(automatic_result.sampled_sources, vec![source.clone()]);
     assert_eq!(automatic_result.groups, vec![vec!["purchase order", "PO"]]);
+    let basis = munarium_store_pg::vocabulary_corpus::basis(
+        state.pg_pool().unwrap(),
+        &tenant,
+        &automatic.id,
+        &automatic_result.corpus_fingerprint,
+    )
+    .await
+    .unwrap();
+    assert_eq!(basis.unwrap().documents, 1);
     // Durable reads do not depend on an application-side dictionary.
     assert_eq!(
         crate::vocabulary_api::load(&state, &tenant, &collection.id)

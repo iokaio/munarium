@@ -2917,11 +2917,13 @@
         "lease_until": "timestamptz",
         "attempted_at": "timestamptz",
         "indexed_revision": "bigint",
-        "indexed_lengths": "bigint"
+        "indexed_lengths": "bigint",
+        "generated_from": "jsonb"
       },
       "content": "Authored/generated term groups, generation inputs/revisions/policy/index/source stamps and leases; terms are derived content.",
       "json_content": {
-        "vocabulary": "Authored/generated term groups, generation source/index/policy/revision stamps."
+        "vocabulary": "Authored/generated term groups, generation source/index/policy/revision stamps.",
+        "generated_from": "Corpus fingerprint, number of documents, and digests of the sampled sources and of the generation rules at the last generation."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "vocabulary",

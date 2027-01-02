@@ -79,7 +79,8 @@ reload the status before retrying.
 
 Generation is enabled by default for active collections, including existing collections
 after upgrade. Existing generated vocabularies refresh when bound source identities or
-hashes change. Manual term edits are retained until an explicit refresh; changing only
+hashes change, in a collection with more than 100 files only after
+[enough changes](#when-a-changed-collection-gets-new-terms). Manual term edits are retained until an explicit refresh; changing only
 enablement or sampling preserves the current origin. `enabled:false` stops vocabulary
 application and automatic generation while retaining terms. `auto_generate:false`
 stops background generation independently of whether saved terms are applied.
@@ -120,6 +121,25 @@ Generation still has a separate spending limit and each generated group must
 include wording found in its samples.
 This validation does not prove that every proposed synonym is semantically equivalent:
 review and edit the terms for the collection. Unrelated concepts should remain separate.
+
+### When a changed collection gets new terms
+
+The terms come from a few sampled files, so one more file in a large collection does
+not start another model call. Automatic generation starts again when
+
+- the number of files has changed by at least 1 percent since the last generation,
+- a sampled file was changed, removed or denied, or
+- any file has changed, and the sampling, model or governance settings are not those of
+  the last generation.
+
+Small changes add up, as Server compares with the last generation. Replacing files one
+for one does not change their number. If 1 percent is one file or less, which is so up
+to 100 files, every change starts a generation. The same holds until the next generation
+for terms that an earlier Server generated. Changed settings alone start none; refresh
+the collection to apply them at once. A refresh always generates.
+
+`MUNARIUM_VOCABULARY_CHANGE_PERCENT` sets the share for all tenants, from 0 to 100.
+With 0, every change starts a generation.
 
 ### Large collections
 

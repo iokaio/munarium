@@ -30,6 +30,12 @@ for registry availability, digests and public signing instructions. The detailed
   sampled ones change meanwhile. See
   [Large collections](docs/guides/collection-vocabularies.md#large-collections).
 
+- Automatic vocabulary generation now starts again only when the number of files in a
+  collection has changed by 1 percent, or a sampled file has changed. Previously one
+  new file among millions started another model call. Collections with up to 100 files
+  keep the earlier behavior. Set `MUNARIUM_VOCABULARY_CHANGE_PERCENT=0` to keep it for
+  all. See [When a changed collection gets new terms](docs/guides/collection-vocabularies.md#when-a-changed-collection-gets-new-terms).
+
 - Facts of a parent and a child version with the same sequence number now have a
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.

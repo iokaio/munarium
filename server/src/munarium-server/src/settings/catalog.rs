@@ -226,6 +226,7 @@ settings! {
         SECRET_ANTHROPIC: Credential, UNSET, Secret, "Default Anthropic provider credential.";
         SECRET_OPENAI: Credential, UNSET, Secret, "Default OpenAI provider credential.";
         SECRET_OPENROUTER: Credential, UNSET, Secret, "Default OpenRouter provider credential.";
+        VOCABULARY_CHANGE_PERCENT: Percent, "1", Value, "Automatic vocabulary generation starts again once the number of documents in a collection has changed by this share since the last generation, or if a sampled document has changed. 0 starts it after every change.";
     }
     "MCP" => {
         MCP: Choice, "disabled", Value, "Enables the optional MCP route.";

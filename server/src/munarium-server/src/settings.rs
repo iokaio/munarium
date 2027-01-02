@@ -38,6 +38,7 @@ pub(crate) enum Kind {
     File,
     List,
     Milliseconds,
+    Percent,
     Seconds,
     Text,
     TokenList,
@@ -60,6 +61,7 @@ impl Kind {
             Self::File => "file path",
             Self::List => "list",
             Self::Milliseconds => "milliseconds",
+            Self::Percent => "percentage",
             Self::Seconds => "seconds",
             Self::Text => "text",
             Self::TokenList => "token list",
@@ -233,6 +235,14 @@ where
         .map_err(|error| format!("{}: {error}", spec.name))
 }
 
+fn parse_percent(spec: Spec, input: &str) -> Result<f64, String> {
+    input
+        .parse()
+        .ok()
+        .filter(|percent| (0.0..=100.0).contains(percent))
+        .ok_or_else(|| format!("{} must be a number from 0 to 100", spec.name))
+}
+
 fn bool_value(input: &str) -> Option<bool> {
     match input {
         "true" | "1" => Some(true),
@@ -250,7 +260,9 @@ fn parse_diagnostics_bool(spec: Spec, input: &str) -> Result<bool, String> {
 }
 
 pub(crate) mod values {
-    use super::{catalog, parse_bool, parse_diagnostics_bool, parse_number, Setting};
+    use super::{
+        catalog, parse_bool, parse_diagnostics_bool, parse_number, parse_percent, Setting,
+    };
 
     macro_rules! numbers {
         ($($name:ident: $ty:ty),+ $(,)?) => {
@@ -292,6 +304,10 @@ pub(crate) mod values {
     pub(crate) const GATE_READS: Setting<munarium_store_pg::gate_reads::GateReads> = Setting {
         spec: catalog::GATE_READS,
         parse: parse_number,
+    };
+    pub(crate) const VOCABULARY_CHANGE_PERCENT: Setting<f64> = Setting {
+        spec: catalog::VOCABULARY_CHANGE_PERCENT,
+        parse: parse_percent,
     };
     pub(crate) const REQUIRE_UID: Setting<bool> = Setting {
         spec: catalog::REQUIRE_UID,
