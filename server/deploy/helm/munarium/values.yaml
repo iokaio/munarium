@@ -64,6 +64,11 @@ podDisruptionBudget:
 # without a labelSelector gets the one of the serving pods.
 topologySpreadConstraints: []
 
+# Opt into cross-zone placement and synchronous replication after checking
+# the disks, eligible nodes and remaining capacity. See README, Losing a zone.
+zones:
+  enabled: false
+
 # Disk of the node that the uploads and downloads of one Server pod may take
 # at the same time, in bytes (MUNARIUM_DOWNLOAD_DISK_BYTES). Raw evidence
 # uploads and original downloads pass through a file in /tmp. A transfer that

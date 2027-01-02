@@ -17,6 +17,13 @@ metadata:
   name: munarium-gateway
 spec:
   gatewayClassName: munarium-eg
+  {{- if include "munarium.zones" . }}
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: munarium-zone-proxy
+  {{- end }}
   listeners:
 {{- if include "munarium.gatewayTlsEnabled" . }}
     # 1.6.0: HTTPS to clients by default, terminated with this certificate.

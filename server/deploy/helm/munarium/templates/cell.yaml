@@ -7,6 +7,23 @@ metadata:
   name: munarium-cell-a
 spec:
   instances: {{ .Values.cell.instances }}
+  {{- if include "munarium.zones" . }}
+  {{- if ne (toString .Values.cell.instances) "3" }}
+  {{- fail "zones.enabled requires cell.instances=3 and three eligible zones" }}
+  {{- end }}
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: topology.kubernetes.io/zone
+  postgresql:
+    parameters:
+      synchronous_commit: "on"
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      failoverQuorum: true
+  {{- end }}
   imageName: {{ .Values.cell.imageName }}
   storage:
     size: {{ .Values.cell.storage }}

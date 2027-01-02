@@ -1363,6 +1363,78 @@ class Cluster(ThreadingHTTPServer):
         return out.stdout
 
 
+@unittest.skipUnless(HELM, "helm is not installed")
+class ZoneTests(unittest.TestCase):
+    ZONES = ["--set", "zones.enabled=true,cell.instances=3"]
+
+    def check_spread(self, doc, app):
+        self.assertIsNotNone(doc)
+        self.assertEqual(doc.count("topologyKey: topology.kubernetes.io/zone"), 1)
+        spread = doc.split("topologySpreadConstraints:", 1)[1]
+        for line in ("maxSkew: 1", "minDomains: 2", "whenUnsatisfiable: DoNotSchedule",
+                     "nodeTaintsPolicy: Honor", "matchLabelKeys: [pod-template-hash]",
+                     "labelSelector: { matchLabels: { app: " + app + " } }"):
+            self.assertIn(line, spread)
+
+    def test_placement_and_disruption_budgets(self):
+        docs = documents(*self.ZONES, *BUILDER, *COMPUTE, "--set",
+                         "builder.replicas=2,compute.replicas=2")
+        for app in ("munarium-server", "munarium-builder", "munarium-compute"):
+            self.check_spread(named(docs, "Deployment", app), app)
+            budget = named(docs, "PodDisruptionBudget", app)
+            self.assertIn("maxUnavailable: 1", budget)
+            self.assertIn("matchLabels: { app: " + app + " }", budget)
+        gateway = named(docs, "Gateway", "munarium-gateway")
+        self.assertIn("kind: EnvoyProxy\n      name: munarium-zone-proxy", gateway)
+        proxy = named(docs, "EnvoyProxy", "munarium-zone-proxy")
+        self.check_spread(proxy, "munarium-zone-proxy")
+        self.assertIn("envoyDeployment:\n        replicas: 2", proxy)
+        self.assertIn("envoyPDB:\n        maxUnavailable: 1", proxy)
+        cell = named(docs, "Cluster", "munarium-cell-a")
+        for line in ("instances: 3", "podAntiAffinityType: required",
+                     "topologyKey: topology.kubernetes.io/zone", 'synchronous_commit: "on"',
+                     "method: any", "number: 1", "dataDurability: required", "failoverQuorum: true"):
+            self.assertIn(line, cell)
+
+    def test_production_keeps_host_spread_and_autoscaler_floor(self):
+        docs = documents(*self.ZONES, "-f", str(PRODUCTION), "--set", "gateway.enabled=false")
+        pod = named(docs, "Deployment", "munarium-server")
+        self.check_spread(pod, "munarium-server")
+        self.assertIn("topologyKey: kubernetes.io/hostname", pod)
+        self.assertIsNone(named(docs, "EnvoyProxy", "munarium-zone-proxy"))
+        self.assertIn("minReplicas: 2", named(docs, "HorizontalPodAutoscaler", "munarium-server"))
+
+    def test_unsafe_settings_refused(self):
+        for args, why in [
+            (["--set", "cell.instances=2"], "cell.instances"),
+            (["--set", "replicas=1"], "replicas"),
+            (["--set", "strategy.type=Recreate"], "Recreate"),
+            (["-f", str(PRODUCTION), "--set", "autoscaling.minReplicas=1"], "autoscaling.minReplicas"),
+            (BUILDER, "builder.replicas"),
+            (COMPUTE, "compute.replicas"),
+            ([*COMPUTE, "--set", "compute.autoscaling.enabled=true,compute.autoscaling.maxReplicas=4"],
+             "compute.autoscaling.minReplicas"),
+            (["--set", "topologySpreadConstraints[0].topologyKey=topology.kubernetes.io/zone"],
+             "topologySpreadConstraints"),
+            (["--set", "podDisruptionBudget.enabled=true,podDisruptionBudget.maxUnavailable=2"],
+             "maxUnavailable"),
+        ]:
+            with self.subTest(args=args):
+                result = render(*self.ZONES, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(why, result.stderr)
+
+    def test_missing_zones_keeps_the_old_render(self):
+        for args in ([], ["-f", str(PRODUCTION)], [*BUILDER, *COMPUTE]):
+            before = render(*args, "--set", "zones=null")
+            after = render(*args, "--set", "zones.enabled=false")
+            self.assertEqual(before.returncode, 0, before.stderr)
+            self.assertEqual(after.returncode, 0, after.stderr)
+            self.assertEqual(before.stdout, after.stdout)
+            self.assertNotIn("failoverQuorum:", after.stdout)
+            self.assertNotIn("munarium-zone-proxy", after.stdout)
+
+
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class ScalingTests(unittest.TestCase):
     AUTO = ("-f", str(PRODUCTION))

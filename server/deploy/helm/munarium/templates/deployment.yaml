@@ -97,11 +97,37 @@ spec:
         fsGroup: 65532
         {{- end }}
         seccompProfile: { type: RuntimeDefault }
+      {{- if include "munarium.zones" . }}
+      {{- if include "munarium.autoscaling" . }}
+      {{- include "munarium.zoneFloor" (list "autoscaling.minReplicas" (dig "minReplicas" 2 .Values.autoscaling)) }}
+      {{- else }}
+      {{- include "munarium.zoneFloor" (list "replicas" .Values.replicas) }}
+      {{- end }}
+      {{- if eq (dig "type" "" (.Values.strategy | default dict)) "Recreate" }}
+      {{- fail "zones.enabled requires a rolling strategy, remove strategy.type=Recreate" }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- $rule := include "munarium.zoneRule" "munarium-server" }}
+        {{- $selector := dict "labelSelector" (dict "matchLabels" (dict "app" "munarium-server")) }}
+        {{- range .Values.topologySpreadConstraints }}
+        {{- $entry := merge (deepCopy .) $selector }}
+        {{- if eq .topologyKey "topology.kubernetes.io/zone" }}
+        {{- if ne (toJson $entry) (toJson (first (fromYamlArray $rule))) }}
+        {{- fail "zones.enabled conflicts with the zone rule in topologySpreadConstraints. Remove that entry to use the chart rule" }}
+        {{- end }}
+        {{- else }}
+        {{- toYaml (list $entry) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- $rule | nindent 8 }}
+      {{- else }}
       {{- with .Values.topologySpreadConstraints }}
+      {{- /* Existing constraints without zone mode. */}}
       topologySpreadConstraints:
         {{- range . }}
         {{- toYaml (list (merge (deepCopy .) (dict "labelSelector" (dict "matchLabels" (dict "app" "munarium-server"))))) | nindent 8 }}
         {{- end }}
+      {{- end }}
       {{- end }}
       containers:
         - name: munarium-server

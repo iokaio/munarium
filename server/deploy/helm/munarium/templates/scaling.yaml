@@ -47,6 +47,17 @@ spec:
   {{- end }}
 {{- end }}
 {{- $budget := .Values.podDisruptionBudget | default dict }}
+{{- if include "munarium.zones" . }}
+{{- if not $budget.enabled }}
+{{- $budget = dict "enabled" true "maxUnavailable" 1 }}
+{{- end }}
+{{- if and (not (kindIs "invalid" $budget.maxUnavailable)) (not (regexMatch "^[01]$" (toString $budget.maxUnavailable))) }}
+{{- fail "zones.enabled requires podDisruptionBudget.maxUnavailable of 0 or 1" }}
+{{- end }}
+{{- if and (not (kindIs "invalid" $budget.minAvailable)) (not (regexMatch "^[1-9][0-9]*$" (toString $budget.minAvailable))) }}
+{{- fail "zones.enabled requires podDisruptionBudget.minAvailable of at least 1" }}
+{{- end }}
+{{- end }}
 {{- if $budget.enabled }}
 {{- $least := $budget.minAvailable }}
 {{- $most := $budget.maxUnavailable }}

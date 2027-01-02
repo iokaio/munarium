@@ -58,6 +58,11 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
     spec:
+      {{- if include "munarium.zones" . }}
+      {{- include "munarium.zoneFloor" (list "builder.replicas" $replicas) }}
+      topologySpreadConstraints:
+        {{- include "munarium.zoneRule" "munarium-builder" | nindent 8 }}
+      {{- end }}
       {{- if .Values.workloadIdentity.clientId }}
       serviceAccountName: munarium
       {{- end }}

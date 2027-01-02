@@ -39,6 +39,15 @@ spec:
     metadata:
       labels: { app: munarium-compute }
     spec:
+      {{- if include "munarium.zones" . }}
+      {{- if include "munarium.scaleWorkers" . }}
+      {{- include "munarium.zoneFloor" (list "compute.autoscaling.minReplicas" (dig "minReplicas" 1 $c.autoscaling)) }}
+      {{- else }}
+      {{- include "munarium.zoneFloor" (list "compute.replicas" $replicas) }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- include "munarium.zoneRule" "munarium-compute" | nindent 8 }}
+      {{- end }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ $term }}

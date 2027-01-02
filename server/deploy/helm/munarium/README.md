@@ -76,12 +76,13 @@ digest value; use a Helm post-renderer to replace the image with
 | `image.repository` | _(required)_ | server image; `helm install` refuses without it |
 | `image.tag` | `"1.6.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
+| `zones.enabled` | `false` | [Spread replicas and require synchronous database writes](#losing-a-zone) |
 | `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`: the most Server processes that may share the database. Omitted or `auto`: `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when the builder group is enabled. A positive integer: that number. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
 | `database.poolerSecretName` / `database.poolerSecretKey` | _(empty)_ / `uri` | Secret and key with the connection URI of PgBouncer. Empty: Server connects to PostgreSQL itself. See [PgBouncer](#connect-through-pgbouncer) |
 | `resources` | `{}` | container resources of the serving pods, rendered verbatim. Without a memory limit Server uses 1 GiB for large requests, with one half of the limit, but at least 1 GiB. The program and its caches come on top, so set a limit of `2Gi` or more |
 | `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
-| `podDisruptionBudget.*` | disabled | how many serving pods a planned disruption may stop at once: `maxUnavailable` (`1`) or `minAvailable` |
-| `topologySpreadConstraints` | `[]` | spread of the serving pods over nodes or zones, rendered verbatim. An entry without a `labelSelector` gets the one of the serving pods |
+| `podDisruptionBudget.*` | disabled | zone mode always enables this budget. Set one limit for voluntary disruptions, `maxUnavailable` (`1`) or `minAvailable` |
+| `topologySpreadConstraints` | `[]` | spread of serving pods over nodes or zones. Zone mode adds a required zone rule and refuses conflicting entries. An entry without a `labelSelector` gets the one of the serving pods |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty allows one surge pod and zero unavailable with the queue, otherwise the Kubernetes default (25% surge) |
 | `downloadDiskBytes` | `17179869184` | `MUNARIUM_DOWNLOAD_DISK_BYTES` of each Server pod: the node disk, in bytes, that simultaneous raw uploads and original downloads may take. Only this budget limits them. The pod's `/tmp` is a disk-backed `emptyDir` whose own limit, 1 GiB higher, normally does not count these files. See [temporary disk](#temporary-disk) |
 | `mcp.setPolicy` | `null` | Optional [MCP collection policy](../../../docs/ops/mcp.md#collection-policy). The chart mounts the same read-only file on serving and builder pods and rolls both groups on changes. |
@@ -338,6 +339,130 @@ pods of an update. PostgreSQL's `max_connections` must be higher than that sum.
 **Disruption budget.** It applies to planned disruptions such as a node drain,
 not to updates, which follow `strategy`. With one serving pod,
 `maxUnavailable: 1` allows the only pod to stop.
+
+## Losing a zone
+
+Enable `zones.enabled` only after preparing **three independent zones**.
+Before relying on the result, check placement, perform a loss and return
+drill in a disposable installation and reconcile every acknowledged write.
+A successful render only checks configuration.
+
+Use Kubernetes 1.32 or later and CloudNativePG 1.28 or later. Choose a
+[currently supported pair](https://cloudnative-pg.io/docs/devel/supported_releases/).
+The chart needs [topology spread](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/)
+with `minDomains` (stable in 1.30), `nodeTaintsPolicy` (enabled by default
+from 1.26, stable in 1.33) and `matchLabelKeys` (enabled by default from
+1.27). Check these features and update the operator CRDs before upgrading.
+Use [Envoy Gateway 1.4 or later](https://gateway.envoyproxy.io/news/releases/notes/v1.4.0/)
+for `envoyPDB.maxUnavailable`. Check the Gateway's [EnvoyProxy parameters](https://gateway.envoyproxy.io/latest/tasks/operations/customize-envoyproxy/),
+including pod spread and the proxy disruption budget.
+
+### Before enabling zones
+
+1. In each zone verify eligible nodes, disk capacity and network access
+   for each workload. The two remaining zones must already have enough
+   ready capacity for peak traffic. Replacement pods can take minutes.
+   List each database and search disk, its zone and its pod's zone.
+   Use a storage class with `WaitForFirstConsumer` for new zonal disks.
+   If two database disks or both copies of an index are tied to the same
+   zone, add a replica elsewhere first. Wait for replication or index warmup,
+   verify the copy, then use the operator's replacement procedure to retire
+   the redundant replica and its disk. A stricter rule cannot move an
+   existing disk. Applying it too early can prevent a restart.
+2. For an upgrade from 1.6, take and verify a backup, follow the normal
+   database migrations and [move originals](../../../docs/guides/source-stores.md)
+   off private files. Use PostgreSQL or a store whose provider guarantees
+   durable writes across three zones, including evidence and published
+   index artifacts. Verify the storage class, redundancy and recovery
+   settings with the provider. Helm cannot establish those guarantees.
+   Zone placement changes no data format.
+3. Start with these values alongside the usual image and installation
+   settings. For each enabled builder or worker group set at least two
+   replicas. Keep builders on rolling updates so a rollout can leave one
+   available. Keep each search group warm in at least two zones.
+
+   For serving and compute autoscaling, set the minimum above the most
+   pods that can occupy one zone at peak. Spread rules place new pods
+   but do not control which pods disappear on scale-down. With a maximum
+   of six evenly spread across three zones, two pods can share a zone.
+   Raise `autoscaling.minReplicas` to at least three in that production
+   profile. Apply the same calculation to `compute.autoscaling.minReplicas`.
+   Recheck the distribution after rollouts and after a zone returns.
+   During the outage, six pods may have spread across just two zones.
+   Rebalance them before relying on the original minimum again.
+
+   ```yaml
+   zones:
+     enabled: true
+   cell:
+     instances: 3
+   replicas: 2
+   builder:
+     replicas: 2
+   compute:
+     replicas: 2
+   ```
+
+4. Verify the ready pods and their node zones after rollout, scale-down
+   and repair. A Deployment spreads each revision separately. Existing
+   host spread rules still apply. Remove a conflicting custom zone entry.
+   If a search Server reports an empty zone, check its node directly.
+   Kubernetes enables `PodTopologyLabels` by default from 1.35. Earlier
+   versions can leave the pod without its node's zone label.
+   Mark failed nodes unschedulable with a taint the pods do not tolerate.
+   A disruption budget protects the last ready member of a pair during
+   voluntary eviction. It cannot prevent an outage or an unsafe rollout.
+   Verify that the gateway controller actually placed the two proxy pods,
+   that the external load balancer and direct gRPC endpoint can route around
+   a lost zone, and that control-plane quorum survives. The chart runs no
+   database pooler. If using one, provide redundant instances in separate
+   zones behind a surviving address, with the same failover and drain checks.
+
+### During loss and return
+
+The cell places three instances in distinct zones. It requires a durable
+acknowledgment from one standby for every synchronous commit. Use
+[required durability](https://cloudnative-pg.io/docs/1.28/replication/)
+and the [stable failover quorum field](https://cloudnative-pg.io/docs/1.28/release_notes/v1.28/).
+Remove any older annotation that overrides the field. Check the actual
+synchronous standby and commit setting before admitting traffic.
+
+- Fence the failed zone, including old database connections and read
+  endpoints. A partitioned Server could otherwise miss a denial. If the
+  primary is lost, both replicas must be reachable for safe promotion in
+  this three-instance configuration. If one is being replaced, keep the
+  endpoint closed, restore the missing replica or its connectivity and
+  let the operator recheck quorum. Never promote an arbitrary survivor.
+- With no confirming standby, commits wait. **Do not cancel a waiting
+  commit or weaken synchronous replication.** Cancellation can end the
+  wait with a local commit and a warning before another zone has the
+  write. Restore the synchronous peer. If disconnecting is unavoidable,
+  treat the outcome as unknown and reconcile it before retrying.
+  Close the endpoint and stop writers if protection is uncertain.
+  The originals pause covers only uploads. A failover can undercount
+  provider calls in the current minute because that temporary counter
+  commits asynchronously.
+- Route requests to healthy serving pods. Use the other warm search copy
+  while a zonal disk is unavailable. Rebuild from a published version
+  where necessary. Builders and workers recover eligible work through
+  their leases. Check interrupted jobs and uncertain client results before
+  replay. Avoid publishing incomplete work.
+- Bring the failed zone back as a follower. Verify WAL catch-up, current
+  permissions, coverage of every index and the actual spread. Compare
+  every acknowledged fact, key, sequence, original digest and audit record
+  with receipts collected before and during the outage. Record recovery
+  time and reconcile all receipts before the next fault. Report the size
+  tested and distinguish a scaled-down rehearsal from a full-size drill.
+
+### Without Kubernetes
+
+Use the same placement on separate machines. Keep one PostgreSQL instance
+per zone with synchronous remote flush, a quorum-aware failover manager
+and fencing. Require the same object durability, redundant routing and
+poolers. Set `MUNARIUM_SERVER_ROLE` and `MUNARIUM_SERVER_ZONE` for the
+search fleet and verify the zones of live warmers. An empty zone means
+unknown. Use the host inventory for processes without warmers. Prove
+capacity and failover with the same drill.
 
 ## Temporary disk
 

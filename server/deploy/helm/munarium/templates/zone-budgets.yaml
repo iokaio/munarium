@@ -1,0 +1,16 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if include "munarium.zones" . }}
+{{- range $app, $enabled := dict "munarium-builder" (include "munarium.builderEnabled" .) "munarium-compute" (include "munarium.computeEnabled" .) }}
+{{- if $enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $app }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: {{ $app }} }
+{{- end }}
+{{- end }}
+{{- end }}
