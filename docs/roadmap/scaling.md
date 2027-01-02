@@ -10,6 +10,18 @@ Nothing on this page is decided. Recommendations, priorities and S/M/L sizes
 are engineering judgments, not measured capacity or delivery commitments.
 Accepted decisions in the linked roadmaps remain in force.
 
+**Server 1.7.** The Server sections below review 1.6. What Server 1.7 does
+for scale is in [the scaling levels](../../server/docs/scaling/README.md):
+four levels from small to extra large, what each runs on, the state of the
+work and how a level is proved. Where this page and those pages differ on
+Server 1.7, those pages govern. Matrix and the suite-wide units stay as
+proposed here. The Lens section describes the snapshot named below; since
+then Lens groups the compatible inputs of one request on a graphics
+processor where its FP16 graph passes the check at startup, reserves
+capacity for small requests and bounds its tokenizer queue. That is the
+first step of SC11; session pools (SC10) and batching across requests
+remain proposed.
+
 **Revisions read.** The current-state review used Server
 `a488f94e689e66dfacb32093c41898da9d485490`, Matrix
 [`6c8468c50235b74212408c44ecb193dc8b8a7e1d`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/README.md)
@@ -415,7 +427,9 @@ cost authority and expiry; this plan authorizes no such run.
 
 These are planning stages, not licensed tiers or supported numerical limits.
 SC12 supplies numerical thresholds only after measurement. Each selected unit
-also needs the prerequisites in the work table.
+also needs the prerequisites in the work table. For Server 1.7 the
+[scaling levels](../../server/docs/scaling/README.md) give each level its
+sizes and rates as targets; they are not measured capacity either.
 
 | Stage | Typical pressure | Deployment/configuration now | Proposed work to select |
 |---|---|---|---|
@@ -457,7 +471,11 @@ feature code at the boundaries the architecture plan names.
 
 ## Decisions needed
 
-1. **First scale target.** Use the [named Server workloads](../../server/tools/capacity.json)
+1. **First scale target.** For Server 1.7 the targets are the four
+   [scaling levels](../../server/docs/scaling/README.md) and their
+   [tests](../../server/docs/scaling/tests.md); the older, smaller workloads
+   that follow remain for comparison between releases.
+   Use the [named Server workloads](../../server/tools/capacity.json)
    and [receipt guide](../../server/docs/guides/measuring-performance.md#13-run-a-named-server-workload).
    The small, medium and large cases respectively use 1/3/10 tenants,
    10/100/1,000 users, 5/25/100 collections and 2,000/50,000/500,000

@@ -12,6 +12,8 @@ Choose a starting point for your role:
   [client libraries](../../clients/README.md) and [API reference](api/rest.md).
 - **Operating a service:** [container setup](../CONTAINER.md),
   [deployment](ops/deployment-runbook.md) and [backup/restore](ops/backup-restore.md).
+- **Planning capacity:** [the four scaling levels](scaling/README.md), what each
+  runs on and what is tested.
 
 For the published Server image, follow the [installation guide](guides/getting-started.md). The
 [1.3 release guide](guides/server-1.3.md) records release qualification and upgrade steps. The isolated Ollama evaluation
@@ -62,6 +64,15 @@ and API references when applying them to a new deployment.
 | [api/openapi.json](api/openapi.json) | [Generated from Server routes](guides/validation.md#regenerate-the-server-api-files), CI drift-checked — never hand-edit |
 | [route-index.py](route-index.py) | **Generator** (2026-09-02) for the developers guide's Appendix F route index from `api/openapi.json`; the server crate's `docs_coverage` tests fail `cargo test` when that appendix, `api/rest.md` or `api/errors.md` fall behind the served routes and slugs |
 | [api/grpc-reference.md](api/grpc-reference.md) | [Generated from proto descriptors](guides/validation.md#regenerate-the-server-api-files), CI drift-checked — never hand-edit |
+
+## Scaling
+
+| Document | What it is |
+|---|---|
+| [scaling/README.md](scaling/README.md) | The four scaling levels of Server 1.7, small to extra large: what each runs on, where it ends, the work and its state, and how a level is proved |
+| [scaling/sizing.md](scaling/sizing.md) | The calculations behind the machines of each level: search indexes, the load on the primary, Code Mode workers, Lens and storage |
+| [scaling/moving.md](scaling/moving.md) | Daily growth, what may be deleted, the backup rule, and moving an installation from one level to the next |
+| [scaling/tests.md](scaling/tests.md) | What a level test contains, what the runner does of it today, where it can run, and its estimated machines and hours |
 
 ## Guides
 

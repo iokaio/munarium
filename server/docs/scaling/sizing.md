@@ -1,0 +1,137 @@
+# Sizing the scaling levels
+
+This page gives the calculations behind the machines that
+[the scaling levels](README.md) name. Numbers are marked **(m)** measured,
+**(c)** calculated from the stated inputs and **(a)** assumed. None was
+measured at the size of a level: take the results as the place to start
+measuring, not as a capacity.
+
+## Search
+
+A collection is searched in PostgreSQL or in an index of sealed parts that a
+Server holds on its own disk ([Datastore guide](../guides/datastore.md)).
+
+**Search in PostgreSQL** serves small, medium and small collections at every
+level. A search by learned vectors there scans one index version exactly:
+about 1 GB for 250,000 passages and about 8 GB for 2 million (c: a vector of
+1,024 numbers of four bytes for each passage). The boundary above which a
+collection belongs in parts is assumed at 100,000 passages for learned
+vectors and 2 million for words (a) until it is measured.
+
+**The index in parts at large.** One copy of the index for 60 million
+passages is 153 to 155 GB on disk, and 399 to 401 GB with full vectors (c).
+About 69 GB of it, the codes and the graph of all collections, must stay in
+memory for full speed (c). If each of 8 to 12 Servers held a copy, the same
+index would take 1.2 to 1.9 TB of disk and 550 to 830 GB of memory. A Server
+that starts with an empty disk must first copy what it serves: 13 to 33
+minutes for one copy at 200 MB a second (c, the rate assumed). Such a Server
+cannot be relied on to carry its share of a ten-minute peak in time; a
+Server that restarts reuses its local files. Two search Servers hold two
+copies: 306 to 310 GB of disk, 798 to 802 GB with full vectors, and 138 GB
+in memory together (c). A serving Server holds none.
+
+**At extra large** the parts for 200 million passages are divided over four
+groups of two search Servers: about 128 GB of disk, 332 GB with full vectors,
+and 58 GB in memory for each Server (c). Recall and speed at 20 million
+passages in one collection are not measured.
+
+Vectors from [Lens](../guides/lens.md) have 768 numbers; the figures above
+assume 1,024.
+
+## The one primary
+
+Every protected request needs the PostgreSQL primary for its access decision
+and its audit record. Rights, denial and retention of the actual result are
+read on the primary again before protected content is released, so a replica
+never decides what a caller may read. Replicas add capacity for data and
+none for decisions. In this source tree only eligible word search candidates
+can come from a standby, and only when the Servers connect to the primary
+directly ([replica reads](../guides/replica-reads.md)).
+
+What reaches the primary at extra large, 3,000 requests a second, before
+audit has a database of its own (c):
+
+| Term | A second | Basis |
+|---|---|---|
+| Decision statement | 3,000 | one for each request; upper bound |
+| Check of the result | about 800 | searches, turns and originals, whose result names documents that the decision could not know (a) |
+| Writes of the requests | about 1,500 | appends, turns, sessions, documents and tokens; about 1,300 of them commit durably (a) |
+| Code Mode queue | 1,200 | 8 calls for a run (m, counted on one installation); 150 runs a second |
+| **These four** | **6,500** | |
+| Token read before the body | 400 to 1,200 | 400 if only people's requests carry issued tokens; 1,200 if applications use them as well (a) |
+| Request quota | about 10 | refills early in the minute for a tenant that uses a limit of 180,000 requests a minute (a); about 12 a second over a minute that it uses up (c) |
+| Audit operations | 4,120 to 4,270 | a result for each request, 3,000, and an admission before every request that is not a plain read, the 600 searches included, and before every original: 1,120 (a). The higher figure adds an admission for each of the 150 Code Mode runs |
+
+| Configuration | Operations a second | Durable commits a second, if each audit operation committed alone |
+|---|---|---|
+| People's tokens only, the lower admissions | 11,030 | 5,430, of them audit 76 percent |
+| Application tokens, the higher admissions | 11,980 | 5,580 |
+
+These are operations. Audit records that wait together share a commit, so
+the number of commits and of flushes of the log is lower, and how much lower
+is not measured. At the peak most terms double. With audit in a database of
+its own, 6,910 and 7,710 operations a second remain on the main primary
+under the same assumptions (c).
+
+Whether one primary carries this for a tenant that holds 80 percent of the
+load is not known. A test of the primary alone, at the extra large rate and
+without the documents of the level, is planned before anything else of extra
+large is measured ([the level tests](tests.md)).
+
+## Serving Servers and connections
+
+The numbers of serving Servers, 2 to 3 at medium, 4 to 12 at large and 12 to
+50 at extra large, are assumed (a); the level tests give the first measured
+ones. A Server sizes its database pool, its request slots and its request
+memory together. With a direct connection to the primary it also reports
+whether all planned Servers fit the database
+([pool math](../ops/clustering.md#pool-math)). Through
+[PgBouncer](../ops/connection-pooler.md) it cannot know that: budget the
+pooler by the rule on its page. A Server behind a pooler reads nothing from
+a standby in this source tree.
+
+## Code Mode workers
+
+A program runs on one processor core. On the machine on which the recorded
+programs were measured, the program that uses up the work limit takes 22 to
+24 of its 30 seconds (m). The figures below assume workers whose single core
+is at least 0.9 as fast (a): at 0.85 the same program would take 26 to 28
+seconds (c), with little left of its limit. Measure a candidate machine
+before you size by them.
+
+Workers at the peak, before headroom (c):
+
+| | Small | Medium | Large | Extra large |
+|---|---|---|---|---|
+| The recorded programs | 1 of 4 processors | 1 of 8 | 4 of 8 | 10 of 8 |
+| If 7 percent of the runs were large programs that take 22 s and succeed (a) | 1 of 5, or 2 of 4 | 6 of 8 | 14 of 16 | 40 of 16 |
+
+The second row is a supposition: the long program that was measured ran into
+its work limit and did not succeed.
+[Code Mode operations](../ops/code-mode.md) describes the queue and the
+worker settings.
+
+## Lens and the answering model
+
+On a graphics processor Lens groups the compatible inputs of one request
+when its FP16 graph passes the check at startup. Otherwise, and always on
+processors, it embeds and scores one text for each call and scales by
+several copies behind one address. The number of Lens machines for a level
+is not calculated here: it depends on the model and the device, and neither
+was measured at a level's rate. What Lens must carry can be calculated:
+embedding the 200 million passages of extra large once, within 30 days, is
+about 77 passages a second (c).
+
+The Server's limit of model calls in flight is
+`MUNARIUM_INFERENCE_CONCURRENCY` (default 8). Size it as calls a second
+times the seconds that one call takes.
+
+## Storage
+
+| | Small | Medium | Large | Extra large |
+|---|---|---|---|---|
+| Originals | 50 GB | 500 GB | 3 TB | 10 TB |
+| New documents a day (a) | 1,000 | 10,000 | 60,000 | 200,000 |
+
+What the database and the object store gain each day, and what may be
+deleted, is in [growth](moving.md#growth).
