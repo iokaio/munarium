@@ -368,6 +368,14 @@ class CatalogTests(unittest.TestCase):
         local = (ROOT / "server/gates.ps1").read_text(encoding="utf-8")
         self.assertRegex(local, r"(?m)^ +Add-CatalogSteps @\([^)]*'regenerate\.regression'")
 
+    def test_workspace_gate_runs_every_test_program(self):
+        step = catalog_step(load(), "tests.workspace")
+        self.assertEqual(
+            step["commands"], [["cargo", "test", "--workspace", "--no-fail-fast"]]
+        )
+        self.assertTrue(step["required"])
+        self.assertEqual(step["cwd"], "server")
+
     def test_code_mode_gate_lists_its_tests_and_then_runs_them(self):
         catalog = load()
         for step_id, command, before in (
@@ -950,6 +958,9 @@ class CatalogTests(unittest.TestCase):
             lambda c: catalog_step(c, "regenerate.regression").update(required=False),
             lambda c: catalog_step(c, "regenerate.regression").update(commands=[["true"]]),
             lambda c: catalog_step(c, "regenerate.regression")["commands"][0].extend(["-k", "inventory"]),
+            # A failing test program does not hide the ones after it.
+            lambda c: catalog_step(c, "tests.workspace")["commands"][0].remove("--no-fail-fast"),
+            lambda c: catalog_step(c, "tests.workspace")["commands"][0].append("--lib"),
             # Code Mode: the feature, the whole library, and the check before it.
             lambda c: c["steps"].remove(catalog_step(c, "tests.code-mode")),
             lambda c: catalog_step(c, "tests.code-mode").update(required=False),

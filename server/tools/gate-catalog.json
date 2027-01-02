@@ -459,7 +459,8 @@
         [
           "cargo",
           "test",
-          "--workspace"
+          "--workspace",
+          "--no-fail-fast"
         ]
       ],
       "cwd": "server",
