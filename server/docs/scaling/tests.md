@@ -62,16 +62,29 @@ run of one variant.
   tenants by the shares of the level; offer the mix in both windows, look up the audit record of every request it counts,
   download originals and compare their digests, start Code Mode runs, and
   write a receipt that names everything the run did not show.
+- **It checks each Server that you name:** for a level, give `--ops` once for
+  each Server. Before and after the two windows the runner reads from each the
+  name of its process, whether it checks appends, and how many reads it has made
+  for those checks. A Server stays in `level.not_reached` unless the same
+  process answered both times and for no other address given, the check of appends was
+  on, and the difference shows at least one read by key and no read of a whole
+  ledger or for comparison (`append_checks` in the receipt). The counts are of
+  the whole process: they include appends that the run did not send. This has
+  not been run against two real Servers.
 - **It only records what the person declares:** the request quota on or off
   and a sudden stop. For the Server-count runs it checks the configured
-  number and not which Servers took part.
+  number. It does not show which Server answered the other requests, and it
+  cannot see a Server that `--ops` does not name.
 - **It does not yet:** send from several processes or machines, which the
   rates of large and extra large need; run the mix against an installation
   configured with more than one Server, except in the Server-count runs;
-  check that the installation is configured as its level requires; or put the receipts
-  of a series together. Every receipt today also names limits of the
-  fixture that hold in any run, so **no receipt can show a level yet**. All
-  of this is in work.
+  check that the installation is configured as its level requires; or put the
+  receipts of a series together. All of this is in work.
+
+`level.shown` in a receipt speaks of its one run: it is true only when the run
+completed, nothing is in `level.not_reached` and no goal is missed. It is not
+the proof of a level, which needs the whole series. No run at full size has
+been made.
 
 A run with divided sizes, shortened windows or a variant shows a shape and
 never a level.
