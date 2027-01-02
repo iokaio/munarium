@@ -11,8 +11,11 @@ import contextlib
 import hashlib
 import io
 import json
+import multiprocessing
 import os
 import re
+import struct
+import sys
 import tempfile
 import threading
 import time
@@ -57,6 +60,9 @@ class StandIn(ThreadingHTTPServer):
         stored_quota=0,
         other_runbook=0,
         refuse_upload=0,
+        lost_fact="",
+        added_fact="",
+        same_version=0,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
@@ -79,6 +85,9 @@ class StandIn(ThreadingHTTPServer):
             "quota": stored_quota,
             "runbook": other_runbook,
             "upload": refuse_upload,
+            "lost": lost_fact,
+            "added": added_fact,
+            "version": same_version,
         }
         self.lock = threading.Lock()
         self.log = {}
@@ -90,6 +99,9 @@ class StandIn(ThreadingHTTPServer):
         # credential has stored.
         self.uploads = 0
         self.stored = Counter()
+        # Facts of the build that arrived, and lineages that were asked for.
+        self.fills = 0
+        self.versions = 0
         self.tables = {}
         self.providers = []
         self.refused = 0
@@ -99,6 +111,11 @@ class StandIn(ThreadingHTTPServer):
         self.runbooks = {}
         self.sessions = {}
         self.answer = "Cedar stand-in"
+
+    def handle_error(self, request, client_address):
+        # A writer that was stopped leaves its connection; that is no fault.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
     def note(self, **entry):
         # Three records share each instant, as rows of one batch do.
@@ -386,8 +403,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {})
         elif path == "/v1/versions":
             with server.lock:
-                version = f"v{len(server.facts)}"
-                server.facts[version] = []
+                server.versions += 1
+                if server.versions == server.faults["version"]:
+                    # The lineage that the call before it made, once more.
+                    version = f"v{len(server.facts) - 1}"
+                else:
+                    version = f"v{len(server.facts)}"
+                    server.facts[version] = []
             self.reply(200, {"version_id": version})
         elif path.endswith("/claims"):
             if not body["key"].startswith("k"):
@@ -395,6 +417,8 @@ class Handler(BaseHTTPRequestHandler):
                 if n == server.faults["append"]:
                     return self.problem(500, "storage")
             with server.lock:
+                server.fills += body["key"].startswith("k")
+                kept = body["key"] != server.faults["lost"]
                 facts = server.facts[path.split("/")[3]]
                 claim = dict(
                     body,
@@ -404,7 +428,13 @@ class Handler(BaseHTTPRequestHandler):
                     status="accepted",
                     provenance="witnessed",
                 )
-                facts.append(claim)
+                # A fact that is acknowledged and not kept: the next one
+                # of its lineage gets its sequence number again.
+                if kept or not body["key"].startswith("k"):
+                    facts.append(claim)
+                if body["key"] == server.faults["added"]:
+                    # A fact above it that no writer of the build sent.
+                    facts.append(dict(claim, key="stray", seq=len(facts) + 1))
             self.reply(200, {"claim": claim})
         elif path.startswith("/v1/runbooks/"):
             name = path.split("/")[3]
@@ -671,7 +701,7 @@ def sketch(case):
         "prefix": "orchard",
         "verified_chunks": 30,
         "facts_loaded": 16,
-        "fixture": {"largest_collection": 10, "largest_lineage": 10},
+        "fixture": {"largest_collection": 10, "largest_lineage": 10, "writers": 1},
         "started_utc": "2027-01-01T00:00:00Z",
     }
     return level, data
@@ -867,6 +897,8 @@ class Reuse(unittest.TestCase):
             # that agrees with itself in everything else.
             (True, foreign),
             (True, lambda saved: saved.pop("built")),
+            # and a build that does not name its writers.
+            (True, lambda saved: saved["built"].pop("writers")),
         ):
             with self.assertRaises(cap.Broken) as caught:
                 changed(change, sealed)
@@ -1178,6 +1210,541 @@ class Sizes(unittest.TestCase):
         self.assertEqual(tenant.groups, [cols])
 
 
+class Writers(unittest.TestCase):
+    """The build with several writer processes side by side."""
+
+    def test_several_writers_load_the_same_documents(self):
+        def loaded(writers):
+            case = dict(small(3, 1, tenants=2, generators=writers), documents=40)
+            with serving() as server:
+                origin = cap.target(f"http://127.0.0.1:{server.server_port}", None)
+                client = cap.Client(origin, [None, None])
+                tenants = []
+                for i in range(2):
+                    cols = [f"t{i}c{j}" for j in range(3)]
+                    rw, manager = (f"rw{i}", "writer", i), (f"mgmt{i}", "manager", i)
+                    tenant = cap.Tenant(
+                        client.call, rw, manager, cols, [], case["seed"]
+                    )
+                    tenant.kb = case["document_kb"]
+                    tenants.append(tenant)
+                data = {"loaded": 0}
+                with contextlib.closing(client):
+                    digest = cap.load_documents(case, client, tenants, data)
+                    self.assertEqual(data.pop("fixture"), {"writers": writers})
+                    # Several writers leave no record for later: each was
+                    # looked up by the process that started them.
+                    self.assertEqual(any(client.pending), writers == 1)
+                    for tenant in tenants:
+                        client.drain(tenant.manager)
+                self.assertEqual(client.checked, 40)
+                kept = {
+                    col: sorted((row[0], row[2]) for row in rows)
+                    for col, rows in server.documents.items()
+                }
+            held = [(t.sources, dict(t.counts), t.sent) for t in tenants]
+            return digest, data, held, kept
+
+        one, three = loaded(1), loaded(3)
+        self.assertEqual(one, three)
+        self.assertEqual(one[1], {"loaded": 40})
+        # The largest collection first, the rest spread over the others.
+        self.assertEqual(max(len(rows) for rows in one[3].values()), 8)
+        self.assertEqual(sum(sent[2] for _, _, sent in one[2]), 40 * 4000)
+
+    def test_the_facts_of_a_lineage_arrive_in_order_whatever_the_writers(self):
+        shapes = []
+        for writers in (1, 3):
+            case = small(3, 1, tenants=2, generators=writers)
+            run = Run(case)
+            self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+            self.assertEqual(run.receipt["fixture"]["writers"], writers)
+            built = []
+            for facts in run.server.facts.values():
+                keys = [fact["key"] for fact in facts]
+                fill = [key for key in keys if key.startswith("k")]
+                # Complete and in order, and before every fact of the windows.
+                self.assertEqual(fill, [f"k{n}" for n in range(len(fill))])
+                self.assertEqual(keys[: len(fill)], fill)
+                built.append(len(fill))
+            self.assertEqual(sorted(built), sorted(cap.lineage_sizes(case)))
+            self.assertEqual(run.receipt["facts_loaded"], case["facts"])
+            # The reads of the windows were compared with what was written.
+            self.assertTrue(run.rows(kind="fact_read", outcome="completed"))
+            shapes.append(sorted(built))
+        self.assertEqual(*shapes)
+
+    def test_a_fact_out_of_order_or_not_kept_fails_the_build(self):
+        # The long lineage has the keys k0 to k9, the others k0 and k1. A
+        # fact in its middle that is acknowledged and not kept gives the next
+        # one its sequence number again, which the writer of the lineage
+        # sees. Its last fact has none after it: only the reading after the
+        # build shows that it is missing.
+        for writers in (1, 3):
+            for key, failure in (("k4", "history"), ("k9", "facts")):
+                with self.subTest(writers=writers, key=key):
+                    case = small(3, 1, tenants=2, generators=writers)
+                    run = Run(case, lost_fact=key)
+                    self.assertEqual((run.exit, run.receipt["failure"]), (1, failure))
+                    self.assertEqual(run.receipt["stage"], "facts")
+        # Every append is acknowledged in order, and the facts that are read
+        # afterwards are not the ones that the writers reported.
+        run = Run(small(3, 1, tenants=2, generators=3), old_facts=True)
+        self.assertEqual((run.exit, run.receipt["failure"]), (1, "facts"))
+
+    def test_a_fact_that_no_writer_sent_or_a_lineage_given_twice_fails_the_build(self):
+        for writers in (1, 3):
+            for fault in ({"added_fact": "k9"}, {"same_version": 2}):
+                with self.subTest(writers=writers, fault=fault):
+                    run = Run(small(3, 1, tenants=2, generators=writers), **fault)
+                    self.assertEqual((run.exit, run.receipt["failure"]), (1, "facts"))
+                    self.assertEqual(run.receipt["stage"], "facts")
+
+    def test_a_build_takes_only_the_facts_that_its_writer_reported(self):
+        rows = [
+            {
+                "version_id": "v",
+                "status": "accepted",
+                "claim_type": "fact",
+                "subject": "orchard",
+                "value": "cedar",
+                "seq": n + 1,
+                "key": f"k{n}",
+            }
+            for n in range(4)
+        ]
+        tail = [[n + 1, f"k{n}"] for n in range(3)]
+        proof = {"id": "v", "count": 3, "top": 3, "tail": tail, "open": []}
+        t = types.SimpleNamespace(rw=None, call=lambda who, path: {"facts": rows})
+        # A later run takes a fact above the newest known one as what a run
+        # that ended early left. A build that has just ended does not.
+        self.assertEqual(cap.Level.known(t, proof)["count"], 4)
+        with self.assertRaises(cap.Broken):
+            cap.Level.known(t, proof, exact=True)
+        del rows[-1]
+        self.assertEqual(cap.Level.known(t, proof, exact=True)["count"], 3)
+
+    def test_a_writer_reports_what_was_acknowledged_before_a_failure(self):
+        case = dict(small(3, 1, tenants=2), documents=40)
+
+        def writing(stage, **faults):
+            with serving(**faults) as server:
+                origin = cap.target(f"http://127.0.0.1:{server.server_port}", None)
+                client = cap.Client(origin, [None, None])
+                tenants = []
+                for i in range(2):
+                    cols = [f"t{i}c{j}" for j in range(3)]
+                    rw = (f"rw{i}", "writer", i)
+                    tenant = cap.Tenant(client.call, rw, None, cols, [], case["seed"])
+                    tenant.kb = case["document_kb"]
+                    tenants.append(tenant)
+                said = []
+                with contextlib.closing(client), self.assertRaises(Exception) as e:
+                    cap.STAGES[stage](case, client, tenants, 0, 1, said.append)
+                # Nothing is left with the writer: all of it was reported.
+                self.assertFalse(any((*client.pending, *client.maybe)))
+            return said, e.exception
+
+        # The third upload is refused: the two before it are reported with
+        # their records and with the bytes that were sent, then the failure.
+        said, failure = writing("documents", refuse_upload=3)
+        self.assertEqual((type(failure), failure.status), (cap.Problem, 503))
+        self.assertEqual([message[0] for message in said], ["documents"])
+        self.assertEqual([row[0] for row in said[0][2]], [0, 1])
+        # A refusal at the door has no record to look for. It is counted
+        # by its name and goes with the report.
+        records, early = said[0][1]
+        self.assertEqual([r[3] for r in records], [200, 200])
+        self.assertEqual(early, {"overloaded": 1})
+        # Three uploads were sent whole, the refused one among them, and two
+        # were accepted.
+        self.assertEqual(sum(sent[0] for sent in said[0][3]), 3 * 4000)
+        self.assertEqual(sum(sent[2] for sent in said[0][3]), 2 * 4000)
+        # The sixth fact of the long lineage gets the number of the fifth.
+        said, failure = writing("facts", lost_fact="k4")
+        self.assertEqual((type(failure), str(failure)), (cap.Broken, "history"))
+        self.assertEqual([(message[0], message[2]) for message in said], [("facts", 5)])
+        self.assertEqual(len(said[0][1][0]), 7)
+
+    def test_the_number_of_generators_is_bounded(self):
+        self.assertEqual(cap.load_level("level-small")["generators"], 1)
+        self.assertEqual(cap.load_level("level-small", generators=8)["generators"], 8)
+        for count in (0, 65, 2.0, True):
+            with self.assertRaises(ValueError):
+                cap.load_level("level-small", generators=count)
+
+
+class Played:
+    """Stands in for the processes of the writers and for their pipes. Each
+    writer says what its script holds. After that its pipe ends if its
+    process has ended, and says nothing until the process is ended if not;
+    EOFError in a script is a pipe that ended."""
+
+    class Line:
+        def __init__(self, said, ended):
+            self.said, self.ended, self.closed = list(said), ended, False
+
+        def recv(self):
+            if not self.said:
+                self.ended.wait()
+                raise EOFError
+            if self.said[0] is EOFError:
+                raise EOFError
+            return self.said.pop(0)
+
+        def close(self):
+            self.closed = True
+
+    class Worker:
+        def __init__(self, code, stuck=False):
+            # None is a process that does not end by itself, and not when
+            # it is asked to. A stuck one cannot be stopped at all.
+            self.exitcode, self.calls, self.stuck = code, [], stuck
+            self.ended = threading.Event()
+            self.after = self.ended.set
+            if code is not None:
+                self.ended.set()
+
+        def start(self):
+            self.calls.append("start")
+
+        def is_alive(self):
+            return self.exitcode is None
+
+        def terminate(self):
+            self.calls.append("terminate")
+            if self.stuck:
+                raise OSError("denied")
+
+        def kill(self):
+            self.calls.append("kill")
+            if self.stuck:
+                raise OSError("denied")
+            self.exitcode = -9
+            self.after()
+
+        def join(self, timeout=None):
+            self.calls.append("join")
+
+    def __init__(self, *writers, quiet=30, reading=0):
+        """`quiet` stands for the seconds that a writer may be silent and
+        `reading` for those that one reading of the audit report takes."""
+        self.workers = [self.Worker(*how) for _, *how in writers]
+        self.lines = [
+            self.Line(said, worker.ended)
+            for (said, *_), worker in zip(writers, self.workers)
+        ]
+        self.made = 0
+        self.quiet, self.reading = quiet, reading
+        self.drained = []
+
+    def Pipe(self, duplex=False):
+        return self.lines[self.made], types.SimpleNamespace(close=lambda: None)
+
+    def Process(self, target, args, daemon):
+        self.made += 1
+        return self.workers[self.made - 1]
+
+    @contextlib.contextmanager
+    def on(self):
+        """A client and two tenants for a stage that these writers play."""
+        origin = cap.target("http://127.0.0.1:9", None)
+        client = cap.Client(origin, [None, None])
+
+        def drain(manager, wait=10, lost=None, deep=False):
+            self.drained.append((manager[2], wait, deep))
+            time.sleep(self.reading)
+            client.pending[manager[2]].clear()
+
+        client.drain = drain
+        tenants = []
+        for i in range(2):
+            rw, manager = (f"rw{i}", "writer", i), (f"mgmt{i}", "manager", i)
+            cols = [f"t{i}c{j}" for j in range(3)]
+            tenants.append(cap.Tenant(client.call, rw, manager, cols, [], 1))
+        with (
+            patch.object(cap.multiprocessing, "get_context", lambda kind: self),
+            patch.object(cap, "QUIET", self.quiet),
+        ):
+            yield client, tenants
+
+
+NONE = [[], {}]
+
+
+class WriterProcesses(unittest.TestCase):
+    """What the process that starts the writers does when one of them fails,
+    ends or says nothing. The processes are played."""
+
+    def stage(self, *writers, played=None, **how):
+        played, note, took = played or Played(*writers, **how), {}, []
+        failure = None
+        start = time.monotonic()
+        with played.on() as (client, tenants):
+            try:
+                cap.side_by_side(
+                    client,
+                    tenants,
+                    {},
+                    "facts",
+                    len(played.workers),
+                    lambda *message: took.append(message),
+                    note,
+                )
+            except (cap.Broken, cap.Problem) as e:
+                failure = e
+        self.took = time.monotonic() - start
+        return played, note, took, failure
+
+    def test_writers_that_end_well_are_read_once_for_all(self):
+        played, note, took, failure = self.stage(
+            ([["facts", NONE, 3], ["done", NONE]], 0), ([["done", NONE]], 0)
+        )
+        self.assertIsNone(failure)
+        self.assertEqual((note, took), ({"writers": 2}, [("facts", 3)]))
+        # One deep reading for each tenant, none by a writer.
+        self.assertEqual(
+            played.drained, [(0, played.quiet, True), (1, played.quiet, True)]
+        )
+        for worker, line in zip(played.workers, played.lines):
+            self.assertEqual(worker.calls, ["start", "join", "join"])
+            self.assertTrue(line.closed)
+
+    def test_a_writer_that_says_nothing_ends_the_stage(self):
+        played, note, _, failure = self.stage(
+            ([["done", NONE]], 0), ([], None), quiet=0.3
+        )
+        self.assertEqual(str(failure), "writer")
+        self.assertEqual(note, {"writers": 2, "unreported_writers": 1})
+        # It was waited for as long as a writer may be silent, and not for
+        # a multiple of that.
+        self.assertTrue(0.3 <= self.took < 3, self.took)
+        self.assertEqual(
+            played.workers[1].calls[1:], ["terminate", "join", "kill", "join"]
+        )
+        self.assertNotIn("terminate", played.workers[0].calls)
+        self.assertTrue(all(line.closed for line in played.lines))
+        # The records of a stage that failed are not read again.
+        self.assertEqual(played.drained, [])
+
+    def test_a_report_that_never_gets_whole_ends_the_stage(self):
+        # Its pipe can be read and gives no message: the one who reads it
+        # waits, and the stage does not wait with him.
+        played, note, took, failure = self.stage(
+            ([["facts", NONE, 3]], None), ([["done", NONE]], 0), quiet=0.3
+        )
+        self.assertEqual(str(failure), "writer")
+        self.assertEqual(took, [("facts", 3)])
+        self.assertEqual(note, {"writers": 2, "unreported_writers": 1})
+        self.assertTrue(0.3 <= self.took < 3, self.took)
+        self.assertIn("kill", played.workers[0].calls)
+        self.assertTrue(all(line.closed for line in played.lines))
+
+    @unittest.skipIf(os.name == "nt", "a pipe here carries whole messages only")
+    def test_a_message_that_stops_in_the_middle_ends_the_stage(self):
+        # A pipe of the system: the length of a long message and its first
+        # bytes arrive, and no more.
+        ours, theirs = multiprocessing.Pipe(duplex=False)
+        os.write(theirs.fileno(), struct.pack("!i", 1 << 20) + b"begun")
+        played = Played(([], None), quiet=0.3)
+        played.lines = [ours]
+        played.workers[0].after = theirs.close
+        _, note, _, failure = self.stage(played=played)
+        self.assertEqual(str(failure), "writer")
+        self.assertEqual(note, {"writers": 1, "unreported_writers": 1})
+        self.assertTrue(0.3 <= self.took < 3, self.took)
+        self.assertTrue(ours.closed)
+
+    def test_the_time_of_a_reading_is_not_the_silence_of_a_writer(self):
+        # The first writer reports so many records that they are looked up
+        # at once, and that takes longer than a writer may be silent. The
+        # writers could not be heard meanwhile.
+        records = [[0, f"r{n}", "user", 200, None] for n in range(1000)]
+        played, note, took, failure = self.stage(
+            ([["facts", [records, {}], 3], ["done", NONE]], 0),
+            ([["done", NONE]], 0),
+            quiet=0.3,
+            reading=0.5,
+        )
+        self.assertIsNone(failure)
+        self.assertEqual((note, took), ({"writers": 2}, [("facts", 3)]))
+        self.assertEqual([idx for idx, _, _ in played.drained], [0, 0, 1])
+
+    def test_a_writer_whose_pipe_ends_before_it_is_done_ends_the_stage(self):
+        played, note, took, failure = self.stage(
+            ([["facts", NONE, 3], EOFError], 1), ([], None)
+        )
+        self.assertEqual(str(failure), "writer")
+        self.assertEqual(took, [("facts", 3)])
+        self.assertEqual(note, {"writers": 2, "unreported_writers": 2})
+        self.assertIn("terminate", played.workers[1].calls)
+
+    def test_a_writer_is_done_only_when_its_process_ended_without_an_error(self):
+        for code in (1, -15, None):
+            with self.subTest(code=code):
+                played, _, _, failure = self.stage(([["done", NONE]], code))
+                self.assertEqual(str(failure), "writer")
+                self.assertEqual(played.drained, [])
+                # A process that does not end is ended.
+                self.assertEqual("kill" in played.workers[0].calls, code is None)
+
+    def test_what_a_writer_sent_before_a_refusal_is_counted(self):
+        case = dict(small(3, 1, tenants=2, generators=2), documents=40)
+        places = [cap.placed(case, n, 6) for n in (0, 2)]
+        first = [[0, "r1", "user", 200, None], [1, "r2", "user", 200, None]]
+        last = [[0, "r3", "user", 503, "document"]]
+        rows = [[0, places[0], "s0", "d0"], [2, places[1], "s2", "d2"]]
+        played = Played(
+            (
+                [
+                    ["documents", [first, {}], rows, [[2, 2, 8000], [1, 0, 0]]],
+                    ["documents", [[], {"overloaded": 2}], [], [[3, 3, 0], [0, 0, 0]]],
+                    ["failed", [last, {"overloaded": 1}], "http", 503],
+                ],
+                1,
+            ),
+            ([], None),
+        )
+        data = {"loaded": 0}
+        with played.on() as (client, tenants):
+            with self.assertRaises(cap.Problem) as e:
+                cap.load_documents(case, client, tenants, data)
+            self.assertEqual(e.exception.status, 503)
+            # The documents, the bytes and the records that it reported, the
+            # refusal among them with its name; the other writer was stopped
+            # before its last report.
+            self.assertEqual(data["loaded"], 2)
+            self.assertEqual(data["fixture"], {"writers": 2, "unreported_writers": 1})
+            self.assertEqual([t.sent for t in tenants], [[5, 5, 8000], [1, 0, 0]])
+            self.assertEqual(sum(len(t.sources) for t in tenants), 2)
+            self.assertEqual(
+                client.pending, [{"r1": ("user", 200)}, {"r2": ("user", 200)}]
+            )
+            self.assertEqual(client.maybe, [{"r3": ("user", 503)}, {}])
+            self.assertEqual(client.named, [{"r3": "document"}, {}])
+            # The refusals that came before any record, each counted once.
+            self.assertEqual(client.early, {"overloaded": 3})
+        self.assertEqual(played.drained, [])
+
+    def test_a_writer_that_cannot_be_stopped_leaves_the_failure_as_it_was(self):
+        # The first writer is refused. The second can be neither ended nor
+        # killed, and the third, after it, is still stopped.
+        case = dict(small(3, 1, tenants=2, generators=3), documents=40)
+        played = Played(
+            ([["failed", NONE, "http", 503]], 1),
+            ([], None, True),
+            ([], None),
+            quiet=0.3,
+        )
+
+        def drive(case, args, data):
+            data["loaded"] = 0
+            with played.on() as (client, tenants):
+                cap.load_documents(case, client, tenants, data)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "receipt"
+            code = cap.record(path, case, None, runner=drive)
+            receipt = json.loads(path.read_bytes())
+        try:
+            self.assertEqual(
+                (code, receipt["failure"], receipt["status"]), (1, "http", 503)
+            )
+            self.assertEqual(
+                receipt["fixture"],
+                {
+                    "writers": 3,
+                    "unreported_writers": 2,
+                    "writers_left_running": 1,
+                    "readers_left_running": 1,
+                },
+            )
+            # Both were told to end, waited for, killed and waited for again.
+            for worker in played.workers[1:]:
+                self.assertEqual(
+                    worker.calls[1:], ["terminate", "join", "kill", "join"]
+                )
+            self.assertTrue(played.workers[1].is_alive())
+            self.assertFalse(played.workers[2].is_alive())
+            self.assertTrue(all(line.closed for line in played.lines))
+        finally:
+            # The reader of the writer that stayed is let go.
+            played.workers[1].ended.set()
+
+    def test_a_build_that_fails_says_in_its_receipt_what_was_sent(self):
+        case = dict(small(3, 1, tenants=2, generators=2), documents=600)
+        readings = []
+
+        def drive(case, args, data):
+            origin = cap.target(f"http://127.0.0.1:{server.server_port}", None)
+            pairs = [{"rw": f"rw{i}", "mgmt": f"mgmt{i}"} for i in range(2)]
+            client = cap.Client(origin, pairs)
+            data["pre_capture_refusals"] = client.early
+            with contextlib.closing(client):
+                fixture = types.SimpleNamespace(server_port=9)
+                cap.setup(case, pairs, client, fixture, data)
+
+        def index(self, known):
+            raise cap.Broken("index")
+
+        # All documents arrive and the index is not built.
+        with (
+            serving(stored_quota=700) as server,
+            patch.object(cap.Tenant, "configure", lambda self, endpoint: None),
+            patch.object(cap.Tenant, "build", index),
+            patch.object(cap, "stored", lambda *who: readings.append(who)),
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            path = Path(folder) / "receipt"
+            code = cap.record(path, dict(case, generators=1), None, runner=drive)
+            receipt = json.loads(path.read_bytes())
+        self.assertEqual((code, receipt["failure"]), (1, "index"))
+        built = receipt["bytes"]["fixture"]
+        self.assertEqual(
+            (built["documents_sent"], built["documents_accepted"]),
+            (600 * 4000, 600 * 4000),
+        )
+        self.assertEqual(built["stored_before"], [700, 700])
+        self.assertNotIn("stored_after", built)
+        self.assertEqual(readings, [])
+
+        # Writers in processes of their own. Upload 450 is refused: by then
+        # one of the two has reported its first hundred documents.
+        with (
+            serving(refuse_upload=450, stored_quota=700) as server,
+            patch.object(cap.Tenant, "configure", lambda self, endpoint: None),
+            patch.object(cap, "stored", lambda *who: readings.append(who)),
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            path = Path(folder) / "receipt"
+            code = cap.record(path, case, None, runner=drive)
+            receipt = json.loads(path.read_bytes())
+            uploads = server.uploads
+        # The failure is the one of the writer.
+        self.assertEqual(
+            (code, receipt["state"], receipt["failure"], receipt["status"]),
+            (1, "failed", "http", 503),
+        )
+        note = receipt["fixture"]
+        self.assertEqual(note["writers"], 2)
+        self.assertIn(note["unreported_writers"], (0, 1))
+        # What the writers reported is there with the first reading of the
+        # stored bytes. No second reading was made and none is named.
+        built = receipt["bytes"]["fixture"]
+        self.assertEqual(built["stored_before"], [700, 700])
+        self.assertNotIn("stored_after", built)
+        self.assertEqual(readings, [])
+        # Every report carries its documents with their bytes: the accepted
+        # bytes are those of the documents that were counted.
+        self.assertEqual(built["documents_accepted"], 4000 * receipt["loaded"])
+        self.assertLessEqual(100, receipt["loaded"])
+        # The writer that was refused reported before it ended: its refused
+        # upload had left whole and is counted by its name.
+        self.assertEqual(receipt["pre_capture_refusals"], {"overloaded": 1})
+        self.assertEqual(built["documents_sent"], built["documents_accepted"] + 4000)
+        self.assertLessEqual(receipt["loaded"] + 1, uploads)
+
+
 class Cases(unittest.TestCase):
     def test_each_level_holds_its_whole_mix(self):
         for name, rate in zip(cap.LEVELS, (20, 200, 1000, 3000)):
@@ -1481,6 +2048,35 @@ class Cases(unittest.TestCase):
         cap.audit(call, None, {"a": ("u", 200)}, 0, lost=lost, maybe=dict(refusals))
         self.assertEqual(lost, {"a": ("u", 200)})
 
+    def test_a_record_under_the_pages_of_other_writers_is_found(self):
+        # 30 full pages of other requests are newer than the awaited record.
+        rows = [{"request_id": f"x{n}", "uid": "u", "status": 200} for n in range(6000)]
+        rows.append({"request_id": "a", "uid": "u", "status": 200})
+        asked = []
+
+        def call(manager, path):
+            at = int(path.partition("cursor=")[2] or 0)
+            asked.append(at)
+            page = {"entries": rows[at : at + 200]}
+            if at + 200 < len(rows):
+                page["next_cursor"] = str(at + 200)
+            return page
+
+        expected = {"a": ("u", 200)}
+        # Each pass of the usual reading ends after 20 pages.
+        with self.assertRaises(cap.Broken):
+            cap.audit(call, None, expected, 0.3)
+        self.assertEqual(max(asked), 19 * 200)
+        # The deep reading takes twice as many pages in its second pass.
+        del asked[:]
+        self.assertEqual(cap.audit(call, None, expected, 30, deep=True), 1)
+        self.assertEqual((asked.count(0), max(asked)), (2, 6000))
+        # A record that is nowhere is missing at the deadline, and the
+        # reading ends there.
+        del rows[-1]
+        with self.assertRaises(cap.Broken):
+            cap.audit(call, None, expected, 0.3, deep=True)
+
     def test_an_admission_seen_for_a_refusal_is_awaited(self):
         admission = {"request_id": "x", "uid": "u"}
         rows = [{"request_id": "a", "uid": "u", "status": 200}, admission]
@@ -1772,7 +2368,9 @@ class ShortRuns(unittest.TestCase):
             {
                 "search": 66,
                 "append": 11,
-                "read": 160,
+                # Two reads more as well: after the build, one for each
+                # lineage.
+                "read": 162,
                 "turn": 10,
                 "original": 11,
                 "compute": 16,
@@ -1785,7 +2383,8 @@ class ShortRuns(unittest.TestCase):
             self.assertGreaterEqual(receipt["phases"][phase]["seconds"], seconds)
             self.assertGreaterEqual(receipt["phases"][phase]["drain_seconds"], 0)
         self.assertEqual(
-            receipt["fixture"], {"largest_collection": 10, "largest_lineage": 10}
+            receipt["fixture"],
+            {"largest_collection": 10, "largest_lineage": 10, "writers": 1},
         )
         self.assertEqual(
             receipt["objectives"],
@@ -1830,7 +2429,8 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(len(receipt["raw"]), 12 + 8)
         self.assertEqual(
             server.seen,
-            dict.fromkeys(server.seen, 0) | {"search": 20},
+            # The two reads are those of the lineages after the build.
+            dict.fromkeys(server.seen, 0) | {"search": 20, "read": 2},
         )
         named = {e["variant"]: e for e in run.named(what="variant")}
         self.assertEqual(list(named), list(cap.VARIANTS))

@@ -13,8 +13,11 @@ import ipaddress
 import itertools
 import json
 import math
+import multiprocessing
+import multiprocessing.connection
 import os
 import platform
+import queue
 import re
 import secrets
 import tempfile
@@ -336,6 +339,7 @@ def load_level(
     variant=None,
     document_kb=None,
     turn_collections=None,
+    generators=1,
 ):
     """A level with its sizes and rates as parameters.
 
@@ -381,6 +385,11 @@ def load_level(
             case[key] = value
     # The smallest document holds its ten passages and nothing else.
     document(root["seed"], 0, case["document_kb"])
+    # Processes that write the fixture side by side. It is no size of the
+    # level: the fixture is the same whatever their number.
+    if type(generators) is not int or not 1 <= generators <= 64:
+        raise ValueError("invalid number of generators")
+    case["generators"] = generators
     case = dict(
         case,
         name=name,
@@ -745,7 +754,7 @@ SEARCH = "/v1.2/search"
 QUERY = "orchard cedar harvest"
 
 
-def audit(call, manager, expected, wait=10, *, lost=None, maybe=None):
+def audit(call, manager, expected, wait=10, *, lost=None, maybe=None, deep=False):
     # A count alone could substitute another user's interaction for a lost one.
     # With `lost`, records still missing at the deadline are returned in it.
     # `maybe` holds refusals that need no record: the Server may have refused
@@ -760,6 +769,11 @@ def audit(call, manager, expected, wait=10, *, lost=None, maybe=None):
     # is used only for a Server that offers no cursor. An entry without a status
     # is an admission whose outcome is not known yet; it proves nothing, so its
     # request stays awaited. An entry without a request ID is not ours.
+    # `deep` is for records that may lie under any number of newer ones, as
+    # those of one writer lie under those of the others: each pass reads
+    # twice as many pages as the one before, so a record that is only late
+    # is found near the top and an old one as far down as it lies, both
+    # before the deadline.
     end = clock() + wait
     pending = dict(expected)
     pages = (len(pending) + len(maybe or ())) // 100 + 20
@@ -768,6 +782,8 @@ def audit(call, manager, expected, wait=10, *, lost=None, maybe=None):
         first = False
         step = {}
         for _ in range(pages):
+            if deep and clock() >= end:
+                break
             page = call(
                 manager, "/v1/reports/audit?" + urlencode(dict(limit=200, **step))
             )
@@ -795,6 +811,8 @@ def audit(call, manager, expected, wait=10, *, lost=None, maybe=None):
                 break
             require(clock() < end, "audit")
             time.sleep(0.1)
+            if deep:
+                pages *= 2
     return len(expected)
 
 
@@ -1496,14 +1514,16 @@ class Client:
             return status, blob, response.getheader("x-content-sha256")
         return data
 
-    def drain(self, manager, wait=10, lost=None):
+    def drain(self, manager, wait=10, lost=None, deep=False):
         """Compare the records of one tenant's requests. Returns the refusals
         that no page showed a record of, and counts them: only now, after the
         pages were read, is such a refusal one before the record."""
         expected, maybe = self.pending[manager[2]], self.maybe[manager[2]]
         named = self.named[manager[2]]
         bare = dict(maybe)
-        found = audit(self.call, manager, expected, wait, lost=lost, maybe=bare)
+        found = audit(
+            self.call, manager, expected, wait, lost=lost, maybe=bare, deep=deep
+        )
         self.checked += found - len(lost or ()) + len(maybe) - len(bare)
         with self.lock:
             for key in bare:
@@ -1563,26 +1583,62 @@ class Level:
         return 1 + (j - hot) % others
 
     def fill(self, data):
-        """Lineages and their facts, the largest first and on the hot tenant."""
+        """Lineages and their facts, the largest first and on the hot tenant.
+
+        A lineage has one writer, which appends its facts one after the other.
+        With several generators the lineages are divided among as many
+        processes. Whatever their number, this process then reads the newest
+        50 facts of every lineage and compares them with what its writer was
+        told: they must be exactly the newest acknowledged ones, none missing
+        and none added, and no two lineages may be the same. What that
+        reading showed is what the run knows of a lineage when its windows
+        begin.
+        """
         case = self.case
         sizes = lineage_sizes(case)
+        count = case.get("generators", 1)
         start = clock()
         data["facts_loaded"] = 0
-        data.setdefault("fixture", {})["largest_lineage"] = max(sizes)
-        for n, size in enumerate(sizes):
-            i = n % len(self.tenants)
-            t = self.tenants[i]
+        note = data.setdefault("fixture", {})
+        note.update(largest_lineage=max(sizes), writers=count)
+        proofs = {}
+        if count > 1:
+
+            def take(kind, done, *rest):
+                data["facts_loaded"] += done
+                if kind == "lineage":
+                    n, lineage, proof = rest
+                    require(n not in proofs and proof["id"] == lineage, "facts")
+                    proofs[n] = proof
+
+            side_by_side(self.client, self.tenants, case, "facts", count, take, note)
+        for n, size in enumerate(sizes if count == 1 else ()):
+            t = self.tenants[n % len(self.tenants)]
             lineage = t.call(t.rw, "/v1/versions", {})["version_id"]
             book = self.book()
-            self.lineages[i].append(lineage)
-            self.books[i].append(book)
             for key in range(size):
-                self.fact(t, lineage, f"k{key}", book)
+                self.fact(t, lineage, f"k{key}", book, ordered=True)
                 data["facts_loaded"] += 1
                 if len(self.client.pending[t.rw[2]]) >= 500:
                     self.client.drain(t.manager)
-        data["fact_load_ms"] = (clock() - start) * 1000
+            proofs[n] = Built.proof(lineage, book)
         require(data["facts_loaded"] == case["facts"], "facts")
+        require(len({p["id"] for p in proofs.values()}) == len(sizes), "facts")
+        for n, size in enumerate(sizes):
+            i = n % len(self.tenants)
+            t, proof = self.tenants[i], proofs.get(n)
+            require(proof and proof["count"] == size and not proof["open"], "facts")
+            try:
+                book = self.known(t, proof, exact=True)
+            except Broken:
+                raise Broken("facts") from None
+            self.lineages[i].append(proof["id"])
+            self.books[i].append(book)
+            if len(self.client.pending[t.rw[2]]) >= 500:
+                self.client.drain(t.manager)
+        for t in self.tenants:
+            self.client.drain(t.manager)
+        data["fact_load_ms"] = (clock() - start) * 1000
 
     def adopt(self, store, data):
         """The lineages of a fixture that an earlier run built, with the books
@@ -1591,6 +1647,7 @@ class Level:
         data["facts_loaded"] = built["facts_loaded"]
         data.setdefault("fixture", {}).update(
             largest_lineage=built["largest_lineage"],
+            writers=built["writers"],
             facts_read_again=sum(len(b["order"]) for row in store.books for b in row),
         )
         for i, held in enumerate(store.saved["tenants"]):
@@ -1598,7 +1655,7 @@ class Level:
             self.books[i] = store.books[i]
 
     @staticmethod
-    def known(t, proof):
+    def known(t, proof, exact=False):
         """The book of a lineage that earlier runs wrote.
 
         The file holds what the replies to their appends showed: how many
@@ -1610,7 +1667,9 @@ class Level:
         none of them is left out between the first row and the last. Any other
         fact lies above the highest acknowledged one, where a run that ended
         early left it, or has a key whose write got no reply. Facts older than
-        the answer are not read again.
+        the answer are not read again. `exact` is for a lineage that this run
+        has just built, where nothing else wrote: the answer is then the
+        newest acknowledged facts and nothing else.
         """
         lineage, top, had = proof["id"], proof["top"], proof["count"]
         held = {seq: key for seq, key in proof["tail"]}
@@ -1651,6 +1710,11 @@ class Level:
             "fixture",
         )
         book["count"] = had + sum(seq not in held for seq in book["order"])
+        require(
+            not exact
+            or [[seq, book["keys"][seq]] for seq in book["order"]] == proof["tail"],
+            "fixture",
+        )
         return book
 
     @staticmethod
@@ -1659,7 +1723,9 @@ class Level:
         newest acknowledged facts their sequence numbers and keys."""
         return {"begun": set(), "keys": {}, "order": [], "count": 0, "top": 0}
 
-    def fact(self, t, lineage, key, book):
+    def fact(self, t, lineage, key, book, ordered=False):
+        """One append. `ordered` is for a lineage that has one writer: each
+        fact then gets a higher sequence number than the one before."""
         body = {
             "claim_type": "fact",
             "subject": "orchard",
@@ -1679,6 +1745,7 @@ class Level:
         )
         with self.lock:
             require(seq not in book["keys"], "history")
+            require(not ordered or seq > book["top"], "history")
             book["begun"].discard(key)
             book["keys"][seq] = key
             bisect.insort(book["order"], seq)
@@ -2643,12 +2710,330 @@ def loaded(data, client, tenants):
     second reading is made, so a reading that fails takes nothing with it
     and leaves its own entry out.
     """
+    built = counted(data, tenants)
+    built["stored_after"] = [stored(client, t) for t in tenants]
+
+
+def counted(data, tenants):
+    """What the build sent and the Server accepted so far, with the first
+    reading of the installation's count. No request is made, so a build that
+    failed can still say it; the second reading is then missing."""
     before = [row.get("stored_bytes") for row in data["settings"]]
     built = dict(sent(tenants), stored_before=before)
     data["bytes"] = {"fixture": built}
     for t in tenants:
         t.sent = [0, 0, 0]
-    built["stored_after"] = [stored(client, t) for t in tenants]
+    return built
+
+
+def placed(case, n, places):
+    """The place of document `n` in the list of all collections. A level case
+    fills its largest collection first, the first one of the busy tenant, and
+    spreads the other documents over the rest."""
+    wide = case.get("largest_collection", 0) // 10
+    if not wide:
+        return n % places
+    if n < wide:
+        return 0
+    return 1 + (n - wide) % (places - 1)
+
+
+# Seconds after which a writer reports what it has, and seconds of silence
+# after which the process that started it gives it up. A writer is silent
+# for one request and the time between two reports at most, and the
+# connection gives a request up when nothing arrives for 30 seconds. The
+# records of a writer are therefore looked for that long as well.
+REPORT = 5
+QUIET = 120
+
+
+def shipped(client):
+    """The records that the requests of a writer must have or may have, taken
+    out of its own lists: the process that started the writers looks them up,
+    once for all of them. A refusal that needs no record carries its name.
+    With them go the refusals that came before any record, by their name, as
+    the writer counted them since its last report."""
+    with client.lock:
+        rows = [
+            [idx, key, uid, status, None]
+            for idx, held in enumerate(client.pending)
+            for key, (uid, status) in held.items()
+        ]
+        rows += [
+            [idx, key, uid, status, client.named[idx][key]]
+            for idx, held in enumerate(client.maybe)
+            for key, (uid, status) in held.items()
+        ]
+        early = dict(client.early)
+        for held in (*client.pending, *client.maybe, *client.named, client.early):
+            held.clear()
+    return [rows, early]
+
+
+def spent(tenants):
+    """The bytes that a writer has sent and that were accepted since its last
+    report, for each tenant."""
+    counts = []
+    for t in tenants:
+        with t.guard:
+            counts.append(t.sent)
+            t.sent = [0, 0, 0]
+    return counts
+
+
+def write_documents(case, client, tenants, part, count, say):
+    """The documents of one writer: every number that leaves `part` when it
+    is divided by `count`. Each report carries the documents that were
+    acknowledged and the bytes that were sent since the report before, also
+    the last one, which is made when a request has failed."""
+    placement = [(t, c) for t in tenants for c in t.cols]
+    done, last = [], clock()
+    try:
+        for n in range(part, case["documents"], count):
+            place = placed(case, n, len(placement))
+            t, col = placement[place]
+            digest = t.ingest(col, n)
+            done.append([n, place, t.sources.pop(t.path(col, n))[0], digest])
+            if len(done) == 100 or clock() - last >= REPORT:
+                say(["documents", shipped(client), done, spent(tenants)])
+                done, last = [], clock()
+    finally:
+        say(["documents", shipped(client), done, spent(tenants)])
+
+
+def write_facts(case, client, tenants, part, count, say):
+    """The lineages of one writer, each created and filled by it alone, so
+    that the order of its facts is the order of its appends. The appends
+    that were acknowledged are reported also when one fails."""
+    level = Level(case, tenants, None, client)
+    sizes = lineage_sizes(case)
+    last = clock()
+    for n in range(part, len(sizes), count):
+        t = tenants[n % len(tenants)]
+        book, told = level.book(), 0
+        try:
+            lineage = t.call(t.rw, "/v1/versions", {})["version_id"]
+            for key in range(sizes[n]):
+                level.fact(t, lineage, f"k{key}", book, ordered=True)
+                if key + 1 - told == 500 or clock() - last >= REPORT:
+                    say(["facts", shipped(client), key + 1 - told])
+                    told, last = key + 1, clock()
+        except Exception:
+            say(["facts", shipped(client), book["count"] - told])
+            raise
+        require(book["count"] == sizes[n] and not book["begun"], "facts")
+        proof = Built.proof(lineage, book)
+        say(["lineage", shipped(client), sizes[n] - told, n, lineage, proof])
+
+
+STAGES = {"documents": write_documents, "facts": write_facts}
+
+
+def writer(origin, slots, layout, case, stage, part, count, pipe):
+    """One writer of a build, in a process of its own.
+
+    It sends its share of the documents or of the lineages and reports what
+    the Server answered, with the records that its requests must have. It
+    reads no audit report and writes no file, and it gets no credential of
+    a manager. A failure is reported by its name alone, after what was
+    acknowledged before it, and ends the writer.
+    """
+    client = Client(origin, [None] * slots)
+    try:
+        tenants = []
+        for rw, cols in layout:
+            tenant = Tenant(client.call, rw, None, cols, [], case["seed"])
+            tenant.kb = case.get("document_kb")
+            tenants.append(tenant)
+        STAGES[stage](case, client, tenants, part, count, pipe.send)
+        pipe.send(["done", shipped(client)])
+    except Broken as e:
+        pipe.send(["failed", shipped(client), "rule", str(e)])
+    except Problem as e:
+        pipe.send(["failed", shipped(client), "http", e.status])
+    except (
+        OSError,
+        http.client.HTTPException,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        RuntimeError,
+    ) as e:
+        pipe.send(["failed", shipped(client), "rule", type(e).__name__])
+    finally:
+        client.close()
+        pipe.close()
+
+
+def listen(pipe, part, heard, over):
+    """Read the messages of one writer, each one whole, and hand them on. A
+    pipe that ends is handed on as no message. Once `over` is set nothing is
+    handed on, and a message that nobody takes is not waited with."""
+
+    def hand(item):
+        while not over.is_set():
+            try:
+                heard.put(item, timeout=0.5)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    try:
+        while hand((part, pipe.recv())):
+            pass
+    except (EOFError, OSError):
+        hand((part, None))
+
+
+def dismiss(started, readers, pipes, over):
+    """Stop the writers of a stage and end what listened to them.
+
+    Every writer is told to stop before any of them is waited for. What
+    goes wrong with one of them keeps none of the others from being
+    stopped, and nothing is raised here, so a stage that failed keeps its
+    own failure. The waiting is bounded. Returns how many writer processes
+    and how many readers may still be running after it.
+    """
+    quiet = contextlib.suppress(OSError, ValueError)
+    for process in started:
+        with quiet:
+            if process.is_alive():
+                process.terminate()
+    end = clock() + QUIET
+    for process in started:
+        with quiet:
+            process.join(max(0, end - clock()))
+    late = []
+    for process in started:
+        with quiet:
+            if process.is_alive():
+                late.append(process)
+                process.kill()
+    end = clock() + QUIET
+    for process in late:
+        with quiet:
+            process.join(max(0, end - clock()))
+    # The pipe of a process that has ended ends, and its reader with it.
+    over.set()
+    end = clock() + QUIET
+    for reader in readers:
+        reader.join(max(0, end - clock()))
+    for pipe in pipes:
+        with quiet:
+            pipe.close()
+    running = 0
+    for process in started:
+        try:
+            running += process.is_alive()
+        except (OSError, ValueError):
+            running += 1
+    return running, sum(reader.is_alive() for reader in readers)
+
+
+def side_by_side(client, tenants, case, stage, count, take, note):
+    """One stage of a build in `count` writer processes.
+
+    Each message of a writer is handed to `take`. The records of all their
+    requests are looked up here, by the one reader of the audit report: read
+    by each writer, the pages would be read once for each of them, and a
+    writer would not find its records among those of the others. They are
+    looked for as deep as they lie, because the other writers go on while
+    one reports.
+
+    A writer has ended well when it has said that it is done and its process
+    has ended without an error. A writer that reports a failure, that ends
+    in another way or from which no whole message arrives for `QUIET`
+    seconds ends the stage, and every writer is stopped before this returns.
+    Each pipe has a reader of its own, so a writer that stops in the middle
+    of a message is silent like one that sends nothing. What the writers
+    reported until then is counted; `note` gets the number of writers, and
+    after a failure the number of those that were stopped before their last
+    report, whose last requests are therefore in no count. The records of a
+    stage that failed which were not yet compared are not compared. A writer
+    or a reader that could not be stopped does not change the failure of
+    the stage; `note` then says how many may still be running.
+    """
+    spawn = multiprocessing.get_context("spawn")
+    layout = [(t.rw, t.cols) for t in tenants]
+    managers = {t.manager[2]: t.manager for t in tenants}
+    note["writers"] = count
+    # Few messages wait here: a writer whose message is not taken waits.
+    heard, over = queue.Queue(2 * count), threading.Event()
+    started, pipes, readers, live, last = [], [], [], {}, {}
+    try:
+        for part in range(count):
+            ours, theirs = spawn.Pipe(duplex=False)
+            args = (client.origin, len(client.pending), layout, case, stage, part)
+            process = spawn.Process(
+                target=writer, args=(*args, count, theirs), daemon=True
+            )
+            process.start()
+            started.append(process)
+            theirs.close()
+            pipes.append(ours)
+            reader = threading.Thread(
+                target=listen, args=(ours, part, heard, over), daemon=True
+            )
+            reader.start()
+            readers.append(reader)
+            live[part] = process
+            last[part] = clock()
+        while live:
+            left = max(0, min(last.values()) + QUIET - clock())
+            try:
+                part, message = heard.get(timeout=left)
+            except queue.Empty:
+                raise Broken("writer") from None
+            if part not in live:
+                # The pipe of a writer that was done has ended.
+                continue
+            require(message is not None, "writer")
+            last[part] = now = clock()
+            kind, (records, early), *rest = message
+            with client.lock:
+                client.early.update(early)
+                for idx, key, uid, status, name in records:
+                    require(
+                        key not in client.pending[idx] and key not in client.maybe[idx],
+                        "audit",
+                    )
+                    if name is None:
+                        client.pending[idx][key] = (uid, status)
+                    else:
+                        client.maybe[idx][key] = (uid, status)
+                        client.named[idx][key] = name
+            if kind == "failed":
+                del live[part]
+                if rest[0] == "http":
+                    raise Problem(rest[1], "writer")
+                raise Broken(rest[1])
+            if kind == "done":
+                process = live.pop(part)
+                del last[part]
+                process.join(QUIET)
+                require(process.exitcode == 0, "writer")
+            else:
+                take(kind, *rest)
+            require(all(now < seen + QUIET for seen in last.values()), "writer")
+            for idx, manager in managers.items():
+                if len(client.pending[idx]) >= 500 * count:
+                    began = clock()
+                    client.drain(manager, QUIET, deep=True)
+                    # While this process read the report it did not listen,
+                    # and a writer whose message was not taken had to wait.
+                    away = clock() - began
+                    last = {part: seen + away for part, seen in last.items()}
+        for manager in managers.values():
+            client.drain(manager, QUIET, deep=True)
+    except BaseException:
+        note["unreported_writers"] = len(live)
+        raise
+    finally:
+        left = dismiss(started, readers, pipes, over)
+        if any(left):
+            note["writers_left_running"], note["readers_left_running"] = left
 
 
 def stored(client, tenant):
@@ -2726,7 +3111,7 @@ class Built:
         runs have taken numbers only above the ones of the build.
         """
         require(
-            saved["schema"] == 2
+            saved["schema"] == 3
             and saved["kind"] == self.KIND
             and saved["case"] == self.sizes
             and saved["sha256"] == self.seal(saved)
@@ -2790,6 +3175,8 @@ class Built:
             and built["facts_loaded"] == case["facts"]
             and built["largest_lineage"] == max(sizes)
             and built["largest_collection"] == 10 * widest
+            and type(built["writers"]) is int
+            and built["writers"] >= 1
             and type(runs) is int
             and type(following) is int
             and runs >= -1
@@ -2857,7 +3244,7 @@ class Built:
             )
         self.write(
             {
-                "schema": 2,
+                "schema": 3,
                 "kind": self.KIND,
                 "case": self.sizes,
                 "prefix": data["prefix"],
@@ -2867,6 +3254,7 @@ class Built:
                     "facts_loaded": data["facts_loaded"],
                     "largest_collection": data["fixture"]["largest_collection"],
                     "largest_lineage": data["fixture"]["largest_lineage"],
+                    "writers": data["fixture"]["writers"],
                     "started_utc": data["started_utc"],
                 },
                 "tenants": tenants,
@@ -2962,6 +3350,53 @@ def reuse(case, credentials, client, fixture, data, store):
     return tenants
 
 
+def load_documents(case, client, tenants, data):
+    """Ingest the documents of a fixture and return the digest of their list.
+
+    Each number is assigned once. With several generators as many processes
+    send the documents side by side; the list and its digest are the same
+    whatever their number.
+    """
+    # The additional freshness document goes to the busy tenant.
+    placement = [(t, c) for t in tenants for c in t.cols]
+    manifest = hashlib.sha256()
+    writers = case.get("generators", 1)
+    if "generators" in case:
+        data.setdefault("fixture", {})["writers"] = writers
+    if writers > 1:
+        # Each number is reported once, with the place that it has here.
+        digests = [None] * case["documents"]
+
+        def take(kind, rows, bytes_sent):
+            for t, counts in zip(tenants, bytes_sent):
+                t.sent = [a + b for a, b in zip(t.sent, counts)]
+            for n, place, source, digest in rows:
+                t, col = placement[place]
+                require(
+                    digests[n] is None and place == placed(case, n, len(placement)),
+                    "loaded",
+                )
+                digests[n] = digest
+                t.sources[t.path(col, n)] = (source, digest)
+                t.counts[col] += 10
+                data["loaded"] += 1
+
+        note = data["fixture"]
+        side_by_side(client, tenants, case, "documents", writers, take, note)
+        require(None not in digests, "loaded")
+        for n, digest in enumerate(digests):
+            place = placed(case, n, len(placement))
+            manifest.update(canonical([n, place, digest]) + b"\n")
+    for n in range(case["documents"] if writers == 1 else 0):
+        place = placed(case, n, len(placement))
+        t, col = placement[place]
+        manifest.update(canonical([n, place, t.ingest(col, n)]) + b"\n")
+        data["loaded"] += 1
+        if len(client.pending[t.rw[2]]) >= 500:
+            client.drain(t.manager)
+    return manifest.hexdigest()
+
+
 def setup(case, credentials, client, fixture, data):
     tenants = []
     prefix = "orchard" + secrets.token_hex(6)
@@ -2981,37 +3416,25 @@ def setup(case, credentials, client, fixture, data):
         tenant.configure(f"http://127.0.0.1:{fixture.server_port}")
         tenants.append(tenant)
 
-    # Assign each ordinal once. The additional freshness document goes to the busy tenant.
-    placement = [(t, c) for t in tenants for c in t.cols]
-    # A level case fills its largest collection first, the first one of the
-    # busy tenant, and spreads the other documents over the rest.
-    wide = case.get("largest_collection", 0) // 10
-    manifest = hashlib.sha256()
     start = clock()
-    for n in range(case["documents"]):
-        if not wide:
-            place = n % len(placement)
-        elif n < wide:
-            place = 0
-        else:
-            place = 1 + (n - wide) % (len(placement) - 1)
-        t, col = placement[place]
-        manifest.update(canonical([n, place, t.ingest(col, n)]) + b"\n")
-        data["loaded"] += 1
-        if len(client.pending[t.rw[2]]) >= 500:
-            client.drain(t.manager)
-    data["load_ms"] = (clock() - start) * 1000
-    data["dataset_sha256"] = manifest.hexdigest()
-    start = clock()
-    for t in tenants:
-        t.build([])
-        data["verified_chunks"] += sum(t.counts.values())
-    data["build_ms"] = (clock() - start) * 1000
-    require(data["verified_chunks"] == case["chunks"], "chunks")
-    if wide:
-        data["fixture"] = {
-            "largest_collection": max(n for t in tenants for n in t.counts.values())
-        }
+    try:
+        data["dataset_sha256"] = load_documents(case, client, tenants, data)
+        data["load_ms"] = (clock() - start) * 1000
+        start = clock()
+        for t in tenants:
+            t.build([])
+            data["verified_chunks"] += sum(t.counts.values())
+        data["build_ms"] = (clock() - start) * 1000
+        require(data["verified_chunks"] == case["chunks"], "chunks")
+    except BaseException:
+        # What was sent is said also when the build of the fixture fails.
+        if case.get("largest_collection"):
+            counted(data, tenants)
+        raise
+    if case.get("largest_collection"):
+        data.setdefault("fixture", {})["largest_collection"] = max(
+            n for t in tenants for n in t.counts.values()
+        )
         loaded(data, client, tenants)
     data["users_per_tenant"] = user_counts(case)
     for t, size in zip(tenants, data["users_per_tenant"]):
@@ -3232,6 +3655,12 @@ def main():
         help="level cases: collections that one turn searches, in place of the "
         "level's; the run then shows a shape, no level",
     )
+    parser.add_argument(
+        "--generators",
+        type=int,
+        default=1,
+        help="level cases: processes that write the fixture side by side",
+    )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
@@ -3253,7 +3682,7 @@ def main():
     shape = (args.divide, args.seconds, args.peak_seconds, args.variant)
     shape += (args.tenant_prefix, args.fixture)
     shape += (args.document_kb, args.turn_collections)
-    if args.name in NAMES and shape != (1, *[None] * 7):
+    if args.name in NAMES and (shape != (1, *[None] * 7) or args.generators != 1):
         parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:
@@ -3265,6 +3694,7 @@ def main():
                 variant=args.variant,
                 document_kb=args.document_kb,
                 turn_collections=args.turn_collections,
+                generators=args.generators,
             )
             return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)

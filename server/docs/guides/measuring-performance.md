@@ -1103,6 +1103,48 @@ and the entry of the failed reading is missing; null is the answer of a
 tenant without the limit. What the object store itself holds is read from
 the object store.
 
+`--generators N` writes the fixture with N processes side by side, on the
+machine of the run. The documents are divided among them by their numbers,
+and the lineages by their place in the list of lineages. A lineage is
+created and filled by one writer alone, which appends its facts one after
+the other, so the order of a lineage is the order of its appends. Each
+append must be acknowledged with a higher sequence number than the one
+before, also with one writer; a run fails with `history` when one is not.
+After every build, with one writer or with several, the run reads the newest
+50 facts of every lineage and compares them with what its writer was told.
+They must be exactly the newest acknowledged facts, none missing and none
+added, and no two lineages may be the same; otherwise the run fails with
+`facts`. What that reading showed is what the run knows of a lineage when
+its windows begin: the newest 50 facts, not the whole lineage.
+The fixture is the same whatever the number: the same documents in the same
+collections under the same digest of the list, and the same lineages with
+the same facts in the same order. The receipt names the number under
+`fixture.writers`, and so does the file of the fixture. The writers read no
+audit report and get no credential of a manager. The run looks up the
+records of all their requests, because the pages of the report would else be
+read once for each writer, and it reads as deep as they lie, because the
+other writers go on while one reports. A writer reports what was
+acknowledged when five seconds have passed since its last report. It looks
+at the time after each request, so a slow request makes a report later.
+Each report of documents carries the bytes that were sent and accepted
+since the report before. A writer that reports a failure, whose process
+ends in any way but well, or from which no whole report arrives for 120
+seconds ends the build, and the other writers are stopped. A report that
+stops in the middle counts as none. The time that the run spends reading
+the audit report is not counted as silence of a writer.
+
+The receipt of a build that failed counts the documents, bytes and facts
+that the writers had reported. `bytes.fixture` holds those bytes and
+`stored_before`, and no `stored_after`, because no request is made after
+the failure. `fixture.unreported_writers` is the number of writers that
+were stopped before their last report, whose last requests are in no count.
+A writer that could not be stopped does not change the failure of the
+build; `fixture.writers_left_running` then says how many processes may still
+run. The refusals that came before any record are under
+`pre_capture_refusals`, those of the writers among them. The records that were not yet compared
+when the build failed are not compared after it; earlier ones may have
+been. The two windows are still offered by one process, whatever N is.
+
 `--fixture FILE` keeps a built fixture for later runs. Building a level
 through the API takes hours, and the mix and the runs of the variants need
 the same fixture. The run that finds no such file builds the fixture and then
@@ -1116,7 +1158,7 @@ no index. Its windows ingest their own documents, as in any run. The file
 also holds the two sizes above, and a run with another document size or
 another number of collections for a turn does not fit it. Neither does a
 file of an earlier form, which held one digest over all its documents and
-none for each of them.
+none for each of them, or did not name the writers of its build.
 
 Such a run first checks the file by itself: it is of the same level, divisor
 and sizes, every document number and every lineage is in it once, and it
@@ -1198,8 +1240,10 @@ The acceptance is the same for every level:
   sequence number, and any other fact carries a key whose write is under way.
   The answer reaches at least the newest fact acknowledged before the read
   began and leaves out no acknowledged fact between its first row and its
-  last; an append that arrives during the read may be in it or not. The runner remembers at least the newest 1,000 facts of
-  each lineage that it wrote for this comparison. An original is answered
+  last; an append that arrives during the read may be in it or not. For this comparison the runner starts with the newest
+  50 facts of each lineage, read after the build or from the file of the
+  fixture, and adds every fact that the run writes. When it holds more than
+  2,000 facts of a lineage it keeps the newest 1,000. An original is answered
   with 200, carries the digest of its citation in `x-content-sha256`, and its
   bytes are the document that the runner ingested under that path. A Code
   Mode run counts the ready rows of the tenant's table: the reply is marked
@@ -1263,7 +1307,11 @@ Limits of the present runner:
   and the number of passages for a byte are those of this fixture, not of
   a deployer's documents.
 - It writes lineages and facts through the API, which is slow at full size.
-  `--fixture` lets later runs use what one run built. A run that fails
+  `--generators` divides that work among processes of one machine, and
+  `--fixture` lets later runs use what one run built. The run holds a row
+  for each document of the fixture in memory and in the file of the
+  fixture: some hundred bytes each, so more than a gigabyte for the six
+  million documents of `level-large`. A run that fails
   while it builds leaves no file, and its documents stay in the tenant.
 - One generator process offers the whole mix with at most 512 threads. That
   is a limit of threads, not a statement about load. A generator that falls
