@@ -851,6 +851,9 @@ mod tests {
         );
         let report = db::cleanup::report(pool).await.unwrap().unwrap();
         assert_eq!((report.denied_held, report.expired_copied), (1, 2));
+        assert_eq!(source.get_bounded(&key, 5).await.unwrap(), bytes);
+        // Simulate a conflicting revision in the former PostgreSQL store.
+        // The comparison must preserve it and leave the active file intact.
         sqlx::query(
             "UPDATE source_blobs SET bytes=$1 WHERE tenant_id='demo' AND blob_name='demo/document'",
         )
@@ -862,7 +865,7 @@ mod tests {
         assert!(!paired().await.unwrap());
         assert_eq!(control(pool, Action::Status).await.unwrap(), (None, 0));
         assert_eq!(b.source_store().get_bounded(&key, 5).await.unwrap(), bytes);
-        assert_eq!(source.get_bounded(&key, 5).await.unwrap(), bytes);
+        assert_eq!(source.get_bounded(&key, 5).await.unwrap(), b"other");
         assert!(join(&a).await.is_err());
         sign_off(&b).await;
     }
