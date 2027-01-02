@@ -31,10 +31,10 @@ and {{ $extra }} more during an update. Each opens a pool of connections,
 one connection for its heartbeat and up to two for its own work on tables.
 One more connection renews all its leases and is open only while a run executes.
 {{- if $claims }}
-Allow one more for Code Mode claims on each of the {{ $claims }} serving pods including surge.
+Allow three more for Code Mode claims and lookups on each of the {{ $claims }} serving pods including surge.
 Of a budget of 10 on those pods, 8 serve requests and 2 serve seals. The minimum is 4.
 {{- end }}
-With a pool of 10, these processes use at most {{ add (mul $all 14) $claims }} connections together.
+With a pool of 10, these processes use at most {{ add (mul $all 14) (mul $claims 3) }} connections together.
 {{- if (.Values.database | default dict).poolerSecretName }}
 With a pooler, the work on tables goes to PostgreSQL itself: allow up to 3 connections there for each
 process, 4 with an audit archive.

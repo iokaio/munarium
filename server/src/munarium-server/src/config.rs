@@ -124,7 +124,7 @@ pub struct Config {
     pub max_concurrency: usize,
     /// Request pool per Server, including seals until startup splits the budget.
     /// Sizing also counts the heartbeat, run
-    /// leases, Code Mode claims and audit export connections separately.
+    /// leases, Code Mode claims and lookups and audit export connections separately.
     pub db_max_conns: u32,
     /// Idempotency-record retention; the janitor deletes older rows.
     /// 0 disables the janitor (records kept forever).

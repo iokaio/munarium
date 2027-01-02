@@ -455,9 +455,8 @@ impl Link {
                                 let r=reg.clone();
                                 let offer=state.offer(worker)?;
                                 jobs.spawn(async move {
-                                    let result=tokio::time::timeout_at(offer.expires,
-                                        r.owner.reserve(&r.pool,&offer.ticket(),limit)).await;
-                                    let frame=result.ok().and_then(Result::ok)
+                                    let result=r.reserve(&offer.ticket(),offer.expires,limit).await;
+                                    let frame=result
                                         .and_then(|result| respond(result,offer.pull.ticket,offer.pull.revision));
                                     Job::Reserved(offer.pull.ticket,frame)
                                 });
@@ -488,8 +487,7 @@ impl Link {
                                 let r=reg.clone();
                                 drain=true;
                                 jobs.spawn(async move{
-                                    Job::Drain(tokio::time::timeout(Duration::from_millis(450),
-                                    r.owner.drain(&r.pool,worker,&connected)).await.ok().and_then(Result::ok).unwrap_or(false))
+                                    Job::Drain(r.drain(worker,&connected).await)
                                 });
                             }
                         }

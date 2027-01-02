@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What PostgreSQL keeps of a client that vanished, and for how long.
-use munarium_store_pg::{session, PgStore};
+use munarium_store_pg::{fleet, session, upkeep, PgStore};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
@@ -236,4 +236,56 @@ async fn drop_database(admin: &PgPool, name: &str, store: PgStore) {
         .execute(admin)
         .await
         .unwrap();
+}
+
+// The row that a heartbeat writes is held by another transaction, as by the
+// heartbeat before it while its commit waits for a lost standby.
+#[tokio::test]
+async fn a_heartbeat_that_cannot_write_leaves_no_session_waiting() {
+    let Some(url) = database() else { return };
+    let store = PgStore::connect(&url, "session-limits").await.unwrap();
+    let own = upkeep::pool(store.pool());
+    let environment = uuid::Uuid::new_v4().to_string();
+    let heartbeat = || fleet::Heartbeat {
+        environment: environment.clone(),
+        replica_id: "one".into(),
+        instance_id: "one".into(),
+        version: "test".into(),
+        plane: "both".into(),
+        replica_count: 1,
+        capabilities: Vec::new(),
+        mcp_generation_policy_sha256: None,
+        mcp_tool_sets_file_sha256: None,
+        mcp_set_policy_sha256: None,
+        seconds: 45,
+        document_pool_bytes: None,
+        document_worker_bytes: None,
+        document_worker_identity: "test".into(),
+        document_next_identity: None,
+        running_larger_cache: false,
+        running_larger_workers: false,
+    };
+    fleet::beat(&own, heartbeat()).await.unwrap();
+    let mut held = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM server_replica_heartbeats WHERE environment_id=$1 FOR UPDATE")
+        .bind(&environment)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let error = fleet::beat(&own, heartbeat()).await.unwrap_err();
+        assert!(error.to_string().contains("lock timeout"), "{error}");
+    }
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+          WHERE datname=current_database() AND wait_event_type='Lock'
+            AND query LIKE '%server_replica_heartbeats%' AND pid<>pg_backend_pid()",
+    )
+    .fetch_one(&mut *held)
+    .await
+    .unwrap();
+    assert_eq!(waiting, 0);
+    held.rollback().await.unwrap();
+    // The row was live until now, so the failed writes changed nothing.
+    assert!(fleet::beat(&own, heartbeat()).await.unwrap());
 }

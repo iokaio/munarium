@@ -7,8 +7,10 @@ pub(crate) mod queue_metrics;
 mod queue_settings;
 mod registry;
 
-/// An active queue uses one primary connection outside the request pool.
+/// Claims and the owner heartbeat use this connection, outside the request pool.
 pub(crate) const CLAIM_CONNECTIONS: u32 = 1;
+/// And these for the reservations of the workers, which can wait as long as commits do.
+pub(crate) const LOOKUP_CONNECTIONS: u32 = 2;
 pub(crate) use registry::ActiveOwner;
 use registry::Registry;
 mod run;

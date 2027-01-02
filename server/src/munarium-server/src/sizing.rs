@@ -24,8 +24,8 @@ pub(crate) const PLANES: u64 = 2;
 /// Connections that one part of a process can open.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ConnectionUse {
-    /// `heartbeat`, `run_leases`, `table_work`, `compute_claims`, `compute_seals` or
-    /// `audit_export`.
+    /// `heartbeat`, `run_leases`, `table_work`, `compute_claims`, `compute_lookups`,
+    /// `compute_seals` or `audit_export`.
     pub part: &'static str,
     pub connections: u32,
 }
@@ -248,6 +248,28 @@ impl ConnectionPlan {
     }
 }
 
+/// Connections that a process can open beside its request pool. `queue` says
+/// that it takes part in the Code Mode queue.
+fn beside_the_pool(table_work: u32, queue: bool, export: u32) -> Vec<ConnectionUse> {
+    let mut all = vec![
+        ("table_work", table_work),
+        ("heartbeat", munarium_store_pg::upkeep::CONNECTIONS),
+        ("run_leases", crate::runbooks_api::runs::CONNECTIONS),
+    ];
+    #[cfg(feature = "code-mode")]
+    if queue {
+        all.push(("compute_claims", crate::mcp_compute::CLAIM_CONNECTIONS));
+        all.push(("compute_lookups", crate::mcp_compute::LOOKUP_CONNECTIONS));
+    }
+    #[cfg(not(feature = "code-mode"))]
+    let _ = queue;
+    all.push(("audit_export", export));
+    all.into_iter()
+        .filter(|&(_, connections)| connections > 0)
+        .map(|(part, connections)| ConnectionUse { part, connections })
+        .collect()
+}
+
 /// What one direct index build may use on this machine.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Builder {
@@ -372,37 +394,13 @@ impl Sizing {
                     tracing::info!(direct_primary_permits = permitted,
                         "direct PostgreSQL session limit for the startup role, separate from pooler clients");
                 }
-                let mut others = vec![
-                    ConnectionUse {
-                        part: "table_work",
-                        connections: table_work,
-                    },
-                    ConnectionUse {
-                        part: "heartbeat",
-                        connections: munarium_store_pg::upkeep::CONNECTIONS,
-                    },
-                    ConnectionUse {
-                        part: "run_leases",
-                        connections: crate::runbooks_api::runs::CONNECTIONS,
-                    },
-                ];
                 #[cfg(feature = "code-mode")]
                 let queue = set(crate::settings::COMPUTE_URL)
                     && std::env::var(crate::settings::MCP.name)
                         .is_ok_and(|s| s.trim() == "enabled");
-                #[cfg(feature = "code-mode")]
-                if queue {
-                    others.push(ConnectionUse {
-                        part: "compute_claims",
-                        connections: crate::mcp_compute::CLAIM_CONNECTIONS,
-                    });
-                }
-                if export_connections > 0 {
-                    others.push(ConnectionUse {
-                        part: "audit_export",
-                        connections: export_connections,
-                    });
-                }
+                #[cfg(not(feature = "code-mode"))]
+                let queue = false;
+                let others = beside_the_pool(table_work, queue, export_connections);
                 let mut plan = ConnectionPlan::new(Inputs {
                     processors,
                     servers: config.replica_count,
@@ -689,6 +687,19 @@ mod tests {
                 "munarium-store-pg/upkeep.rs PgPoolOptions::new",
             ]
         );
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[test]
+    fn a_queue_adds_its_claim_and_lookup_connections_to_the_sum() {
+        let sum = |queue| {
+            plan(|i| {
+                (i.servers, i.pool, i.others) = (3, Some(10), beside_the_pool(2, queue, 0));
+            })
+            .planned_connections
+        };
+        // Seals are a share of the ten; claims and lookups come on top.
+        assert_eq!((sum(false), sum(true)), (3 * 14, 3 * 17));
     }
 
     #[cfg(feature = "code-mode")]

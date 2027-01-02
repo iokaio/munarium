@@ -380,11 +380,12 @@ connection for its heartbeat and up to two for its own work on tables. One more 
 and opens only while a run executes. Server chooses the size of the pool from its
 processors and from what PostgreSQL permits, unless `MUNARIUM_DB_MAX_CONNS` is set
 ([pool math](../../../docs/ops/clustering.md#pool-math)). Allow at least
-14 primary connections per process for a pool of 10, or 15 on each serving
-pod that joins the Code Mode queue. Of those 10, eight serve requests and two
+14 primary connections per process for a pool of 10, or 17 on each serving
+pod that joins the Code Mode queue: one for claim lookups and two for the
+reservations of the worker are its own. Of the 10, eight serve requests and two
 serve seals on a queue participant. Set at least four connections in that
 budget with a worker. With `compute.enabled`, the notes budget
-the extra client on all serving pods, including surge. Builders and search
+the three extra clients on all serving pods, including surge. Builders and search
 pods use the base allowance. Add audit export separately. Behind a transaction
 pooler these are [client counts](../../../docs/ops/connection-pooler.md#choose-the-sizes).
 

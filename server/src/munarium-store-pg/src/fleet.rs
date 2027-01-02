@@ -55,7 +55,8 @@ pub struct Heartbeat {
 }
 
 /// Returns whether the previous heartbeat was still live until now. If it was
-/// not, a change may have been made without this Server.
+/// not, a change may have been made without this Server. An error means that
+/// nothing was written, or that the write was not confirmed.
 pub async fn beat(upkeep: &PgPool, heartbeat: Heartbeat) -> Result<bool> {
     let statement = sqlx::query_scalar(
         "WITH previous AS (
@@ -105,7 +106,7 @@ pub async fn beat(upkeep: &PgPool, heartbeat: Heartbeat) -> Result<bool> {
     .bind(heartbeat.document_next_identity)
     .bind(heartbeat.running_larger_cache)
     .bind(heartbeat.running_larger_workers);
-    crate::upkeep::scalar(upkeep, statement)
+    crate::upkeep::scalar_limiting_locks(upkeep, statement)
         .await
         .map_err(crate::storage_err)
 }

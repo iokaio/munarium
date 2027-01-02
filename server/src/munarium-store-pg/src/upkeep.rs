@@ -6,7 +6,7 @@ use sqlx::{
     pool::PoolConnection,
     postgres::{PgArguments, PgPoolOptions, PgQueryResult},
     query::{Query, QueryScalar},
-    PgPool, Postgres,
+    Connection, PgPool, Postgres,
 };
 use std::{future::Future, time::Duration};
 
@@ -71,6 +71,31 @@ pub async fn execute(
 ) -> sqlx::Result<PgQueryResult> {
     let mut held = Held::take(pool).await?;
     let (ended, result) = bounded(query.execute(&mut *held.connection)).await;
+    held.ended = ended;
+    result
+}
+
+/// As [`scalar`], in a transaction whose lock waits end before
+/// [`STATEMENT_TIMEOUT`]. A statement that writes a row, which the one before
+/// it may still hold, would otherwise wait on in PostgreSQL after it was given
+/// up here, and each further one on another session.
+pub(crate) async fn scalar_limiting_locks<T>(
+    pool: &PgPool,
+    query: QueryScalar<'_, Postgres, T, PgArguments>,
+) -> sqlx::Result<T>
+where
+    T: Send + Unpin,
+    (T,): for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
+{
+    let mut held = Held::take(pool).await?;
+    let statements = async {
+        let mut tx = held.connection.begin().await?;
+        crate::session::limit_lock_waits(&mut tx, STATEMENT_TIMEOUT).await?;
+        let value = query.fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(value)
+    };
+    let (ended, result) = bounded(statements).await;
     held.ended = ended;
     result
 }

@@ -1781,9 +1781,9 @@ class ScalingTests(unittest.TestCase):
         self.assertIn("Up to 10 Server processes can run at the same time: 6 serving, 1 building and 3 more", full)
         self.assertIn("at most 140 connections together.", full)
         queue = notes(*self.AUTO, *COMPUTE, "--set", "builder.enabled=true")
-        self.assertIn("Code Mode claims on each of the 8 serving pods", queue)
+        self.assertIn("three more for Code Mode claims and lookups on each of the 8 serving pods", queue)
         self.assertIn("8 serve requests and 2 serve seals", queue)
-        self.assertIn("at most 148 connections together.", queue)
+        self.assertIn("at most 164 connections together.", queue)
         # The work on tables passes a pooler by, so the notes count it apart.
         self.assertNotIn("With a pooler", default)
         pooled = notes("--set", "database.poolerSecretName=bouncer")

@@ -381,13 +381,21 @@ uncertain outcome. A new request creates a new invocation.
 ### Changing queue policy
 
 Each Server in the queue reserves [one primary connection](clustering.md#pool-math)
-for claim lookup and the owner heartbeat. The transaction that checks
+for claim lookup and the owner heartbeat, and two for the reservations of the
+worker. The transaction that checks
 authority and seals a run uses a separate share of the existing budget.
 For example, a budget of 10 gives two seal connections and eight ordinary
 request connections. A full request pool cannot delay a granted claim.
-A cancelled statement discards its connection. The pool replaces lost
+A cancelled claim discards its connection. The pool replaces lost
 connections and never retries a claim on the request pool.
-Reservation, worker capacity updates and recovery stay on the request pool.
+A reservation waits when commits do, for example with a synchronous standby
+that is lost, so reservations use their two connections and none of the request
+pool. A reservation or drain waits at most 250 ms for a lock, and the worker asks
+again. One that the Server gave up keeps its connection until PostgreSQL
+answers, at most 30 s, so that no more than two of them wait there in that time.
+The limit frees the connections after the loss of a primary. While a standby
+stays away longer, PostgreSQL can hold beyond the plan at most one waiting
+reservation of each worker: the next ones end on that worker's row lock. Worker capacity updates and recovery stay on the request pool.
 With transaction pooling, also allow enough backends for the dedicated clients.
 
 Set `MUNARIUM_COMPUTE_POLICY_REVISION` to a higher positive integer

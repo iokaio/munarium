@@ -295,7 +295,7 @@ restore rehearsal.
 ```
 Servers × (MUNARIUM_DB_MAX_CONNS + 4)
     + Servers with MUNARIUM_DATABASE_DIRECT_URL, twice with an audit archive
-    + Servers participating in the Code Mode queue
+    + 3 × Servers participating in the Code Mode queue
     + audit export connections across all Servers
     < usable PostgreSQL connections
 ```
@@ -310,18 +310,21 @@ tables: one for the claims and their indexes, one for the session turns
 (`table_work`). With `MUNARIUM_DATABASE_DIRECT_URL`, `table_work` has one more
 for the daily work on the ledger and the audit, and another with an audit
 archive. A Server with MCP enabled
-and a compute worker configured reserves one more for [queue claims](code-mode.md#changing-queue-policy).
+and a compute worker configured reserves three more for the
+[queue](code-mode.md#changing-queue-policy): one for claim lookups and two for
+the reservations of the worker.
 
 With a Code Mode worker, Server reserves one in eight of
 `MUNARIUM_DB_MAX_CONNS` for seal transactions, rounded up, with a minimum of
 two. At least two ordinary request connections must remain. Server refuses
 to start with a worker if the budget is below four. For a budget of 10,
-eight serve requests and two serve seals. Allow 15 primary connections on
+eight serve requests and two serve seals. Allow 17 primary connections on
 that Server and 14 on each other Server before audit export.
 
 In `GET /v1/reports/scale`, add `sizing.database.pool_connections` (ordinary
 requests) and the entries in `sizing.database.other_connections`. The latter
-include `compute_seals` and `compute_claims` on a participating Server.
+include `compute_seals`, `compute_claims` and `compute_lookups` on a
+participating Server.
 The totals project the reporting Server's configuration across all Servers.
 For mixed roles, count each role separately.
 

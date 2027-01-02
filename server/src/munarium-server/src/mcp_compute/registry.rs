@@ -2,7 +2,7 @@
 //! Boot identity and queue recovery. Do not retain AppState or a checked-out
 //! pool connection between ticks. Other owners renew independently.
 use super::queue_settings::QueueSettings;
-use munarium_store_pg::compute::queue::{mark_dead, recover, Claim, Owner, Ticket};
+use munarium_store_pg::compute::queue::{mark_dead, recover, Claim, Owner, Reservation, Ticket};
 use munarium_store_pg::compute::registry as store;
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -16,6 +16,11 @@ type WorkerSamples =
     std::collections::HashMap<Uuid, (munarium_compute_wire::v2::Capacity, Instant)>;
 
 const POOL_RETURN_TIMEOUT: Duration = Duration::from_millis(250);
+// A lookup that the Server gave up keeps its place in the pool until PostgreSQL
+// answers, so that the pool bounds the sessions that wait there. This limit
+// frees the place of a connection whose primary is gone, which would otherwise
+// stay until TCP gives up.
+const LOOKUP_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct LinkedWorker {
     pub(super) nonce: Uuid,
@@ -33,6 +38,10 @@ pub(crate) struct Registry {
     // Authorization can block on a lock. Keep it off the client for
     // claim lookups and owner renewal, and both off the request pool.
     claims: PgPool,
+    // A reservation waits when commits do, as with a synchronous standby that
+    // is lost. PostgreSQL goes on with one that the Server gave up, so lookups
+    // hold these connections and never those of requests.
+    lookups: PgPool,
     pub(super) seals: PgPool,
     pub(super) environment: String,
     pub(super) name: String,
@@ -47,6 +56,9 @@ pub(crate) struct Registry {
 pub(super) struct QueueClient {
     pub(super) db: sqlx::pool::PoolConnection<sqlx::Postgres>,
     pub(super) finished: bool,
+    // How long an unfinished client keeps its place while PostgreSQL has not
+    // answered. None closes it at once.
+    reply_wait: Option<Duration>,
 }
 
 impl QueueClient {
@@ -54,25 +66,34 @@ impl QueueClient {
         Ok(Self {
             db: pool.acquire().await?,
             finished: false,
+            reply_wait: None,
         })
+    }
+
+    async fn lookup(pool: &PgPool) -> sqlx::Result<Self> {
+        let mut client = Self::acquire(pool).await?;
+        client.reply_wait = Some(LOOKUP_REPLY_TIMEOUT);
+        Ok(client)
     }
 }
 
 impl Drop for QueueClient {
     fn drop(&mut self) {
-        if !self.finished {
-            self.db.close_on_drop();
-            return;
-        }
+        let wait = match (self.finished, self.reply_wait) {
+            (true, _) => POOL_RETURN_TIMEOUT,
+            (false, Some(wait)) => wait,
+            (false, None) => {
+                self.db.close_on_drop();
+                return;
+            }
+        };
 
-        // SQLx owns the client and pool slot inside the return future. A
-        // timeout drops both if the return ping never gets a reply.
+        // SQLx owns the client and pool slot inside the return future, which
+        // first reads the reply that is still due. A timeout drops both if that
+        // reply never comes.
         let returning = self.db.return_to_pool();
         tokio::spawn(async move {
-            if tokio::time::timeout(POOL_RETURN_TIMEOUT, returning)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout(wait, returning).await.is_err() {
                 tracing::warn!("Code Mode PostgreSQL client return timed out");
             }
         });
@@ -110,8 +131,9 @@ impl Registry {
         let claims = beside(super::CLAIM_CONNECTIONS)
             .connect_with((*options).clone())
             .await?;
+        let lookups = beside(super::LOOKUP_CONNECTIONS).connect_lazy_with((*options).clone());
         let seals = beside(policy.seals).connect_lazy_with((*options).clone());
-        Self::join(pool, claims, seals, environment, policy).await
+        Self::join(pool, claims, lookups, seals, environment, policy).await
     }
 
     // Retired owners can still have transfers in flight. Reuse their
@@ -119,6 +141,7 @@ impl Registry {
     async fn join(
         pool: &PgPool,
         claims: PgPool,
+        lookups: PgPool,
         seals: PgPool,
         environment: String,
         policy: &QueueSettings,
@@ -180,6 +203,7 @@ impl Registry {
             owner,
             pool: pool.clone(),
             claims,
+            lookups,
             seals,
             environment,
             name: policy.name.clone(),
@@ -192,6 +216,40 @@ impl Registry {
             demand: tokio::sync::watch::channel(()).0,
             waiters: Default::default(),
         }))
+    }
+
+    /// The reservation for one offer. None after `expires`, also while it
+    /// still waits for a connection, and the worker then asks again.
+    pub(super) async fn reserve(
+        &self,
+        ticket: &Ticket<'_>,
+        expires: Instant,
+        max_unsealed: i64,
+    ) -> Option<Reservation> {
+        let lookup = async {
+            let mut client = QueueClient::lookup(&self.lookups).await?;
+            let result = self
+                .owner
+                .reserve(&mut *client.db, ticket, max_unsealed)
+                .await;
+            client.finished = true;
+            result
+        };
+        tokio::time::timeout_at(expires, lookup).await.ok()?.ok()
+    }
+
+    /// Whether this worker may now drain for a large job.
+    pub(super) async fn drain(&self, worker: Uuid, connected: &[Uuid]) -> bool {
+        let lookup = async {
+            let mut client = QueueClient::lookup(&self.lookups).await?;
+            let result = self.owner.drain(&mut *client.db, worker, connected).await;
+            client.finished = true;
+            result
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_millis(450), lookup).await,
+            Ok(Ok(true))
+        )
     }
 
     // SQLx checks an idle connection before handing it out and replaces a
@@ -316,6 +374,7 @@ impl Registry {
                 let join = Self::join(
                     &self.pool,
                     self.claims.clone(),
+                    self.lookups.clone(),
                     self.seals.clone(),
                     self.environment.clone(),
                     &connection.queue,
@@ -442,7 +501,7 @@ mod tests {
     }
 
     async fn claim_with_busy_pool(pool: &PgPool, replace: bool) -> sqlx::Result<()> {
-        use munarium_store_pg::compute::queue::{Admission, Enqueue, Reservation};
+        use munarium_store_pg::compute::queue::{Admission, Enqueue};
 
         let mut policy = QueueSettings::read(&|_| None).unwrap();
         policy.resolve(1, 16).unwrap();
@@ -600,6 +659,154 @@ mod tests {
         assert_eq!(generation, claim.generation + 1);
         reg.claims.close().await;
         reg.seals.close().await;
+        Ok(())
+    }
+
+    // The row that a reservation writes is held by another transaction, as by
+    // one whose commit waits for a lost standby.
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
+    async fn held_reservations_leave_the_request_pool_free() -> sqlx::Result<()> {
+        use sqlx::Connection;
+
+        let (_guard, url) = crate::quota_tests::isolated_database()
+            .await
+            .expect("isolated PostgreSQL");
+        let store = munarium_store_pg::PgStore::connect_with_pool_size(&url, "lookup-test", 3)
+            .await
+            .unwrap();
+        let pool = store.pool();
+        let mut policy = QueueSettings::read(&|_| None).unwrap();
+        policy.resolve(1, 16).unwrap();
+        let reg = Registry::register(pool, Uuid::new_v4().to_string(), &policy).await?;
+        let (owner, worker) = (reg.owner, Uuid::new_v4());
+        store::renew_workers(pool, owner, &[(worker, false)]).await?;
+        let mut holder = sqlx::PgConnection::connect_with(&pool.connect_options()).await?;
+        let mut tx = holder.begin().await?;
+        sqlx::query("SELECT 1 FROM cq_worker WHERE queue_id=$1 AND worker=$2 FOR UPDATE")
+            .bind(owner.queue)
+            .bind(worker)
+            .execute(&mut *tx)
+            .await?;
+        let waiting = "SELECT count(*) FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+               AND query LIKE '%cq_reserve_v2%' AND pid<>pg_backend_pid()";
+
+        let mut lookups = tokio::task::JoinSet::new();
+        for number in 1..=8 {
+            let reg = reg.clone();
+            lookups.spawn(async move {
+                let ticket = Ticket {
+                    worker,
+                    number,
+                    connected: &[reg.owner.boot],
+                    fits: &["standard".to_owned()],
+                };
+                let expires = Instant::now() + Duration::from_secs(1);
+                reg.reserve(&ticket, expires, 1).await
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut free = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            let one = tokio::time::timeout(Duration::from_millis(100), pool.acquire()).await;
+            free.push(one.expect("a lookup holds a request connection")?);
+        }
+        let held: i64 = sqlx::query_scalar(waiting).fetch_one(&mut *free[0]).await?;
+        assert!(
+            (1..=i64::from(super::super::LOOKUP_CONNECTIONS)).contains(&held),
+            "{held}"
+        );
+        while let Some(answer) = lookups.join_next().await {
+            assert_eq!(answer.unwrap(), None);
+        }
+        // PostgreSQL ended the waits itself.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let left: i64 = sqlx::query_scalar(waiting).fetch_one(&mut *free[0]).await?;
+        assert_eq!(left, 0);
+        tx.rollback().await?;
+        let ticket = Ticket {
+            worker,
+            number: 9,
+            connected: &[owner.boot],
+            fits: &["standard".to_owned()],
+        };
+        let expires = Instant::now() + Duration::from_secs(2);
+        assert_eq!(
+            reg.reserve(&ticket, expires, 1).await,
+            Some(Reservation::Empty)
+        );
+        drop(free);
+        reg.lookups.close().await;
+        reg.claims.close().await;
+        reg.seals.close().await;
+        pool.close().await;
+        Ok(())
+    }
+
+    // A wait that `lock_timeout` does not end, as a commit that waits for a lost
+    // standby: the Server gives up and the session stays in PostgreSQL.
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
+    async fn given_up_lookups_stay_within_their_pool() -> sqlx::Result<()> {
+        let (_guard, url) = crate::quota_tests::isolated_database()
+            .await
+            .expect("isolated PostgreSQL");
+        let store = munarium_store_pg::PgStore::connect_with_pool_size(&url, "lookup-test", 3)
+            .await
+            .unwrap();
+        let pool = store.pool();
+        let mut policy = QueueSettings::read(&|_| None).unwrap();
+        policy.resolve(1, 16).unwrap();
+        let reg = Registry::register(pool, Uuid::new_v4().to_string(), &policy).await?;
+        let owner = reg.owner;
+        let workers: Vec<(Uuid, bool)> = (0..4).map(|_| (Uuid::new_v4(), false)).collect();
+        store::renew_workers(pool, owner, &workers).await?;
+        sqlx::raw_sql(
+            "CREATE FUNCTION slow_offer() RETURNS trigger LANGUAGE plpgsql
+               AS $$ BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$;
+             CREATE TRIGGER slow_offer BEFORE UPDATE OF spent ON cq_worker
+               FOR EACH ROW EXECUTE FUNCTION slow_offer()",
+        )
+        .execute(pool)
+        .await?;
+        let reserve = |worker, number, wait| {
+            let reg = reg.clone();
+            async move {
+                let ticket = Ticket {
+                    worker,
+                    number,
+                    connected: &[reg.owner.boot],
+                    fits: &["standard".to_owned()],
+                };
+                let expires = Instant::now() + Duration::from_millis(wait);
+                reg.reserve(&ticket, expires, 1).await
+            }
+        };
+        for (worker, _) in &workers {
+            assert_eq!(reserve(*worker, 1, 300).await, None);
+        }
+        let held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname=current_database() AND wait_event='PgSleep'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(held, i64::from(super::super::LOOKUP_CONNECTIONS));
+        // The replies arrive and the same connections serve again.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        sqlx::raw_sql("DROP TRIGGER slow_offer ON cq_worker")
+            .execute(pool)
+            .await?;
+        store::renew_workers(pool, owner, &workers).await?;
+        assert_eq!(
+            reserve(workers[0].0, 2, 2000).await,
+            Some(Reservation::Empty)
+        );
+        reg.lookups.close().await;
+        reg.claims.close().await;
+        reg.seals.close().await;
+        pool.close().await;
         Ok(())
     }
 

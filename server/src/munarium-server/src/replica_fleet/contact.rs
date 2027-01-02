@@ -142,6 +142,11 @@ async fn check(state: &AppState, pool: &sqlx::PgPool, limit: Duration) -> Result
             .begin()
             .await
             .map_err(|e| KernelError::Storage(e.to_string()))?;
+        // A change holds these locks until it commits, which can take as long
+        // as commits wait. Giving up here does not end the wait there.
+        munarium_store_pg::session::limit_lock_waits(&mut tx, limit)
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
         fleet::lock_for_check(&mut tx, &state.fleet.environment()).await?;
         munarium_store_pg::original_switch::check_store(
             &mut tx,

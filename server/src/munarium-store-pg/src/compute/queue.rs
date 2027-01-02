@@ -11,6 +11,10 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+/// Longest that a lookup of the worker channel waits for a lock, in
+/// milliseconds. Shorter than the time that the Server gives the lookup.
+const LOOKUP_LOCK_WAIT_MS: i64 = 250;
+
 #[derive(Clone, Copy)]
 pub struct Owner {
     pub queue: i64,
@@ -132,25 +136,35 @@ impl Owner {
             .await
     }
 
-    /// Called by the lookup peer. Only Empty is an empty Head.
-    pub async fn reserve(
+    /// Called by the lookup peer. Only Empty is an empty Head. A lock that
+    /// another lookup holds past [`LOOKUP_LOCK_WAIT_MS`] ends this one with an
+    /// error: PostgreSQL would otherwise keep it after the caller gave up.
+    pub async fn reserve<'a>(
         self,
-        pool: &PgPool,
+        pool: impl sqlx::PgExecutor<'a>,
         offer: &Ticket<'_>,
         max_unsealed: i64,
     ) -> sqlx::Result<Reservation> {
-        let (decision, owner): (String, Option<Uuid>) =
-            sqlx::query_as("SELECT decision,selected FROM cq_reserve_v2($1,$2,$3,$4,$5,$6,$7,$8)")
-                .bind(self.queue)
-                .bind(self.epoch)
-                .bind(self.boot)
-                .bind(offer.worker)
-                .bind(offer.number)
-                .bind(offer.connected)
-                .bind(offer.fits)
-                .bind(max_unsealed)
-                .fetch_one(pool)
-                .await?;
+        // The last argument reads the setting, so that it is set first.
+        let (decision, owner): (String, Option<Uuid>) = sqlx::query_as(
+            "SELECT r.decision,r.selected
+               FROM (SELECT set_config('lock_timeout',least(nullif(extract(epoch FROM
+                        current_setting('lock_timeout')::interval)*1000,0),$9)::bigint::text,
+                        true) AS wait OFFSET 0) AS s,
+                    LATERAL cq_reserve_v2($1,$2,$3,$4,$5,$6,$7,
+                        CASE WHEN s.wait IS NOT NULL THEN $8::bigint END) AS r",
+        )
+        .bind(self.queue)
+        .bind(self.epoch)
+        .bind(self.boot)
+        .bind(offer.worker)
+        .bind(offer.number)
+        .bind(offer.connected)
+        .bind(offer.fits)
+        .bind(max_unsealed)
+        .bind(LOOKUP_LOCK_WAIT_MS)
+        .fetch_one(pool)
+        .await?;
         Ok(match (decision.as_str(), owner) {
             ("reserved", Some(id)) => Reservation::Reserved(id),
             ("empty", None) => Reservation::Empty,
@@ -208,18 +222,26 @@ impl Owner {
             .await
     }
 
-    pub async fn drain(
+    /// Waits for a lock as long as [`Self::reserve`] does.
+    pub async fn drain<'a>(
         self,
-        pool: &PgPool,
+        pool: impl sqlx::PgExecutor<'a>,
         worker: Uuid,
         connected: &[Uuid],
     ) -> sqlx::Result<bool> {
-        sqlx::query_scalar("SELECT cq_drain_v2($1,$2,$3)")
-            .bind(self.queue)
-            .bind(worker)
-            .bind(connected)
-            .fetch_one(pool)
-            .await
+        sqlx::query_scalar(
+            "SELECT cq_drain_v2($1,$2,$3)
+               FROM (SELECT set_config('lock_timeout',least(nullif(extract(epoch FROM
+                        current_setting('lock_timeout')::interval)*1000,0),$4)::bigint::text,
+                        true) AS wait OFFSET 0) AS s
+              WHERE s.wait IS NOT NULL",
+        )
+        .bind(self.queue)
+        .bind(worker)
+        .bind(connected)
+        .bind(LOOKUP_LOCK_WAIT_MS)
+        .fetch_one(pool)
+        .await
     }
 }
 

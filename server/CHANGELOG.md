@@ -13,6 +13,15 @@ for registry availability, digests and public signing instructions. The detailed
   live group has answered it, or after 60 seconds with a warning. It does not
   become unready by this later.
 
+- With a Code Mode worker, losing a synchronous standby also stopped `/readyz` and
+  `/metrics`: the reservations of the worker waited for the commits and took the
+  request connections, until Kubernetes removed every Server from its Service.
+  Reservations now have two connections of their own, so a participating Server
+  can open 17 primary connections where it opened 15, with a budget of 10. A
+  reservation, a heartbeat and the check of a Server's requirements now end their
+  own wait for a lock before the Server gives them up, so they no longer leave
+  sessions waiting for locks in PostgreSQL. Requests still wait for the standby.
+
 - A Server without a build workspace refused to read, verify, bind and promote
   index artifacts with 400, and the console's promotion failed. A Server that
   only answers requests has no such directory, so a chart installation with

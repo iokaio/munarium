@@ -55,6 +55,20 @@ pub fn beside(pool: &PgPool, connections: u32) -> PgPoolOptions {
     pool.options().clone().max_connections(connections)
 }
 
+/// PostgreSQL goes on with a statement that its client gave up, also while it
+/// waits for a lock. In this transaction PostgreSQL ends such a wait itself,
+/// before the Server's own `limit`. A shorter limit of the operator stays.
+pub async fn limit_lock_waits(tx: &mut PgConnection, limit: Duration) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT set_config('lock_timeout', least(nullif(setting::bigint, 0), $1)::text, true)
+           FROM pg_settings WHERE name = 'lock_timeout'",
+    )
+    .bind((limit - limit / 5).as_millis().max(1) as i64)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 /// A pool whose address is a transaction pooler such as PgBouncer. Each
 /// transaction can get another session of PostgreSQL, so nothing is set when a
 /// connection opens. Poolers also refuse the parameter that sqlx sends for

@@ -123,11 +123,11 @@ and is not written later.
 ## Choose the sizes
 
 At each deployment level, count the [request and seal budget](clustering.md#pool-math)
-plus two clients per Server for the heartbeat and runbook leases. Add one
-client per Server in the Code Mode queue. Include the pods that overlap in
-an update. With a budget of 40, 35 clients serve requests and five serve seals.
+plus two clients per Server for the heartbeat and runbook leases. Add three
+clients per Server in the Code Mode queue, one for claims and two for the
+reservations of its worker. Include the pods that overlap in an update. With a budget of 40, 35 clients serve requests and five serve seals.
 For 50 participating Servers, allow
-2,150 clients before [audit export](audit-export.md). If enabled, add one
+2,250 clients before [audit export](audit-export.md). If enabled, add one
 per destination and one coordinator per Server. The `table_work` of the scale
 report does not pass through PgBouncer; it is in the sum below.
 
@@ -144,8 +144,8 @@ default_pool_size × PgBouncer instances
 A transaction that waits for a lock or for a file keeps its session. Watch
 `cl_waiting` and `maxwait` in `SHOW POOLS`. If clients wait while PostgreSQL has
 free processors, raise `default_pool_size`. If its processors are busy, more
-sessions do not help. Queue claims have their own client, but can still wait
-for a PostgreSQL backend. Heartbeats and lease renewals can also wait. A
+sessions do not help. Queue claims and reservations have their own clients,
+but can still wait for a PostgreSQL backend. Heartbeats and lease renewals can also wait. A
 Server whose heartbeat waits too long looks stopped to the others.
 
 `idle_session_timeout` ends sessions that PgBouncer keeps open. Do not set it
