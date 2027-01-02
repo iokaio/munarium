@@ -22,7 +22,8 @@ async fn database() -> Option<PgPool> {
         ALTER TABLE {schema}.console_sessions DROP COLUMN approval_inputs;
         CREATE TABLE {schema}.console_oidc_actions (LIKE console_oidc_actions INCLUDING ALL);
         CREATE TABLE {schema}.mcp_invocations (LIKE mcp_invocations INCLUDING ALL);
-        CREATE TABLE {schema}.audit_trace_reads (LIKE audit_trace_reads INCLUDING ALL);"
+        CREATE TABLE {schema}.audit_trace_reads (LIKE audit_trace_reads INCLUDING ALL);
+        CREATE TABLE {schema}.interaction_retirements (LIKE interaction_retirements INCLUDING ALL);"
     ))
     .execute(&pool)
     .await
