@@ -85,6 +85,7 @@ pub mod governance;
 pub mod job_failure;
 pub mod jobs;
 pub mod max_tokens;
+pub mod mcp_tool_sets;
 pub mod money;
 pub mod object_check;
 pub mod original_moves;

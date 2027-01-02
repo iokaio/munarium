@@ -3,6 +3,7 @@
 //! as an MCP set, and a missing row or an unreadable source never grants use.
 use crate::mcp_tool_sets::ToolSetsFile;
 use crate::state::AppState;
+use munarium_store_pg::mcp_tool_sets::{hold_switch, PgToolSets};
 use serde::Deserialize;
 
 pub(crate) const KEY: &str = "munarium-compute_evidence";
@@ -64,18 +65,13 @@ async fn read_source(state: &AppState, tenant: &str) -> Result<Switch, &'static 
     let Some(pool) = state.pg_pool() else {
         return Ok(Switch::default());
     };
-    let row: Option<(bool, String)> = sqlx::query_as(
-        "SELECT enabled, updated_by FROM mcp_builtin_tool_set_states
-         WHERE tenant_id = $1 AND name = $2",
-    )
-    .bind(tenant)
-    .bind(KEY)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| "database unavailable")?;
-    Ok(row.map_or_else(Switch::default, |(enabled, actor)| Switch {
-        enabled,
-        changed_by: Some(actor),
+    let row = PgToolSets::new(pool, tenant)
+        .switch(KEY)
+        .await
+        .map_err(|_| "database unavailable")?;
+    Ok(row.map_or_else(Switch::default, |row| Switch {
+        enabled: row.enabled,
+        changed_by: Some(row.updated_by),
         decision_id: None,
     }))
 }
@@ -94,15 +90,7 @@ pub(crate) async fn enabled_on(
     if state.mcp.settings.tool_sets_file.is_some() {
         return enabled(state, tenant).await;
     }
-    match sqlx::query_scalar::<_, bool>(
-        "SELECT enabled FROM mcp_builtin_tool_set_states
-         WHERE tenant_id = $1 AND name = $2 FOR SHARE",
-    )
-    .bind(tenant)
-    .bind(KEY)
-    .fetch_optional(db)
-    .await
-    {
+    match hold_switch(db, tenant, KEY).await {
         Ok(value) => value.unwrap_or(false),
         Err(_) => {
             tracing::error!(
