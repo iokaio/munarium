@@ -627,6 +627,9 @@ async fn a_version_without_rows_is_guarded() {
     let activate = || f.pg.activate_collection_index(&f.collection, &version);
     let refused = activate().await.unwrap_err().to_string();
     assert!(refused.contains("no verified artifact"), "{refused}");
+    // These parts cannot be built from PostgreSQL, so that is not advised.
+    let anew = munarium_store_pg::index_removals::BUILD_A_NEW_VERSION;
+    assert!(refused.contains(anew), "{refused}");
 
     // A build in memory has the passages too and makes the parts.
     let memory = Retrieval::new(f.pg.clone(), RetrievalMode::Postgres)

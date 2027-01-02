@@ -161,6 +161,10 @@ there are some.
 | `old` | The end of `MUNARIUM_DATASTORE_RETIRED_RETENTION`, then of the recovery window. Without a recovery window the files stay. They also stay if sessions never expire and the retention is not set |
 | `given-up` | The end of the recovery window, with its day in `waits_for` |
 
+In mode `postgres` Server removes no index file. Run the command with the
+`MUNARIUM_RETRIEVAL_MODE` of the Server: for `old` and `given-up` it then names
+the mode in `waits_for`, and not the window or the retention.
+
 The report names every artifact that can have such passages. In an index in parts
 the document is in one artifact only, and the database does not know in which one.
 `documents` is null for a version of which nothing tells any more which

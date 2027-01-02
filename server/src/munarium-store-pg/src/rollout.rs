@@ -88,13 +88,17 @@ pub async fn hold_for_passages(
     .fetch_one(&mut *db)
     .await
     .map_err(storage_err)?;
-    match usable {
-        true => Ok(()),
-        false => Err(KernelError::InvalidInput(format!(
-            "the passages of index {version} are only in the parts of its index, and no verified \
-             artifact serves it. Build and promote its artifact first"
-        ))),
+    if usable {
+        return Ok(());
     }
+    // No build from PostgreSQL can make these parts again.
+    let advice =
+        crate::index_removals::how_to_bind(db, tenant, version, "build and promote its artifact")
+            .await?;
+    Err(KernelError::InvalidInput(format!(
+        "the passages of index {version} are only in the parts of its index, and no verified \
+         artifact serves it; {advice}"
+    )))
 }
 
 /// Tenant-scoped access to the rollout selector.

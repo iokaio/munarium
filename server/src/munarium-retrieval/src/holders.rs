@@ -337,7 +337,9 @@ fn unanswered(halt: Halt) -> Unanswered {
     match halt {
         Halt::NoDocumentTable => Unanswered::Refused(
             "this index was built without a table of documents, which a filter needs here; \
-             build it again with an index build job of kind rebuild"
+             build it again with an index build job of kind rebuild. If PostgreSQL no longer has \
+             its passages, for example after retireOld, build a new version from the originals and \
+             activate that one"
                 .into(),
         ),
         Halt::Engine(e @ (Error::Invalid(_) | Error::Unsupported(_) | Error::Limit(_))) => {

@@ -2,6 +2,7 @@
 //! `erased-index-files`: which index files can still have passages of a
 //! document whose erasure was ordered, and what each one waits for.
 use munarium_core::Result;
+use munarium_retrieval::RetrievalMode;
 use munarium_store_pg::index_removals::{self, ErasedFile, Stays};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -52,20 +53,30 @@ pub(crate) async fn run(args: &[String]) -> i32 {
     }
 }
 
-/// The recovery window in seconds, or the setting without which no index file
-/// is removed.
+/// The recovery window in seconds, or why no index file is removed.
 type Window = std::result::Result<f64, &'static str>;
 
 fn window() -> std::result::Result<Window, String> {
     let idle = crate::settings::values::SESSION_IDLE_TTL_SECS.read()?;
     let retention = crate::settings::DATASTORE_RETIRED_RETENTION.text();
-    Ok(match crate::recovery_window::seconds()? {
-        None => Err("MUNARIUM_RECOVERY_WINDOW_DAYS"),
-        Some(_) if super::pinned_for_ever(idle, &retention) => {
-            Err("MUNARIUM_DATASTORE_RETIRED_RETENTION")
+    let (mode, _) = RetrievalMode::parse(&crate::settings::RETRIEVAL_MODE.text());
+    let pinned = super::pinned_for_ever(idle, &retention);
+    Ok(window_in(mode, crate::recovery_window::seconds()?, pinned))
+}
+
+/// `pinned`: sessions never expire and no retention says how long they count.
+fn window_in(mode: RetrievalMode, seconds: Option<f64>, pinned: bool) -> Window {
+    match seconds {
+        _ if mode == RetrievalMode::Postgres => Err(
+            "a MUNARIUM_RETRIEVAL_MODE of mirror, shadow or datastore; in mode postgres nothing \
+             removes index files",
+        ),
+        None => Err("MUNARIUM_RECOVERY_WINDOW_DAYS, which is not set, so these files stay"),
+        Some(_) if pinned => {
+            Err("MUNARIUM_DATASTORE_RETIRED_RETENTION, which is not set, so these files stay")
         }
-        Some(window) => Ok(window),
-    })
+        Some(seconds) => Ok(seconds),
+    }
 }
 
 async fn walk(pool: &PgPool, window: Window, mut write: impl FnMut(String)) -> Result<()> {
@@ -92,7 +103,7 @@ fn waits_for(file: &ErasedFile, window: Window) -> String {
     match (file.stays, file.given_up_at, window) {
         (Stays::Hold, ..) => "the end of the hold on the document".into(),
         (Stays::Active, ..) => "a new index version without the document".into(),
-        (_, _, Err(unset)) => format!("{unset}, which is not set, so these files stay"),
+        (_, _, Err(why)) => why.into(),
         (Stays::GivenUp, Some(at), Ok(window)) => {
             let end = at + chrono::Duration::seconds(window as i64);
             format!(
@@ -122,7 +133,11 @@ mod tests {
             given_up_at: given_up_at.map(|at| at.parse().unwrap()),
         };
         let given_up = file(Stays::GivenUp, Some("2027-01-01T12:00:00Z"));
-        let (week, unset) = (Ok(7.0 * 86_400.0), Err("MUNARIUM_X"));
+        let week = Ok(7.0 * 86_400.0);
+        let unset = window_in(RetrievalMode::Datastore, None, false);
+        let unread = window_in(RetrievalMode::Postgres, Some(86_400.0), false);
+        let pinned = window_in(RetrievalMode::Mirror, Some(86_400.0), true);
+        assert_eq!(window_in(RetrievalMode::Shadow, Some(2.0), false), Ok(2.0));
         for (file, window, expected) in [
             (file(Stays::Hold, None), unset, "end of the hold"),
             (file(Stays::Active, None), week, "new index version"),
@@ -130,10 +145,15 @@ mod tests {
             (
                 file(Stays::Old, None),
                 unset,
-                "MUNARIUM_X, which is not set",
+                "WINDOW_DAYS, which is not set",
+            ),
+            (
+                file(Stays::Old, None),
+                pinned,
+                "RETENTION, which is not set",
             ),
             (given_up.clone(), week, "2027-01-08"),
-            (given_up, unset, "MUNARIUM_X, which is not set"),
+            (given_up, unread, "in mode postgres nothing removes"),
         ] {
             let text = waits_for(&file, window);
             assert!(text.contains(expected), "{text}");
