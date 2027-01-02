@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The rules of frozen evaluations, without network or storage. `mmctl` and
 //! the console use the same code, so both give the same figures.
+
+// Production code returns typed errors instead of panicking; tests are exempt.
+// The policy, its two exemptions and the per-site record are in
+// server/docs/panic-boundaries.md (P15/R32).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
 pub mod grade;
 mod input;
 pub mod report;
