@@ -240,10 +240,21 @@ image and runs `compute/worker/tests/image.sh` on it under the limits of the
 Helm chart, with two tables of the largest size at once. It has read access to
 the contents, no secret and no service. Its image pulls are anonymous: the Rust
 image and the Dockerfile syntax come from `mirror.gcr.io`, and the base image
-comes from `gcr.io`. Each test run must show one named test, because Cargo also
-succeeds when it runs none. `cargo-deny` checks the worker's own lock file with
+comes from `gcr.io`. Cargo succeeds even when it runs no tests. The stand-in
+log must show all eleven named tests in `worker/tests/queue.rs` and
+`thousand_runs` passing. The embedded run must show `two_full_tables` passing.
+The protocol run must show `service::cancel_releases_slot` passing.
+`cargo-deny` checks the worker's own lock file with
 the rules of `server/deny.toml`. Negative controls reject removing or weakening
-each part. ARM64 is not covered; a job on an ARM64 runner is a later step.
+each part. ARM64 coverage needs a separate runner.
+
+For the two worker suites, Cargo uses `sudo -n systemd-run` to start each
+test program as the runner user in its own cgroup with 4 GiB and two CPUs.
+This keeps the compiler and CI runner out of the worker's capacity reading.
+Tests run one at a time within a program. Each test still runs its concurrent
+clients and workers together. In `full_large_table` the client builds its
+256 MiB upload buffer after admission and releases it after sending. This
+keeps the worker's 1,600 MiB budget and the full table size.
 
 For [large tables](../ops/code-mode.md#large-tables) the job `compute` also runs
 30 of the 31 large engine cases, one table of the largest size through the worker

@@ -82,7 +82,7 @@ async fn an_engine_ended_by_a_signal_gives_everything_back() {
             assert_eq!(execute(&mut c, PROGRAM).await.outcome, want);
         }
         // The first round fills the worker's own buffers.
-        let now = resources(&f);
+        let now = idle_resources(&f).await;
         let first = *before.get_or_insert(now);
         eprintln!("(fds, files, RSS KiB) {first:?} -> {now:?}");
         assert_eq!((first.0, first.1), (now.0, now.1));
@@ -113,7 +113,7 @@ async fn real_memory_limit_and_cleanup() {
         "real memory failure peak {}, concurrent success peak {}",
         limit.peak_memory_bytes, ok.peak_memory_bytes
     );
-    let before = resources(&f);
+    let before = idle_resources(&f).await;
     for n in 0..50 {
         // Every second pair has a neighbor that fails in the program, in its
         // form, or at the limit of work or memory.
@@ -138,7 +138,7 @@ async fn real_memory_limit_and_cleanup() {
         }
         assert!(f.children().is_empty());
     }
-    let after = resources(&f);
+    let after = idle_resources(&f).await;
     eprintln!("100 real runs (fds, files, RSS KiB) {before:?} -> {after:?}");
     assert_eq!((before.0, before.1), (after.0, after.1));
     assert!(after.2 <= before.2 + 4096);
@@ -191,16 +191,40 @@ async fn two_full_tables() {
 #[cfg(not(debug_assertions))]
 #[tokio::test]
 async fn full_large_table() {
-    let mut fixture = Fixture::large().await;
-    let mut client = fixture.client();
+    // Client and worker share a cgroup. Keep only the descriptor between
+    // requests so the client's 256 MiB buffer cannot prevent admission.
+    async fn request(
+        client: &mut Client,
+        o: &munarium_compute_wire::v2::Open,
+        corrupt: bool,
+    ) -> Done {
+        let (tx, stream, reply) = begin(client, o.clone()).await;
+        assert!(matches!(
+            reply,
+            munarium_compute_wire::v2::transfer_reply::Frame::Admitted(_)
+        ));
+        let bytes = o.table_bytes as usize;
+        let rows = o.expected_rows.unwrap() as usize;
+        let mut table = tokio::task::spawn_blocking(move || large(PROGRAM, bytes, rows).1)
+            .await
+            .unwrap();
+        if corrupt {
+            *table.last_mut().unwrap() = b' ';
+        }
+        let stream = upload(tx, stream, PROGRAM, &table).await;
+        drop(table);
+        finish(stream).await
+    }
     let (rows, bytes) = (
         engine::LARGE.rows as usize,
         engine::LARGE.table_bytes as usize,
     );
-    let (o, mut table) = large(PROGRAM, bytes, rows);
+    let o = large(PROGRAM, bytes, rows).0;
+    let mut fixture = Fixture::large().await;
+    let mut client = fixture.client();
     for _ in 0..2 {
         let start = std::time::Instant::now();
-        let done = finish(submit(&mut client, o.clone(), PROGRAM, &table).await).await;
+        let done = request(&mut client, &o, false).await;
         validate_done(&o, &done).unwrap();
         let expected = br#"{"east":500000,"west":500000}"#.to_vec();
         assert_eq!(done.outcome, Some(Outcome::CanonicalJson(expected)));
@@ -214,8 +238,7 @@ async fn full_large_table() {
         );
         assert!(fixture.children().is_empty());
     }
-    *table.last_mut().unwrap() = b' ';
-    let done = finish(submit(&mut client, o.clone(), PROGRAM, &table).await).await;
+    let done = request(&mut client, &o, true).await;
     let Some(Outcome::Failure(f)) = done.outcome else {
         panic!("expected a refusal")
     };

@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "a86ba26f4cbfcac559dedf5f07c8594e195ede2631ccc4de731809be3a8544e3",
+  "preserved_sha256": "7fbb57535f22f8491051a15db17bb9e8aa33799bc71a2a6c9137b47d7b085482",
+  "worker_isolation_audit": "Previous masked workflow a86ba26f4cbfcac559dedf5f07c8594e195ede2631ccc4de731809be3a8544e3. Only the independent compute job changes. Its two worker suites now require systemd-run and noninteractive sudo on the hosted Linux runner. Cargo stays outside each test program's cgroup. The program runs as the runner user with 4 GiB and two CPUs, one test at a time. The stand-in log must also show all eleven queue tests passing. Both Cargo commands, features, existing log checks, later steps, catalog, triggers, permissions, actions, dependencies and other jobs are unchanged.",
   "regeneration_audit": "The fmt catalog invocation adds regenerate.regression, which runs the full tools.test_regenerate module with Python and Git. The only changes outside the catalog are the platform-authority and lint-test PostgreSQL health commands. Both now check 127.0.0.1 over TCP so the temporary socket-only server cannot signal readiness. The image, users, ports, intervals, timeouts, retries, triggers, permissions, jobs, existing commands, prerequisites and feature selections are unchanged.",
   "steps": {
     "fmt": {

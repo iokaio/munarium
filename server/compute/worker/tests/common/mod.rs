@@ -516,6 +516,24 @@ pub async fn kill_worker_during(f: &mut Fixture, run: i32, within: Duration) {
     assert!(!f.process.wait().await.unwrap().success());
 }
 
+/// The worker opens proc and cgroup files to sample capacity even when
+/// idle. Compare the descriptor floor over the same fixed window at both
+/// ends. A retained descriptor counts in every sample. Keep the original
+/// file and RSS readings and use instantaneous counts for load tests.
+pub async fn idle_resources(f: &Fixture) -> (usize, usize, u64) {
+    let (first, files, rss) = resources(f);
+    let path = format!("/proc/{}/fd", f.pid());
+    let (mut low, mut high) = (first, first);
+    for _ in 0..20 {
+        sleep(Duration::from_millis(1)).await;
+        let count = fs::read_dir(&path).unwrap().count();
+        low = low.min(count);
+        high = high.max(count);
+    }
+    eprintln!("idle descriptors: first {first}, range {low}..={high}");
+    (low, files, rss)
+}
+
 pub fn resources(f: &Fixture) -> (usize, usize, u64) {
     assert!(f.children().is_empty());
     let pid = f.pid();

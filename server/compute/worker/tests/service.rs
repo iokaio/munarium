@@ -479,7 +479,7 @@ async fn thousand_runs() {
         assert_eq!(success(a), b"0");
         assert_eq!(failure(b).kind(), FailureKind::ProgramFailed);
     }
-    let before = resources(&f);
+    let before = idle_resources(&f).await;
     let start = Instant::now();
     let mut others = std::collections::BTreeMap::<String, u32>::new();
     for n in 0..500 {
@@ -526,7 +526,7 @@ async fn thousand_runs() {
         others.iter().map(|(k, v)| (k.as_str(), *v)).eq(expected),
         "{others:?}"
     );
-    let after = resources(&f);
+    let after = idle_resources(&f).await;
     eprintln!(
         "1000 runs in {:?}, (fds,files,RSS KiB) {before:?} -> {after:?}",
         start.elapsed()

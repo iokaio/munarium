@@ -972,6 +972,7 @@ class CatalogTests(unittest.TestCase):
             edit(broken)
             with self.assertRaises(ValueError):
                 check(workflow, broken, baseline)
+        runner = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ steps.worker_runner.outputs.runner }}"
         for old, new in (
             ("mirror.gcr.io/pgvector/pgvector:", "pgvector/pgvector:"),
             ("vars.DOCKERHUB_AUTHENTICATED_PULLS == 'true'", "true"),
@@ -1017,6 +1018,29 @@ class CatalogTests(unittest.TestCase):
             ("        shell: bash\n        working-directory: server/compute\n", "        working-directory: server/compute\n"),
             ("cargo clippy --locked --workspace --all-targets -- -D warnings", "true"),
             ("--features worker/test-engine -- -D warnings", "-- -D warnings"),
+            ("test \"$(id -u)\" -ne 0", "true"),
+            ("sudo -n systemd-run --quiet --wait --pipe", "sudo -n systemd-run"),
+            ("--uid=$(id -u) --gid=$(id -g)", ""),
+            ("--property=NoNewPrivileges=yes", ""),
+            ("--property=MemoryMax=4G", ""),
+            ("--property=CPUQuota=200%", ""),
+            ("--setenv=RUST_TEST_THREADS=1", ""),
+            (f"worker tests with the stand-in\n        env:\n          {runner}", "worker tests with the stand-in"),
+            (f"engine and worker tests with the embedded engine\n        env:\n          {runner}", "engine and worker tests with the embedded engine"),
+            ('grep -Fxq "test $name ... ok" "$RUNNER_TEMP/stand-in.log"', "true"),
+            *((case, "") for case in (
+                "connection_budget_counts_refusals_and_rejects_oversized_membership",
+                "disconnected_transfer_is_reaped_before_returning_room",
+                "one_connection_one_spend_and_one_cleanup",
+                "park_coalesce_expire_and_recover",
+                "reject_invalid_and_mismatched_identities",
+                "root_removal_stops_binds_and_closes_the_old_transport",
+                "rotation_keeps_cleanup_on_original_control",
+                "silent_lookup_changes_ticket_and_silent_owner_cannot_block_progress",
+                "unnamed_worker_registers_on_default_queue",
+                "unused_ready_expires_and_does_not_resurrect_ticket",
+                "volunteer_yields_to_large_only_after_grant",
+            )),
             ("cargo test --locked -p worker --features test-engine", "cargo test --locked -p worker"),
             ("^test thousand_runs ", "^test "),
             ("cargo test --locked --release -p engine -p worker", "cargo test --locked -p engine -p worker"),
