@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use munarium_datastore::records::ChunkRecord;
@@ -12,7 +12,8 @@ use munarium_retrieval::executor::ArtifactExecution;
 use munarium_retrieval::groups::{self, Division, Given, Groups, KnownFigures, PartAnswer, Step};
 use munarium_retrieval::holders::{IndexHolders, IndexQuery, Unanswered};
 use munarium_search_wire::v1::{
-    search_client::SearchClient, PartReply, PartRequest, QueryReply, QueryRequest,
+    search_client::SearchClient, PartReply, PartRequest, QueryReply, QueryRequest, ReadyReply,
+    ReadyRequest,
 };
 use prost::Message;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
@@ -29,17 +30,34 @@ const REST: Duration = Duration::from_secs(5);
 
 pub(crate) struct SearchServers {
     pub(super) servers: Vec<SearchServer>,
-    /// `None`: every one of them holds every index.
-    divided: Option<Divided>,
+    /// As [`Calls::lists`].
+    lists: Vec<Divided>,
+    /// The places in `servers` of those that hold every index.
+    whole: Vec<usize>,
+    /// As [`Calls::complete`].
+    complete: Arc<AtomicBool>,
+    figures: KnownFigures,
     files: Files,
 }
 
 /// The artifacts are divided over groups of search Servers.
 struct Divided {
     division: Division,
-    /// The name of each group and its place in `servers`.
-    groups: Vec<(String, std::ops::Range<usize>)>,
-    figures: KnownFigures,
+    /// The name of each group and the places of its members in `servers`.
+    groups: Vec<(String, Vec<usize>)>,
+}
+
+/// The groups of one list.
+struct Asked<'a> {
+    servers: &'a SearchServers,
+    list: &'a Divided,
+}
+
+/// Search Servers that can answer together.
+enum Way<'a> {
+    /// Each one holds every index.
+    Whole,
+    Groups(Asked<'a>),
 }
 
 pub(super) struct SearchServer {
@@ -56,7 +74,10 @@ struct Link {
 
 /// Every origin and the files can be used now.
 pub(super) fn check(calls: &Calls) -> Result<(), String> {
-    let key = calls.list.as_ref().map_or(SERVERS, |_| GROUPS);
+    let key = match calls.lists.is_empty() {
+        true => SERVERS,
+        false => GROUPS,
+    };
     for origin in &calls.servers {
         endpoint(origin, &calls.files).map_err(|e| format!("{key}: {e}"))?;
     }
@@ -95,19 +116,20 @@ fn endpoint(origin: &str, files: &Files) -> Result<Endpoint, String> {
 
 impl SearchServers {
     pub(crate) fn new(calls: Calls) -> Self {
-        let divided = calls.list.map(|list| {
-            let mut next = 0;
-            let groups = list.groups.into_iter().map(|group| {
-                let first = next;
-                next += group.servers.len();
-                (group.name, first..next)
-            });
-            Divided {
-                groups: groups.collect(),
-                division: list.division,
-                figures: KnownFigures::new(calls.figures_bytes),
-            }
+        let place = |origin: &String| calls.servers.iter().position(|known| known == origin);
+        let lists = calls.lists.iter().map(|list| Divided {
+            division: list.division.clone(),
+            groups: list
+                .groups
+                .iter()
+                .map(|group| {
+                    let origins = group.servers.iter().map(|server| &server.origin);
+                    (group.name.clone(), origins.filter_map(place).collect())
+                })
+                .collect(),
         });
+        let lists = lists.collect();
+        let whole = calls.whole.iter().filter_map(place).collect();
         let servers = calls.servers.into_iter().map(|origin| SearchServer {
             origin,
             open: AtomicUsize::new(0),
@@ -115,25 +137,69 @@ impl SearchServers {
         });
         Self {
             servers: servers.collect(),
-            divided,
+            lists,
+            whole,
+            complete: calls.complete,
+            figures: KnownFigures::new(calls.figures_bytes),
             files: calls.files,
         }
     }
 
-    /// Those of a group, or all. Working ones first, then the one with the
-    /// fewest open questions of this process. Equals keep to one order for each
-    /// index, so that not all of them have to hold every index open.
-    fn order(&self, group: Option<usize>, index_version_id: &str) -> Vec<&SearchServer> {
-        let members = match (group, &self.divided) {
-            (Some(group), Some(divided)) => divided.groups.get(group).map(|(_, all)| all.clone()),
-            _ => None,
-        };
-        let members = members.unwrap_or(0..self.servers.len());
-        let mut order: Vec<_> = self
-            .servers
-            .get(members)
-            .unwrap_or_default()
-            .iter()
+    /// For each list and each of its groups, how many of the search Servers that
+    /// it names say that they are ready. Those of another group do not count,
+    /// and neither does one that does not answer this Server.
+    pub(super) async fn ready(self: &Arc<Self>) -> Vec<Vec<usize>> {
+        let mut asked = tokio::task::JoinSet::new();
+        for (list, divided) in self.lists.iter().enumerate() {
+            for (group, (name, members)) in divided.groups.iter().enumerate() {
+                for server in members {
+                    let (servers, server, name) = (Arc::clone(self), *server, name.clone());
+                    let division = divided.division.digest().to_owned();
+                    asked.spawn(async move {
+                        let question = ReadyRequest { division };
+                        let server = servers.servers.get(server)?;
+                        let answer = server.ask(&servers.files, question);
+                        let answer = tokio::time::timeout(REST, answer).await.ok()?.ok()?;
+                        (answer.ready && answer.group == name).then_some((list, group))
+                    });
+                }
+            }
+        }
+        let lists = self.lists.iter();
+        let mut ready: Vec<Vec<usize>> = lists.map(|list| vec![0; list.groups.len()]).collect();
+        while let Some(answer) = asked.join_next().await {
+            if let Ok(Some((list, group))) = answer {
+                if let Some(count) = ready.get_mut(list).and_then(|all| all.get_mut(group)) {
+                    *count += 1;
+                }
+            }
+        }
+        ready
+    }
+
+    /// The order in which they are asked. While something changes there are
+    /// two, and the first one has every part open.
+    fn ways(&self) -> Vec<Way<'_>> {
+        let groups = self.lists.iter().map(|list| {
+            Way::Groups(Asked {
+                servers: self,
+                list,
+            })
+        });
+        let whole = (!self.whole.is_empty()).then_some(Way::Whole);
+        let mut ways: Vec<_> = groups.chain(whole).collect();
+        if !self.complete.load(Relaxed) {
+            ways.reverse();
+        }
+        ways
+    }
+
+    /// Working ones first, then the one with the fewest open questions of this
+    /// process. Equals keep to one order for each index, so that not all of
+    /// them have to hold every index open.
+    fn order(&self, members: &[usize], index_version_id: &str) -> Vec<&SearchServer> {
+        let members = members.iter().filter_map(|at| self.servers.get(*at));
+        let mut order: Vec<_> = members
             .map(|server| {
                 let mut hash = DefaultHasher::new();
                 (index_version_id, &server.origin).hash(&mut hash);
@@ -149,7 +215,7 @@ impl SearchServers {
     /// `None` for an answer to something else.
     async fn first<Q: Question, T>(
         &self,
-        group: Option<usize>,
+        members: &[usize],
         query: &IndexQuery,
         question: Q,
         read: impl Fn(Q::Answer) -> Option<T>,
@@ -162,7 +228,7 @@ impl SearchServers {
             )));
         }
         let mut busy = false;
-        let order = self.order(group, query.index_version_id());
+        let order = self.order(members, query.index_version_id());
         for server in &order {
             let status = match server.ask(&self.files, question.clone()).await {
                 Ok(reply) => match read(reply) {
@@ -195,59 +261,23 @@ impl SearchServers {
 
     async fn part(
         &self,
-        group: Option<usize>,
+        members: &[usize],
         query: &IndexQuery,
         step: &Step,
     ) -> Result<PartAnswer, Unanswered> {
         let question = super::wire::part_question(query, step);
         let read = |reply| super::wire::part(&query.artifacts, reply);
-        self.first(group, query, question, read).await
-    }
-}
-
-#[async_trait::async_trait]
-impl IndexHolders for SearchServers {
-    async fn search(&self, query: IndexQuery) -> Result<ArtifactExecution, Unanswered> {
-        let digest = |divided: &Divided| divided.division.digest().to_owned();
-        let query = IndexQuery {
-            division: self.divided.as_ref().map(digest),
-            ..query
-        };
-        let read = |reply| super::wire::execution(&query.artifacts, reply);
-        let Some(divided) = &self.divided else {
-            let question = super::wire::question(&query);
-            return self.first(None, &query, question, read).await;
-        };
-        // One group answers for an index that it holds completely.
-        if let [(group, _)] = divided.division.divide(&query.artifacts)[..] {
-            let question = super::wire::question(&query);
-            let found = self.first(Some(group), &query, question, read).await;
-            return found.map_err(|why| match why {
-                Unanswered::NotHeld(why) => {
-                    let name = divided.groups.get(group).map_or("", |(name, _)| name);
-                    Unanswered::NotHeld(format!("search group {name}: {why}"))
-                }
-                other => other,
-            });
-        }
-        groups::search(self, &divided.division, &query, &divided.figures).await
+        self.first(members, query, question, read).await
     }
 
-    async fn passages(
+    async fn whole_passages(
         &self,
-        index: IndexQuery,
-        wanted: Vec<(usize, String)>,
+        index: &IndexQuery,
+        wanted: &[(usize, String)],
     ) -> Result<HashMap<String, (usize, ChunkRecord)>, Unanswered> {
-        if let Some(divided) = &self.divided {
-            let index = IndexQuery {
-                division: Some(divided.division.digest().to_owned()),
-                ..index
-            };
-            return groups::read(self, &divided.division, &index, &wanted).await;
-        }
-        let ids: Vec<String> = wanted.into_iter().map(|(_, id)| id).collect();
-        let answer = self.part(None, &index, &Step::Read(ids.clone())).await?;
-        match answer.given {
+        let ids: Vec<String> = wanted.iter().map(|(_, id)| id.clone()).collect();
+        let step = Step::Read(ids.clone());
+        match self.part(&self.whole, index, &step).await?.given {
             Given::Passages(found) if found.len() == ids.len() => {
                 let found = ids.into_iter().zip(found);
                 Ok(found.filter_map(|(id, one)| Some((id, one?))).collect())
@@ -259,15 +289,103 @@ impl IndexHolders for SearchServers {
     }
 }
 
+impl Asked<'_> {
+    fn members(&self, group: usize) -> &[usize] {
+        let group = self.list.groups.get(group);
+        group.map_or(&[], |(_, members)| members)
+    }
+
+    /// `query` for holders that know this list.
+    fn named(&self, query: &IndexQuery) -> IndexQuery {
+        IndexQuery {
+            division: Some(self.list.division.digest().to_owned()),
+            ..query.clone()
+        }
+    }
+
+    async fn search(&self, query: &IndexQuery) -> Result<ArtifactExecution, Unanswered> {
+        let (division, servers) = (&self.list.division, self.servers);
+        let query = self.named(query);
+        // One group answers for an index that it holds completely.
+        let [(group, _)] = division.divide(&query.artifacts)[..] else {
+            return groups::search(self, division, &query, &servers.figures).await;
+        };
+        let question = super::wire::question(&query);
+        let read = |reply| super::wire::execution(&query.artifacts, reply);
+        let members = self.members(group);
+        let found = servers.first(members, &query, question, read).await;
+        found.map_err(|why| match why {
+            Unanswered::NotHeld(why) => {
+                let name = self.list.groups.get(group).map_or("", |(name, _)| name);
+                Unanswered::NotHeld(format!("search group {name}: {why}"))
+            }
+            other => other,
+        })
+    }
+}
+
+fn nobody<T>() -> Result<T, Unanswered> {
+    Err(Unanswered::NotHeld("no search Server is known".into()))
+}
+
+/// Whether those that are asked next can answer instead.
+fn elsewhere<T>(answer: &Result<T, Unanswered>) -> bool {
+    matches!(answer, Err(Unanswered::NotHeld(_)))
+}
+
 #[async_trait::async_trait]
-impl Groups for SearchServers {
+impl IndexHolders for SearchServers {
+    async fn search(&self, query: IndexQuery) -> Result<ArtifactExecution, Unanswered> {
+        let mut first = None;
+        for way in self.ways() {
+            let answer = match way {
+                Way::Groups(list) => list.search(&query).await,
+                Way::Whole => {
+                    let question = super::wire::question(&query);
+                    let read = |reply| super::wire::execution(&query.artifacts, reply);
+                    self.first(&self.whole, &query, question, read).await
+                }
+            };
+            if !elsewhere(&answer) {
+                return answer;
+            }
+            first.get_or_insert(answer);
+        }
+        first.unwrap_or_else(nobody)
+    }
+
+    async fn passages(
+        &self,
+        index: IndexQuery,
+        wanted: Vec<(usize, String)>,
+    ) -> Result<HashMap<String, (usize, ChunkRecord)>, Unanswered> {
+        let mut first = None;
+        for way in self.ways() {
+            let answer = match way {
+                Way::Groups(list) => {
+                    let index = list.named(&index);
+                    groups::read(&list, &list.list.division, &index, &wanted).await
+                }
+                Way::Whole => self.whole_passages(&index, &wanted).await,
+            };
+            if !elsewhere(&answer) {
+                return answer;
+            }
+            first.get_or_insert(answer);
+        }
+        first.unwrap_or_else(nobody)
+    }
+}
+
+#[async_trait::async_trait]
+impl Groups for Asked<'_> {
     async fn ask(
         &self,
         group: usize,
         query: &IndexQuery,
         step: &Step,
     ) -> Result<PartAnswer, Unanswered> {
-        self.part(Some(group), query, step).await
+        self.servers.part(self.members(group), query, step).await
     }
 }
 
@@ -300,6 +418,17 @@ impl Question for PartRequest {
         mut to: SearchClient<Channel>,
     ) -> Result<tonic::Response<PartReply>, Status> {
         to.part(request).await
+    }
+}
+
+impl Question for ReadyRequest {
+    type Answer = ReadyReply;
+
+    async fn send(
+        request: tonic::Request<Self>,
+        mut to: SearchClient<Channel>,
+    ) -> Result<tonic::Response<ReadyReply>, Status> {
+        to.ready(request).await
     }
 }
 

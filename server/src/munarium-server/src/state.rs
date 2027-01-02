@@ -518,7 +518,13 @@ impl Retrieval {
         // set is open, and what heartbeats this node into the fleet table.
         if self.capabilities.effective_mode == munarium_retrieval::RetrievalMode::Datastore {
             match &self.parts {
-                Some(_) if self.role.searches_elsewhere() => self.readiness.mark_held_elsewhere(),
+                Some(_) if self.role.searches_elsewhere() => {
+                    self.readiness.mark_held_elsewhere();
+                    if self.role.asks_groups() {
+                        let watch = crate::search_servers::watch_groups(Arc::downgrade(state));
+                        state.workers.start(watch);
+                    }
+                }
                 Some(parts) => crate::datastore_serving::spawn_warmer(state, parts.clone()),
                 None => {
                     // No infrastructure in datastore mode: this replica can

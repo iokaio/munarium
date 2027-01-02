@@ -1483,6 +1483,7 @@ class LiveReplica(_Model):
 
 
 class LiveSearchServer(_Model):
+    group: str | None = None
     instance_id: str
     ready: bool
     zone: str | None = None
@@ -2164,6 +2165,21 @@ class SearchExecutionDto(_Model):
     version: UInt32
 
 
+class SearchGroup(_Model):
+    bytes: int
+    free_disk_bytes: int | None = None
+    largest_part_bytes: int | None = None
+    listed: UInt32
+    name: str
+    ready: UInt32
+
+
+class SearchGroupList(_Model):
+    complete: bool
+    digest: str
+    name: str
+
+
 class SearchHitDto(_Model):
     chunk_id: str
     lexical_rank: UInt32 | None = None
@@ -2200,7 +2216,9 @@ class SearchResponse(_Model):
 
 
 class SearchServersReport(_Model):
+    groups: list[SearchGroup]
     listed: UInt32 | None = None
+    lists: list[SearchGroupList]
     live: list[LiveSearchServer]
     status: str
     waiting: list[WaitingVersion]
@@ -2687,6 +2705,7 @@ class VocabularyUpdate(_Model):
 
 class WaitingVersion(_Model):
     activates: bool
+    ended_because: str | None = None
     index_version_id: str
     scope_id: str
     scope_kind: str

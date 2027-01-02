@@ -1408,7 +1408,7 @@ impl PgRetrieval {
                             WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL
                            UNION ALL
                            SELECT index_version_id FROM index_version_waits
-                            WHERE tenant_id = $1)
+                            WHERE tenant_id = $1 AND ended_because IS NULL)
                      ORDER BY built_at DESC OFFSET $3)
               ORDER BY v.id
                 FOR UPDATE SKIP LOCKED",

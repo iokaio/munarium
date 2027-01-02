@@ -1817,6 +1817,7 @@ public sealed record LiveReplica
 
 public sealed record LiveSearchServer
 {
+    [JsonPropertyName("group")] public string? Group { get; init; }
     [JsonPropertyName("instance_id")] public required string InstanceId { get; init; }
     [JsonPropertyName("ready")] public required bool Ready { get; init; }
     [JsonPropertyName("zone")] public string? Zone { get; init; }
@@ -2661,6 +2662,25 @@ public sealed record SearchExecutionDto
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record SearchGroup
+{
+    [JsonPropertyName("bytes")] public required long Bytes { get; init; }
+    [JsonPropertyName("free_disk_bytes")] public long? FreeDiskBytes { get; init; }
+    [JsonPropertyName("largest_part_bytes")] public long? LargestPartBytes { get; init; }
+    [JsonPropertyName("listed")] public required uint Listed { get; init; }
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonPropertyName("ready")] public required uint Ready { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record SearchGroupList
+{
+    [JsonPropertyName("complete")] public required bool Complete { get; init; }
+    [JsonPropertyName("digest")] public required string Digest { get; init; }
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record SearchHitDto
 {
     [JsonPropertyName("chunk_id")] public required string ChunkId { get; init; }
@@ -2706,7 +2726,9 @@ public sealed record SearchResponse
 
 public sealed record SearchServersReport
 {
+    [JsonPropertyName("groups")] public required List<SearchGroup> Groups { get; init; }
     [JsonPropertyName("listed")] public uint? Listed { get; init; }
+    [JsonPropertyName("lists")] public required List<SearchGroupList> Lists { get; init; }
     [JsonPropertyName("live")] public required List<LiveSearchServer> Live { get; init; }
     [JsonPropertyName("status")] public required string Status { get; init; }
     [JsonPropertyName("waiting")] public required List<WaitingVersion> Waiting { get; init; }
@@ -3305,6 +3327,7 @@ public sealed record VocabularyUpdate
 public sealed record WaitingVersion
 {
     [JsonPropertyName("activates")] public required bool Activates { get; init; }
+    [JsonPropertyName("ended_because")] public string? EndedBecause { get; init; }
     [JsonPropertyName("index_version_id")] public required string IndexVersionId { get; init; }
     [JsonPropertyName("scope_id")] public required string ScopeId { get; init; }
     [JsonPropertyName("scope_kind")] public required string ScopeKind { get; init; }
@@ -3591,6 +3614,8 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(SealEvidenceRequest))]
 [JsonSerializable(typeof(SealEvidenceResponse))]
 [JsonSerializable(typeof(SearchExecutionDto))]
+[JsonSerializable(typeof(SearchGroup))]
+[JsonSerializable(typeof(SearchGroupList))]
 [JsonSerializable(typeof(SearchHitDto))]
 [JsonSerializable(typeof(SearchLegDto))]
 [JsonSerializable(typeof(SearchRequest))]

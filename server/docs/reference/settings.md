@@ -218,7 +218,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_SERVER_ROLE` | choice | combined | no | yes | What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them. |
 | `MUNARIUM_SERVER_ZONE` | text | unset | no | yes | Failure domain of this Server, such as a zone or a data center. The scale report warns if all search Servers name the same one. |
 | `MUNARIUM_SEARCH_SERVERS` | list | unset | no | yes | HTTPS origin of each search Server for the role serving. |
-| `MUNARIUM_SEARCH_GROUPS` | list | unset | no | yes | Named list that divides the parts of every index over groups of search Servers, in place of MUNARIUM_SEARCH_SERVERS. The same text on serving and search Servers. See the guide to search Servers. |
+| `MUNARIUM_SEARCH_GROUPS` | list | unset | no | yes | Named list that divides the parts of every index over groups of search Servers. They take the place of MUNARIUM_SEARCH_SERVERS, which answers until every part is open if it is set too. The same text on serving and search Servers. See the guide to search Servers. |
+| `MUNARIUM_SEARCH_GROUPS_BEFORE` | list | unset | no | yes | Groups that answer until those of MUNARIUM_SEARCH_GROUPS have every part open. Set it on serving and search Servers while the groups change. |
 | `MUNARIUM_SEARCH_GROUP` | text | unset | no | yes | Group of this search Server in MUNARIUM_SEARCH_GROUPS. |
 | `MUNARIUM_SEARCH_FIGURES_BYTES` | bytes | 67108864 | no | yes | Memory in which a serving Server keeps figures about the words of earlier questions, if the parts of an index are in several groups. A question with known words needs one round of calls less. |
 | `MUNARIUM_SEARCH_ADDR` | address | 0.0.0.0:50053 | no | yes | Address on which the role search accepts searches. |

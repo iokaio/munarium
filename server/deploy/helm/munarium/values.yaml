@@ -225,6 +225,15 @@ searchServers:
   # Each one holds all indexes. Choose the resources so that one alone can
   # answer all searches of the busiest time.
   replicas: 2
+  # Divide the parts of every index over groups, if all indexes are too large
+  # for one machine. Each group gets `replicas` of its own, and disk and
+  # resources are for each one of them. Give a changed list a new name:
+  #   groups: { name: 2027-02, members: [{ name: a }, { name: b, replicas: 3 }] }
+  groups: null
+  # The groups that the release runs now, while `groups` has others. Use
+  # `{ all: true }` if it runs search Servers without groups. They answer until
+  # the new groups have every part open.
+  groupsBefore: null
   # Container or bucket that keeps the indexes, next to the one of
   # sourceStore (MUNARIUM_DATASTORE_ARTIFACT_STORE). Required.
   artifactStore: ""

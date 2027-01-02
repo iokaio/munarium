@@ -57,7 +57,8 @@ pub async fn scopes(pool: &PgPool, horizon: i64) -> Result<Vec<Scope>> {
                     AND v.activated_at IS NOT NULL
                     AND coalesce(v.deactivated_at,v.built_at)>now()-make_interval(secs=>$1))
                     OR (v.tenant_id,v.id) IN (
-                        SELECT w.tenant_id,w.index_version_id FROM index_version_waits w))
+                        SELECT w.tenant_id,w.index_version_id FROM index_version_waits w
+                         WHERE w.ended_because IS NULL))
                  AND NOT EXISTS (
                      SELECT FROM denied d WHERE d.tenant_id=v.tenant_id
                          AND d.collection_id=v.collection_id
@@ -165,6 +166,12 @@ pub struct Heartbeat<'a> {
     pub admission: &'a str,
     pub blocking: Vec<String>,
     pub used: i64,
+    /// The largest artifact on the disk, and the space that is left there.
+    pub largest: Option<i64>,
+    pub free: Option<i64>,
+    /// The group of a search Server and the lists that it knows.
+    pub group: Option<&'a str>,
+    pub lists: Vec<String>,
     pub boot: uuid::Uuid,
     pub stale_after: f64,
 }
@@ -180,15 +187,19 @@ impl Heartbeat<'_> {
               (environment_id,node_id,plane,deployment_revision,retrieval_mode,
                compiled_engines,format_min,format_max,admission_state,blocking_scope_hashes,
                l1_used_bytes,l1_budget_bytes,local_root_health,started_at,last_seen_at,
-               residency_boot,residency_confirmed_at,server_role,zone)
-            VALUES ($1,$2,$3,$4,$5,$6,1,1,$7,$8,$9,0,'ok',now(),now(),$10,now(),$13,$14)
+               residency_boot,residency_confirmed_at,server_role,zone,
+               l1_largest_bytes,l1_free_bytes,search_group,search_lists)
+            VALUES ($1,$2,$3,$4,$5,$6,1,1,$7,$8,$9,0,'ok',now(),now(),$10,now(),$13,$14,
+                    $15,$16,$17,$18)
             ON CONFLICT (environment_id,node_id) DO UPDATE SET
                plane=excluded.plane,deployment_revision=excluded.deployment_revision,
                retrieval_mode=excluded.retrieval_mode,compiled_engines=excluded.compiled_engines,
                admission_state=excluded.admission_state,blocking_scope_hashes=excluded.blocking_scope_hashes,
                l1_used_bytes=excluded.l1_used_bytes,l1_budget_bytes=0,local_root_health='ok',
                last_seen_at=now(),residency_boot=$10,residency_confirmed_at=now(),
-               server_role=excluded.server_role,zone=excluded.zone
+               server_role=excluded.server_role,zone=excluded.zone,
+               l1_largest_bytes=excluded.l1_largest_bytes,l1_free_bytes=excluded.l1_free_bytes,
+               search_group=excluded.search_group,search_lists=excluded.search_lists
             WHERE $11::jsonb IS NOT NULL OR
                 (n.residency_boot=$10 AND n.last_seen_at=n.residency_confirmed_at)
             RETURNING true
@@ -225,7 +236,8 @@ impl Heartbeat<'_> {
         .bind(self.environment).bind(self.node).bind(&self.plane).bind(&self.revision)
         .bind(self.mode).bind(&self.engines).bind(self.admission).bind(&self.blocking)
         .bind(self.used).bind(self.boot).bind(observations.map(sqlx::types::Json))
-        .bind(self.stale_after).bind(self.role).bind(self.zone).fetch_one(pool).await.map_err(storage_err)?;
+        .bind(self.stale_after).bind(self.role).bind(self.zone)
+        .bind(self.largest).bind(self.free).bind(self.group).bind(&self.lists).fetch_one(pool).await.map_err(storage_err)?;
         if !written {
             return Err(munarium_core::KernelError::Storage(
                 "residency reporter changed".into(),

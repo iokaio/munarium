@@ -71,7 +71,7 @@ mod runbooks;
 mod settings;
 pub(crate) use settings::StartupSettings;
 pub(crate) mod states;
-mod storage;
+pub(crate) mod storage;
 
 use crate::charts;
 use crate::state::{AppState, TenantCtx};

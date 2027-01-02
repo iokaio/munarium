@@ -574,6 +574,97 @@ class SearchServerTests(unittest.TestCase):
         # Every process has connections to the database.
         self.assertEqual({n for d in docs for n in replica_env(d)}, {"6"})
 
+    def groups(self, key, name, *members):
+        out = [f"searchServers.{key}.name={name}"]
+        out += [f"searchServers.{key}.members[{i}].name={m}" for i, m in enumerate(members)]
+        return ["--set-string", ",".join(out)]
+
+    def test_each_group_is_a_set_of_its_own(self):
+        new = self.groups("groups", "2", "a", "b")
+        docs = documents(*self.ON, *new, "--set", "searchServers.groups.members[1].replicas=3",
+                         *self.groups("groupsBefore", "1", "a", "old"))
+        self.assertIsNone(named(docs, "StatefulSet", "munarium-search"))
+        for group, replicas in (("a", 2), ("b", 3), ("old", 2)):
+            name = f"munarium-search-{group}"
+            doc = named(docs, "StatefulSet", name)
+            labels = f'{{ app: munarium-search-group, munarium.io/search-group: "{group}" }}'
+            for text in (f"replicas: {replicas}", "serviceName: munarium-search-group",
+                         f'MUNARIUM_SEARCH_GROUP, value: "{group}"',
+                         f"    matchLabels: {labels}"):
+                self.assertIn(text, doc)
+            # One budget for two groups would let both copies of a part stop.
+            budget = named(docs, "PodDisruptionBudget", name)
+            self.assertIn("maxUnavailable: 1", budget)
+            self.assertIn(f"matchLabels: {labels}", budget)
+
+        def origins(group, count):
+            return f"{group}=" + ", ".join(
+                f"https://munarium-search-{group}-{i}.munarium-search-group:50053"
+                for i in range(count))
+        for doc in (named(docs, "Deployment", "munarium-server"),
+                    named(docs, "StatefulSet", "munarium-search-old")):
+            self.assertIn(f'value: "2: {origins("a", 2)}; {origins("b", 3)}"', doc)
+            self.assertIn(f'value: "1: {origins("a", 2)}; {origins("old", 2)}"', doc)
+            self.assertNotIn("MUNARIUM_SEARCH_SERVERS", doc)
+        self.assertIsNotNone(named(docs, "Service", "munarium-search-group"))
+        self.assertIsNotNone(named(docs, "NetworkPolicy", "munarium-search-group"))
+
+    def test_groups_replace_servers_with_all_indexes(self):
+        docs = documents(*self.ON, *self.groups("groups", "1", "a"),
+                         "--set", "searchServers.groupsBefore.all=true")
+        # Only the number of processes that share the database is another one.
+        whole, before = (re.sub(r'value: "\d+"', "", named(d, "StatefulSet", "munarium-search"))
+                         for d in (docs, documents(*self.ON)))
+        self.assertEqual(whole, before)
+        server = named(docs, "Deployment", "munarium-server")
+        for setting in ("MUNARIUM_SEARCH_SERVERS", "MUNARIUM_SEARCH_GROUPS"):
+            self.assertIn(setting, server)
+
+    def test_a_wrong_list_of_groups_stops_the_install(self):
+        one = self.groups("groups", "1", "a")
+        for args, said in (
+            (self.groups("groups", "", "a"), "groups.name is required"),
+            (self.groups("groups", "1"), "groups.members is required"),
+            (self.groups("groups", "1", "A_b"), "lower-case"),
+            (self.groups("groups", "1", "a", "a"), "a twice"),
+            ([*one, *self.groups("groupsBefore", "1", "a", "b")], "both have the name 1"),
+            (self.groups("groupsBefore", "1", "a"), "groupsBefore needs searchServers.groups"),
+            ([*one, *self.groups("groupsBefore", "0", "a"),
+              "--set", "searchServers.groupsBefore.all=true"], "all and members"),
+            ([*one, "--set", "searchServers.groups.members[0].replicas=0"], "positive integer"),
+        ):
+            out = render(*self.ON, *args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn(said, out.stderr)
+
+    def test_zone_mode_puts_the_copies_of_a_part_in_two_zones(self):
+        zones = ["--set", "zones.enabled=true,cell.instances=3"]
+        rule = ["- maxSkew: 1", "minDomains: 2", "topologyKey: topology.kubernetes.io/zone",
+                "whenUnsatisfiable: DoNotSchedule", "nodeTaintsPolicy: Honor",
+                "matchLabelKeys: [controller-revision-hash]"]
+        group = self.groups("groups", "1", "a")
+        for args, name, labels in (
+            ([], "munarium-search", "{ app: munarium-search }"),
+            (group, "munarium-search-a",
+             '{ app: munarium-search-group, munarium.io/search-group: "a" }'),
+        ):
+            doc = named(documents(*self.ON, *zones, *args), "StatefulSet", name)
+            lines = [*rule, f"labelSelector: {{ matchLabels: {labels} }}"]
+            self.assertIn("\n".join(" " * (8 if i == 0 else 10) + line
+                                    for i, line in enumerate(lines)), doc)
+            self.assertEqual(doc.count("topologyKey: topology.kubernetes.io/zone"), 1)
+            self.assertIn("topologyKey: kubernetes.io/hostname", doc)
+        own = "searchServers.topologySpreadConstraints[0].maxSkew=1"
+        for args, said in (
+            (["--set", "searchServers.replicas=1"], "searchServers.replicas of at least 2"),
+            ([*group, "--set", "searchServers.groups.members[0].replicas=1"],
+             "replicas of the search group a of at least 2"),
+            (["--set", own], "zones.enabled conflicts with searchServers.topologySpreadConstraints"),
+        ):
+            out = render(*self.ON, *zones, *args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn(said, out.stderr)
+
     def test_an_incomplete_setting_stops_the_install(self):
         for option in ("sourceStore.account", "searchServers.artifactStore",
                        "searchServers.disk.size"):

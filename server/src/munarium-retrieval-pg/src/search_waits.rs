@@ -151,8 +151,9 @@ impl PgRetrieval {
                      environment_id=excluded.environment_id,
                      index_version_id=excluded.index_version_id,
                      expected_active=excluded.expected_active,
-                     activate=excluded.activate,listed=excluded.listed,requested_at=now()
-                 WHERE excluded.activate OR NOT w.activate
+                     activate=excluded.activate,listed=excluded.listed,requested_at=now(),
+                     ended_because=NULL
+                 WHERE excluded.activate OR NOT w.activate OR w.ended_because IS NOT NULL
                  RETURNING true)
              SELECT EXISTS(SELECT FROM written) FROM version",
         )

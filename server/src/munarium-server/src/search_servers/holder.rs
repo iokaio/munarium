@@ -10,7 +10,9 @@ use axum::http::{Request, Response as HttpResponse};
 use munarium_limits::Limit;
 use munarium_retrieval::holders::{HeldIndexes, Unanswered};
 use munarium_search_wire::v1::search_server::{Search, SearchServer};
-use munarium_search_wire::v1::{PartReply, PartRequest, QueryReply, QueryRequest};
+use munarium_search_wire::v1::{
+    PartReply, PartRequest, QueryReply, QueryRequest, ReadyReply, ReadyRequest,
+};
 use munarium_search_wire::PROTOCOL;
 use prost::Message;
 use tokio::net::{TcpListener, TcpStream};
@@ -68,6 +70,7 @@ where
         shutdown(),
     ));
     let service = SearchServer::new(Holder {
+        state: Arc::clone(state),
         held,
         places: Arc::new(Semaphore::new(places.min(Semaphore::MAX_PERMITS))),
         most: places,
@@ -152,6 +155,7 @@ async fn enter(
 }
 
 struct Holder {
+    state: Arc<AppState>,
     held: Arc<HeldIndexes>,
     places: Arc<Semaphore>,
     most: usize,
@@ -218,6 +222,24 @@ impl Search for Holder {
         let (query, step) = (super::wire::query(question), super::wire::step(step));
         let found = self.held.part(query, step, place).await.map_err(status)?;
         sized(super::wire::part_answer(found))
+    }
+
+    async fn ready(
+        &self,
+        request: tonic::Request<ReadyRequest>,
+    ) -> Result<Response<ReadyReply>, Status> {
+        let asked = request.into_inner().division;
+        let share = self.held.share.as_ref();
+        let share = share.filter(|s| s.divisions.iter().any(|d| d.digest() == asked));
+        let Some(share) = share else {
+            return Err(Status::failed_precondition(
+                "this search Server does not know the list of groups",
+            ));
+        };
+        Ok(Response::new(ReadyReply {
+            ready: self.state.datastore_readiness().admits(),
+            group: share.group.clone(),
+        }))
     }
 }
 

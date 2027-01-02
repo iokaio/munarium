@@ -18,6 +18,8 @@ mod tests;
 mod wire;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use munarium_retrieval::groups::Share;
 use munarium_store_pg::search_servers::Gate;
@@ -35,6 +37,7 @@ const ROLE: &str = "MUNARIUM_SERVER_ROLE";
 const ZONE: &str = "MUNARIUM_SERVER_ZONE";
 const SERVERS: &str = "MUNARIUM_SEARCH_SERVERS";
 const GROUPS: &str = "MUNARIUM_SEARCH_GROUPS";
+const BEFORE: &str = "MUNARIUM_SEARCH_GROUPS_BEFORE";
 const GROUP: &str = "MUNARIUM_SEARCH_GROUP";
 const FIGURES: &str = "MUNARIUM_SEARCH_FIGURES_BYTES";
 const ADDR: &str = "MUNARIUM_SEARCH_ADDR";
@@ -67,10 +70,17 @@ pub(crate) enum Role {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Calls {
-    /// One HTTPS origin for each search Server, in the order of the groups.
+    /// One HTTPS origin for each search Server.
     servers: Vec<String>,
-    /// `None`: every search Server holds every index.
-    list: Option<list::List>,
+    /// The list of groups, and after it the one that it replaces.
+    lists: Vec<list::List>,
+    /// Those of `servers` that hold every index. With a list, it replaces them.
+    whole: Vec<String>,
+    /// The groups of the first list have all parts open. Until then those that
+    /// it replaces answer.
+    complete: Arc<AtomicBool>,
+    /// As [`SearchServers::ready`] said last. Empty before.
+    ready: Arc<Mutex<Vec<Vec<usize>>>>,
     /// The memory for word figures of indexes that are in several groups.
     figures_bytes: usize,
     files: Files,
@@ -85,11 +95,12 @@ pub(crate) struct Listener {
     group: Option<Member>,
 }
 
-/// The group of a search Server and the list that has it.
+/// The group of a search Server, and the lists as in [`Calls`]. One of them can
+/// lack the group.
 #[derive(Clone, Debug)]
 struct Member {
     group: String,
-    list: list::List,
+    lists: Vec<list::List>,
 }
 
 /// Read again for each new connection, so that a replaced certificate needs no
@@ -122,9 +133,23 @@ impl Role {
                 key: need(key, role)?,
             })
         };
-        let list = get(GROUPS)
-            .map(|text| list::List::parse(&text).map_err(|e| format!("{GROUPS}: {e}")))
-            .transpose()?;
+        let mut lists = Vec::new();
+        for key in [GROUPS, BEFORE] {
+            if let Some(text) = get(key) {
+                lists.push(list::List::parse(&text).map_err(|e| format!("{key}: {e}"))?);
+            }
+        }
+        if get(BEFORE).is_some() {
+            let [now, before] = lists.as_slice() else {
+                return Err(format!("{BEFORE} needs {GROUPS}"));
+            };
+            let name = now.division.name();
+            if name == before.division.name() {
+                return Err(format!(
+                    "{GROUPS} and {BEFORE} both have the name {name}; give a changed list a new one"
+                ));
+            }
+        }
         match get(ROLE).as_deref() {
             None | Some("combined") => {
                 for (key, role) in [(SERVERS, "serving"), (GROUPS, "serving or search")] {
@@ -135,26 +160,32 @@ impl Role {
                 Ok(Self::Combined)
             }
             Some(role @ "serving") => {
-                let mut servers: Vec<String> = Vec::new();
-                if let Some(list) = &list {
-                    if get(SERVERS).is_some() {
-                        return Err(format!("set {SERVERS} or {GROUPS}, not both"));
+                let mut whole: Vec<String> = Vec::new();
+                let named = get(SERVERS).unwrap_or_default();
+                for origin in named.split(',').map(str::trim).filter(|o| !o.is_empty()) {
+                    if whole.iter().any(|known| known == origin) {
+                        return Err(format!("{SERVERS} names {origin} twice"));
                     }
-                    let all = list.groups.iter().flat_map(|group| &group.servers);
-                    servers.extend(all.map(|server| server.origin.clone()));
-                } else {
-                    for origin in need(SERVERS, role)?.split(',').map(str::trim) {
-                        if origin.is_empty() {
-                            continue;
-                        }
-                        if servers.iter().any(|known| known == origin) {
-                            return Err(format!("{SERVERS} names {origin} twice"));
-                        }
-                        servers.push(origin.to_owned());
+                    whole.push(origin.to_owned());
+                }
+                let mut servers = whole.clone();
+                for server in lists.iter().flat_map(list::List::servers) {
+                    if whole.contains(&server.origin) {
+                        return Err(format!(
+                            "{} is in {SERVERS} and in a group. It can hold every index or the \
+                             parts of a group, not both",
+                            server.origin
+                        ));
+                    }
+                    if !servers.contains(&server.origin) {
+                        servers.push(server.origin.clone());
                     }
                 }
                 if servers.is_empty() {
-                    return Err(format!("{ROLE}={role} needs {SERVERS}"));
+                    return Err(format!("{ROLE}={role} needs {SERVERS} or {GROUPS}"));
+                }
+                if lists.len() > 1 && !whole.is_empty() {
+                    return Err(format!("set {SERVERS} or {BEFORE}, not both"));
                 }
                 let figures_bytes = match get(FIGURES) {
                     None => 64 * 1024 * 1024,
@@ -164,7 +195,10 @@ impl Role {
                 };
                 let calls = Calls {
                     servers,
-                    list,
+                    complete: Arc::default(),
+                    ready: Arc::default(),
+                    lists,
+                    whole,
                     figures_bytes,
                     files: files(role)?,
                 };
@@ -174,14 +208,16 @@ impl Role {
             Some(role @ "search") => {
                 let addr = get(ADDR).unwrap_or_else(|| "0.0.0.0:50053".into());
                 let client = need(CLIENT, role)?;
-                let group = match (list, get(GROUP)) {
-                    (None, None) => None,
-                    (Some(list), Some(group)) if list.has(&group) => Some(Member { group, list }),
-                    (Some(_), Some(group)) => {
-                        return Err(format!("{GROUPS} has no group '{group}' ({GROUP})"));
+                let group = match get(GROUP) {
+                    None if lists.is_empty() => None,
+                    None => return Err(format!("{GROUPS} needs {GROUP} for {role}")),
+                    Some(_) if lists.is_empty() => return Err(format!("{GROUP} needs {GROUPS}")),
+                    Some(group) if lists.iter().any(|list| list.has(&group)) => {
+                        Some(Member { group, lists })
                     }
-                    (None, Some(_)) => return Err(format!("{GROUP} needs {GROUPS}")),
-                    (Some(_), None) => return Err(format!("{GROUPS} needs {GROUP} for {role}")),
+                    Some(group) => {
+                        return Err(format!("{GROUPS} has no group '{group}' ({GROUP})"))
+                    }
                 };
                 let listener = Listener {
                     addr: addr
@@ -221,15 +257,31 @@ impl Role {
             environment,
             stale_after: crate::storage_api::STALE_AFTER_SECS as f64,
             listed: u32::try_from(listed).unwrap_or(u32::MAX),
+            whole: matches!(self, Self::Serving(calls) if !calls.whole.is_empty()),
+            lists: self.lists().iter().map(list::List::to_report).collect(),
         }
     }
 
-    fn list(&self) -> Option<&list::List> {
+    /// The list of groups, and after it the one that it replaces.
+    fn lists(&self) -> &[list::List] {
         match self {
-            Self::Combined => None,
-            Self::Serving(calls) => calls.list.as_ref(),
-            Self::Search(listener) => Some(&listener.group.as_ref()?.list),
+            Self::Combined => &[],
+            Self::Serving(calls) => &calls.lists,
+            Self::Search(listener) => match &listener.group {
+                Some(member) => &member.lists,
+                None => &[],
+            },
         }
+    }
+
+    /// The group of this search Server, and the lists that have it.
+    pub(crate) fn membership(&self) -> Option<(&str, Vec<String>)> {
+        let Self::Search(listener) = self else {
+            return None;
+        };
+        let member = listener.group.as_ref()?;
+        let lists = member.lists.iter().filter(|list| list.has(&member.group));
+        Some((&member.group, lists.map(|l| l.to_report().id()).collect()))
     }
 
     /// The parts of each index that this process holds. `None`: all.
@@ -238,18 +290,79 @@ impl Role {
             Self::Combined | Self::Serving(_) => None,
             Self::Search(listener) => listener.group.as_ref().map(|member| Share {
                 group: member.group.clone(),
-                divisions: vec![member.list.division.clone()],
+                divisions: member.lists.iter().map(|l| l.division.clone()).collect(),
             }),
         }
     }
 
     /// What in the list of groups needs attention, in plain words.
     pub(crate) fn list_warnings(&self) -> Vec<String> {
-        self.list().map(list::List::warnings).unwrap_or_default()
+        let first = self.lists().first();
+        first.map(list::List::warnings).unwrap_or_default()
+    }
+
+    /// What the list of groups replaces, and the setting that names it.
+    fn replaced(&self) -> Option<(&str, &'static str)> {
+        match (self, self.lists()) {
+            (_, [_, before, ..]) => Some((before.division.name(), BEFORE)),
+            (Self::Serving(calls), [_]) if !calls.whole.is_empty() => {
+                Some(("the search Servers that hold every index", SERVERS))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this Server asks groups of search Servers.
+    pub(crate) fn asks_groups(&self) -> bool {
+        matches!(self, Self::Serving(calls) if !calls.lists.is_empty())
+    }
+
+    /// For each list and each of its groups, how many of the named search
+    /// Servers this Server found ready. Empty before it has asked them.
+    fn ready(&self) -> Vec<Vec<usize>> {
+        match self {
+            Self::Serving(calls) => {
+                let ready = calls.ready.lock();
+                ready.unwrap_or_else(PoisonError::into_inner).clone()
+            }
+            Self::Combined | Self::Search(_) => Vec::new(),
+        }
     }
 
     /// Whether other processes open the indexes of this one.
     pub(crate) fn searches_elsewhere(&self) -> bool {
         matches!(self, Self::Serving(_))
+    }
+}
+
+/// Asks the named search Servers again and again whether they are ready, and
+/// answers with the new list of groups as soon as every part of it is open on
+/// two of them. That does not change back: if a group has no answer later,
+/// those before are asked.
+///
+/// Each serving Server asks for itself. So a name, a certificate or a network
+/// rule that is missing for a new search Server holds the change up too.
+pub(crate) async fn watch_groups(state: Weak<crate::state::AppState>) {
+    let every = crate::datastore_serving::refresh_interval();
+    let mut servers = None;
+    loop {
+        let Some(state) = state.upgrade() else { return };
+        let Role::Serving(calls) = state.server_role() else {
+            return;
+        };
+        // Connections of its own: no search waits for one of these questions.
+        let servers = servers.get_or_insert_with(|| Arc::new(SearchServers::new(calls.clone())));
+        let ready = servers.ready().await;
+        if let (Some(new), Some(first)) = (calls.lists.first(), ready.first()) {
+            if new.complete(first) && !calls.complete.swap(true, Relaxed) {
+                tracing::info!(
+                    list = new.division.name(),
+                    "the groups of search Servers are ready and answer now"
+                );
+            }
+        }
+        *calls.ready.lock().unwrap_or_else(PoisonError::into_inner) = ready;
+        drop(state);
+        tokio::time::sleep(every).await;
     }
 }

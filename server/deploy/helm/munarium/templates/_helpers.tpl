@@ -24,7 +24,7 @@ Anything else fails the render rather than starting pods that refuse to boot.
 {{- $builders = include "munarium.builderReplicas" . | int -}}
 {{- end -}}
 {{- if include "munarium.searchEnabled" . -}}
-{{- $builders = add $builders (include "munarium.searchReplicas" . | int) | int -}}
+{{- $builders = add $builders (include "munarium.searchCount" . | int) | int -}}
 {{- end -}}
 {{- max 1 (add (include "munarium.maxReplicas" . | int) $builders) -}}
 {{- else if regexMatch "^[1-9][0-9]*$" $v -}}
@@ -391,16 +391,125 @@ true
 {{- int $replicas -}}
 {{- end -}}
 
+{{/* One list of groups as JSON: its name and its members with their replicas.
+Empty without one. Takes a list of the context and the key. */}}
+{{- define "munarium.searchGroupList" -}}
+{{- $root := index . 0 -}}
+{{- $key := index . 1 -}}
+{{- $list := index $root.Values.searchServers $key | default dict -}}
+{{- $members := list -}}
+{{- $seen := dict -}}
+{{- range $list.members | default list -}}
+{{- $at := printf "searchServers.%s.members" $key -}}
+{{- $name := toString (.name | default "") -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$" $name) -}}
+{{- fail (printf "%s needs a name of at most 30 lower-case letters, digits and '-' for each group; got %q" $at $name) -}}
+{{- end -}}
+{{- if hasKey $seen $name -}}
+{{- fail (printf "%s has %s twice" $at $name) -}}
+{{- end -}}
+{{- $_ := set $seen $name true -}}
+{{- $replicas := .replicas -}}
+{{- if kindIs "invalid" $replicas -}}
+{{- $replicas = include "munarium.searchReplicas" $root -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $replicas)) -}}
+{{- fail (printf "%s: replicas of %s must be a positive integer; got %v" $at $name $replicas) -}}
+{{- end -}}
+{{- $members = append $members (dict "name" $name "replicas" (int $replicas)) -}}
+{{- end -}}
+{{- if and $list.name (not $members) -}}
+{{- fail (printf "searchServers.%s.members is required with a name: at least one group" $key) -}}
+{{- end -}}
+{{- if $members -}}
+{{- $name := toString ($list.name | default "") -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]+$" $name) -}}
+{{- fail (printf "searchServers.%s.name is required with members: letters, digits, '-', '_' and '.', and a new one for each change" $key) -}}
+{{- end -}}
+{{- toJson (dict "name" $name "members" $members) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* What one release runs, as JSON. `groups` has each group of both lists once,
+with the larger number of replicas. `whole` says whether Servers that hold all
+indexes run. */}}
+{{- define "munarium.searchPlan" -}}
+{{- $s := .Values.searchServers -}}
+{{- $now := include "munarium.searchGroupList" (list . "groups") -}}
+{{- $before := include "munarium.searchGroupList" (list . "groupsBefore") -}}
+{{- $all := eq (toString (dig "all" false ($s.groupsBefore | default dict))) "true" -}}
+{{- if and (or $before $all) (not $now) -}}
+{{- fail "searchServers.groupsBefore needs searchServers.groups: to return to one group, name a list with a single member" -}}
+{{- end -}}
+{{- if and $before $all -}}
+{{- fail "searchServers.groupsBefore has all and members: set the one that the release runs now" -}}
+{{- end -}}
+{{- $lists := list -}}
+{{- range list $now $before -}}
+{{- if . -}}
+{{- $lists = append $lists (fromJson .) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $before (eq (first $lists).name (last $lists).name) -}}
+{{- fail (printf "searchServers.groups and searchServers.groupsBefore both have the name %s: give a changed list a new one" (first $lists).name) -}}
+{{- end -}}
+{{- $replicas := dict -}}
+{{- range $lists -}}
+{{- range .members -}}
+{{- $_ := set $replicas .name (max (int .replicas) (int (get $replicas .name | default 0))) -}}
+{{- end -}}
+{{- end -}}
+{{- $groups := list -}}
+{{- range $name := keys $replicas | sortAlpha -}}
+{{- $groups = append $groups (dict "name" $name "replicas" (get $replicas $name)) -}}
+{{- end -}}
+{{- toJson (dict "lists" $lists "groups" $groups "whole" (or $all (not $now))) -}}
+{{- end -}}
+
+{{/* All search Servers of the release together. */}}
+{{- define "munarium.searchCount" -}}
+{{- $plan := include "munarium.searchPlan" . | fromJson -}}
+{{- $count := 0 -}}
+{{- if $plan.whole -}}
+{{- $count = include "munarium.searchReplicas" . | int -}}
+{{- end -}}
+{{- range $plan.groups -}}
+{{- $count = add $count (int .replicas) | int -}}
+{{- end -}}
+{{- $count -}}
+{{- end -}}
+
+{{/* The lists of groups for both kinds of Servers. Takes the plan. */}}
+{{- define "munarium.searchGroupsEnv" -}}
+{{- range $at, $list := .lists -}}
+{{- $groups := list -}}
+{{- range .members -}}
+{{- $group := .name -}}
+{{- $origins := list -}}
+{{- range until (int .replicas) -}}
+{{- $origins = append $origins (printf "https://munarium-search-%s-%d.munarium-search-group:50053" $group .) -}}
+{{- end -}}
+{{- $groups = append $groups (printf "%s=%s" $group (join ", " $origins)) -}}
+{{- end }}
+- name: {{ eq $at 0 | ternary "MUNARIUM_SEARCH_GROUPS" "MUNARIUM_SEARCH_GROUPS_BEFORE" }}
+  value: {{ printf "%s: %s" .name (join "; " $groups) | quote }}
+{{- end -}}
+{{- end -}}
+
 {{/* A Server that answers requests and leaves the indexes to the others. */}}
 {{- define "munarium.searchClientEnv" -}}
 {{- if include "munarium.searchEnabled" . -}}
+{{- $plan := include "munarium.searchPlan" . | fromJson -}}
 {{- $origins := list -}}
 {{- range until (include "munarium.searchReplicas" . | int) -}}
 {{- $origins = append $origins (printf "https://munarium-search-%d.munarium-search:50053" .) -}}
 {{- end -}}
 # Other Servers hold the search indexes, over mutual TLS.
 - { name: MUNARIUM_SERVER_ROLE, value: serving }
+{{- if $plan.whole }}
 - { name: MUNARIUM_SEARCH_SERVERS, value: {{ join "," $origins | quote }} }
+{{- end }}
+{{- include "munarium.searchGroupsEnv" $plan }}
 - { name: MUNARIUM_SEARCH_CA_FILE, value: /etc/munarium/search/ca.crt }
 - { name: MUNARIUM_SEARCH_CERT_FILE, value: /etc/munarium/search/tls.crt }
 - { name: MUNARIUM_SEARCH_KEY_FILE, value: /etc/munarium/search/tls.key }

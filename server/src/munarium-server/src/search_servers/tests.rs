@@ -71,14 +71,33 @@ async fn start(
 }
 
 fn servers(files: &Files, origins: &[&String]) -> SearchServers {
-    divided(files, origins, None)
+    divided(files, origins, vec![])
 }
 
-/// `origins` in the order of the groups of `list`, in place of those it names.
-fn divided(files: &Files, origins: &[&String], list: Option<list::List>) -> SearchServers {
+/// `origins` in the order in which `lists` name their Servers, in place of them.
+fn divided(files: &Files, origins: &[&String], lists: Vec<list::List>) -> SearchServers {
+    let whole = if lists.is_empty() { origins } else { &[] };
+    fleet(files, origins, lists, whole, Arc::default())
+}
+
+fn fleet(
+    files: &Files,
+    origins: &[&String],
+    mut lists: Vec<list::List>,
+    whole: &[&String],
+    complete: Arc<AtomicBool>,
+) -> SearchServers {
+    let named = lists.iter_mut().flat_map(|list| &mut list.groups);
+    let named = named.flat_map(|group| &mut group.servers);
+    for (server, origin) in named.zip(origins) {
+        server.origin = origin.to_string();
+    }
     SearchServers::new(Calls {
         servers: origins.iter().map(|o| o.to_string()).collect(),
-        list,
+        lists,
+        whole: whole.iter().map(|o| o.to_string()).collect(),
+        complete,
+        ready: Arc::default(),
         figures_bytes: 1 << 20,
         files: files.clone(),
     })
@@ -396,7 +415,7 @@ async fn groups_of_search_servers_answer_as_the_index_itself() {
             origins.push(start(&state, &files, held, 4).await);
         }
         let all: Vec<&String> = origins.iter().collect();
-        let fleet = divided(&files, &all, Some(list.clone()));
+        let fleet = divided(&files, &all, vec![list.clone()]);
         fleet.servers[0]
             .open
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -420,14 +439,14 @@ async fn groups_of_search_servers_answer_as_the_index_itself() {
 
         // Another list, and no list on one of the two sides.
         let text = "other: a=https://a:1, https://a:2; b=https://b:1";
-        let other = Some(list::List::parse(text).unwrap());
+        let other = vec![list::List::parse(text).unwrap()];
         let plain = [&complete, &complete, &complete];
-        for (origins, list) in [
+        for (origins, lists) in [
             (&all[..], other),
-            (&all[..], None),
-            (&plain[..], Some(list.clone())),
+            (&all[..], vec![]),
+            (&plain[..], vec![list.clone()]),
         ] {
-            let refused = divided(&files, origins, list).search(asked.clone()).await;
+            let refused = divided(&files, origins, lists).search(asked.clone()).await;
             assert!(
                 matches!(refused, Err(Unanswered::NotHeld(_))),
                 "{refused:?}"
@@ -438,13 +457,167 @@ async fn groups_of_search_servers_answer_as_the_index_itself() {
         let mut left = all.clone();
         let gone = [0..2, 2..3][lost].clone();
         left[gone].fill(&origins[1]);
-        let fleet = divided(&files, &left, Some(list.clone()));
+        let fleet = divided(&files, &left, vec![list.clone()]);
         let Err(Unanswered::NotHeld(why)) = fleet.search(asked.clone()).await else {
             panic!("a group is lost");
         };
         let name = format!("search group {}", list.groups[lost].name);
         assert!(why.starts_with(&name), "{why}");
     }
+}
+
+/// Every search answers while one list replaces another, also if only one side
+/// of the fleet knows the new one yet.
+#[tokio::test]
+async fn searches_go_on_while_the_groups_change() {
+    let (dir, pki, state) = (
+        tempfile::tempdir().unwrap(),
+        RunPki::generate(),
+        state().await,
+    );
+    let files = files(dir.path(), "node", &pki, pki.leaf(LeafFault::None));
+    let store = dir.path().join("store");
+    let whole = nothing_held(&dir.path().join("whole"));
+    let artifacts = hold(&whole, &store, "tenant-a");
+    let asked = query("tenant-a", &artifacts);
+    let local = whole.search(asked.clone(), ()).await.unwrap();
+
+    let before = list::List::parse("before: a=https://a:1").unwrap();
+    let new = (0..)
+        .map(|n| format!("new: a=https://a:1; b{n}=https://b:1"))
+        .map(|text| list::List::parse(&text).unwrap())
+        .find(|list| list.division.divide(&artifacts).len() == 2)
+        .unwrap();
+    let share = |group: &str, lists: &[&list::List]| {
+        Some(Share {
+            group: group.into(),
+            divisions: lists.iter().map(|list| list.division.clone()).collect(),
+        })
+    };
+    let (new_name, old) = (new.groups[1].name.clone(), dir.path().join("a"));
+    let only_before = held_by(&old, share("a", &[&before]));
+    fetch(&only_before, &store, "tenant-a", &artifacts);
+    let only_before = start(&state, &files, only_before, 4).await;
+    let both = held_by(&dir.path().join("both"), share("a", &[&new, &before]));
+    fetch(&both, &store, "tenant-a", &artifacts);
+    let both = start(&state, &files, both, 4).await;
+    let added = held_by(&dir.path().join("b"), share(&new_name, &[&new]));
+    fetch(&added, &store, "tenant-a", &artifacts);
+    let added = start(&state, &files, added, 4).await;
+    let empty = held_by(&dir.path().join("empty"), share(&new_name, &[&new]));
+    let empty = start(&state, &files, empty, 4).await;
+
+    // The Servers of `new` and then the one of `before`.
+    for (a, b, complete) in [
+        (&only_before, &empty, false),
+        (&both, &empty, false),
+        (&both, &added, false),
+        (&both, &added, true),
+        // A group of the new list is lost after the change.
+        (&both, &empty, true),
+    ] {
+        let lists = vec![new.clone(), before.clone()];
+        let complete = Arc::new(AtomicBool::new(complete));
+        let fleet = fleet(&files, &[a, b, a], lists, &[], complete);
+        let found = fleet.search(asked.clone()).await.unwrap();
+        assert_eq!(found.hits, local.hits);
+        let parts = local.hit_parts.iter().copied();
+        let wanted = parts.zip(local.hits.iter().map(|hit| hit.chunk_id.clone()));
+        let index = IndexQuery::only_read("tenant-a".into(), artifacts.clone());
+        let texts = fleet.passages(index, wanted.collect()).await.unwrap();
+        assert_eq!(texts.len(), local.hits.len());
+    }
+    // The first list, in place of Servers that hold every index.
+    let all = start(&state, &files, whole.clone(), 4).await;
+    for (b, complete) in [(&empty, false), (&added, true), (&empty, true)] {
+        let (new, origins) = (vec![new.clone()], [&both, b, &all]);
+        let complete = Arc::new(AtomicBool::new(complete));
+        let fleet = fleet(&files, &origins, new, &[&all], complete);
+        let found = fleet.search(asked.clone()).await.unwrap();
+        assert_eq!(found.hits, local.hits);
+    }
+    // The list before is no longer on the search Servers.
+    let gone = divided(&files, &[&added], vec![before]);
+    let refused = gone.search(asked).await;
+    assert!(matches!(refused, Err(Unanswered::NotHeld(_))));
+}
+
+/// A list takes over when each of its parts is open on two of the search Servers
+/// that it names.
+#[tokio::test]
+async fn a_list_is_complete_when_the_servers_that_it_names_say_so() {
+    let (dir, pki, state) = (
+        tempfile::tempdir().unwrap(),
+        RunPki::generate(),
+        state().await,
+    );
+    let files = files(dir.path(), "node", &pki, pki.leaf(LeafFault::None));
+    let list = |text: &str| list::List::parse(text).unwrap();
+    let new = list("new: a=https://a:1, https://a:2, https://a:3; b=https://b:1");
+    let before = list("before: a=https://a:1");
+    let mut origins = Vec::new();
+    for (name, group, lists) in [
+        ("a1", "a", vec![&new, &before]),
+        ("a2", "a", vec![&new]),
+        ("old", "a", vec![&before]),
+        ("b1", "b", vec![&new]),
+    ] {
+        let share = Some(Share {
+            group: group.into(),
+            divisions: lists.iter().map(|list| list.division.clone()).collect(),
+        });
+        let held = held_by(&dir.path().join(name), share);
+        origins.push(start(&state, &files, held, 1).await);
+    }
+    let [a1, a2, old, b1] = &origins[..] else {
+        panic!("four search Servers");
+    };
+    for (named, ready) in [
+        ([a1, a2, old, b1], [2, 1]),
+        // One does not know the list, one is of another group.
+        ([a1, old, old, b1], [1, 1]),
+        ([a1, b1, old, a2], [1, 0]),
+    ] {
+        let servers = Arc::new(divided(&files, &named, vec![new.clone()]));
+        let found = servers.ready().await;
+        assert_eq!(found, [ready.to_vec()]);
+        assert_eq!(new.complete(&found[0]), ready == [2, 1]);
+    }
+    assert!(!new.complete(&[]));
+
+    let report = |list: &list::List| list.to_report();
+    let server = |name: &str, group: &str, lists: &[&list::List]| {
+        munarium_store_pg::search_servers::SearchServer {
+            node_id: name.into(),
+            zone: Some("east".into()),
+            ready: true,
+            group: Some(group.into()),
+            lists: lists.iter().map(|list| report(list).id()).collect(),
+            bytes: 5,
+            largest: Some(4),
+            free: Some(if name == "a2" { 7 } else { 9 }),
+        }
+    };
+    let live = [
+        server("a1", "a", &[&new, &before]),
+        server("a2", "a", &[&new]),
+        server("b1", "b", &[&new]),
+    ];
+    let lists = [report(&new), report(&before)];
+    let groups = report::groups(&lists, &[vec![1, 1], vec![1]], &live);
+    assert_eq!((groups[0].listed, groups[0].ready), (3, 1));
+    assert_eq!(groups[0].free_disk_bytes, Some(7));
+    let replaced = Some(("before", BEFORE));
+    let said = report::list_warnings(&lists, replaced, false, &live).join("\n");
+    for part in ["group a are in east", "still go to before"] {
+        assert!(said.contains(part), "{said}");
+    }
+    let changed = report(&list("new: a=https://a:1, https://a:2; b=https://b:9"));
+    let said = report::list_warnings(&[changed], None, false, &live).join("\n");
+    assert!(
+        said.contains("another list with the name new is on a1, a2, b1"),
+        "{said}"
+    );
 }
 
 /// A search Server fetches its own parts, and reports an index as open when it
@@ -570,6 +743,20 @@ async fn the_warmer_fetches_only_the_share_of_its_group() {
             };
             let answer = parts.held().part(asked, Step::Figures, ()).await;
             assert_eq!(answer.is_ok(), !own.is_empty(), "{answer:?}");
+
+            // One part is lost and cannot be fetched. Searches with the list
+            // before can still use the other one, so it stays.
+            if own.len() == 2 {
+                let stored = fleet.l2_root.path().join(&part.index_version_id);
+                let away = stored.with_extension("away");
+                std::fs::rename(&stored, &away).unwrap();
+                parts.cache.evict(&key(1)).unwrap();
+                warm_once(&fleet.state, &parts, &mut warmer).await.unwrap();
+                assert!(parts.cache.resident(&key(1)).is_none());
+                let kept = parts.cache.resident(&key(0)).unwrap();
+                assert_eq!(kept.residency, Residency::ServingRequired);
+                std::fs::rename(&away, &stored).unwrap();
+            }
         }
     }
 }
@@ -680,6 +867,26 @@ fn a_role_needs_its_settings() {
     assert_eq!(search.list_warnings().len(), 1);
     let serving = with(&[(ROLE, "serving"), list]).unwrap();
     assert_eq!(serving.gate("e".into()).listed, 3);
+    let first = with(&[(ROLE, "serving"), list, (SERVERS, "https://d:1")]).unwrap();
+    assert!(first.replaced().is_some() && serving.replaced().is_none());
+    // A group can be in one of the two lists only.
+    let before = (BEFORE, "m: old=https://a:1, https://d:1");
+    let serving = with(&[(ROLE, "serving"), list, before]).unwrap();
+    assert!(serving.replaced().is_some());
+    assert_eq!(serving.gate("e".into()).listed, 4);
+    for (group, lists) in [("old", 1), ("b", 1)] {
+        let set = [
+            (ROLE, "search"),
+            (CLIENT, "serving"),
+            list,
+            before,
+            (GROUP, group),
+        ];
+        let search = with(&set).unwrap();
+        let (name, known) = search.membership().unwrap();
+        assert_eq!((name, known.len()), (group, lists));
+        assert_eq!(search.share().unwrap().divisions.len(), 2);
+    }
     for (wrong, names) in [
         (with(&[(ROLE, "serving")]), SERVERS),
         (with(&[(ROLE, "serving"), (SERVERS, "http://a:1")]), "HTTPS"),
@@ -697,6 +904,15 @@ fn a_role_needs_its_settings() {
         (with(&[list]), ROLE),
         (
             with(&[(ROLE, "serving"), list, (SERVERS, "https://a:1")]),
+            "every index or the parts",
+        ),
+        (
+            with(&[
+                (ROLE, "serving"),
+                list,
+                (SERVERS, "https://d:1"),
+                (BEFORE, "m: a=https://a:1"),
+            ]),
             "not both",
         ),
         (
@@ -713,6 +929,18 @@ fn a_role_needs_its_settings() {
             "no group 'c'",
         ),
         (with(&[(ROLE, "serving"), list, (FIGURES, "many")]), FIGURES),
+        (
+            with(&[(ROLE, "serving"), list, (BEFORE, "n: a=https://a:1")]),
+            "both have the name n",
+        ),
+        (
+            with(&[
+                (ROLE, "serving"),
+                (SERVERS, "https://a:1"),
+                (BEFORE, "m: a=https://a:1"),
+            ]),
+            GROUPS,
+        ),
     ] {
         let why = wrong.unwrap_err();
         assert!(why.contains(names), "{why}");
@@ -816,6 +1044,8 @@ async fn a_version_waits_until_every_live_search_server_has_it_open() {
         environment: fleet.tenant.clone(),
         stale_after: 60.0,
         listed,
+        whole: false,
+        lists: vec![],
     };
     let holder = fleet.replica_with(DamageGuard::new(DamageMode::Off, "search-waits"));
     let retrieval = |listed| {
@@ -864,6 +1094,10 @@ async fn a_version_waits_until_every_live_search_server_has_it_open() {
                 admission: "ready",
                 blocking: vec![],
                 used: 1,
+                largest: Some(1),
+                free: Some(9),
+                group: None,
+                lists: vec![],
                 boot: uuid::Uuid::new_v4(),
                 stale_after: 60.0,
             }
@@ -896,6 +1130,18 @@ async fn a_version_waits_until_every_live_search_server_has_it_open() {
         .await
         .unwrap()
         .is_empty());
+    // Search Servers with every index are enough while a first list replaces
+    // them.
+    let new = list::List::parse("new: a=https://a:1").unwrap();
+    for whole in [true, false] {
+        let replaced = store::Gate {
+            whole,
+            lists: vec![new.to_report()],
+            ..gate(2)
+        };
+        let holders = replaced.holders(&pool, &fleet.tenant, &fleet.version, &fleet.artifact);
+        assert_eq!(holders.await.unwrap().covered, whole);
+    }
     let live = gate(2).live(&pool).await.unwrap();
     let warnings = report::warnings(Some(3), &live);
     assert!(
@@ -930,8 +1176,47 @@ async fn a_version_waits_until_every_live_search_server_has_it_open() {
         .await
         .unwrap()
         .is_empty());
-    let now = retrieval(2)
-        .activate_collection_index_cas(&collection, &fleet.version, None)
-        .await;
-    assert_eq!(now.unwrap(), Activation::Active);
+    // A version that can no longer become active stops waiting and says why.
+    let wait = || async {
+        let asked = retrieval(2)
+            .activate_collection_index_cas(&collection, &fleet.version, None)
+            .await;
+        asked.unwrap()
+    };
+    report("two", "hydrating").await;
+    assert_eq!(wait().await, Activation::Waits);
+    let verified = |yes: bool| {
+        let (pool, tenant) = (pool.clone(), fleet.tenant.clone());
+        async move {
+            let sql = "UPDATE index_artifacts SET state=$2 WHERE tenant_id=$1";
+            let state = if yes { "verified" } else { "failed" };
+            sqlx::query(sql)
+                .bind(tenant)
+                .bind(state)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    verified(false).await;
+    complete().await;
+    report("two", "open").await;
+    complete().await;
+    let ended = store::waiting(&pool, &fleet.tenant).await.unwrap();
+    let why = ended[0].ended_because.as_deref().unwrap();
+    assert!(why.contains("not verified"), "{why}");
+    assert!(gate(0).waits(&pool).await.unwrap().is_empty());
+    assert_eq!(active().await, None);
+    let scopes = warmer::scopes(&pool, 0).await.unwrap();
+    let mine = scopes.iter().find(|s| s.id == collection).unwrap();
+    assert!(mine.targets.iter().all(|t| !t.waiting));
+
+    // The next request for it starts again.
+    verified(true).await;
+    report("two", "hydrating").await;
+    assert_eq!(wait().await, Activation::Waits);
+    let again = store::waiting(&pool, &fleet.tenant).await.unwrap();
+    assert!(again[0].ended_because.is_none());
+    report("two", "open").await;
+    assert_eq!(wait().await, Activation::Active);
 }

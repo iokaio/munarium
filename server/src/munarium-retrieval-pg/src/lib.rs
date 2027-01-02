@@ -1352,7 +1352,7 @@ impl PgRetrieval {
                  WHERE tenant_id = $1 AND shape_ref = $2 AND NOT active
                    AND collection_id IS NULL
                    AND id NOT IN (SELECT index_version_id FROM index_version_waits
-                                   WHERE tenant_id = $1)
+                                   WHERE tenant_id = $1 AND ended_because IS NULL)
                  ORDER BY built_at DESC OFFSET $3
              )
             "#,

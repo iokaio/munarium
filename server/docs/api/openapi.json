@@ -15772,13 +15772,20 @@
           "ready"
         ],
         "properties": {
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `MUNARIUM_SEARCH_GROUP`."
+          },
           "instance_id": {
             "type": "string",
             "description": "Its `MUNARIUM_INSTANCE_ID`, else its host name."
           },
           "ready": {
             "type": "boolean",
-            "description": "Whether it has every index that searches need open."
+            "description": "Whether it has every index that searches need open. With groups, its\nparts of them."
           },
           "zone": {
             "type": [
@@ -18762,6 +18769,75 @@
           }
         }
       },
+      "SearchGroup": {
+        "type": "object",
+        "description": "Search Servers that hold the same parts of every index.",
+        "required": [
+          "name",
+          "listed",
+          "ready",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The bytes on the fullest of its disks."
+          },
+          "free_disk_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "On the disk with the least room."
+          },
+          "largest_part_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "listed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many the newest list names. Zero if the group leaves.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of the search Servers that the list names said so to the\nServer that answered.",
+            "minimum": 0
+          }
+        }
+      },
+      "SearchGroupList": {
+        "type": "object",
+        "description": "A named list that divides the parts of every index over groups.",
+        "required": [
+          "name",
+          "digest",
+          "complete"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "The Server that answered found every part open on two of the search\nServers that the list names, or on the only one. Only then does it ask\nthem in place of others."
+          },
+          "digest": {
+            "type": "string",
+            "description": "The same on two Servers only if their lists are the same."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "SearchHitDto": {
         "type": "object",
         "required": [
@@ -18943,11 +19019,20 @@
         "description": "The search Servers of this environment.",
         "required": [
           "status",
+          "lists",
+          "groups",
           "live",
           "waiting",
           "warnings"
         ],
         "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchGroup"
+            },
+            "description": "The groups of those lists."
+          },
           "listed": {
             "type": [
               "integer",
@@ -18956,6 +19041,13 @@
             "format": "int32",
             "description": "How many `MUNARIUM_SEARCH_SERVERS` names on the Server that answered.\nOmitted if that Server holds the indexes itself.",
             "minimum": 0
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchGroupList"
+            },
+            "description": "The list of groups on the Server that answered, and the one that it\nreplaces. Empty if every search Server holds every index."
           },
           "live": {
             "type": "array",
@@ -21552,6 +21644,13 @@
           "activates": {
             "type": "boolean",
             "description": "It becomes active by itself. If false, it is only opened."
+          },
+          "ended_because": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the wait has ended without a change."
           },
           "index_version_id": {
             "type": "string"

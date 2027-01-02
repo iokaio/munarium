@@ -2309,6 +2309,8 @@ pub struct LiveReplica {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveSearchServer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub instance_id: String,
     pub ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3367,6 +3369,29 @@ pub struct SearchExecutionDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchGroup {
+    pub bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_disk_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub largest_part_bytes: Option<i64>,
+    pub listed: u32,
+    pub name: String,
+    pub ready: u32,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchGroupList {
+    pub complete: bool,
+    pub digest: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHitDto {
     pub chunk_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3429,8 +3454,10 @@ pub struct SearchResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchServersReport {
+    pub groups: Vec<SearchGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listed: Option<u32>,
+    pub lists: Vec<SearchGroupList>,
     pub live: Vec<LiveSearchServer>,
     pub status: String,
     pub waiting: Vec<WaitingVersion>,
@@ -4226,6 +4253,8 @@ pub struct VocabularyUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaitingVersion {
     pub activates: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_because: Option<String>,
     pub index_version_id: String,
     pub scope_id: String,
     pub scope_kind: String,

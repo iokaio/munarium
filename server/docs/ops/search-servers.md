@@ -64,7 +64,8 @@ all indexes that searches use are on its disk, checked and open.
 | `MUNARIUM_SEARCH_CERT_FILE`, `MUNARIUM_SEARCH_KEY_FILE` | Its own certificate chain and private key |
 
 With groups, `MUNARIUM_SEARCH_GROUPS` takes the place of
-`MUNARIUM_SEARCH_SERVERS`.
+`MUNARIUM_SEARCH_SERVERS`. Both are set only while
+[groups replace](#change-the-groups) search Servers that hold all indexes.
 
 It needs no `MUNARIUM_DATASTORE_LOCAL_ROOT`, unless it also builds indexes.
 
@@ -111,14 +112,63 @@ What to expect:
 - An index whose parts are all in one group needs one call.
 - A large collection needs parts to be divided. `MUNARIUM_DATASTORE_PART_PASSAGES`
   sets their largest size, and `off` prevents them.
+- The results were compared with those of one Server on small indexes. How fast
+  groups answer, and how long a new one fetches its parts, has not been measured
+  on a large installation.
 - Each search Server reads the list of parts of every index from the artifact
   store when it starts, also if the files on its disk can be used again.
 
 A serving Server and a search Server with different lists never work together,
 also if the lists have the same name. Each list has a digest of its groups,
 origins and zones, and a search Server refuses a question with another one. Give
-a changed list a new name. A change of the list interrupts searches until every
-Server has the new one.
+a changed list a new name. The scale report warns if two different lists with
+the same name are in use.
+
+### When to add a group
+
+`GET /v1/reports/scale` shows for each group, under `search_servers.groups`, the
+bytes on its fullest disk, its largest part and the free bytes on the disk with
+the least room. A new version of an index stays beside the old one for a while,
+so add a group before the free space is less than the largest index needs for
+each group. If searches wait for free places, add search Servers to the groups.
+
+An index whose parts are all in one group does not become faster with more
+groups. Look at the largest part: if it is most of an index, set
+`MUNARIUM_DATASTORE_PART_PASSAGES` lower. It counts for parts that are built
+from then on.
+
+### Change the groups
+
+Searches go on while the groups change, and every one is complete.
+
+1. Start the search Servers of the new groups with the new list in
+   `MUNARIUM_SEARCH_GROUPS` and the present one in
+   `MUNARIUM_SEARCH_GROUPS_BEFORE`.
+2. Set the same two lists on every other search Server, one at a time, and wait
+   until each is ready again. It then holds its parts of both lists, so its disk
+   needs room for them.
+3. Set both lists on the serving Servers. Each one sends its searches to the
+   groups of the present list, and asks each search Server that the new list
+   names every 15 seconds whether it is ready. As soon as every part is open on
+   two of them, or on the only one that the list names, it sends its searches to
+   the new groups and writes that to its log. A missing name in a certificate or
+   a closed port also holds the change up. If a new group has no answer later,
+   it asks the groups before.
+4. Wait until the scale report of every serving Server says that the groups of
+   the new list have every part open. Then remove `MUNARIUM_SEARCH_GROUPS_BEFORE`, first from the serving
+   Servers and then from the search Servers, and stop those that are in no group
+   of the new list. A search Server deletes files that it no longer needs after
+   about an hour.
+
+The order of steps 2 and 3 is free. A new version of an index that comes during
+the change waits until the running search Servers have their parts of it open for
+both lists.
+
+To replace search Servers that hold all indexes, start new ones with groups and
+without `MUNARIUM_SEARCH_GROUPS_BEFORE`. On the serving Servers leave
+`MUNARIUM_SEARCH_SERVERS` as it is and add `MUNARIUM_SEARCH_GROUPS`. When the
+report says so, remove `MUNARIUM_SEARCH_SERVERS` and stop the old ones. A list
+with a single group is the way back: its search Servers hold everything.
 
 ## Order of the start
 
@@ -164,12 +214,18 @@ combined to separate Servers one by one.
   as running until it has not reported for two minutes.
 - Another activation of the same collection replaces the one that waits. If a
   different version became active meanwhile, the wait ends without a change.
+- If the version can no longer become active, for example because its index files
+  are blocked as damaged, the wait ends. The scale report and the Health page show
+  the reason in `ended_because` until the next activation of the collection. The
+  version in use keeps answering. Correct the cause and activate it again.
+- A version that waits is fetched before all other indexes, also on a search
+  Server that is still fetching its first ones.
 - The promotion of a rebuilt index, the enrollment of semantic search and its
   rollback do not wait in the background. They are refused until the search
   Servers have the index open, and the message says when to try again.
 
 `GET /v1/reports/scale` and the Health page of the console list the search
-Servers, their zones and the versions that wait.
+Servers, their groups and zones, and the versions that wait.
 
 ## Update Munarium
 

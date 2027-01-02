@@ -2725,7 +2725,10 @@
         "residency_boot": "uuid",
         "residency_confirmed_at": "timestamptz",
         "server_role": "text",
-        "zone": "text"
+        "zone": "text",
+        "search_group": "text",
+        "search_lists": "text[]",
+        "l1_largest_bytes": "bigint"
       },
       "content": "Cache/work counters, hashed scope keys and process metadata; no intended source/query text.",
       "json_content": {},
@@ -2734,7 +2737,8 @@
       "origins": [
         "src/munarium-store-pg/migrations/0026_index_artifacts.sql",
         "src/munarium-store-pg/migrations/0157_warmer.sql",
-        "src/munarium-store-pg/migrations/0161_search_servers.sql"
+        "src/munarium-store-pg/migrations/0161_search_servers.sql",
+        "src/munarium-store-pg/migrations/0178_search_groups.sql"
       ]
     },
     "index_artifact_residency_snapshots": {
@@ -2836,14 +2840,16 @@
         "expected_active": "text",
         "activate": "boolean",
         "listed": "integer",
-        "requested_at": "timestamptz"
+        "requested_at": "timestamptz",
+        "ended_because": "text"
       },
-      "content": "Identifiers of an index version that waits until the search Servers have it open; no document text.",
+      "content": "Identifiers of an index version that waits until the search Servers have it open, and the error that ended the wait; no document text.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "catalog",
       "origins": [
-        "src/munarium-store-pg/migrations/0161_search_servers.sql"
+        "src/munarium-store-pg/migrations/0161_search_servers.sql",
+        "src/munarium-store-pg/migrations/0178_search_groups.sql"
       ]
     },
     "index_build_jobs": {

@@ -127,13 +127,15 @@ digest value; use a Helm post-renderer to replace the image with
 | `compute.queue.name` | `default` | [Shared queue](#shared-compute-queue) on Server and worker |
 | `compute.nodeSelector` | Linux on AMD64 | the tested platform. ARM64 is not offered yet |
 | `searchServers.enabled` | `false` | 1.7.0: renders the optional [search Servers](#search-servers), which hold the search indexes for the other pods. Off renders nothing for them |
-| `searchServers.replicas` | `2` | search Servers. Each one holds all indexes |
+| `searchServers.replicas` | `2` | search Servers. Each one holds all indexes. With groups, the number in each group |
+| `searchServers.groups` | `null` | `{ name, members: [{ name, replicas }] }` divides the parts of every index over [groups](#groups-of-search-servers), one StatefulSet `munarium-search-<name>` each. `replicas` is optional |
+| `searchServers.groupsBefore` | `null` | the groups that the release runs now, while `groups` has others, or `{ all: true }` if it has none |
 | `searchServers.artifactStore` | _(required)_ | `MUNARIUM_DATASTORE_ARTIFACT_STORE`: the container that keeps the indexes, in the storage account of `sourceStore.account` |
 | `searchServers.disk.size` / `searchServers.disk.storageClassName` | _(required)_ / `""` | disk of each search Server. It stays when the pod is replaced |
 | `searchServers.resources` / `searchServers.concurrency` | `{}` / `null` | resources of each one, rendered verbatim, and its `MUNARIUM_MAX_CONCURRENCY` |
 | `searchServers.tls.secretName` / `searchServers.tls.clientSecretName` | `munarium-search-tls` / `munarium-search-client-tls` | Secrets with `ca.crt`, `tls.crt` and `tls.key`: the pair of the search Servers, and the pair with which the other pods identify themselves |
 | `searchServers.tls.clientName` | `munarium-serving` | `MUNARIUM_SEARCH_CLIENT_NAME`: the DNS name in the second certificate. A search Server refuses every other caller |
-| `searchServers.topologySpreadConstraints` / `searchServers.nodeSelector` | `null` / `{}` | `null` puts them on different machines, and in different zones where possible. A list replaces that |
+| `searchServers.topologySpreadConstraints` / `searchServers.nodeSelector` | `null` / `{}` | `null` puts them on different machines, and in different zones where possible. A list replaces that. Zone mode requires two zones for each group and refuses a list |
 | `tls.enabled` | `true` | 1.6.0: HTTPS on Server's REST and direct gRPC listeners. Mounts the Secret below read-only at `/etc/munarium/tls` (mode `0440`, the pod's `fsGroup` 65532), sets `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`, and switches the probes to `scheme: HTTPS`, on both pod groups. Values without a `tls` key (as reused from a 1.5 release) render TLS too. `false` renders the explicit plaintext opt-out `MUNARIUM_TLS=disabled` and nothing else |
 | `tls.secretName` | `munarium-server-tls` | a `kubernetes.io/tls` Secret: `tls.crt` holds the leaf and then any intermediates, `tls.key` its key. The certificate must list the names callers use, such as `munarium-server`. `munarium-server tls-init --out <dir> --name munarium-server` generates a set; `kubectl create secret tls munarium-server-tls --cert <dir>/munarium-server.crt --key <dir>/munarium-server.key` installs it. Rotate by replacing the Secret and restarting |
 | `tls.publicUrl` | `""` | `MUNARIUM_CONSOLE_PUBLIC_URL`. With `tls.enabled=false` behind a load balancer that serves HTTPS, set its `https://` origin so the console keeps `Secure` cookies. An `http://` origin with `tls.enabled` fails the render |
@@ -413,7 +415,11 @@ including pod spread and the proxy disruption budget.
 3. Start with these values alongside the usual image and installation
    settings. For each enabled builder or worker group set at least two
    replicas. Keep builders on rolling updates so a rollout can leave one
-   available. Keep each search group warm in at least two zones.
+   available. Each search group, or the search Servers without groups, needs
+   at least two replicas, and the render fails with fewer. The chart puts
+   them in two zones. A disk stays in its zone, so move a copy first if both
+   are in the same one. Each group has its own disruption budget, which
+   stops no second copy while one is missing.
 
    For serving and compute autoscaling, set the minimum above the most
    pods that can occupy one zone at peak. Spread rules place new pods
@@ -574,7 +580,39 @@ The zone of each search Server comes from the label
 node to the pod. Without it the report shows no zone and cannot warn if all are
 in the same one.
 
-This group has not yet run on a cluster. Only the rendered chart was tested.
+These search Servers have not yet run on a cluster. Only the rendered chart was
+tested.
+
+### Groups of search Servers
+
+If one machine cannot hold all indexes, give each group a part of them. Read
+[Groups of search Servers](../../../docs/ops/search-servers.md#groups-of-search-servers)
+first.
+
+```yaml
+searchServers:
+  groups:
+    name: 2027-02
+    members:
+      - { name: a }
+      - { name: b }
+  groupsBefore: { all: true }
+```
+
+1. Add a name for each pod to the certificate in `munarium-search-tls`:
+   `munarium-search-a-0.munarium-search-group`,
+   `munarium-search-a-1.munarium-search-group` and so on.
+2. Set `groups` with a new name. Put what the release runs now into
+   `groupsBefore`: its list, or `{ all: true }` if it has no groups. Upgrade the
+   release. Each pod that runs already restarts, one at a time. Searches go on.
+3. Wait until `search_servers` in `GET /v1/reports/scale` says that the new
+   groups have every part open. Then set `groupsBefore` to `null` and upgrade
+   again. This removes the pods of groups that are in no list.
+4. Kubernetes keeps the disks of removed pods. Delete the persistent volume
+   claims `indexes-munarium-search-...` of those groups yourself.
+
+Do the same for another number of replicas in a group: it is another list, so it
+needs another name. Every group has the same disk size and resources.
 
 ## Builder group
 

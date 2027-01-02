@@ -13,6 +13,20 @@ service Search {
   // One step of a search for the parts that this Server holds, if the parts of
   // an index are divided over groups of Servers. The errors are the same.
   rpc Part(PartRequest) returns (PartReply);
+  // Whether this Server has its parts of every index open for one list of
+  // groups. FAILED_PRECONDITION: it does not know the list. It takes no place.
+  rpc Ready(ReadyRequest) returns (ReadyReply);
+}
+
+message ReadyRequest {
+  // The digest of the list.
+  string division = 1;
+}
+
+message ReadyReply {
+  bool ready = 1;
+  // The group of this Server.
+  string group = 2;
 }
 
 message QueryRequest {

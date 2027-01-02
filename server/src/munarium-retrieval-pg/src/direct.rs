@@ -231,6 +231,11 @@ impl SpooledBuild {
 
 mod space;
 
+/// The bytes that this process can still write where `path` is.
+pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    fs4::available_space(path)
+}
+
 /// A queued attempt's process reservation. Source tasks and blocking work
 /// keep their own references so a cancelled future cannot return bytes
 /// that are still in use. Only the builder interprets admission outcomes.

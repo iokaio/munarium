@@ -587,6 +587,33 @@ async fn independent_confirmation_blocks_warm_and_restarted_readers() {
     let blocked = ledger.admit(&f.version, &f.artifact).await.unwrap();
     let incident = blocked.blocked_by.clone().expect("fleet block");
     assert_eq!(blocked.generation, 1);
+    // It cannot become active either, so a wait for it ends with this reason.
+    sqlx::query(
+        "INSERT INTO retrieval_rollout(tenant_id,scope_kind,scope_id,serving,changed_by)
+         VALUES($1,'collection','damage','datastore','test')",
+    )
+    .bind(&f.tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reference = f
+        .state
+        .retrieval_for(&f.tenant)
+        .unwrap()
+        .reference()
+        .clone();
+    let servable =
+        munarium_retrieval::Retrieval::new(reference, munarium_retrieval::RetrievalMode::Datastore)
+            .with_serving(warm.parts.serving_plane(&pool, &f.tenant))
+            .servable(
+                munarium_retrieval_pg::Scope::Collection("damage"),
+                &f.version,
+            )
+            .await;
+    assert!(
+        matches!(&servable, Err(munarium_core::KernelError::ArtifactBlocked(why)) if why.contains(&incident)),
+        "{servable:?}"
+    );
 
     // The read admitted before the block cannot be released after it.
     assert!(matches!(
@@ -1472,6 +1499,10 @@ async fn warmer_promotion_requires_a_current_report_from_the_same_process() {
         admission: "ready",
         blocking: vec![],
         used: 1,
+        largest: None,
+        free: None,
+        group: None,
+        lists: vec![],
         boot: uuid::Uuid::new_v4(),
         stale_after: crate::storage_api::STALE_AFTER_SECS as f64,
     };

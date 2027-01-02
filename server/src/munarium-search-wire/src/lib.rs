@@ -60,4 +60,6 @@ redact!(
     v1::Passages,
     v1::Passage,
     v1::Record,
+    v1::ReadyRequest,
+    v1::ReadyReply,
 );

@@ -193,7 +193,8 @@ settings! {
         SERVER_ROLE: Choice, "combined", Value, "What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them.";
         SERVER_ZONE: Text, UNSET, Value, "Failure domain of this Server, such as a zone or a data center. The scale report warns if all search Servers name the same one.";
         SEARCH_SERVERS: List, UNSET, Value, "HTTPS origin of each search Server for the role serving.";
-        SEARCH_GROUPS: List, UNSET, Value, "Named list that divides the parts of every index over groups of search Servers, in place of MUNARIUM_SEARCH_SERVERS. The same text on serving and search Servers. See the guide to search Servers.";
+        SEARCH_GROUPS: List, UNSET, Value, "Named list that divides the parts of every index over groups of search Servers. They take the place of MUNARIUM_SEARCH_SERVERS, which answers until every part is open if it is set too. The same text on serving and search Servers. See the guide to search Servers.";
+        SEARCH_GROUPS_BEFORE: List, UNSET, Value, "Groups that answer until those of MUNARIUM_SEARCH_GROUPS have every part open. Set it on serving and search Servers while the groups change.";
         SEARCH_GROUP: Text, UNSET, Value, "Group of this search Server in MUNARIUM_SEARCH_GROUPS.";
         SEARCH_FIGURES_BYTES: Bytes, "67108864", Value, "Memory in which a serving Server keeps figures about the words of earlier questions, if the parts of an index are in several groups. A question with known words needs one round of calls less.";
         SEARCH_ADDR: Address, "0.0.0.0:50053", Value, "Address on which the role search accepts searches.";

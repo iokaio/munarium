@@ -80,6 +80,13 @@ pub struct ResidentArtifact {
     pub last_access: SystemTime,
 }
 
+impl ResidentArtifact {
+    fn unused_for(&self, quiet: Duration) -> bool {
+        self.residency == Residency::Opportunistic
+            && self.last_access.elapsed().unwrap_or_default() >= quiet
+    }
+}
+
 /// High and low watermarks, not "delete one file when full".
 ///
 /// Evicting exactly enough to fit the next arrival guarantees the next arrival
@@ -270,6 +277,34 @@ impl L1Cache {
 
     pub fn used_bytes(&self) -> u64 {
         total_bytes(&self.state())
+    }
+
+    /// The largest verified artifact.
+    pub fn largest_bytes(&self) -> Option<u64> {
+        self.state().resident.values().map(|r| r.bytes).max()
+    }
+
+    /// The other verified artifacts are the first to leave from now on. Those
+    /// that nobody used or needed for `quiet` are the result, for
+    /// [`Self::evict_unused`].
+    pub fn need_only(
+        &self,
+        needed: &HashSet<ArtifactCacheKey>,
+        quiet: Duration,
+    ) -> Vec<ArtifactCacheKey> {
+        let mut state = self.state();
+        let others = state.resident.values_mut();
+        let others = others.filter(|r| r.residency < Residency::Pinned && !needed.contains(&r.key));
+        let mut unused = Vec::new();
+        for other in others {
+            if other.residency > Residency::Opportunistic {
+                other.residency = Residency::Opportunistic;
+                other.last_access = SystemTime::now();
+            } else if other.unused_for(quiet) {
+                unused.push(other.key.clone());
+            }
+        }
+        unused
     }
 
     /// Hydrate an artifact from a store into L1.
@@ -630,10 +665,23 @@ impl L1Cache {
     /// A key that is being hydrated stays: its bytes are checked just now. A
     /// hydration that begins during the removal waits for its end.
     pub fn evict(&self, key: &ArtifactCacheKey) -> Result<(), Error> {
+        self.evict_if(key, |_| true)
+    }
+
+    /// [`Self::evict`], unless a reader took the artifact meanwhile.
+    pub fn evict_unused(&self, key: &ArtifactCacheKey, quiet: Duration) -> Result<(), Error> {
+        self.evict_if(key, |r| r.unused_for(quiet))
+    }
+
+    fn evict_if(
+        &self,
+        key: &ArtifactCacheKey,
+        leaves: impl Fn(&ResidentArtifact) -> bool,
+    ) -> Result<(), Error> {
         let path = self.sealed_path(key)?;
         {
             let mut st = self.state();
-            if st.in_flight.contains(key) {
+            if st.in_flight.contains(key) || st.resident.get(key).is_some_and(|r| !leaves(r)) {
                 return Ok(());
             }
             if let Some(r) = st.resident.remove(key) {
@@ -1194,6 +1242,40 @@ mod tests {
         assert!(c.resident(&pinned).is_some());
         // Required survives if the low watermark is reached before it is needed.
         let _ = required;
+    }
+
+    /// After a change of what is needed, the rest stays for a while and is then
+    /// named for removal. A pin and a use in between keep it.
+    #[test]
+    fn what_is_no_longer_needed_is_named_after_a_quiet_time() {
+        let l1 = tempfile::tempdir().unwrap();
+        let c = L1Cache::new(l1.path(), CacheBudget::new(300, 150).unwrap()).unwrap();
+        let insert = |name: &str, residency: Residency| {
+            let k = key("dom", name);
+            let resident = ResidentArtifact {
+                key: k.clone(),
+                path: c.sealed_path(&k).unwrap(),
+                bytes: 1,
+                residency,
+                last_access: SystemTime::UNIX_EPOCH,
+            };
+            c.state.lock().unwrap().insert(k.clone(), resident);
+            k
+        };
+        let needed = HashSet::from([insert("needed", Residency::ServingRequired)]);
+        let left = insert("left", Residency::ServingRequired);
+        insert("pin", Residency::Pinned);
+        let quiet = Duration::from_secs(60);
+        assert!(c.need_only(&needed, quiet).is_empty(), "the time starts");
+        assert!(c.need_only(&needed, quiet).is_empty());
+        assert_eq!(c.need_only(&needed, Duration::ZERO), vec![left.clone()]);
+        // A reader that takes it before the removal keeps it.
+        c.use_resident(&left, Residency::ServingRequired).unwrap();
+        c.evict_unused(&left, Duration::ZERO).unwrap();
+        assert!(c.resident(&left).is_some());
+        assert!(c.need_only(&needed, Duration::ZERO).is_empty());
+        c.evict_unused(&left, Duration::ZERO).unwrap();
+        assert!(c.resident(&left).is_none());
     }
 
     /// Nothing evictable and still over budget is NOT an error here: refusing a

@@ -491,6 +491,8 @@ impl Modify for SecurityAddon {
         crate::replica_fleet::LiveReplica,
         crate::search_servers::report::SearchServersReport,
         crate::search_servers::report::LiveSearchServer,
+        crate::search_servers::report::SearchGroup,
+        crate::search_servers::report::SearchGroupList,
         crate::search_servers::report::WaitingVersion,
         munarium_api_types::MatrixDataViewDto,
         munarium_api_types::EvidenceHierarchyDecisionDto,

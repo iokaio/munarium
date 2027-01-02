@@ -18,7 +18,7 @@ only behind a load balancer that terminates TLS.
 {{- end }}
 {{- $searches := 0 }}
 {{- if include "munarium.searchEnabled" . }}
-{{- $searches = include "munarium.searchReplicas" . | int }}
+{{- $searches = include "munarium.searchCount" . | int }}
 {{- end }}
 {{- $all := add $serving $builders $searches $extra }}
 
@@ -43,7 +43,8 @@ network policies. Check that before you turn Code Mode on for a tenant.
 Separate Servers hold the search indexes. They and the Server pods do not start
 until the Secrets "{{ dig "tls" "secretName" "munarium-search-tls" .Values.searchServers }}" and "{{ include "munarium.searchClientSecret" . }}"
 exist (keys ca.crt, tls.crt and tls.key). The first one needs a name for each of
-them, from munarium-search-0.munarium-search on.
+them, from munarium-search-0.munarium-search on. The ones of a group are named
+munarium-search-<group>-0.munarium-search-group and so on.
 {{- end }}
 {{- if .Values.gateway.enabled }}
 {{- if include "munarium.gatewayTlsEnabled" . }}

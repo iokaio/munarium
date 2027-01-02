@@ -1052,6 +1052,30 @@ impl Retrieval {
         scope: Scope<'_>,
         index_id: &str,
     ) -> Result<Option<(std::sync::Arc<Gate>, Holders)>> {
+        let (Some(artifact), Some(gate)) = (self.servable(scope, index_id).await?, &self.gate)
+        else {
+            return Ok(None);
+        };
+        let holders = self.pg.holders(gate, index_id, &artifact).await?;
+        if !gate.admits(holders) {
+            return Ok(Some((gate.clone(), holders)));
+        }
+        if holders.live < i64::from(gate.listed) {
+            tracing::warn!(
+                scope_kind = scope.kind(),
+                scope_id = scope.id(),
+                index_id,
+                live = holders.live,
+                listed = gate.listed,
+                "a version becomes active while search Servers are missing"
+            );
+        }
+        Ok(None)
+    }
+
+    /// Refuses a version that could not answer if it were active. The artifact
+    /// is what the search Servers need, or `None` if PostgreSQL answers.
+    pub async fn servable(&self, scope: Scope<'_>, index_id: &str) -> Result<Option<String>> {
         let (scope_kind, scope_id) = (scope.kind(), scope.id());
         if scope_kind == "collection" {
             self.pg
@@ -1100,24 +1124,24 @@ impl Retrieval {
                         "{scope_kind} {scope_id} is datastore-served and version {index_id}'s serving-bound artifact is not verified; re-verify or re-promote first"
                     )));
                 }
-                let Some(gate) = &self.gate else {
-                    return Ok(None);
-                };
-                let holders = self.pg.holders(gate, index_id, &b.artifact_id).await?;
-                if !gate.admits(holders) {
-                    return Ok(Some((gate.clone(), holders)));
+                let parts = plane.executor.catalog.parts(index_id, &b.artifact_id).await?;
+                if parts.iter().any(|part| part.state != munarium_store_pg::artifacts::ArtifactState::Verified) {
+                    return Err(munarium_core::KernelError::InvalidInput(format!(
+                        "{scope_kind} {scope_id} is datastore-served and a part of version {index_id}'s serving-bound artifact is not verified; build its artifact again and promote it before activating"
+                    )));
                 }
-                if holders.live < i64::from(gate.listed) {
-                    tracing::warn!(
-                        scope_kind,
-                        scope_id,
-                        index_id,
-                        live = holders.live,
-                        listed = gate.listed,
-                        "a version becomes active while search Servers are missing"
-                    );
+                if let Some(damage) = &plane.executor.damage {
+                    let mut pins = vec![(index_id, b.artifact_id.as_str())];
+                    pins.extend(parts.iter().map(|part| (part.index_version_id.as_str(), part.artifact_id.as_str())));
+                    let admitted = damage.ledger.admit_all(&pins).await?;
+                    if let Some((pin, incident)) = admitted.iter().find_map(|pin| Some((pin, pin.blocked_by.as_ref()?))) {
+                        return Err(munarium_core::KernelError::ArtifactBlocked(format!(
+                            "artifact {} of version {index_id} is blocked by integrity incident {incident}",
+                            pin.artifact_id
+                        )));
+                    }
                 }
-                Ok(None)
+                Ok(Some(b.artifact_id))
             }
         }
     }

@@ -38,7 +38,9 @@ for registry availability, digests and public signing instructions. The detailed
   Helm chart can run them with `searchServers.enabled`. With
   `MUNARIUM_SEARCH_GROUPS`, each group of search Servers holds only some parts of
   every index, so an index can be larger than one machine. The results are the same
-  as from one Server. See [Search Servers](docs/ops/search-servers.md).
+  as from one Server, and searches go on while the groups change. The scale report
+  shows the disk of each group and why a version that waited cannot become active.
+  See [Search Servers](docs/ops/search-servers.md).
 
 - The new command `munarium-server migrate` updates the database before the Servers are
   replaced, and `migrate --check` shows what it would do. In the Helm chart a job runs

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use munarium_retrieval::groups::Division;
+use munarium_store_pg::search_servers::GroupList;
 use sha2::{Digest as _, Sha256};
 
 #[derive(Clone, Debug)]
@@ -89,6 +90,26 @@ impl List {
         })
     }
 
+    pub(super) fn servers(&self) -> impl Iterator<Item = &Server> {
+        self.groups.iter().flat_map(|group| &group.servers)
+    }
+
+    pub(super) fn to_report(&self) -> GroupList {
+        let groups = self.groups.iter();
+        GroupList {
+            name: self.division.name().into(),
+            digest: self.division.digest().into(),
+            groups: groups.map(|g| (g.name.clone(), g.servers.len())).collect(),
+        }
+    }
+
+    /// Every part is open on two of the search Servers that this list names, or
+    /// on the only one. `ready` is the number of them for each group.
+    pub(super) fn complete(&self, ready: &[usize]) -> bool {
+        let needed = self.groups.iter().map(|group| group.servers.len().min(2));
+        ready.len() == self.groups.len() && needed.zip(ready).all(|(needed, n)| *n >= needed)
+    }
+
     pub(super) fn has(&self, group: &str) -> bool {
         self.groups.iter().any(|g| g.name == group)
     }
@@ -96,8 +117,7 @@ impl List {
     /// Where the loss of one machine or of one zone stops searches.
     pub(super) fn warnings(&self) -> Vec<String> {
         let mut all = Vec::new();
-        let servers = || self.groups.iter().flat_map(|group| &group.servers);
-        let names_zones = servers().any(|server| server.zone.is_some());
+        let names_zones = self.servers().any(|server| server.zone.is_some());
         for Group { name, servers } in &self.groups {
             if let [only] = servers.as_slice() {
                 all.push(format!(

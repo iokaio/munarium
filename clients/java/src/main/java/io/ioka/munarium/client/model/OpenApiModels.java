@@ -1741,6 +1741,7 @@ public final class OpenApiModels {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LiveSearchServer(
+            @JsonProperty("group") String group,
             @JsonProperty("instance_id") String instanceId,
             @JsonProperty("ready") Boolean ready,
             @JsonProperty("zone") String zone) {}
@@ -2593,6 +2594,26 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SearchGroup(
+            @JsonProperty("bytes") Long bytes,
+            @JsonProperty("free_disk_bytes") Long freeDiskBytes,
+            @JsonProperty("largest_part_bytes") Long largestPartBytes,
+            @JsonProperty("listed") Long listed,
+            @JsonProperty("name") String name,
+            @JsonProperty("ready") Long ready) {
+        public SearchGroup {
+            checkUnsigned(listed);
+            checkUnsigned(ready);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SearchGroupList(
+            @JsonProperty("complete") Boolean complete,
+            @JsonProperty("digest") String digest,
+            @JsonProperty("name") String name) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record SearchHitDto(
             @JsonProperty("chunk_id") String chunkId,
             @JsonProperty("lexical_rank") Long lexicalRank,
@@ -2643,7 +2664,9 @@ public final class OpenApiModels {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SearchServersReport(
+            @JsonProperty("groups") List<SearchGroup> groups,
             @JsonProperty("listed") Long listed,
+            @JsonProperty("lists") List<SearchGroupList> lists,
             @JsonProperty("live") List<LiveSearchServer> live,
             @JsonProperty("status") String status,
             @JsonProperty("waiting") List<WaitingVersion> waiting,
@@ -3228,6 +3251,7 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record WaitingVersion(
             @JsonProperty("activates") Boolean activates,
+            @JsonProperty("ended_because") String endedBecause,
             @JsonProperty("index_version_id") String indexVersionId,
             @JsonProperty("scope_id") String scopeId,
             @JsonProperty("scope_kind") String scopeKind,
