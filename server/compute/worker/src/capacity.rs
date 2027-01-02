@@ -22,6 +22,7 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 const MIB: u64 = 1 << 20;
+const LIVE_MARGIN: u64 = 64 * MIB;
 const PARENT: u64 = 256 * MIB;
 const INCLUDED_CONNECTIONS: u64 = 16;
 const CPU_PARENT: u64 = 250;
@@ -146,6 +147,9 @@ pub struct Snapshot {
 #[derive(Debug)]
 struct Resources {
     usable: Cost,
+    cgroup_limit: Option<u64>,
+    cgroup_usage: u64,
+    memory_limit: u64,
     free: u64,
     pid_room: u64,
     fd_room: u64,
@@ -206,6 +210,9 @@ impl Resources {
                     .ok_or_else(|| rule("CPU must cover parent"))?,
                 runs,
             },
+            cgroup_limit: r.memory,
+            cgroup_usage: r.used + r.clean,
+            memory_limit: memory,
             free: r.free.unwrap_or(memory).min(memory.saturating_sub(r.used)),
             pid_room: r.pid_room.unwrap_or(u64::MAX),
             fd_room: fd_limit.saturating_sub(fds),
@@ -272,6 +279,29 @@ impl Ledger {
         };
         let s = ledger.room(&now)?;
         if !s.standard || (large && !s.large) {
+            let (profile, bytes, cpu) = if !s.standard {
+                ("standard", STANDARD_RESERVATION_BYTES, settings.standard)
+            } else {
+                ("large", LARGE_RESERVATION_BYTES, settings.large)
+            };
+            tracing::error!(
+                profile,
+                cgroup_limit_bytes = ?now.cgroup_limit,
+                cgroup_usage_bytes = now.cgroup_usage,
+                clean_file_bytes = now.clean,
+                memory_limit_bytes = now.memory_limit,
+                free_bytes = now.free,
+                required_free_bytes = bytes + LIVE_MARGIN,
+                usable_bytes = now.usable.bytes,
+                required_bytes = bytes,
+                usable_millicores = now.usable.millicores,
+                required_millicores = cpu,
+                usable_runs = now.usable.runs,
+                pid_room = now.pid_room,
+                fd_room = now.fd_room,
+                pressure = now.pressure,
+                "worker startup capacity insufficient"
+            );
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 if large {
@@ -349,7 +379,7 @@ impl Ledger {
                 && next.runs <= usable.runs
                 // Keep the safety margin even if the quota is also in use
                 // by an ancestor. A dedicated cgroup is required.
-                && next.bytes - reserved.bytes + 64*MIB <= r.free
+                && next.bytes - reserved.bytes + LIVE_MARGIN <= r.free
                 && r.pid_room >= 4
                 && r.fd_room >= 8
         };

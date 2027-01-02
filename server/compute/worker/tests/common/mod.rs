@@ -110,10 +110,9 @@ impl Fixture {
                 .await
                 .is_ok_and(|answer| answer.starts_with("HTTP/1.1 200"))
             {
-                assert!(
-                    f.process.try_wait().unwrap().is_none(),
-                    "worker stopped at startup"
-                );
+                if let Some(status) = f.process.try_wait().unwrap() {
+                    panic!("worker stopped at startup ({status}):\n{}", f.logs());
+                }
                 sleep(Duration::from_millis(10)).await;
             }
         })
@@ -200,7 +199,6 @@ impl Fixture {
     pub fn children(&self) -> Vec<i32> {
         children_of(self.pid() as i32)
     }
-    #[cfg(feature = "test-engine")]
     pub fn logs(&self) -> String {
         fs::read_to_string(self.dir.path().join("logs")).unwrap()
     }
