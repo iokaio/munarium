@@ -1051,6 +1051,57 @@ level and shows a shape: how the kinds behave together and what fills first.
 It shows no level, and the receipt says so. Leave the three options out for a
 run at full size.
 
+A level states two more sizes: `document_kb`, the size of a document in
+thousands of bytes, and `turn_collections`, the number of collections that a
+turn searches. Each document is a Word file of exactly the size of the run.
+It carries ten short passages as its text and one part of filler, which the
+Server stores with the file and does not read as text. The parts lie in the
+file without compression, and the filler is made of bytes that deflate
+shortens by less than half a percent in a document of 500,000 bytes. What a
+store does with the bytes at rest, the runner does not see. With such
+documents a run can show upload, storage and reading of originals at that
+size; whether it did is in the counts of its windows. Its indexing is the
+work of ten passages a document, which is far less than a text document of
+that size gives.
+
+For the turns, the collections that all users of a tenant may read are
+divided into groups of `turn_collections`, each with a runbook of its own.
+The last group has what is left and can be smaller, and the collection
+private to one user joins it. A session is opened on one of the runbooks,
+and a turn must name as searched exactly the collections of its runbook that
+all users may read. Every tenant but the first has one such collection
+beside its private one, and the first tenant holds all the other collections
+of the case. A tenant with fewer such collections than a turn searches has
+turns over all it has, and the receipt names that under `not_reached`.
+
+`--document-kb N` and `--turn-collections N` set another value for a run.
+The receipt then names each under `not_reached` with the stated and the run
+value, and the run shows no level. A size that cannot hold the ten passages
+is refused.
+
+The receipt gives the bytes of the build and those of the two windows
+apart, under `bytes.fixture` and `bytes.windows`. Each holds the documents
+of the uploads that left the runner whole (`documents_sent`, and
+`documents_sent_base64` as the requests carried them), whatever the answer
+was, and the documents that the Server accepted (`documents_accepted`). An
+upload that failed before it had left counts in neither. The windows also
+give the bytes of the originals that were read and had their digest
+(`originals_verified`). `stored_before` and `stored_after` hold for each
+tenant what the installation counts as its stored content: for the build
+before its first document and after the index is built, outside the times
+of the build, and for the windows before the first and after the second. A
+run on a fixture that an earlier run built has loaded nothing, and its
+`bytes.fixture` is null. The count is the `used` value of
+`quota.stored_bytes` in `/v1/limits`. It covers sources and evidence content
+and no index, and the Server reports it only for a tenant that has a limit
+on stored bytes; for any other tenant the entries are null. Give the tenants
+of a run such a limit, far above their size, when the run is to show the
+stored bytes. A reading that fails ends the run as any failed request does.
+The receipt then keeps what the runner counted and the readings made before,
+and the entry of the failed reading is missing; null is the answer of a
+tenant without the limit. What the object store itself holds is read from
+the object store.
+
 `--fixture FILE` keeps a built fixture for later runs. Building a level
 through the API takes hours, and the mix and the runs of the variants need
 the same fixture. The run that finds no such file builds the fixture and then
@@ -1060,12 +1111,19 @@ what the replies to their appends showed, which is the number of facts, the
 highest sequence number and the newest 50 facts. It holds no credential; it
 names things of that installation, so keep it with the receipts. Every later
 run that names the file ingests no document of the fixture again and builds
-no index. Its windows ingest their own documents, as in any run.
+no index. Its windows ingest their own documents, as in any run. The file
+also holds the two sizes above, and a run with another document size or
+another number of collections for a turn does not fit it. Neither does a
+file of an earlier form, which held one digest over all its documents and
+none for each of them.
 
 Such a run first checks the file by itself: it is of the same level, divisor
-and sizes, its documents are the ones the runner generates, every document
-number and every lineage is in it once, and it matches the digest that it
-carries of itself, so a file changed by hand is refused. Then the run reads
+and sizes, every document number and every lineage is in it once, and it
+matches the digest that it carries of itself, so a file changed by hand is
+refused. The runner generates the first document of each collection again
+and compares its digest with the file. For the other documents it takes the
+digests that the file holds, as the run that built the fixture sent them; a
+generator that differs only in later documents is not found by this. Then the run reads
 from the Server with its credentials, for every tenant: the settings, a
 search in each collection, which must answer with a document of that
 collection under the source in the file, and the newest 50 facts of each
@@ -1199,6 +1257,10 @@ Limits of the present runner:
   the windows open the same ones again and again, and their times say
   little about originals that no cache holds. An original with no citation
   yet does not start.
+- A document is not a natural text. Its ten passages are short sentences
+  of the runner, and the rest of its size is filler. Times of extraction
+  and the number of passages for a byte are those of this fixture, not of
+  a deployer's documents.
 - It writes lineages and facts through the API, which is slow at full size.
   `--fixture` lets later runs use what one run built. A run that fails
   while it builds leaves no file, and its documents stay in the tenant.

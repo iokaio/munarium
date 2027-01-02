@@ -8,6 +8,8 @@ not measurements of a Server.
 
 import base64
 import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -16,6 +18,9 @@ import threading
 import time
 import types
 import unittest
+import zipfile
+import zlib
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -49,6 +54,9 @@ class StandIn(ThreadingHTTPServer):
         odd_reply=(0, ""),
         no_code_mode="",
         old_facts=False,
+        stored_quota=0,
+        other_runbook=0,
+        refuse_upload=0,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
@@ -68,6 +76,9 @@ class StandIn(ThreadingHTTPServer):
             "odd": odd_reply,
             "offer": no_code_mode,
             "old": old_facts,
+            "quota": stored_quota,
+            "runbook": other_runbook,
+            "upload": refuse_upload,
         }
         self.lock = threading.Lock()
         self.log = {}
@@ -75,6 +86,10 @@ class StandIn(ThreadingHTTPServer):
         self.seen = dict.fromkeys(
             ("search", "append", "read", "turn", "original", "compute"), 0
         )
+        # Uploads that arrived, and the bytes of the documents that each
+        # credential has stored.
+        self.uploads = 0
+        self.stored = Counter()
         self.tables = {}
         self.providers = []
         self.refused = 0
@@ -170,10 +185,10 @@ class Handler(BaseHTTPRequestHandler):
         rows = self.server.documents[col]
         asked = re.search(r"folio (\d+)", query)
         found = [r for r in rows if asked and r[0] == int(asked[1])]
-        number, source, digest, text, _ = (found or rows)[0]
+        _, source, digest, text, _, name = (found or rows)[0]
         hit = {
             "source_id": source,
-            "source_path": f"{col}/{number}.txt",
+            "source_path": f"{col}/{name}",
             "source_content_hash": digest,
             "chunk_id": f"chunk-{source}",
             "text": text,
@@ -187,6 +202,9 @@ class Handler(BaseHTTPRequestHandler):
             "source_content_hashes": [digest],
         }
         return hit, envelope
+
+    def bearer(self):
+        return self.headers["Authorization"].removeprefix("Bearer ")
 
     def do_GET(self):
         server = self.server
@@ -239,7 +257,21 @@ class Handler(BaseHTTPRequestHandler):
                 record = "pending"
             self.reply(200, {"facts": facts}, record=record)
         elif path == "/v1/limits":
-            self.reply(200, {"limits": [{"name": "requests", "value": 1}]})
+            with server.lock:
+                busy, server.faults["limits"] = server.faults.get("limits"), False
+            if busy:
+                # The one reading that a test has marked is refused.
+                return self.problem(503, "overloaded", record=None)
+            limits = [{"name": "requests", "value": 1}]
+            if server.faults["quota"]:
+                # A tenant with a limit on stored bytes is told its own use,
+                # which began at the value of the fault.
+                with server.lock:
+                    used = server.faults["quota"] + server.stored[self.bearer()]
+                limits.append(
+                    {"name": "quota.stored_bytes", "value": 1 << 40, "used": used}
+                )
+            self.reply(200, {"limits": limits})
         elif path == "/v1/reports/scale":
             scale = {"db_pool": {"max_connections": 4}, "replica_count": 1}
             self.reply(200, dict(scale, admission=[]))
@@ -254,13 +286,25 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path
         if path == "/v1/ingest":
             data = base64.b64decode(body["content_base64"])
+            with server.lock:
+                server.uploads += 1
+                refused = server.uploads == server.faults["upload"]
+            if refused:
+                # Read whole and then refused: nothing of it is kept.
+                return self.problem(503, "overloaded", record=None)
             col, name = body["filename"].split("/")
             number = int(name.split(".")[0])
             source = f"source-{number}"
-            text = data.split(b"\n\n")[0].decode()
-            row = (number, source, body["sha256"], text, data)
+            if body["media_type"] == cap.DOCX:
+                # As the Server does: the paragraphs of word/document.xml.
+                part = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml")
+                text = re.search("<w:t>(.*?)</w:t>", part.decode())[1]
+            else:
+                text = data.split(b"\n\n")[0].decode()
+            row = (number, source, body["sha256"], text, data, name)
             with server.lock:
                 server.documents.setdefault(col, []).append(row)
+                server.stored[self.bearer()] += len(data)
             self.reply(
                 200, {"bound_to": [col], "sha256": body["sha256"], "source_id": source}
             )
@@ -394,6 +438,10 @@ class Handler(BaseHTTPRequestHandler):
             if row["state"] != "open":
                 return self.problem(409, "session-closed")
             cols = server.public[server.runbooks[session]]
+            if n == server.faults["runbook"]:
+                # The collections of another runbook of the tenant.
+                mine = server.runbooks[session]
+                cols = next(v for k, v in sorted(server.public.items()) if k != mine)
             found = [(col, *self.passage(col)) for col in cols]
             result = {
                 "session_id": "another" if n == server.faults["turn"] else session,
@@ -440,9 +488,11 @@ class Shelf:
         return {"claim": self.write(lineage, body["key"])}
 
 
-def small(seconds, peak_seconds, tenants=1, variant=None, document=None):
+def small(seconds, peak_seconds, tenants=1, variant=None, document=None, **shape):
     """level-small with its rates kept and a fixture of a few rows. `document`
-    is another rate of ingested documents, taken from the fact reads."""
+    is another rate of ingested documents, taken from the fact reads. The
+    level states documents of 4,000 bytes here, the smallest that hold ten
+    passages; `shape` gives a run another size of document or turn."""
     doc = json.loads(cap.FILE.read_bytes())
     row = doc["levels"]["level-small"]
     if document:
@@ -459,6 +509,7 @@ def small(seconds, peak_seconds, tenants=1, variant=None, document=None):
         largest_lineage=10,
         largest_collection=10,
         hot_tenant_percent=100 if tenants == 1 else 60,
+        document_kb=4,
     )
     return cap.load_level(
         "level-small",
@@ -466,6 +517,7 @@ def small(seconds, peak_seconds, tenants=1, variant=None, document=None):
         seconds=seconds,
         peak_seconds=peak_seconds,
         variant=variant,
+        **shape,
     )
 
 
@@ -529,7 +581,7 @@ class Run:
                 tenants = cap.reuse(case, pairs, client, fixture, data, store)
                 for i, tenant in enumerate(tenants):
                     tenant.name = f"tenant{i}"
-                    self.server.public[tenant.cols[0]] = tenant.cols[:-1]
+                    self.runbooks(tenant)
                 return cap.level_scenarios(
                     case, tenants, None, fixture, data, client, store=store
                 )
@@ -545,20 +597,31 @@ class Run:
                 )
                 if self.named_tenants:
                     tenant.name = f"tenant{i}"
+                tenant.kb = case["document_kb"]
+                tenant.split(case["turn_collections"])
+                if self.settings is None:
+                    row = cap.installed(case, client, tenant)
+                    data.setdefault("settings", []).append(row)
                 for j, col in enumerate(cols):
                     # With a file the numbers are the ones of a build.
                     tenant.ingest(col, (3 if self.fixture else 10) * i + j)
                     for d in range(1, self.documents):
                         tenant.ingest(col, 1000 + 100 * i + 10 * j + d)
-                self.server.public[cols[0]] = cols[:-1]
+                self.runbooks(tenant)
                 tenants.append(tenant)
             data["fixture"] = {"largest_collection": 10}
             data.update(prefix="orchard", verified_chunks=case["chunks"])
             if self.settings is not None:
                 data["settings"] = self.settings
+            cap.loaded(data, client, tenants)
             cap.level_scenarios(
                 case, tenants, None, fixture, data, client, store=store or None
             )
+
+    def runbooks(self, tenant):
+        # What a turn of each runbook searches at the stand-in.
+        for group in tenant.groups:
+            self.server.public[group[0]] = [c for c in group if c != tenant.cols[-1]]
 
     def rows(self, **where):
         return [
@@ -582,7 +645,13 @@ def written(server, path):
 def sketch(case):
     """What a build of the smallest case with one tenant hands to the file."""
     cols = ["c0", "c1", "c2"]
-    sources = {f"{col}/{n}.txt": (f"source-{n}", "") for n, col in enumerate(cols)}
+    sources = {
+        f"{col}/{n}.docx": (
+            f"source-{n}",
+            cap.sha(cap.document(case["seed"], n, case["document_kb"])),
+        )
+        for n, col in enumerate(cols)
+    }
     books = []
     for size in cap.lineage_sizes(case):
         book = cap.Level.book()
@@ -661,7 +730,7 @@ class Reuse(unittest.TestCase):
                 ),
             )
             self.assertEqual(
-                len(second.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 1
+                len(second.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 2
             )
             self.assertEqual(len(server.facts), lineages)
             self.assertEqual(server.providers, ["http://127.0.0.1:9"])
@@ -754,6 +823,23 @@ class Reuse(unittest.TestCase):
         def lineages(saved):
             return saved["tenants"][0]["lineages"]
 
+        def manifest(saved):
+            digest = hashlib.sha256()
+            for i, held in enumerate(saved["tenants"]):
+                for j, col in enumerate(held["collections"]):
+                    for row in col["documents"]:
+                        digest.update(cap.Built.line(i, j, *row))
+            return digest.hexdigest()
+
+        def foreign(saved):
+            saved["tenants"][0]["collections"][2]["documents"][0][2] = "0" * 64
+            saved["documents_sha256"] = manifest(saved)
+
+        # The digest of the documents is made here as the file makes it, so
+        # the file below agrees with itself and fails on its first document.
+        same = changed(lambda saved: saved.update(documents_sha256=manifest(saved)))
+        self.assertEqual(same["runs"], 0)
+
         for sealed, change in (
             # Anything changed by hand, here what the runs have taken.
             (False, lambda saved: saved.update(runs=5)),
@@ -777,6 +863,9 @@ class Reuse(unittest.TestCase):
                 ),
             ),
             (True, lambda saved: saved["tenants"][0].pop("lineages")),
+            # a first document that the runner does not generate, in a file
+            # that agrees with itself in everything else.
+            (True, foreign),
             (True, lambda saved: saved.pop("built")),
         ):
             with self.assertRaises(cap.Broken) as caught:
@@ -864,6 +953,229 @@ class Reuse(unittest.TestCase):
             with self.assertRaises(cap.Broken) as caught:
                 known(rows, proof)
             self.assertEqual(str(caught.exception), "fixture")
+
+
+class Sizes(unittest.TestCase):
+    """The size of a document and the collections of a turn."""
+
+    def test_a_document_is_a_word_file_of_the_stated_size(self):
+        blob = cap.document(7, 5, 500)
+        self.assertEqual(len(blob), 500_000)
+        self.assertEqual(blob, cap.document(7, 5, 500))
+        self.assertNotEqual(blob[-400_000:], cap.document(7, 6, 500)[-400_000:])
+        archive = zipfile.ZipFile(io.BytesIO(blob))
+        self.assertEqual({i.compress_type for i in archive.infolist()}, {0})
+        body = archive.read("word/document.xml").decode()
+        self.assertEqual(re.findall("<w:t>(.*?)</w:t>", body), cap.passages(7, 5))
+        # The filler is not shortened by compression on the way or at rest.
+        self.assertGreater(len(zlib.compress(blob, 9)), 490_000)
+        # The plain document of the older cases is what it was.
+        self.assertEqual(cap.document(7, 5).count(b"\n\n"), 9)
+        self.assertEqual(
+            cap.sha(cap.document(7, 5)),
+            "1d4d38894f18d08c7ed26b9448a2c0224a6d721cf8770cb8eb4b17372141058d",
+        )
+
+    def test_the_levels_state_both_sizes_and_a_run_may_differ(self):
+        for name in cap.LEVELS:
+            case = cap.load_level(name)
+            self.assertEqual((case["document_kb"], case["turn_collections"]), (500, 3))
+            self.assertEqual(
+                case["stated"], {"document_kb": 500, "turn_collections": 3}
+            )
+        case = cap.load_level("level-small", document_kb=4, turn_collections=1)
+        self.assertEqual((case["document_kb"], case["turn_collections"]), (4, 1))
+        self.assertEqual(case["stated"], {"document_kb": 500, "turn_collections": 3})
+        for shape in ({"document_kb": 3}, {"document_kb": 0}, {"turn_collections": 0}):
+            with self.assertRaises(ValueError):
+                cap.load_level("level-small", **shape)
+
+    def test_the_receipt_states_the_bytes_and_names_another_size(self):
+        # The fourth upload is the first of the windows: it is read whole and
+        # then refused. Each tenant had 700 bytes stored before the run.
+        run = Run(
+            small(3, 1, document=1000, document_kb=8),
+            stored_quota=700,
+            refuse_upload=4,
+        )
+        # No rule failed; the refused document alone misses the share.
+        self.assertIsNone(run.receipt.get("failure"))
+        self.assertEqual(len(run.rows(kind="document", outcome="refused")), 1)
+        kept = [r for rows in run.server.documents.values() for r in rows]
+        self.assertGreater(len(kept), 3)
+        self.assertEqual({len(r[4]) for r in kept}, {8000})
+        self.assertTrue(all(r[5].endswith(".docx") for r in kept))
+        # The build: its three documents, and the installation's own count
+        # before the first of them and after the last.
+        built = run.receipt["bytes"]["fixture"]
+        self.assertEqual(
+            built,
+            {
+                "documents_sent": 24000,
+                "documents_sent_base64": 32004,
+                "documents_accepted": 24000,
+                "stored_before": [700],
+                "stored_after": [24700],
+            },
+        )
+        # The windows alone. The refused upload left whole and was not
+        # accepted; the count of the installation rose by the accepted ones.
+        later = len(kept) - 3
+        volume = run.receipt["bytes"]["windows"]
+        self.assertEqual(volume["documents_sent"], 8000 * (later + 1))
+        self.assertEqual(volume["documents_sent_base64"], 10668 * (later + 1))
+        self.assertEqual(volume["documents_accepted"], 8000 * later)
+        self.assertEqual(volume["stored_before"], [24700])
+        self.assertEqual(volume["stored_after"], [24700 + 8000 * later])
+        opened = run.rows(kind="original", outcome="completed")
+        self.assertTrue(opened)
+        self.assertEqual(volume["originals_verified"], 8000 * len(opened))
+        self.assertEqual(
+            run.named(what="size", size="document_kb"),
+            [
+                {
+                    "what": "size",
+                    "reason": "the run differs from the level",
+                    "size": "document_kb",
+                    "stated": 4,
+                    "run": 8,
+                }
+            ],
+        )
+        # Without that limit the installation states no count, and a run at
+        # the level's sizes names no difference.
+        plain = Run(small(3, 1))
+        self.assertEqual(plain.receipt["bytes"]["fixture"]["stored_after"], [None])
+        self.assertEqual(plain.receipt["bytes"]["windows"]["stored_after"], [None])
+        self.assertFalse(plain.named(what="size", size="document_kb"))
+        self.assertFalse(plain.named(what="size", size="turn_collections"))
+
+    def test_each_tenant_has_its_own_count_and_a_used_fixture_no_build(self):
+        case = small(3, 1, tenants=2, document=1000)
+        with serving(stored_quota=50) as server, tempfile.TemporaryDirectory() as dir:
+            file = Path(dir) / "fixture.json"
+            first = Run(case, server=server, fixture=file)
+            self.assertEqual(first.receipt["state"], "complete")
+            volume = first.receipt["bytes"]
+            self.assertEqual(volume["fixture"]["stored_before"], [50, 50])
+            self.assertEqual(volume["fixture"]["stored_after"], [12050, 12050])
+            self.assertEqual(volume["windows"]["stored_before"], [12050, 12050])
+            # The busy tenant ingests more in the windows than the other.
+            rose = [n - 12050 for n in volume["windows"]["stored_after"]]
+            self.assertNotEqual(rose[0], rose[1])
+            self.assertEqual(sum(rose), volume["windows"]["documents_accepted"])
+            # A run on the built fixture loads nothing and says so.
+            second = Run(case, server=server, fixture=file)
+            self.assertEqual(second.receipt["state"], "complete")
+            again = second.receipt["bytes"]
+            self.assertIsNone(again["fixture"])
+            self.assertEqual(
+                again["windows"]["stored_before"], volume["windows"]["stored_after"]
+            )
+
+    def test_a_reading_that_fails_keeps_the_counts_and_closes_the_sessions(self):
+        # The readings of the stored bytes in their order: after the build,
+        # before the windows, after the windows. Each in turn is refused.
+        reading = cap.stored
+        for failing in (1, 2, 3):
+            made = []
+
+            def stored(client, tenant, made=made, failing=failing):
+                made.append(tenant)
+                if len(made) == failing:
+                    server.faults["limits"] = True
+                return reading(client, tenant)
+
+            with (
+                serving(stored_quota=700) as server,
+                patch.object(cap, "stored", stored),
+            ):
+                run = Run(small(3, 1, document=1000), server=server)
+                receipt = run.receipt
+                self.assertEqual(
+                    (run.exit, receipt["failure"], receipt["status"]), (1, "http", 503)
+                )
+                self.assertEqual(len(made), failing)
+                # What was counted and read before is in the receipt; the
+                # reading that failed is not, and no later part.
+                volume = receipt["bytes"]
+                built = volume["fixture"]
+                self.assertEqual(
+                    (built["documents_accepted"], built["stored_before"]),
+                    (12000, [700]),
+                )
+                self.assertEqual("stored_after" in built, failing > 1)
+                self.assertEqual("windows" in volume, failing > 1)
+                windows = volume.get("windows", {})
+                self.assertEqual("stored_before" in windows, failing > 2)
+                self.assertNotIn("stored_after", windows)
+                if failing > 1:
+                    sent = windows["documents_sent"]
+                    self.assertEqual(sent > 0, failing == 3)
+                    self.assertEqual(bool(receipt["raw"]), failing == 3)
+                # Every session that was started got its close.
+                states = [row["state"] for row in server.sessions.values()]
+                self.assertEqual(bool(states), failing > 1)
+                self.assertEqual(set(states) - {"closed"}, set())
+
+    def test_a_turn_searches_the_collections_of_its_runbook(self):
+        run = Run(small(3, 1, turn_collections=1))
+        self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+        tenant = run.levels[0].tenants[0]
+        self.assertEqual(tenant.groups, [["t0c0"], ["t0c1", "t0c2"]])
+        # Sessions go to both runbooks in turn, and each turn cited only the
+        # collection of its own.
+        self.assertEqual(set(run.server.runbooks.values()), {"t0c0", "t0c1"})
+        turns = run.rows(kind="turn_answer") + run.rows(kind="turn_retrieval")
+        self.assertTrue(turns)
+        self.assertFalse([r for r in run.receipt["raw"] if "rule" in r])
+        self.assertEqual(
+            [e["run"] for e in run.named(what="size", size="turn_collections")], [1]
+        )
+        # Two public collections are enough for turns over one, and too few
+        # for the three of the level.
+        self.assertFalse(run.named(what="fixture", reason=cap.TURN_LIMIT))
+        self.assertTrue(Run(small(3, 1)).named(what="fixture", reason=cap.TURN_LIMIT))
+        # A turn that answers from the collections of another runbook fails.
+        other = Run(small(3, 1, turn_collections=1), other_runbook=1)
+        self.assertEqual(
+            [r["rule"] for r in other.receipt["raw"] if "rule" in r], ["user"]
+        )
+
+    def test_a_tenant_gets_a_runbook_for_each_group_of_collections(self):
+        sent = []
+
+        def call(actor, route, body=None, **more):
+            sent.append((route, body))
+            return {}
+
+        cols = [f"c{n}" for n in range(5)]
+        tenant = cap.Tenant(call, ("rw", "w", 0), ("mgmt", "m", 0), cols, [], 7)
+        tenant.kb = 4
+        tenant.split(2)
+        self.assertEqual(tenant.groups, [["c0", "c1"], ["c2", "c3", "c4"]])
+        tenant.configure("http://127.0.0.1:9")
+        books = [body for route, body in sent if route == "/v1/runbooks"]
+        self.assertEqual([b["metadata"]["name"] for b in books], ["c0", "c2"])
+        listed = [
+            [(c["name"], c["accessLevel"]) for c in b["spec"]["collections"]]
+            for b in books
+        ]
+        self.assertEqual(
+            listed, [[("c0", 0), ("c1", 0)], [("c2", 0), ("c3", 0), ("c4", 1)]]
+        )
+        kinds = {
+            m
+            for b in books
+            for c in b["spec"]["collections"]
+            for m in c["sources"]["mediaTypes"]
+        }
+        self.assertEqual(kinds, {cap.DOCX})
+        self.assertEqual(tenant.path("c1", 12), "c1/12.docx")
+        # More collections for a turn than the tenant has: one runbook, as
+        # in the older cases.
+        tenant.split(9)
+        self.assertEqual(tenant.groups, [cols])
 
 
 class Cases(unittest.TestCase):
@@ -1200,7 +1512,8 @@ class Cases(unittest.TestCase):
         self.assertEqual((lost, maybe), ({"x": ("u", 503)}, {}))
 
     def test_a_session_in_use_is_not_closed_and_a_closing_one_gets_no_turn(self):
-        level = cap.Level(small(1, 1), [None], None, None)
+        shelf = types.SimpleNamespace(groups=[["c0"]])
+        level = cap.Level(small(1, 1), [shelf], None, None)
         soon = lambda: cap.clock() + 0.05
         with self.assertRaises(cap.Unstarted):
             level.take("turn_answer", 0, 0, soon())
@@ -1400,7 +1713,7 @@ class Citations(unittest.TestCase):
     def test_a_turn_with_a_wrong_completion_leaves_no_citation(self):
         tenant, hits = self.tenant, self.hits
         level = types.SimpleNamespace(fixture=types.SimpleNamespace(answer="Cedar"))
-        slot = {"id": "s1", "actor": tenant.readers[0]}
+        slot = {"id": "s1", "actor": tenant.readers[0], "group": 0}
         for text, kept in (("Birch", 0), ("Cedar", 2)):
             self.replies = [
                 {
@@ -1500,7 +1813,7 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(
             [e["variant"] for e in run.named(what="variant")], list(cap.VARIANTS)
         )
-        self.assertEqual(len(run.named(what="fixture")), len(cap.FIXTURE_LIMITS))
+        self.assertEqual(len(run.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 1)
         self.assertTrue(run.named(what="duration"))
         for what in ("rate", "not started", "unavailable", "size"):
             self.assertFalse(run.named(what=what), what)

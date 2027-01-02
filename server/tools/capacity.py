@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import heapq
 import http.client
+import io
 import ipaddress
 import itertools
 import json
@@ -19,6 +20,7 @@ import secrets
 import tempfile
 import threading
 import time
+import zipfile
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -51,6 +53,9 @@ LEVEL_SIZES = (
     "largest_lineage",
     "largest_collection",
 )
+# What a document and a turn of a level are: the size of a document in
+# thousands of bytes, and the collections that one turn searches.
+LEVEL_SHAPE = ("document_kb", "turn_collections")
 # One kind for each row of a level's mix, in thousandths of a request a second.
 KINDS = (
     "turn_answer",
@@ -171,12 +176,17 @@ def vary(case, run):
 
 # Where the fixture differs from the level it stands for.
 FIXTURE_LIMITS = (
-    "documents are about 2 KB, the level states a mean of 500 KB",
-    "a turn searches every public collection of its tenant, the level states about three",
+    (
+        "a document has ten passages whatever its size: the fixture can show upload, "
+        "storage and reading of originals at the size of the run, and of indexing "
+        "the work of ten passages a document"
+    ),
     "lineages and facts are written through the API, not built in place",
     "no index build and no learned vectors during the run",
     "the state of the fact read statement and the keyed gates is not checked",
 )
+# Every tenant but the first has one collection that all its users may read.
+TURN_LIMIT = "a tenant with fewer public collections than a turn searches has turns over all it has"
 # What a run on a fixture of an earlier run does not see.
 REUSE_LIMIT = (
     "facts of earlier runs below the newest 50 of each lineage are not read again"
@@ -238,6 +248,7 @@ def check_levels(rows):
     keys(rows, LEVELS)
     plain = (
         *LEVEL_SIZES,
+        *LEVEL_SHAPE,
         "hot_tenant_percent",
         "seconds",
         "peak_seconds",
@@ -316,13 +327,22 @@ def load(name, raw=None):
 
 
 def load_level(
-    name, raw=None, *, divide=1, seconds=None, peak_seconds=None, variant=None
+    name,
+    raw=None,
+    *,
+    divide=1,
+    seconds=None,
+    peak_seconds=None,
+    variant=None,
+    document_kb=None,
+    turn_collections=None,
 ):
     """A level with its sizes and rates as parameters.
 
     Dividing them or shortening a window gives a shape of the level: the ratios
-    stay and the receipt says that no level is shown. A variant run changes one
-    thing of the case and shows no level by itself either.
+    stay and the receipt says that no level is shown. So does another size of
+    the documents or another number of collections for a turn. A variant run
+    changes one thing of the case and shows no level by itself either.
     """
     root = read(raw, levels=True)
     if name not in LEVELS or type(divide) is not int or divide < 1:
@@ -353,6 +373,14 @@ def load_level(
             if type(value) is not int or value < 1:
                 raise ValueError("invalid duration")
             case[key] = value
+    case["stated"] = {key: row[key] for key in LEVEL_SHAPE}
+    for key, value in zip(LEVEL_SHAPE, (document_kb, turn_collections)):
+        if value is not None:
+            if type(value) is not int or value < 1:
+                raise ValueError("invalid size")
+            case[key] = value
+    # The smallest document holds its ten passages and nothing else.
+    document(root["seed"], 0, case["document_kb"])
     case = dict(
         case,
         name=name,
@@ -382,16 +410,81 @@ def lineage_sizes(case):
     ]
 
 
-def document(seed, n):
-    # Blank lines and the 256-byte paragraph budget force ten para@1 chunks.
-    return b"\n\n".join(
-        (
-            f"Parcel {piece} folio {n:06d} orchard cedar harvest. Route "
-            + sha(f"{seed}/{n}/{piece}".encode())
-            + " carries fictional seed stock to the eastern greenhouse for inspection and cataloguing."
-        ).encode()
+def passages(seed, n):
+    """The ten passages of a document. Each stays below the 256 characters of
+    a para@1 chunk, so a document gives ten chunks."""
+    return [
+        f"Parcel {piece} folio {n:06d} orchard cedar harvest. Route "
+        + sha(f"{seed}/{n}/{piece}".encode())
+        + " carries fictional seed stock to the eastern greenhouse for inspection and cataloguing."
         for piece in range(10)
+    ]
+
+
+def document(seed, n, kb=None):
+    """The document of a number: plain text with a blank line between its
+    passages, or with `kb` a Word file of that many thousand bytes."""
+    if kb is None:
+        return "\n\n".join(passages(seed, n)).encode()
+    return word(passages(seed, n), kb * 1000, f"{seed}/{n}")
+
+
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+WORD_PARTS = (
+    (
+        "[Content_Types].xml",
+        XML
+        + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="bin" ContentType="application/octet-stream"/>'
+        '<Override PartName="/word/document.xml" ContentType="'
+        + DOCX
+        + '.main+xml"/></Types>',
+    ),
+    (
+        "_rels/.rels",
+        XML
+        + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/></Relationships>',
+    ),
+)
+
+
+def word(texts, size, salt):
+    """A Word file of exactly `size` bytes with one paragraph for each text.
+
+    The Server reads the paragraphs of word/document.xml, and each becomes a
+    passage. What is left of the size is one part of filler, as the pictures
+    of a document are: bytes derived from `salt`, so every document has its
+    own. The parts lie in the file as they are, without compression, with a
+    fixed date and system, so that every machine writes the same bytes for a
+    number. Deflate shortens a document of 500,000 bytes by less than half a
+    percent; what a store does with the bytes at rest, the runner does not see.
+    """
+    body = (
+        XML
+        + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        + "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in texts)
+        + "</w:body></w:document>"
     )
+
+    def packed(filler):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+            parts = (*WORD_PARTS, ("word/document.xml", body))
+            for name, part in (*parts, ("word/media/filler.bin", filler)):
+                info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+                info.create_system = 0
+                archive.writestr(info, part)
+        return out.getvalue()
+
+    room = size - len(packed(b""))
+    if room < 0:
+        raise ValueError("the document size does not hold ten passages")
+    return packed(hashlib.shake_256(salt.encode()).digest(room))
 
 
 def words(seed, n):
@@ -733,6 +826,25 @@ class Tenant:
         # runs or the reason why it has none.
         self.name = None
         self.table = "the tenant has no table"
+        # Thousands of bytes of a document: a Word file, else plain text.
+        self.kb = None
+        # The collections of each runbook; a turn searches those of one.
+        self.groups = [collections]
+        # Bytes of the documents in the uploads that were sent whole, bytes
+        # of their base64 form, and bytes of the documents that the Server
+        # accepted. A refused upload counts in the first two only.
+        self.sent = [0, 0, 0]
+
+    def split(self, size):
+        """One runbook for every `size` collections that all users may read.
+        The private collection belongs to the last."""
+        public = self.cols[:-1]
+        if size:
+            self.groups = [public[k : k + size] for k in range(0, len(public), size)]
+            self.groups[-1] = [*self.groups[-1], self.cols[-1]]
+
+    def path(self, col, n):
+        return f"{col}/{n}.{'docx' if self.kb else 'txt'}"
 
     def verify(self, hits, env, col, cites=None):
         """The checks of one answer. Its citations go into `cites`, for the
@@ -772,8 +884,7 @@ class Tenant:
             )
             n = int(path.split("/")[-1].split(".")[0])
             require(
-                hit.get("text")
-                and hit["text"].encode() in document(self.seed, n).split(b"\n\n"),
+                hit.get("text") and hit["text"] in passages(self.seed, n),
                 "provenance",
             )
             if cites is not None and col != self.cols[-1]:
@@ -884,14 +995,14 @@ class Tenant:
             "history",
         )
 
-    def apply(self, route, kind, spec):
+    def apply(self, route, kind, spec, name=None):
         self.call(
             self.rw,
             "/v1/" + route,
             {
                 "apiVersion": "munarium.ioka.io/v1",
                 "kind": kind,
-                "metadata": {"name": self.cols[0], "version": 1},
+                "metadata": {"name": name or self.cols[0], "version": 1},
                 "spec": spec,
             },
             yaml=True,
@@ -931,55 +1042,65 @@ class Tenant:
                 "indexing": {"rrf_k": 60, "candidate_n": 50},
             },
         )
-        apply(
-            "runbooks",
-            "Runbook",
-            {
-                "collections": [
-                    {
-                        "name": c,
-                        "shape": name + "@1",
-                        "accessLevel": int(c == self.cols[-1]),
-                        "sources": {
-                            "filenamePrefix": c + "/",
-                            "mediaTypes": ["text/plain"],
-                        },
-                    }
-                    for c in self.cols
-                ],
-                "retrieval": retrieval or {"topK": 4, "candidateN": 50, "rrfK": 60},
-                "models": {
-                    "tasks": {"completion": {"provider": name, "tier": "fast"}},
-                    "allowOverrides": [name],
+        for group in self.groups:
+            apply(
+                "runbooks",
+                "Runbook",
+                {
+                    "collections": [
+                        {
+                            "name": c,
+                            "shape": name + "@1",
+                            "accessLevel": int(c == self.cols[-1]),
+                            "sources": {
+                                "filenamePrefix": c + "/",
+                                "mediaTypes": [DOCX if self.kb else "text/plain"],
+                            },
+                        }
+                        for c in group
+                    ],
+                    "retrieval": retrieval or {"topK": 4, "candidateN": 50, "rrfK": 60},
+                    "models": {
+                        "tasks": {"completion": {"provider": name, "tier": "fast"}},
+                        "allowOverrides": [name],
+                    },
+                    "completion": completion
+                    or {
+                        "maxTokens": 256,
+                        "contextCharBudget": 12000,
+                        "promptTemplate": "Evidence: {context}\nQuestion: {query}",
+                    },
+                    "steps": [
+                        {"resolveSources": {}},
+                        {"buildIndex": {}},
+                        {"verify": {}},
+                        {"cutover": {"approval": "required"}},
+                    ],
                 },
-                "completion": completion
-                or {
-                    "maxTokens": 256,
-                    "contextCharBudget": 12000,
-                    "promptTemplate": "Evidence: {context}\nQuestion: {query}",
-                },
-                "steps": [
-                    {"resolveSources": {}},
-                    {"buildIndex": {}},
-                    {"verify": {}},
-                    {"cutover": {"approval": "required"}},
-                ],
-            },
-        )
+                group[0],
+            )
 
     def ingest(self, col, n):
-        data = document(self.seed, n)
-        path = f"{col}/{n}.txt"
+        data = document(self.seed, n, self.kb)
+        path = self.path(col, n)
         digest = sha(data)
+        encoded = base64.b64encode(data).decode()
+
+        def left():
+            with self.guard:
+                self.sent[0] += len(data)
+                self.sent[1] += len(encoded)
+
         result = self.call(
             self.rw,
             "/v1/ingest",
             {
                 "filename": path,
-                "media_type": "text/plain",
-                "content_base64": base64.b64encode(data).decode(),
+                "media_type": DOCX if self.kb else "text/plain",
+                "content_base64": encoded,
                 "sha256": digest,
             },
+            sent=left,
         )
         require(
             result.get("bound_to") == [col]
@@ -988,17 +1109,23 @@ class Tenant:
             and not result.get("error"),
             "ingest",
         )
-        self.sources[path] = (result["source_id"], digest)
-        self.counts[col] += 10
+        with self.guard:
+            self.sources[path] = (result["source_id"], digest)
+            self.counts[col] += 10
+            self.sent[2] += len(data)
+        return digest
 
     def build(self, window):
+        for group in self.groups:
+            self.run(group, window)
+
+    def run(self, group, window):
+        """One run of a runbook, with every cutover approved."""
         window.append(clock())
-        run = self.call(
-            self.rw, f"/v1/runbooks/{self.cols[0]}@1/runs", {}, timeout=3600
-        )
+        run = self.call(self.rw, f"/v1/runbooks/{group[0]}@1/runs", {}, timeout=3600)
         window.append(clock())
         path = "/v1/runs/" + run["run_id"]
-        remaining = set(self.cols)
+        remaining = set(group)
         while remaining:
             state = self.call(self.rw, path)
             steps = state["steps"]
@@ -1024,8 +1151,11 @@ class Tenant:
             remaining.remove(col)
         require(self.call(self.rw, path)["state"] == "done", "cutover")
 
-    def cited(self, result):
-        allowed = set(self.cols[:-1])
+    def cited(self, result, group=None):
+        """The citations of a turn. It searched the collections of its
+        runbook that all users may read, and no other."""
+        allowed = set(self.cols[:-1] if group is None else self.groups[group])
+        allowed.discard(self.cols[-1])
         require(
             set(result["collections_searched"]) == allowed and not result["skipped"],
             "user",
@@ -1278,11 +1408,14 @@ class Client:
         raw=False,
         more=None,
         told=None,
+        sent=None,
     ):
         """One request. `raw` returns the status and the bytes of a good answer
         and the digest that the Server states for them, in place of parsed JSON.
         `more` adds headers. `told` reads from the status and the answer which
-        status the audit record carries and whether there must be a record."""
+        status the audit record carries and whether there must be a record.
+        `sent` is called when the whole request has been handed to the
+        connection, whatever the answer will be."""
         token, uid, idx = actor
         headers = {
             "Authorization": "Bearer " + token,
@@ -1307,6 +1440,8 @@ class Client:
                 None if body is None else canonical(body),
                 headers,
             )
+            if sent:
+                sent()
             response = conn.getresponse()
             status = response.status
             record = response.getheader("x-munarium-request-id")
@@ -1407,6 +1542,8 @@ class Level:
         # Before the keys of this run's appends, so that a later run on the
         # same fixture writes other keys.
         self.mark = ""
+        # Bytes of the originals that were opened and had their digest.
+        self.read = 0
         # A read takes the session started about five seconds of starts before,
         # so that it is open. Turns go to the seven newest open sessions. A
         # session is closed after eight newer ones and 30 more seconds of starts.
@@ -1730,6 +1867,8 @@ class Level:
                     "actor": None,
                     "users": 0,
                     "closing": False,
+                    # The runbook of the session, one after the other.
+                    "group": cycle % len(self.tenants[i].groups),
                 },
             )
 
@@ -1747,7 +1886,7 @@ class Level:
         slot = self.slot(i, cycle)
         actor = t.readers[cycle % len(t.readers)]
         try:
-            path = f"/v1/runbooks/{t.cols[0]}@1/sessions"
+            path = f"/v1/runbooks/{t.groups[slot['group']][0]}@1/sessions"
             made = t.call(actor, path, {})["session_id"]
             require(isinstance(made, str) and made, "session")
             with self.lock:
@@ -1835,7 +1974,7 @@ class Level:
             and number > 0,
             "session",
         )
-        cites = t.cited(result)
+        cites = t.cited(result, slot["group"])
         reply = result.get("completion")
         if complete:
             require(
@@ -1863,21 +2002,20 @@ class Level:
         """A user opens an original that a search or a turn of this run cited,
         each time the next document that has a citation.
 
-        The bytes are the document that was ingested under that number, and
-        the digest that the Server states is the cited one. The whole original
-        was asked for, so the answer is 200 and no other success.
+        The bytes have the digest of the document that was ingested under
+        that number, and the digest that the Server states is the cited one.
+        The whole original was asked for, so the answer is 200 and no other
+        success.
         """
-        col, version, number, source, digest = t.cites[n % len(t.cites)]
+        col, version, _, source, digest = t.cites[n % len(t.cites)]
         path = f"/v1.2/collections/{col}/originals/{source}/{digest}?" + urlencode(
             {"index_version": version}
         )
         status, blob, stated = t.call(t.readers[n % len(t.readers)], path, raw=True)
-        require(
-            status == 200 and stated == digest and blob == document(t.seed, number),
-            "original",
-        )
+        require(status == 200 and stated == digest and sha(blob) == digest, "original")
         with self.lock:
             self.opened[i].add((col, source))
+            self.read += len(blob)
 
     def code_mode(self, t, i, n, held):
         """One run of the program over the tenant's sealed table.
@@ -2035,7 +2173,14 @@ def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
             store.save(case, data, level)
         data["fixture"].update(store.reserve(case, level), reused=reused)
     level.open()
+    # Of the two windows alone: what left as documents, what the Server
+    # accepted of it, the originals that were read and had their digest, and
+    # the installation's count before and after. What this process counted
+    # is kept whatever becomes of a reading; a reading that was not made
+    # leaves its entry out.
+    windows = data.setdefault("bytes", {"fixture": None})["windows"] = {}
     try:
+        windows["stored_before"] = [stored(client, t) for t in tenants]
         for phase in ("sustained", "peak"):
             data["stage"] = level.phase = phase
             counts, seconds = planned(case, phase)
@@ -2049,7 +2194,9 @@ def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
                 "drain_seconds": drain,
                 "workers": workers,
             }
+        windows["stored_after"] = [stored(client, t) for t in tenants]
     finally:
+        windows.update(sent(tenants), originals_verified=level.read)
         level.close()
     if store:
         store.record(level)
@@ -2136,6 +2283,17 @@ def level_grade(case, data):
         )
     if [case["seconds"], case["peak_seconds"]] != case["full_seconds"]:
         missing.append({"what": "duration", "reason": "a window is shortened"})
+    for key in LEVEL_SHAPE:
+        if case[key] != case["stated"][key]:
+            missing.append(
+                {
+                    "what": "size",
+                    "reason": "the run differs from the level",
+                    "size": key,
+                    "stated": case["stated"][key],
+                    "run": case[key],
+                }
+            )
     built = data.get("fixture", {})
     for key in ("largest_collection", "largest_lineage"):
         if built.get(key) != case[key]:
@@ -2167,6 +2325,9 @@ def level_grade(case, data):
     if run:
         missing.append({"what": "run", "reason": "a variant run is not the level"})
     missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
+    public = 1 if case["tenants"] > 1 else case["collections"] - 1
+    if public < case["turn_collections"]:
+        missing.append({"what": "fixture", "reason": TURN_LIMIT})
     if data.get("fixture", {}).get("reused"):
         missing.append({"what": "fixture", "reason": REUSE_LIMIT})
     broken = any("rule" in r for r in rows)
@@ -2446,6 +2607,7 @@ def installed(case, client, tenant):
     of Servers must be the one of the run."""
     limits = client.call(tenant.rw, "/v1/limits")["limits"]
     scale = client.call(tenant.manager, "/v1/reports/scale")
+    used = [r.get("used") for r in limits if r["name"] == "quota.stored_bytes"]
     require(
         limits and scale["db_pool"] and scale["replica_count"] == servers(case),
         "settings",
@@ -2457,7 +2619,44 @@ def installed(case, client, tenant):
         "admission": [
             {k: r[k] for k in ("plane", "pool", "capacity")} for r in scale["admission"]
         ],
+        "stored_bytes": used[0] if used and type(used[0]) is int else None,
     }
+
+
+def sent(tenants):
+    """The documents of the uploads that left whole, with their base64 form
+    as the requests carried it, and the documents that the Server accepted."""
+    names = ("documents_sent", "documents_sent_base64", "documents_accepted")
+    return {name: sum(t.sent[k] for t in tenants) for k, name in enumerate(names)}
+
+
+def loaded(data, client, tenants):
+    """The bytes of a build, apart from those of the windows.
+
+    Called when the fixture is built and before the run is opened, outside
+    every timer: what the build sent and the Server accepted, and what the
+    installation counts as stored content of each tenant before the first
+    document and after the build. That count is there for a tenant with a
+    limit on stored bytes, else it is null; it covers sources and evidence
+    content and no index. The counters then start again for the windows.
+    What this process counted and the first reading are kept before the
+    second reading is made, so a reading that fails takes nothing with it
+    and leaves its own entry out.
+    """
+    before = [row.get("stored_bytes") for row in data["settings"]]
+    built = dict(sent(tenants), stored_before=before)
+    data["bytes"] = {"fixture": built}
+    for t in tenants:
+        t.sent = [0, 0, 0]
+    built["stored_after"] = [stored(client, t) for t in tenants]
+
+
+def stored(client, tenant):
+    """The bytes that the installation counts as stored content of a tenant,
+    if the tenant has a limit on them."""
+    limits = client.call(tenant.rw, "/v1/limits")["limits"]
+    used = [r.get("used") for r in limits if r["name"] == "quota.stored_bytes"]
+    return used[0] if used and type(used[0]) is int else None
 
 
 class Built:
@@ -2489,6 +2688,7 @@ class Built:
         "facts",
         "largest_lineage",
         "largest_collection",
+        *LEVEL_SHAPE,
     )
 
     def __init__(self, path, case):
@@ -2519,12 +2719,14 @@ class Built:
         lineages, what is known of their facts and what the runs have taken. A
         fixture of other sizes is another fixture. The layout is the one of a
         build: the tenants with their collections, each document number of
-        the case once and under the document that the runner generates, the
-        lineages of each tenant, each once, with at least the facts of the
-        build. The runs have taken numbers only above the ones of the build.
+        the case once, the lineages of each tenant, each once, with at least
+        the facts of the build. The first document of each collection is
+        generated again and has the digest that the file holds, so a file of
+        another generator is refused; the others are not generated again. The
+        runs have taken numbers only above the ones of the build.
         """
         require(
-            saved["schema"] == 1
+            saved["schema"] == 2
             and saved["kind"] == self.KIND
             and saved["case"] == self.sizes
             and saved["sha256"] == self.seal(saved)
@@ -2535,6 +2737,7 @@ class Built:
         tenants, built = saved["tenants"], saved["built"]
         runs, following = saved["runs"], saved["next_document"]
         sizes = lineage_sizes(case)
+        kb = case["document_kb"]
         digest = hashlib.sha256()
         numbers, names, ids, widest = [], [], [], 0
         require(len(tenants) == count, "fixture")
@@ -2543,12 +2746,18 @@ class Built:
             for j, col in enumerate(held["collections"]):
                 names.append(col["name"])
                 widest = max(widest, len(col["documents"]))
-                for n, source in col["documents"]:
+                for at, (n, source, content) in enumerate(col["documents"]):
                     require(
-                        type(n) is int and isinstance(source, str) and source, "fixture"
+                        type(n) is int
+                        and isinstance(source, str)
+                        and source
+                        and isinstance(content, str)
+                        and re.fullmatch("[a-f0-9]{64}", content)
+                        and (at or content == sha(document(case["seed"], n, kb))),
+                        "fixture",
                     )
                     numbers.append(n)
-                    digest.update(self.line(case, i, j, n, source))
+                    digest.update(self.line(i, j, n, source, content))
             due = sizes[i::count]
             require(len(held["lineages"]) == len(due), "fixture")
             for proof, size in zip(held["lineages"], due):
@@ -2633,13 +2842,13 @@ class Built:
         tenants = []
         for i, t in enumerate(level.tenants):
             held = {col: [] for col in t.cols}
-            for path, (source, _) in t.sources.items():
+            for path, (source, content) in t.sources.items():
                 col, name = path.split("/")
-                held[col].append([int(name.split(".")[0]), source])
+                held[col].append([int(name.split(".")[0]), source, content])
             for j, col in enumerate(t.cols):
                 held[col].sort()
-                for n, source in held[col]:
-                    digest.update(self.line(case, i, j, n, source))
+                for n, source, content in held[col]:
+                    digest.update(self.line(i, j, n, source, content))
             tenants.append(
                 {
                     "collections": [{"name": c, "documents": held[c]} for c in t.cols],
@@ -2648,7 +2857,7 @@ class Built:
             )
         self.write(
             {
-                "schema": 1,
+                "schema": 2,
                 "kind": self.KIND,
                 "case": self.sizes,
                 "prefix": data["prefix"],
@@ -2667,8 +2876,8 @@ class Built:
         )
 
     @staticmethod
-    def line(case, i, j, n, source):
-        return canonical([i, j, n, source, sha(document(case["seed"], n))]) + b"\n"
+    def line(i, j, n, source, content):
+        return canonical([i, j, n, source, content]) + b"\n"
 
     def reserve(self, case, level):
         """Take the document numbers and the mark of this run, and say so in
@@ -2719,12 +2928,13 @@ def reuse(case, credentials, client, fixture, data, store):
         manager = (pair["mgmt"], prefix + "-manager", i)
         cols = [col["name"] for col in held["collections"]]
         tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
+        tenant.kb = case["document_kb"]
+        tenant.split(case["turn_collections"])
         data["settings"].append(installed(case, client, tenant))
         queries = {}
         for col in held["collections"]:
-            for n, source in col["documents"]:
-                path = f"{col['name']}/{n}.txt"
-                tenant.sources[path] = (source, sha(document(case["seed"], n)))
+            for n, source, content in col["documents"]:
+                tenant.sources[tenant.path(col["name"], n)] = (source, content)
                 tenant.counts[col["name"]] += 10
                 queries.setdefault(col["name"], words(tenant.seed, n))
         try:
@@ -2765,6 +2975,8 @@ def setup(case, credentials, client, fixture, data):
         ncols = 2 if i else case["collections"] - 2 * (count - 1)
         cols = [f"{prefix}t{i}c{j}" for j in range(ncols)]
         tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
+        tenant.kb = case.get("document_kb")
+        tenant.split(case.get("turn_collections"))
         data["settings"].append(installed(case, client, tenant))
         tenant.configure(f"http://127.0.0.1:{fixture.server_port}")
         tenants.append(tenant)
@@ -2784,8 +2996,7 @@ def setup(case, credentials, client, fixture, data):
         else:
             place = 1 + (n - wide) % (len(placement) - 1)
         t, col = placement[place]
-        t.ingest(col, n)
-        manifest.update(canonical([n, place, sha(document(case["seed"], n))]) + b"\n")
+        manifest.update(canonical([n, place, t.ingest(col, n)]) + b"\n")
         data["loaded"] += 1
         if len(client.pending[t.rw[2]]) >= 500:
             client.drain(t.manager)
@@ -2801,6 +3012,7 @@ def setup(case, credentials, client, fixture, data):
         data["fixture"] = {
             "largest_collection": max(n for t in tenants for n in t.counts.values())
         }
+        loaded(data, client, tenants)
     data["users_per_tenant"] = user_counts(case)
     for t, size in zip(tenants, data["users_per_tenant"]):
         for n in range(size):
@@ -3008,6 +3220,18 @@ def main():
         help="level cases: file of the built fixture; written by the run that "
         "builds it, used again by every later run that names it",
     )
+    parser.add_argument(
+        "--document-kb",
+        type=int,
+        help="level cases: thousands of bytes of a document, in place of the "
+        "level's; the run then shows a shape, no level",
+    )
+    parser.add_argument(
+        "--turn-collections",
+        type=int,
+        help="level cases: collections that one turn searches, in place of the "
+        "level's; the run then shows a shape, no level",
+    )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
@@ -3028,7 +3252,8 @@ def main():
         parser.error("invalid build or hardware identity")
     shape = (args.divide, args.seconds, args.peak_seconds, args.variant)
     shape += (args.tenant_prefix, args.fixture)
-    if args.name in NAMES and shape != (1, None, None, None, None, None):
+    shape += (args.document_kb, args.turn_collections)
+    if args.name in NAMES and shape != (1, *[None] * 7):
         parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:
@@ -3038,6 +3263,8 @@ def main():
                 seconds=args.seconds,
                 peak_seconds=args.peak_seconds,
                 variant=args.variant,
+                document_kb=args.document_kb,
+                turn_collections=args.turn_collections,
             )
             return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)
