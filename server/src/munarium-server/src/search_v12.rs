@@ -22,6 +22,9 @@ pub struct VocabularySearchRequest {
     /// independently be authorized; it never widens the searched file scope.
     pub vocabulary_collection: Option<String>,
     pub top_k: Option<u32>,
+    /// `true` adds an `execution` object to the response, as on `/v1/search`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclose_execution: Option<bool>,
 }
 #[derive(Serialize, ToSchema)]
 pub struct VocabularySearchResponse {
@@ -42,6 +45,10 @@ pub struct VocabularySearchResponse {
     pub result: munarium_api_types::SearchResponse,
     pub vocabulary_revision: i64,
     pub expanded_query: String,
+    /// Present if `disclose_execution` asked for it, and for a collection with
+    /// inference stages also without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<munarium_api_types::SearchExecutionDto>,
 }
 #[utoipa::path(post,path="/v1.2/search",request_body=VocabularySearchRequest,responses((status=200,body=VocabularySearchResponse)),tag="retrieval")]
 pub async fn search(
@@ -92,6 +99,8 @@ pub async fn search(
     let (result, execution) = decided
         .run(retrieval, &prepared, filter.documents.as_ref())
         .await?;
+    // A read with stages is not the 1.4 read, and a fallback must be told.
+    let disclosed = body.disclose_execution.unwrap_or(false) || !execution.stages.is_empty();
     Ok(Json(VocabularySearchResponse {
         shortened_stages: crate::model_context::shortened_stages(
             execution.engine == "postgresql"
@@ -104,5 +113,6 @@ pub async fn search(
         result: result.convert(),
         vocabulary_revision,
         expanded_query,
+        execution: disclosed.then(|| crate::rest::execution_dto(&execution)),
     }))
 }

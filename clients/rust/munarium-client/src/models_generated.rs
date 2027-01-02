@@ -4190,6 +4190,8 @@ pub struct VocabularyRevision {
 pub struct VocabularySearchRequest {
     pub collection: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub disclose_execution: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_version: Option<String>,
@@ -4207,6 +4209,8 @@ pub struct VocabularySearchResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub documents_without_metadata_left_out: Option<bool>,
     pub envelope: ProvenanceEnvelopeDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<SearchExecutionDto>,
     pub expanded_query: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<serde_json::Value>,

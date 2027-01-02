@@ -145,6 +145,10 @@ protobuf tag or default changes.
 - The REST response is `DisclosedSearchResponse`, which flattens the unchanged
   `SearchResponse` and adds `execution` only when requested, so the bytes of a
   response without it are exactly v1.4's. Server tests compare those bytes.
+- Since 1.7.0 `POST /v1.2/search` has the same request field and response
+  member. That request refuses unknown fields, so an older Server answers the
+  field with `invalid-input`. A collection with inference stages returns
+  `execution` there without the field too.
 - Typed gRPC adds `HybridSearchResponse.execution = 3` (a message, so it has
   presence) and `SearchLegExecution` proto3 `optional` fields: an unmeasured
   count or exhaustion state is unset, never zero. REST serializes it as `null`.

@@ -33,6 +33,8 @@ See [wire compatibility](../reference/wire-compatibility.md#clearview-phase-2-ex
   `lexical_domain`, and `legs[]` with `leg`, `candidate_limit`, `fetched` and
   `exhausted`. A `null` member was not measured by that engine; it is unknown,
   never zero. PostgreSQL reports neither fetch counts nor exhaustion.
+  Since 1.7.0 `POST /v1.2/search` accepts the same field and returns the same
+  object. Older Servers refuse the field there with `invalid-input`.
 - A runbook version with `spec.completion.multiCollection: true` adds
   [`completion.multi_collection`](../guides/multi-collection.md) to completed
   answers and their transcripts. It identifies cited collections, unsearched

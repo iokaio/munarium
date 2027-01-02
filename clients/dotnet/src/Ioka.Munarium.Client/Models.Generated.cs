@@ -3283,6 +3283,7 @@ public sealed record VocabularyRevision
 public sealed record VocabularySearchRequest
 {
     [JsonPropertyName("collection")] public required string Collection { get; init; }
+    [JsonPropertyName("disclose_execution")] public bool? DiscloseExecution { get; init; }
     [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("index_version")] public string? IndexVersion { get; init; }
     [JsonPropertyName("query")] public required string Query { get; init; }
@@ -3295,6 +3296,7 @@ public sealed record VocabularySearchResponse
 {
     [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("envelope")] public required ProvenanceEnvelopeDto Envelope { get; init; }
+    [JsonPropertyName("execution")] public SearchExecutionDto? Execution { get; init; }
     [JsonPropertyName("expanded_query")] public required string ExpandedQuery { get; init; }
     [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("hits")] public required List<SearchHitDto> Hits { get; init; }

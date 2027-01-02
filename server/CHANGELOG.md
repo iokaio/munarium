@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- `POST /v1.2/search` now returns the `execution` object that `/v1/search`
+  returns: with `disclose_execution: true`, and for a collection with inference
+  stages also without it. Before, it returned none.
+
 - The audit report of a large installation was slow, in 1.6 too: its statement sorted
   by the text of the time, so that PostgreSQL read and sorted every audit record. It
   now reads the index on the time. On 22 million records a page took 91 seconds with

@@ -21472,6 +21472,13 @@
           "collection": {
             "type": "string"
           },
+          "disclose_execution": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` adds an `execution` object to the response, as on `/v1/search`."
+          },
           "filter": {
             "type": [
               "object",
@@ -21524,6 +21531,17 @@
                   "null"
                 ],
                 "description": "Missing values cannot match. This describes the rule without a count."
+              },
+              "execution": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SearchExecutionDto",
+                    "description": "Present if `disclose_execution` asked for it, and for a collection with\ninference stages also without it."
+                  }
+                ]
               },
               "expanded_query": {
                 "type": "string"

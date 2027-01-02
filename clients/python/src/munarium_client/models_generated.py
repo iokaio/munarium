@@ -2669,6 +2669,7 @@ class VocabularyRevision(_Model):
 
 class VocabularySearchRequest(_Model):
     collection: str
+    disclose_execution: bool | None = None
     filter: Any | None = None
     index_version: str | None = None
     query: str
@@ -2679,6 +2680,7 @@ class VocabularySearchRequest(_Model):
 class VocabularySearchResponse(_Model):
     documents_without_metadata_left_out: bool | None = None
     envelope: ProvenanceEnvelopeDto
+    execution: SearchExecutionDto | None = None
     expanded_query: str
     filter: Any | None = None
     hits: list[SearchHitDto]

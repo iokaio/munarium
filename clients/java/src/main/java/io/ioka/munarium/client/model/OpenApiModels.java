@@ -3208,6 +3208,7 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record VocabularySearchRequest(
             @JsonProperty("collection") String collection,
+            @JsonProperty("disclose_execution") Boolean discloseExecution,
             @JsonProperty("filter") JsonNode filter,
             @JsonProperty("index_version") String indexVersion,
             @JsonProperty("query") String query,
@@ -3222,6 +3223,7 @@ public final class OpenApiModels {
     public record VocabularySearchResponse(
             @JsonProperty("documents_without_metadata_left_out") Boolean documentsWithoutMetadataLeftOut,
             @JsonProperty("envelope") ProvenanceEnvelopeDto envelope,
+            @JsonProperty("execution") SearchExecutionDto execution,
             @JsonProperty("expanded_query") String expandedQuery,
             @JsonProperty("filter") JsonNode filter,
             @JsonProperty("hits") List<SearchHitDto> hits,
