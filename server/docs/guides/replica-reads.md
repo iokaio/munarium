@@ -63,9 +63,14 @@ only permits another attempt.
 
 ## Installation
 
-For an existing word search installation, run
-`GRANT SELECT ON public.claims TO replica_reader` on the primary to enable
-fact reads. Without this grant the primary continues to answer them.
+For an existing word search installation, run the following on the primary.
+Fact reads need `SELECT` on `public.claims`, and word searches also need
+`SELECT` on `public.index_version_replaced`. If either grant is missing,
+the primary continues to answer the affected reads.
+
+```sql
+GRANT SELECT ON public.claims, public.index_version_replaced TO replica_reader;
+```
 
 Apply migrations first. On the primary, as the database administrator, replace
 `app_primary` and `replica_reader` with your existing Server and standby roles.

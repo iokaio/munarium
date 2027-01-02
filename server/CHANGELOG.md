@@ -16,6 +16,13 @@ for registry availability, digests and public signing instructions. The detailed
   Helm chart can run them with `searchServers.enabled`. See
   [Search Servers](docs/ops/search-servers.md).
 
+- `MUNARIUM_REPLICA_URL` lets a [physical standby](docs/guides/replica-reads.md)
+  serve word search candidates and direct fact reads with or without a limit.
+  The primary still checks rights and sets the bounds of each read. On existing
+  installations, grant the standby read role `SELECT` on `public.claims` and
+  `public.index_version_replaced`. The primary continues to answer reads that
+  the standby cannot serve.
+
 - Fact reads with `limit` or `scope_prefix` no longer read every claim of the
   version, so their time no longer grows with it, except for a scope with few
   facts. See [Time of a fact read](docs/api/rest.md#time-of-a-fact-read). After
