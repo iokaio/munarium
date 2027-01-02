@@ -269,7 +269,7 @@ impl Record {
             }
             revisions.push((stamp, publications));
         }
-        let passages = store::lock_passages(&mut **tx, tenant, &pins.passages)
+        let passages = store::lock_passages(tx, tenant, &pins.passages)
             .await
             .map_err(database)?;
         if passages.len() != pins.passages.len() {
@@ -355,7 +355,7 @@ async fn certified_passage_locks_cover_only_the_two_pinned_collections() {
     for _ in 0..7 {
         use sqlx::Connection;
         let mut tx = conn.begin().await.unwrap();
-        let stamps = store::lock_passages(&mut *tx, tenant, &pins).await.unwrap();
+        let stamps = store::lock_passages(&mut tx, tenant, &pins).await.unwrap();
         assert_eq!(stamps.len(), 2);
         let locked: Vec<i64> = sqlx::query_scalar(
             "SELECT DISTINCT relation::bigint FROM pg_locks JOIN pg_inherits ON inhrelid=relation

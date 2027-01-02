@@ -354,7 +354,8 @@ pub async fn record_use(db: impl PgExecutor<'_>, tenant: &str, usage: &Use<'_>) 
     Ok(())
 }
 
-/// One passage at the exact index version that the answer used.
+/// One passage at the exact index version that the answer used. `body` is empty
+/// if PostgreSQL does not hold the passage and the answer did not use its text.
 #[derive(Serialize, Deserialize, sqlx::FromRow)]
 pub struct Passage {
     pub collection_id: String,
@@ -366,6 +367,8 @@ pub struct Passage {
     pub body: String,
 }
 
+/// The passages with these IDs. A version with its passages only in the parts of
+/// its index gives them without their text.
 pub async fn passages(
     db: impl PgExecutor<'_>,
     tenant: &str,
@@ -382,7 +385,18 @@ pub async fn passages(
                       AND (k.index_version_id=$3 OR NOT EXISTS (
                           SELECT FROM index_version_replaced r
                            WHERE r.tenant_id=$1 AND r.index_version_id=$3 AND r.source_id=k.source_id))
-                    ORDER BY k.chunk_id",
+                      AND NOT EXISTS (SELECT FROM index_passage_places w
+                                       WHERE w.tenant_id=$1 AND w.index_version_id=$3)
+         UNION ALL
+         SELECT v.collection_id,v.id,f.source_id,s.filename,f.source_hash,c.chunk_id,''
+           FROM unnest($4::text[]) AS c(chunk_id)
+           JOIN index_versions v ON v.tenant_id=$1 AND v.id=$3 AND v.collection_id=$2
+           JOIN index_passage_places w ON w.tenant_id=$1 AND w.index_version_id=v.id
+           JOIN index_filter_sources f ON f.tenant_id=$1 AND f.index_version_id=v.id
+            AND f.source_id=regexp_replace(c.chunk_id,'#(0|[1-9][0-9]*)$','')
+            AND f.passages>substring(c.chunk_id FROM '#([0-9]{1,10})$')::bigint
+           JOIN sources s ON s.tenant_id=$1 AND s.source_id=f.source_id
+          ORDER BY chunk_id",
     )
     .persistent(crate::session::named())
     .bind(tenant)
@@ -395,7 +409,7 @@ pub async fn passages(
 
 /// Locks the passages that are still unchanged and returns one stamp for each.
 pub async fn lock_passages(
-    db: impl PgExecutor<'_>,
+    db: &mut sqlx::PgConnection,
     tenant: &str,
     passages: &[Passage],
 ) -> Result<Vec<Value>> {
@@ -406,13 +420,23 @@ pub async fn lock_passages(
     // Pass the same keys separately and plan with the values on every call.
     let keys: std::collections::BTreeSet<_> =
         passages.iter().map(|p| p.collection_id.as_str()).collect();
-    sqlx::query_scalar(include_str!("certified_answers/passages.sql"))
+    let passages_json = json!(passages);
+    let mut stamps: Vec<Value> = sqlx::query_scalar(include_str!("certified_answers/passages.sql"))
         .persistent(crate::session::named())
         .bind(tenant)
-        .bind(json!(passages))
+        .bind(&passages_json)
         .bind(keys.into_iter().collect::<Vec<_>>())
-        .fetch_all(db)
-        .await
+        .fetch_all(&mut *db)
+        .await?;
+    if stamps.len() < passages.len() {
+        let in_parts = sqlx::query_scalar(include_str!("certified_answers/passages_in_parts.sql"))
+            .bind(tenant)
+            .bind(&passages_json)
+            .fetch_all(db)
+            .await?;
+        stamps.extend::<Vec<Value>>(in_parts);
+    }
+    Ok(stamps)
 }
 
 /// Locks the collections and returns a stamp and the governance policy of

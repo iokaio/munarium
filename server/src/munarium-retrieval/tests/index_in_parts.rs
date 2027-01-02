@@ -19,6 +19,7 @@ use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::{
     artifacts::{ArtifactCatalog, ArtifactRow, BindingSlot},
     attempts::BuildAttempts,
+    certified_answers::{self, Passage},
     collections::indexed_documents,
     governance,
     jobs::JobFence,
@@ -701,6 +702,126 @@ async fn a_version_without_rows_is_guarded() {
         let found = original_reads::is_indexed(&pool, &tenant, &f.collection, cited);
         assert_eq!(found.await.unwrap(), expected);
     }
+
+    // A certificate holds for a passage of the version as long as the same
+    // undamaged artifact serves it.
+    let mut db = pool.acquire().await.unwrap();
+    let pin = |number: u32, source_hash: &str| Passage {
+        collection_id: f.collection.clone(),
+        index_version: version.clone(),
+        source_id: ids[5].clone(),
+        source_path: "notes/n5.md".into(),
+        source_hash: source_hash.into(),
+        chunk_id: format!("{}#{number}", ids[5]),
+        body: "orchid".into(),
+    };
+    let hash = known[&ids[5]].1.as_str();
+    let wanted = [
+        pin(0, hash).chunk_id,
+        pin(1, hash).chunk_id,
+        "other#0".into(),
+    ];
+    let found =
+        certified_answers::passages(&mut *db, &tenant, &f.collection, &version, &wanted).await;
+    let found = found.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (&found[0].chunk_id, &*found[0].source_hash),
+        (&wanted[0], hash)
+    );
+    let mut padded = pin(0, hash);
+    padded.chunk_id.push('0');
+    for wrong in [pin(1, hash), pin(0, "other"), padded] {
+        let stamps = certified_answers::lock_passages(&mut db, &tenant, &[wrong]).await;
+        assert!(stamps.unwrap().is_empty());
+    }
+    let pins = [pin(0, hash)];
+    let before = certified_answers::lock_passages(&mut db, &tenant, &pins).await;
+    let before = before.unwrap();
+    assert_eq!(before.len(), 1);
+    let part = f
+        .ctx
+        .catalog
+        .parts(&version, &head.artifact_id)
+        .await
+        .unwrap();
+    let part = &part[0];
+    sqlx::query(
+        "INSERT INTO artifact_integrity_pins
+             (tenant_id, index_version_id, artifact_id, state, active_incident_id)
+         VALUES ($1, $2, $3, 'blocked', 'incident')",
+    )
+    .bind(&tenant)
+    .bind(&part.index_version_id)
+    .bind(&part.artifact_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let damaged = certified_answers::lock_passages(&mut db, &tenant, &pins).await;
+    assert!(damaged.unwrap().is_empty());
+    let set_state = |state: &'static str| {
+        sqlx::query(
+            "UPDATE index_artifacts SET state = $4
+              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3",
+        )
+        .bind(&tenant)
+        .bind(&part.index_version_id)
+        .bind(&part.artifact_id)
+        .bind(state)
+        .execute(&pool)
+    };
+    for (sql, same) in [
+        (
+            "UPDATE artifact_integrity_pins SET state = 'cleared', active_incident_id = NULL
+              WHERE tenant_id = $1 AND $2 <> ''",
+            true,
+        ),
+        (
+            "UPDATE index_artifact_bindings SET generation = generation + 1
+              WHERE tenant_id = $1 AND index_version_id = $2 AND slot = 'serving'",
+            false,
+        ),
+    ] {
+        let change = sqlx::query(sql).bind(&tenant).bind(&version);
+        change.execute(&pool).await.unwrap();
+        let after = certified_answers::lock_passages(&mut db, &tenant, &pins).await;
+        let after = after.unwrap();
+        assert!(after.len() == 1 && (after == before) == same);
+    }
+    set_state("failed").await.unwrap();
+    let unusable = certified_answers::lock_passages(&mut db, &tenant, &pins).await;
+    assert!(unusable.unwrap().is_empty());
+    set_state("verified").await.unwrap();
+
+    // A passage that also has a row counts once, so it cannot stand for another.
+    let mut double = pin(0, hash);
+    double.body = sqlx::query_scalar(
+        "INSERT INTO collection_chunks (tenant_id, collection_id, index_version_id, chunk_id,
+                                        source_id, source_hash, ordinal, text, embedding)
+         SELECT tenant_id, collection_id, $2, chunk_id, source_id, source_hash, ordinal, text,
+                embedding
+           FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $3 AND chunk_id = $4
+         RETURNING text",
+    )
+    .bind(&tenant)
+    .bind(&version)
+    .bind(&rows)
+    .bind(&double.chunk_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let found =
+        certified_answers::passages(&mut *db, &tenant, &f.collection, &version, &wanted).await;
+    assert_eq!(found.unwrap().len(), 1);
+    let pair = [double, pin(1, hash)];
+    let stamps = certified_answers::lock_passages(&mut db, &tenant, &pair).await;
+    assert_eq!(stamps.unwrap().len(), 1);
+    sqlx::query("DELETE FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2")
+        .bind(&tenant)
+        .bind(&version)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // A version of an old release recorded no documents. All its documents
     // count as changed, also one that the new version does not hold.

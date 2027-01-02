@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Every passage the recipient would get, and every uncited passage used by
 -- the model, must still exist in the original collection at this exact pin.
+-- passages_in_parts.sql answers for the versions that have an entry there.
 WITH wanted AS (
     SELECT * FROM jsonb_to_recordset($2) AS p(
         collection_id text, index_version text, source_id text, source_path text,
@@ -23,6 +24,8 @@ JOIN collection_chunks k ON k.tenant_id=$1 AND k.collection_id=p.collection_id
     AND k.source_id=p.source_id AND k.source_hash=p.source_hash AND k.text=p.body
 LEFT JOIN source_retention r ON r.tenant_id=$1 AND r.source_id=p.source_id
 WHERE k.collection_id = ANY($3::text[])
+    AND NOT EXISTS (SELECT FROM index_passage_places w
+        WHERE w.tenant_id=$1 AND w.index_version_id=p.index_version)
     AND NOT COALESCE(r.denied OR r.hold OR r.cleanup_state='completed',false)
     AND NOT collection_retention_denied($1,p.collection_id,v.manifest->'retention_exclusions')
 ORDER BY p.collection_id,p.index_version,p.chunk_id

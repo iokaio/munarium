@@ -39,10 +39,9 @@ fn the_queries_of_passages_read_the_base_version() {
         let (_, rest) = text.split_once(start).expect(file);
         let function = rest.split("\n}\n").next().unwrap_or(rest);
         assert!(function.contains("passage_base("), "{file}: {start}");
-        // A certified answer needs the text of its passages. A version without
-        // rows gets none.
+        // passages_in_parts.sql is the other half of passages.sql.
         assert!(
-            function.contains("index_filter_sources") || file.starts_with("certified_answers"),
+            function.contains("index_filter_sources") || file.ends_with("passages.sql"),
             "{file}: {start}"
         );
     }

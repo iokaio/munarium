@@ -1422,7 +1422,7 @@ passages in PostgreSQL as before, and the log says why:
   `s3` or `gcs`.
 - The selector of the collection says `datastore`.
 - Every live Server, also one that only builds, has
-  `MUNARIUM_RETRIEVAL_MODE=datastore` and is of release 1.7.3 or later.
+  `MUNARIUM_RETRIEVAL_MODE=datastore` and is of release 1.7.0 or later.
 
 Server does not start with this setting unless `MUNARIUM_RECOVERY_WINDOW_DAYS`
 is set.
@@ -1436,9 +1436,30 @@ build, Server finds that version and changes nothing:
 mmctl datastore jobs enqueue direct <collection-id> --watermark <number>
 ```
 
-The build reads the documents again. It keeps the parts of unchanged documents.
-Questions read the old version until you activate the new one. The passages of
-the old version leave PostgreSQL when it is retired.
+The build keeps the parts of unchanged documents. Questions read the old version
+until you activate the new one. The passages of the old version leave PostgreSQL
+when it is retired.
+
+This build reads every document of the collection again, which takes time. Plan
+it like the first build of the collection.
+
+**It can cost money again.** If a document intelligence service is configured,
+each document that Server cannot read itself, such as a scan, goes to the service
+again and is billed again. The extraction cache never holds such a result. This
+query shows how many documents that is at least. A document for which the service
+found no text is billed too and is missing in the number:
+
+```sql
+SELECT count(*) FROM collection_sources c
+  JOIN sources s ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
+ WHERE c.tenant_id = '<tenant>' AND c.collection_id = '<collection-id>'
+   AND s.extraction_method = 'ocr';
+```
+
+Without such a service the build makes no paid call. Server computes the vectors
+of a direct build itself. Text that Server extracted itself comes from the
+extraction cache only with `MUNARIUM_INDEX_RECIPE=reuse@1` and originals in
+PostgreSQL. Otherwise Server extracts it again, which costs only time.
 
 - **Backup.** The artifact store then holds the only copy of these passages that
   Server uses. Protect it like the database. Without a part, the collection has
@@ -1448,8 +1469,9 @@ the old version leave PostgreSQL when it is retired.
   version only if the selector says `datastore` and a verified artifact has the
   `serving` binding. It refuses to change the selector back to `postgres` while
   such a version is active.
-- **Certified answers.** An answer from such a version gets no certificate, so
-  the same question is answered again each time.
+- **Certified answers.** They work as before. A certificate also ends when
+  another artifact serves the version, or when Server needs it while a part is
+  reported as damaged or is no longer verified.
 - **Going back.** Set the variable to `off`, build the collection again with a
   new `watermark_seq` and activate the new version. PostgreSQL then holds its
   passages. Do this also before you return to an older release.
