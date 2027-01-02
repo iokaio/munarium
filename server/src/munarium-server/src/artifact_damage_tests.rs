@@ -605,10 +605,7 @@ async fn independent_confirmation_blocks_warm_and_restarted_readers() {
     let servable =
         munarium_retrieval::Retrieval::new(reference, munarium_retrieval::RetrievalMode::Datastore)
             .with_serving(warm.parts.serving_plane(&pool, &f.tenant))
-            .servable(
-                munarium_retrieval_pg::Scope::Collection("damage"),
-                &f.version,
-            )
+            .servable(munarium_retrieval::Scope::Collection("damage"), &f.version)
             .await;
     assert!(
         matches!(&servable, Err(munarium_core::KernelError::ArtifactBlocked(why)) if why.contains(&incident)),

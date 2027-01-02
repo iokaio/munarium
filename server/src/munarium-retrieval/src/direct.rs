@@ -49,7 +49,7 @@ use crate::mirror::{
 use crate::parts::{divide, existing_plan, sealed_part, Division};
 
 use munarium_retrieval_pg::direct::DirectSpoolLimits as PgSpoolLimits;
-pub use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectBuildGuard};
+pub use munarium_retrieval_pg::direct::{free_bytes, reclaim_direct_spools, DirectBuildGuard};
 
 /// Execution limits for the queued direct build's two sinks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

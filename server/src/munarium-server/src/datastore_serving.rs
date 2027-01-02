@@ -21,8 +21,7 @@ use munarium_retrieval::groups::{IndexLists, Share};
 use munarium_retrieval::holders::{HeldIndexes, IndexHolders, NamedArtifact};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
-use munarium_retrieval::{Activation, RequiredVersionsPolicy, Retrieval};
-use munarium_retrieval_pg::Scope;
+use munarium_retrieval::{Activation, RequiredVersionsPolicy, Retrieval, Scope};
 use munarium_store_pg::artifact_damage::ArtifactDamageLedger;
 use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
@@ -482,7 +481,7 @@ impl Warmer {
         let (group, lists) = state.server_role().membership().unzip();
         let count = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
         let free = parts.cache.root().and_then(|root| {
-            let free = munarium_retrieval_pg::direct::free_bytes(root);
+            let free = munarium_retrieval::direct::free_bytes(root);
             free.inspect_err(|e| tracing::warn!(error = %e, "the free disk was not read"))
                 .ok()
         });

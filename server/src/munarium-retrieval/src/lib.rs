@@ -55,6 +55,7 @@ pub use munarium_retrieval_pg::changed_rows::changed_rows_from;
 pub use munarium_retrieval_pg::decisions;
 pub use munarium_retrieval_pg::in_parts::passages_in_parts_from;
 pub use munarium_retrieval_pg::ListedCollection;
+pub use munarium_retrieval_pg::Scope;
 pub use munarium_retrieval_pg::REUSE_RECIPE_VERSION;
 pub mod capabilities;
 pub mod config;
@@ -78,7 +79,7 @@ use munarium_core::retrieval::{
     SourceInfo,
 };
 use munarium_core::Result;
-use munarium_retrieval_pg::{PgRetrieval, Scope};
+use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::run_leases::RunLease;
 use munarium_store_pg::search_servers::{Gate, Holders};
 
