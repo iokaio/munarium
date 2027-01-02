@@ -248,7 +248,8 @@ for registry availability, digests and public signing instructions. The detailed
   ask for fewer rows with `limit`, raise `MUNARIUM_REQUEST_MEMORY_BYTES`, or for
   MCP lower the result size. Reads without a known largest reply, such as facts,
   sessions and whole lists, reserve it in steps while it is written and can get
-  the same answers. Evidence from Matrix waits for room within the deadline of its
+  the same answers. Facts, findings and contexts are counted as soon as their rows
+  arrive from PostgreSQL. Evidence from Matrix waits for room within the deadline of its
   layer, and is unavailable if twice its size is more than the request memory.
   Replies of writes are never refused. See
   [memory for large requests and replies](docs/ops/admission.md#memory-for-large-requests-and-replies).

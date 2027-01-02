@@ -284,7 +284,7 @@ async fn by_key(
     if !facts.iter().all(|fact| numbers.insert(fact.seq)) {
         return Ok(None);
     }
-    let anchors = locked_anchors(conn, tenant, chain, Some(pin), Some(&keys)).await?;
+    let anchors = locked_anchors(conn, tenant, chain, Some(pin), Some(&keys), None).await?;
     Ok(Some(need.part_of(&MeshSnapshot {
         facts,
         anchors,
@@ -329,8 +329,8 @@ pub(crate) async fn gate_view(
             ..Default::default()
         };
         Ok::<_, KernelError>(MeshSnapshot {
-            facts: visible_claims(&mut tx, tenant, &claims, &chain, &q).await?,
-            anchors: locked_anchors(&mut *tx, tenant, &chain, Some(pin), None).await?,
+            facts: visible_claims(&mut tx, tenant, &claims, &chain, &q, None).await?,
+            anchors: locked_anchors(&mut *tx, tenant, &chain, Some(pin), None, None).await?,
             as_of_seq: Some(pin),
             ..Default::default()
         })

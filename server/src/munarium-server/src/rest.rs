@@ -547,7 +547,9 @@ async fn get_facts(
     Query(q): Query<FactsQuery>,
     headers: HeaderMap,
 ) -> ApiResult<axum::response::Response> {
-    let (_ctx, store) = auth(&state, &headers).await?;
+    let ctx = auth_ctx(&state, &headers)?;
+    let reading = state.memory.reading(crate::body_budget::FEWER_ROWS);
+    let store = state.metered_store(&ctx.tenant_id, reading.clone()).await?;
     let statuses = q
         .statuses
         .map(|s| {
@@ -568,8 +570,8 @@ async fn get_facts(
         statuses,
         q.limit,
     )
-    .await?;
-    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
+    .await;
+    reading.json(reply)
 }
 
 #[utoipa::path(get, path = "/v1/versions/{version_id}/head",
@@ -709,7 +711,9 @@ pub(crate) async fn get_findings(
     Query(q): Query<FindingsParams>,
     headers: HeaderMap,
 ) -> ApiResult<axum::response::Response> {
-    let (_ctx, store) = auth(&state, &headers).await?;
+    let ctx = auth_ctx(&state, &headers)?;
+    let reading = state.memory.reading(crate::body_budget::FEWER_ROWS);
+    let store = state.metered_store(&ctx.tenant_id, reading.clone()).await?;
     let severity = match q.severity.as_deref() {
         None => None,
         Some("info") => Some(munarium_core::types::Severity::Info),
@@ -732,8 +736,8 @@ pub(crate) async fn get_findings(
             limit: q.limit,
         },
     )
-    .await?;
-    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
+    .await;
+    reading.json(reply)
 }
 
 /// POST /v1/versions/{version_id}/findings — file findings computed OUTSIDE
@@ -929,7 +933,9 @@ async fn get_context(
     Query(q): Query<ContextQuery>,
     headers: HeaderMap,
 ) -> ApiResult<axum::response::Response> {
-    let (_ctx, store) = auth(&state, &headers).await?;
+    let ctx = auth_ctx(&state, &headers)?;
+    let reading = state.memory.reading(crate::body_budget::FEWER_FACTS);
+    let store = state.metered_store(&ctx.tenant_id, reading.clone()).await?;
     let reply = service::compose_context(
         store.as_ref(),
         &version_id,
@@ -939,8 +945,9 @@ async fn get_context(
         q.as_of_seq,
         q.as_of_date.as_deref().filter(|s| !s.is_empty()),
     )
-    .await?;
-    state.memory.json(&reply, crate::body_budget::FEWER_FACTS)
+    .await;
+    reading.without_rows();
+    reading.json(reply)
 }
 
 #[utoipa::path(post, path = "/v1/versions/{version_id}/counters",

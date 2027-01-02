@@ -113,6 +113,7 @@ pub mod max_tokens;
 pub mod mcp_calls;
 pub mod mcp_token_attempts;
 pub mod mcp_tool_sets;
+pub mod metered;
 pub mod migrate;
 pub mod money;
 pub mod object_check;
@@ -238,6 +239,7 @@ pub struct PgStore {
     gate_reads: gate_reads::GateReads,
     replicas: Option<std::sync::Arc<position::ReplicaReads>>,
     claims: std::sync::Arc<claim_buckets::ClaimParts>,
+    meter: Option<std::sync::Arc<dyn metered::RowMeter>>,
 }
 
 impl PgStore {
@@ -400,6 +402,7 @@ impl PgStore {
             gate_reads: Default::default(),
             replicas: None,
             claims: claims.into(),
+            meter: None,
         })
     }
 
@@ -408,6 +411,18 @@ impl PgStore {
     pub fn with_gate_reads(mut self, reads: gate_reads::GateReads) -> Self {
         self.gate_reads = reads;
         self
+    }
+
+    /// Counts the rows of facts, findings and views that this handle reads.
+    /// Without room for a row the read fails with `Overloaded`. A handle that
+    /// `with_tenant` makes counts nothing.
+    pub fn with_meter(mut self, meter: std::sync::Arc<dyn metered::RowMeter>) -> Self {
+        self.meter = Some(meter);
+        self
+    }
+
+    fn meter(&self) -> metered::Meter<'_> {
+        self.meter.as_deref()
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -426,6 +441,7 @@ impl PgStore {
             gate_reads: self.gate_reads,
             replicas: self.replicas.clone(),
             claims: self.claims.clone(),
+            meter: None,
         }
     }
 
@@ -842,9 +858,10 @@ pub(crate) async fn visible_claims(
     claims: &str,
     chain: &[String],
     q: &FactQuery,
+    meter: metered::Meter<'_>,
 ) -> Result<Vec<Claim>> {
     let chain: Vec<_> = chain.iter().map(|id| (id.clone(), Seq::MAX)).collect();
-    primary_claims(db, tenant, claims, &chain, q).await
+    primary_claims(db, tenant, claims, &chain, q, meter).await
 }
 
 async fn primary_claims(
@@ -853,10 +870,11 @@ async fn primary_claims(
     claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
+    meter: metered::Meter<'_>,
 ) -> Result<Vec<Claim>> {
-    match facts_up_to(db, tenant, claims, chain, q).await? {
+    match facts_up_to(db, tenant, claims, chain, q, meter).await? {
         Some(facts) => Ok(facts),
-        None => Ok(all_claims(db, tenant, claims, chain, q).await?),
+        None => Ok(all_claims(db, tenant, claims, chain, q, meter).await?),
     }
 }
 
@@ -865,6 +883,8 @@ async fn primary_claims(
 pub(crate) enum FactError {
     Driver(sqlx::Error),
     Decode(KernelError),
+    /// The meter had no room for the next row.
+    Refused,
 }
 
 impl From<FactError> for KernelError {
@@ -872,6 +892,9 @@ impl From<FactError> for KernelError {
         match error {
             FactError::Driver(e) => storage_err(e),
             FactError::Decode(e) => e,
+            FactError::Refused => {
+                KernelError::Overloaded("no memory for the rows of this read".into())
+            }
         }
     }
 }
@@ -896,6 +919,7 @@ pub(crate) async fn facts_up_to(
     claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
+    meter: metered::Meter<'_>,
 ) -> std::result::Result<Option<Vec<Claim>>, FactError> {
     // PostgreSQL refuses a text parameter with NUL. No stored scope has one.
     let in_sql = match &q.scope_prefix {
@@ -903,9 +927,11 @@ pub(crate) async fn facts_up_to(
         None => q.limit.is_some(),
     };
     if in_sql {
-        part_of_claims(db, tenant, claims, chain, q).await
+        part_of_claims(db, tenant, claims, chain, q, meter).await
     } else {
-        all_claims(db, tenant, claims, chain, q).await.map(Some)
+        all_claims(db, tenant, claims, chain, q, meter)
+            .await
+            .map(Some)
     }
 }
 
@@ -915,28 +941,23 @@ async fn all_claims(
     claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
+    meter: metered::Meter<'_>,
 ) -> std::result::Result<Vec<Claim>, FactError> {
     let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
-    let rows = sqlx::query(&format!(
+    let sql = format!(
         "SELECT {CLAIM_COLUMNS} FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)
           ORDER BY seq, id"
-    ))
-    .bind(tenant)
-    .bind(ids)
-    .fetch_all(db)
-    .await
-    .map_err(FactError::Driver)?;
-    let mut claims = rows
-        .iter()
-        .map(row_to_claim)
-        .collect::<Result<Vec<Claim>>>()
-        .map_err(FactError::Decode)?;
+    );
+    let query = sqlx::query(&sql).bind(tenant).bind(ids);
+    let claims = metered::rows(db, query, meter, |row| row_to_claim(row).map(Some)).await?;
     let last: HashMap<&str, Seq> = chain
         .iter()
         .map(|(id, last)| (id.as_str(), *last))
         .collect();
-    claims.retain(|claim| claim.seq <= last[claim.version_id.as_str()]);
-    Ok(resolve_slice(claims, q))
+    Ok(metered::narrow(meter, claims, |mut claims| {
+        claims.retain(|claim| claim.seq <= last[claim.version_id.as_str()]);
+        resolve_slice(claims, q)
+    }))
 }
 
 /// The rule of `resolve_slice` in SQL. It reads each version from its newest
@@ -951,6 +972,7 @@ async fn part_of_claims(
     claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
+    meter: metered::Meter<'_>,
 ) -> std::result::Result<Option<Vec<Claim>>, FactError> {
     let statuses: Vec<&str> = match q.statuses.as_slice() {
         [] => vec![status_str(ClaimStatus::Accepted)],
@@ -959,7 +981,7 @@ async fn part_of_claims(
     let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
     let pin = q.as_of_seq.unwrap_or(Seq::MAX);
     let last: Vec<Option<i64>> = chain.iter().map(|c| pg_pin(Some(c.1.min(pin)))).collect();
-    let rows = sqlx::query(&format!(
+    let sql = format!(
         "SELECT checked.ready, {CLAIM_COLUMNS} FROM (
              SELECT EXISTS (SELECT FROM pg_constraint
                              WHERE conrelid = 'claims'::regclass
@@ -983,31 +1005,26 @@ async fn part_of_claims(
               WHERE checked.ready
               ORDER BY c.seq DESC, c.id DESC LIMIT $6) c ON true
           ORDER BY c.seq, c.id"
-    ))
-    .bind(tenant)
-    .bind(ids)
-    .bind(last)
-    .bind(statuses)
-    .bind(&q.scope_prefix)
-    .bind(q.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
-    .bind(claim_values::DEFINITION.as_str())
-    .fetch_all(db)
-    .await
-    .map_err(FactError::Driver)?;
-    // One row without a claim stands for no fact.
-    let ready = rows.first().is_some_and(|row| row.get("ready"));
-    let claims = rows
-        .iter()
-        .filter(|row| row.get::<Option<&str>, _>("id").is_some());
-    Ok(match ready {
-        true => Some(
-            claims
-                .map(row_to_claim)
-                .collect::<Result<_>>()
-                .map_err(FactError::Decode)?,
-        ),
-        false => None,
+    );
+    let query = sqlx::query(&sql)
+        .bind(tenant)
+        .bind(ids)
+        .bind(last)
+        .bind(statuses)
+        .bind(&q.scope_prefix)
+        .bind(q.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+        .bind(claim_values::DEFINITION.as_str());
+    let mut ready = false;
+    let claims = metered::rows(db, query, meter, |row| {
+        ready = row.get("ready");
+        // One row without a claim stands for no fact.
+        match row.get::<Option<&str>, _>("id") {
+            Some(_) => row_to_claim(row).map(Some),
+            None => Ok(None),
+        }
     })
+    .await?;
+    Ok(ready.then_some(claims))
 }
 
 /// The locked anchors of a checked chain, or those of `keys`, in one
@@ -1019,6 +1036,7 @@ pub(crate) async fn locked_anchors(
     chain: &[String],
     pin: Option<Seq>,
     keys: Option<&[&String]>,
+    meter: metered::Meter<'_>,
 ) -> Result<BTreeMap<String, Anchor>> {
     let query = match keys {
         None => sqlx::query(
@@ -1042,9 +1060,8 @@ pub(crate) async fn locked_anchors(
     if let Some(keys) = keys {
         query = query.bind(keys);
     }
-    let mut out = BTreeMap::new();
-    for r in query.fetch_all(db).await.map_err(storage_err)? {
-        let a = Anchor {
+    let anchors = metered::rows(db, query, meter, |r| {
+        Ok(Some(Anchor {
             id: r.get("id"),
             version_id: r.get("version_id"),
             detail_key: r.get("detail_key"),
@@ -1053,8 +1070,14 @@ pub(crate) async fn locked_anchors(
             status: AnchorStatus::Locked,
             seq: unsigned_bigint(r.get("seq"), "seq")?,
             evidence: r.get("evidence"),
-        };
-        out.insert(a.detail_key.clone(), a);
+        }))
+    })
+    .await?;
+    let mut out = BTreeMap::new();
+    for anchor in anchors {
+        if let Some(older) = out.insert(anchor.detail_key.clone(), anchor) {
+            metered::dropped(meter, older);
+        }
     }
     Ok(out)
 }
@@ -1346,7 +1369,7 @@ impl StorageBackend for PgStore {
         let chain = self.lineage(version_id).await?;
         let claims = self.place(version_id).await?.source();
         let mut db = self.pool.acquire().await.map_err(storage_err)?;
-        visible_claims(&mut db, &self.tenant_id, &claims, &chain, q).await
+        visible_claims(&mut db, &self.tenant_id, &claims, &chain, q, self.meter()).await
     }
 
     async fn gate_view(
@@ -1468,7 +1491,8 @@ impl StorageBackend for PgStore {
         as_of_seq: Option<Seq>,
     ) -> Result<BTreeMap<String, Anchor>> {
         let chain = self.lineage(version_id).await?;
-        locked_anchors(&self.pool, &self.tenant_id, &chain, as_of_seq, None).await
+        let (db, tenant) = (&self.pool, &self.tenant_id);
+        locked_anchors(db, tenant, &chain, as_of_seq, None, self.meter()).await
     }
 
     async fn register_promise(
@@ -1519,7 +1543,7 @@ impl StorageBackend for PgStore {
 
     async fn promises(&self, version_id: &str, as_of_seq: Option<Seq>) -> Result<Vec<Promise>> {
         let chain = self.lineage(version_id).await?;
-        snapshot::promises(&self.pool, &self.tenant_id, &chain, as_of_seq).await
+        snapshot::promises(&self.pool, &self.tenant_id, &chain, as_of_seq, self.meter()).await
     }
 
     async fn fulfill_promise(&self, version_id: &str, key: &str) -> Result<bool> {
@@ -1592,7 +1616,7 @@ impl StorageBackend for PgStore {
         as_of_seq: Option<Seq>,
     ) -> Result<Vec<CounterTotal>> {
         let chain = self.lineage(version_id).await?;
-        snapshot::counter_totals(&self.pool, &self.tenant_id, &chain, as_of_seq).await
+        snapshot::counter_totals(&self.pool, &self.tenant_id, &chain, as_of_seq, self.meter()).await
     }
 
     async fn upsert_digest(&self, digest: &Digest) -> Result<()> {
@@ -1621,7 +1645,7 @@ impl StorageBackend for PgStore {
 
     async fn digests(&self, version_id: &str) -> Result<Vec<Digest>> {
         let chain = self.lineage(version_id).await?;
-        snapshot::digests(&self.pool, &self.tenant_id, &chain).await
+        snapshot::digests(&self.pool, &self.tenant_id, &chain, self.meter()).await
     }
 
     async fn version_metadata(&self, version_id: &str) -> Result<Option<serde_json::Value>> {
@@ -1697,7 +1721,7 @@ impl StorageBackend for PgStore {
     ) -> Result<Vec<munarium_core::storage::StoredFinding>> {
         let limit = pg_bigint(q.limit.unwrap_or(1000), "limit")?;
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
+        let query = sqlx::query(
             "SELECT seq, rule_id, severity, message, scope_path, detail
                FROM gate_findings
               WHERE tenant_id = $1 AND version_id = ANY($2)
@@ -1714,24 +1738,20 @@ impl StorageBackend for PgStore {
         .bind(q.severity.map(severity_text))
         .bind(&q.rule_id)
         .bind(q.rule_prefix.as_deref().map(escape_like))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(munarium_core::storage::StoredFinding {
-                    seq: unsigned_bigint(r.get("seq"), "seq")?,
-                    finding: munarium_core::types::GateFinding {
-                        rule_id: r.get("rule_id"),
-                        severity: severity_from_text(&r.get::<String, _>("severity")),
-                        message: r.get("message"),
-                        scope_path: r.get("scope_path"),
-                        detail: r.get("detail"),
-                    },
-                })
-            })
-            .collect()
+        .bind(limit);
+        let findings = metered::rows(&self.pool, query, self.meter(), |r| {
+            Ok(Some(munarium_core::storage::StoredFinding {
+                seq: unsigned_bigint(r.get("seq"), "seq")?,
+                finding: munarium_core::types::GateFinding {
+                    rule_id: r.get("rule_id"),
+                    severity: severity_from_text(&r.get::<String, _>("severity")),
+                    message: r.get("message"),
+                    scope_path: r.get("scope_path"),
+                    detail: r.get("detail"),
+                },
+            }))
+        });
+        Ok(findings.await?)
     }
 }
 

@@ -244,9 +244,16 @@ async fn a_lineage_goes_on_in_its_part_and_keeps_its_claims_from_before() {
         ..Default::default()
     };
     let chain = [old.clone()];
-    crate::visible_claims(&mut tx, DEFAULT_TENANT, &place.source(), &chain, &query)
-        .await
-        .unwrap();
+    crate::visible_claims(
+        &mut tx,
+        DEFAULT_TENANT,
+        &place.source(),
+        &chain,
+        &query,
+        None,
+    )
+    .await
+    .unwrap();
     let locked: Vec<String> = sqlx::query_scalar(
         "SELECT relname::text FROM pg_locks JOIN pg_class c ON c.oid = relation
           WHERE pid = pg_backend_pid() AND relname ~ '^claims_[0-9]+$' GROUP BY 1 ORDER BY 1",

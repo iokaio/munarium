@@ -14,6 +14,7 @@ fn offline_store() -> PgStore {
         gate_reads: Default::default(),
         replicas: None,
         claims: Default::default(),
+        meter: None,
     }
 }
 

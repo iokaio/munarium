@@ -543,8 +543,13 @@ impl pb::query_service_server::QueryService for QuerySvc {
         } else {
             None
         };
-        let (facts, head) = ctx
-            .store
+        let reading = self.state.memory.reading(crate::body_budget::FEWER_ROWS);
+        let store = self
+            .state
+            .metered_store(&ctx.tenant_id, reading.clone())
+            .await
+            .map_err(|e| to_status(&e))?;
+        let read = store
             .facts_and_head(
                 &inner.version_id,
                 &munarium_core::ledger::FactQuery {
@@ -558,18 +563,14 @@ impl pb::query_service_server::QueryService for QuerySvc {
                     },
                 },
             )
-            .await
-            .map_err(|e| to_status(&e))?;
-        let reply = pb::SliceFactsResponse {
+            .await;
+        reading.message(read.map(|(facts, head)| pb::SliceFactsResponse {
             slice: Some(pb::FactSlice {
                 facts: facts.into_iter().map(|c| convert(c).into()).collect(),
                 as_of_seq: inner.as_of_seq,
                 head_seq: head,
             }),
-        };
-        self.state
-            .memory
-            .message(reply, crate::body_budget::FEWER_ROWS)
+        }))
     }
 
     async fn get_lineage(
@@ -694,8 +695,14 @@ impl pb::query_service_server::QueryService for QuerySvc {
         } else {
             None
         };
-        let d = service::compose_context(
-            ctx.store.as_ref(),
+        let reading = self.state.memory.reading(crate::body_budget::FEWER_FACTS);
+        let store = self
+            .state
+            .metered_store(&ctx.tenant_id, reading.clone())
+            .await
+            .map_err(|e| to_status(&e))?;
+        let read = service::compose_context(
+            store.as_ref(),
             &inner.version_id,
             none_if_empty(&inner.scope).as_deref(),
             if inner.budget_tokens > 0 {
@@ -711,13 +718,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             as_of,
             none_if_empty(&inner.as_of_date).as_deref(),
         )
-        .await
-        .map_err(|e| to_status(&e))?;
-        let reply = pb::ComposeContextResponse {
+        .await;
+        reading.without_rows();
+        reading.message(read.map(|d| pb::ComposeContextResponse {
             context: Some(d.into()),
-        };
-        self.state
-            .memory
-            .message(reply, crate::body_budget::FEWER_FACTS)
+        }))
     }
 }

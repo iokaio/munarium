@@ -110,6 +110,14 @@ still in memory. If a step does not fit, the read ends with the same 503
 `overloaded` and everything is released. Nothing of the reply has been sent
 then. A native gRPC reply reserves twice its encoded size before it is encoded.
 
+Facts, findings and composed contexts are also counted while their rows arrive
+from PostgreSQL, and the reply beside them. A read that does not fit therefore
+ends before the rest of its rows is in memory. In memory a row takes more than its
+text, so these reads reserve more than twice the size of their reply. A read of
+facts without `scope_prefix` and `limit` reads all claims of the version and its parents.
+A context does the same unless the version has stored digests and the call gives no
+`as_of_seq`. Only then does a smaller `fact_limit` need less memory.
+
 Every other finished reply, and the reply of every write, is charged even when
 it takes the total above the limit. Server delivers that reply and records the
 interaction. New large requests must fit in the remaining space.

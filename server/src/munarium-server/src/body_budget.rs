@@ -2,6 +2,7 @@
 //! Each process has separate buffer and temporary disk pools. Only memory
 //! reservations have a small working allowance outside their pool.
 pub(crate) mod pieces;
+pub(crate) mod reading;
 pub(crate) mod staged;
 pub(crate) mod waiting;
 use crate::error::{ApiError, CustomError};
@@ -50,7 +51,8 @@ pub struct Budget {
 /// What to do about a reply that can never fit, before the name of the setting
 /// that makes the pool larger.
 pub const FEWER_ROWS: &str = "Ask for fewer rows with limit, or raise";
-pub const FEWER_FACTS: &str = "Ask for fewer facts with fact_limit, or raise";
+pub const FEWER_FACTS: &str = "Ask for fewer facts with fact_limit, which helps if the version \
+    has stored digests and as_of_seq is not set, or raise";
 pub const WHOLE: &str = "Server returns this list as a whole, so raise";
 
 /// Memory for one reply, reserved before the work that produces it. A handler
@@ -212,11 +214,7 @@ impl Budget {
         message: T,
         smaller: &str,
     ) -> Result<tonic::Response<T>, tonic::Status> {
-        let size = message.encoded_len().saturating_mul(2);
-        let room = self.room(size, smaller).map_err(|e| e.to_status())?;
-        let mut response = tonic::Response::new(message);
-        response.extensions_mut().insert(room);
-        Ok(response)
+        reading::message(self.reply(0), 0, message, smaller)
     }
 
     fn count_refusal(&self) {

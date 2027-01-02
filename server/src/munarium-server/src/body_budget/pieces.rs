@@ -82,13 +82,14 @@ impl http_body::Body for Pieces {
     }
 }
 
-/// Writes JSON and reserves each step before it takes the memory for it. The
-/// rows that the JSON is made from are about as large and still there, so the
-/// reservation is twice the size.
+/// Writes JSON and reserves each step before it takes the memory for it, beside
+/// the rows that the JSON is made from. They are about as large if `rows` does
+/// not say more.
 struct Writer<'a> {
     reply: Pieces,
     piece: Vec<u8>,
     charge: Reservation,
+    rows: usize,
     smaller: &'a str,
     refused: Option<CustomError>,
 }
@@ -99,7 +100,7 @@ impl Writer<'_> {
         self.reply.push(full.into());
         let size = self.reply.len().saturating_add(PIECE);
         self.charge
-            .grow_or_never(size.saturating_mul(2), self.smaller)?;
+            .grow_or_never(size.max(self.rows).saturating_add(size), self.smaller)?;
         // The first piece grew as needed, because most replies are far smaller.
         self.piece.reserve_exact(PIECE);
         Ok(())
@@ -132,28 +133,39 @@ impl Budget {
         value: &impl Serialize,
         smaller: &str,
     ) -> Result<Response, ApiError> {
-        let mut writer = Writer {
-            reply: Pieces::default(),
-            piece: Vec::new(),
-            charge: self.reply(0),
-            smaller,
-            refused: None,
-        };
-        if let Err(error) = serde_json::to_writer(&mut writer, value) {
-            return Err(match writer.refused {
-                Some(refused) => refused.into(),
-                None => munarium_core::KernelError::Storage(error.to_string()).into(),
-            });
-        }
-        // Only the bytes of the last piece stay counted, not its whole step.
-        writer.piece.shrink_to_fit();
-        let mut reply = writer.reply;
-        reply.push(writer.piece.into());
-        let room = Room::new(writer.charge, reply.len());
-        let mut response = reply.into_body().into_response();
-        let json = HeaderValue::from_static("application/json");
-        response.headers_mut().insert(header::CONTENT_TYPE, json);
-        response.extensions_mut().insert(room);
-        Ok(response)
+        json(self.reply(0), 0, value, smaller)
     }
+}
+
+/// `charge` already holds `rows` bytes for the rows of `value`.
+pub(super) fn json(
+    charge: Reservation,
+    rows: usize,
+    value: &impl Serialize,
+    smaller: &str,
+) -> Result<Response, ApiError> {
+    let mut writer = Writer {
+        reply: Pieces::default(),
+        piece: Vec::new(),
+        charge,
+        rows,
+        smaller,
+        refused: None,
+    };
+    if let Err(error) = serde_json::to_writer(&mut writer, value) {
+        return Err(match writer.refused {
+            Some(refused) => refused.into(),
+            None => munarium_core::KernelError::Storage(error.to_string()).into(),
+        });
+    }
+    // Only the bytes of the last piece stay counted, not its whole step.
+    writer.piece.shrink_to_fit();
+    let mut reply = writer.reply;
+    reply.push(writer.piece.into());
+    let room = Room::new(writer.charge, reply.len());
+    let mut response = reply.into_body().into_response();
+    let json = HeaderValue::from_static("application/json");
+    response.headers_mut().insert(header::CONTENT_TYPE, json);
+    response.extensions_mut().insert(room);
+    Ok(response)
 }

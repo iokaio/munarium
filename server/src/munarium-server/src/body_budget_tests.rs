@@ -1045,6 +1045,61 @@ async fn a_reply_of_unknown_size_reserves_each_piece_before_it_grows() {
     assert_eq!(held(), 0);
 }
 
+/// The rows of a read are charged while they arrive, and its reply beside them.
+#[tokio::test]
+async fn rows_and_their_reply_are_each_counted_once() {
+    use crate::body_budget::{finished, response, Budget, FEWER_ROWS, SMALL};
+    use munarium_core::KernelError;
+    use munarium_store_pg::metered::RowMeter;
+    let pool = Budget::new(None, Some(&(8 * SMALL).to_string())).unwrap();
+    let held = || pool.current.load(Ordering::Relaxed) as usize;
+    let text = || Ok::<_, KernelError>("x".repeat(2 * SMALL));
+
+    let read = pool.reading(FEWER_ROWS);
+    assert!(read.take(SMALL));
+    assert_eq!(held(), 0);
+    assert!(read.take(4 * SMALL));
+    assert_eq!(held(), 5 * SMALL);
+    read.give_back(SMALL);
+    assert_eq!(held(), 4 * SMALL);
+    let (mut parts, body) = read.json(text()).unwrap().into_parts();
+    let most = pool.peak.load(Ordering::Relaxed) as usize;
+    assert!((6 * SMALL..=7 * SMALL).contains(&most), "{most}");
+    let reply = finished(&pool, parts.extensions.remove(), body, 0).await;
+    assert_eq!((held(), reply.len()), (2 * SMALL + 2, 2 * SMALL + 2));
+    drop(reply);
+    assert_eq!(held(), 0);
+
+    // Rows that are gone leave their room to the reply.
+    assert!(read.take(7 * SMALL));
+    read.without_rows();
+    assert_eq!(held(), 0);
+    drop(read.message(text()).unwrap());
+
+    // The same for gRPC, where the reservation waits in the response.
+    assert!(read.take(4 * SMALL));
+    let reply = read.message(text()).unwrap();
+    assert!((6 * SMALL..6 * SMALL + 10).contains(&held()), "{}", held());
+    drop(reply);
+    assert_eq!(held(), 0);
+
+    // The read ends with the reason of the pool, and nothing stays reserved.
+    let busy = pool.reserve(5 * SMALL).unwrap();
+    let ended = || Err::<String, _>(KernelError::Overloaded("no room".into()));
+    assert!(read.take(3 * SMALL) && !read.take(SMALL));
+    assert_eq!(response(read.json(ended()).unwrap_err()).status(), 503);
+    assert_eq!(held(), 5 * SMALL);
+    drop(busy);
+    assert!(read.take(7 * SMALL) && !read.take(2 * SMALL));
+    let never = response(read.json(ended()).unwrap_err());
+    assert_eq!(never.status(), 413);
+    assert!(!never.headers().contains_key("retry-after"));
+    assert!(read.take(3 * SMALL));
+    let other = Err::<String, _>(KernelError::InvalidInput("no".into()));
+    assert_eq!(response(read.json(other).unwrap_err()).status(), 400);
+    assert_eq!(held(), 0);
+}
+
 #[tokio::test]
 async fn a_large_list_is_refused_while_the_pool_is_full() {
     let state = state_with(8, 0, 0, static_auth()).await;

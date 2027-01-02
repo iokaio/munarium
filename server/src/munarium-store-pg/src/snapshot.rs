@@ -4,6 +4,7 @@
 //! checked once for each read, and every part of a view comes from one
 //! database snapshot.
 use crate::claim_buckets::TABLE_FIRST;
+use crate::metered::{self, Meter};
 use crate::position::{self, ReplicaReads};
 use crate::{locked_anchors, pg_pin, storage_err, unsigned_bigint, visible_claims, PgStore};
 use munarium_core::ledger::{resolve_slice, FactQuery};
@@ -120,15 +121,22 @@ async fn routed_facts(
         .and_then(|row| reads.position(row));
     let (bounds, head) = checked_chain(rows, version)?;
     if let Some(facts) = reads
-        .fetch_facts(position.as_ref(), tenant, &claims, &bounds, q)
+        .fetch_facts(
+            position.as_ref(),
+            tenant,
+            &claims,
+            &bounds,
+            q,
+            store.meter(),
+        )
         .await
     {
-        return Ok((facts, head));
+        return Ok((facts?, head));
     }
     // Never decide again. Even a later correction on a parent below the
     // leaf's head must stay outside the admitted view.
     let mut db = store.pool.acquire().await.map_err(storage_err)?;
-    let facts = crate::primary_claims(&mut db, tenant, &claims, &bounds, q).await?;
+    let facts = crate::primary_claims(&mut db, tenant, &claims, &bounds, q, store.meter()).await?;
     Ok((facts, head))
 }
 
@@ -149,7 +157,15 @@ pub(crate) async fn facts_and_head(
         as_of_seq: Some(q.as_of_seq.map_or(head, |pin| pin.min(head))),
         ..q.clone()
     };
-    let facts = visible_claims(&mut db, &store.tenant_id, &claims, &chain, &q).await?;
+    let facts = visible_claims(
+        &mut db,
+        &store.tenant_id,
+        &claims,
+        &chain,
+        &q,
+        store.meter(),
+    )
+    .await?;
     Ok((facts, head))
 }
 
@@ -161,7 +177,7 @@ pub(crate) async fn read(
     fact_limit: Option<usize>,
     as_of_seq: Option<Seq>,
 ) -> Result<MeshSnapshot> {
-    let tenant_id = &store.tenant_id;
+    let (tenant_id, meter) = (&store.tenant_id, store.meter());
     let claims = store.place(version_id).await?.source();
     let mut tx = store
         .pool
@@ -178,27 +194,29 @@ pub(crate) async fn read(
     // Stored digests have no history, so a pinned view builds its own.
     let stored = match as_of_seq {
         Some(_) => Vec::new(),
-        None => digests(&mut *tx, tenant_id, &chain).await?,
+        None => digests(&mut *tx, tenant_id, &chain, meter).await?,
     };
     let (facts, digests) = if stored.is_empty() {
         let every = FactQuery {
             as_of_seq,
             ..Default::default()
         };
-        let all = visible_claims(&mut tx, tenant_id, &claims, &chain, &every).await?;
+        let all = visible_claims(&mut tx, tenant_id, &claims, &chain, &every, meter).await?;
         let built = munarium_core::digests::build_ladder(version_id, &all);
-        (resolve_slice(all, &asked), built)
+        metered::count(meter, &built)?;
+        let facts = metered::narrow(meter, all, |all| resolve_slice(all, &asked));
+        (facts, built)
     } else {
-        let facts = visible_claims(&mut tx, tenant_id, &claims, &chain, &asked).await?;
+        let facts = visible_claims(&mut tx, tenant_id, &claims, &chain, &asked, meter).await?;
         (facts, stored)
     };
     let snapshot = MeshSnapshot {
         version_id: version_id.to_string(),
         facts,
-        anchors: locked_anchors(&mut *tx, tenant_id, &chain, as_of_seq, None).await?,
+        anchors: locked_anchors(&mut *tx, tenant_id, &chain, as_of_seq, None, meter).await?,
         digests,
-        promises: promises(&mut *tx, tenant_id, &chain, as_of_seq).await?,
-        counters: counter_totals(&mut *tx, tenant_id, &chain, as_of_seq).await?,
+        promises: promises(&mut *tx, tenant_id, &chain, as_of_seq, meter).await?,
+        counters: counter_totals(&mut *tx, tenant_id, &chain, as_of_seq, meter).await?,
         entities: Vec::new(),
         as_of_seq,
         as_of_date: None,
@@ -212,22 +230,19 @@ pub(crate) async fn promises(
     tenant_id: &str,
     chain: &[String],
     as_of_seq: Option<Seq>,
+    meter: Meter<'_>,
 ) -> Result<Vec<Promise>> {
-    let rows = sqlx::query(
+    let query = sqlx::query(
         "SELECT * FROM promises WHERE tenant_id = $1 AND version_id = ANY($2)
               ORDER BY seq, key",
     )
     .bind(tenant_id)
-    .bind(chain)
-    .fetch_all(db)
-    .await
-    .map_err(storage_err)?;
-    let mut out = Vec::new();
-    for r in rows {
+    .bind(chain);
+    let promises = metered::rows(db, query, meter, |r| {
         let seq = unsigned_bigint(r.get("seq"), "seq")?;
         if let Some(pin) = as_of_seq {
             if seq > pin {
-                continue; // post-pin registration hidden
+                return Ok(None); // post-pin registration hidden
             }
         }
         let status = match r.get::<String, _>("status").as_str() {
@@ -255,9 +270,9 @@ pub(crate) async fn promises(
         if p.status == PromiseStatus::Open {
             p.fulfilled_seq = None;
         }
-        out.push(p);
-    }
-    Ok(out)
+        Ok(Some(p))
+    });
+    Ok(promises.await?)
 }
 
 pub(crate) async fn counter_totals(
@@ -265,8 +280,9 @@ pub(crate) async fn counter_totals(
     tenant_id: &str,
     chain: &[String],
     as_of_seq: Option<Seq>,
+    meter: Meter<'_>,
 ) -> Result<Vec<CounterTotal>> {
-    let rows = sqlx::query(
+    let query = sqlx::query(
         "SELECT key, SUM(count)::BIGINT AS total, MAX(budget) AS budget
                FROM mesh_counters
               WHERE tenant_id = $1 AND version_id = ANY($2)
@@ -275,50 +291,43 @@ pub(crate) async fn counter_totals(
     )
     .bind(tenant_id)
     .bind(chain)
-    .bind(pg_pin(as_of_seq))
-    .fetch_all(db)
-    .await
-    .map_err(storage_err)?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(CounterTotal {
-                key: r.get("key"),
-                total: unsigned_bigint(r.get("total"), "total")?,
-                budget: r
-                    .get::<Option<i64>, _>("budget")
-                    .map(|b| unsigned_bigint(b, "budget"))
-                    .transpose()?,
-            })
-        })
-        .collect()
+    .bind(pg_pin(as_of_seq));
+    let totals = metered::rows(db, query, meter, |r| {
+        Ok(Some(CounterTotal {
+            key: r.get("key"),
+            total: unsigned_bigint(r.get("total"), "total")?,
+            budget: r
+                .get::<Option<i64>, _>("budget")
+                .map(|b| unsigned_bigint(b, "budget"))
+                .transpose()?,
+        }))
+    });
+    Ok(totals.await?)
 }
 
 pub(crate) async fn digests(
     db: impl PgExecutor<'_>,
     tenant_id: &str,
     chain: &[String],
+    meter: Meter<'_>,
 ) -> Result<Vec<Digest>> {
-    let rows = sqlx::query(
+    let query = sqlx::query(
         "SELECT * FROM digests WHERE tenant_id = $1 AND version_id = ANY($2)
               ORDER BY version_id, tier, scope_path",
     )
     .bind(tenant_id)
-    .bind(chain)
-    .fetch_all(db)
-    .await
-    .map_err(storage_err)?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(Digest {
-                version_id: r.get("version_id"),
-                tier: r.get::<i16, _>("tier") as u8,
-                scope_path: r.get("scope_path"),
-                content: r.get("content"),
-                content_hash: r.get("content_hash"),
-                built_from_seq: unsigned_bigint(r.get("built_from_seq"), "built_from_seq")?,
-            })
-        })
-        .collect()
+    .bind(chain);
+    let digests = metered::rows(db, query, meter, |r| {
+        Ok(Some(Digest {
+            version_id: r.get("version_id"),
+            tier: r.get::<i16, _>("tier") as u8,
+            scope_path: r.get("scope_path"),
+            content: r.get("content"),
+            content_hash: r.get("content_hash"),
+            built_from_seq: unsigned_bigint(r.get("built_from_seq"), "built_from_seq")?,
+        }))
+    });
+    Ok(digests.await?)
 }
 
 #[cfg(test)]
@@ -526,6 +535,22 @@ mod tests {
             .await
             .unwrap();
         }
+        // A refused standby read is the answer, without a second read.
+        struct Full;
+        impl metered::RowMeter for Full {
+            fn take(&self, _: usize) -> bool {
+                false
+            }
+            fn give_back(&self, _: usize) {}
+        }
+        let before: Vec<_> = reads.counters().collect();
+        let full = store.clone().with_meter(std::sync::Arc::new(Full));
+        assert!(matches!(
+            full.facts_and_head(&leaf, &query).await,
+            Err(KernelError::Overloaded(_))
+        ));
+        assert_eq!(reads.counters().collect::<Vec<_>>(), before);
+        check(&query, "Oslo").await;
         query.as_of_seq = None;
         check(&query, "Rome").await;
         reads.disable();

@@ -368,18 +368,16 @@ pub async fn compose_context(
     }
     let snapshot = load_snapshot(store, version_id, None, fact_limit, as_of_seq).await?;
     let ctx = compose(&snapshot, scope, budget_tokens);
+    drop(snapshot);
     Ok(dto::ComposedContextDto {
-        sections: ctx
-            .sections
-            .iter()
-            .map(|(title, body)| dto::SectionDto {
-                title: title.clone(),
-                body: body.clone(),
-            })
-            .collect(),
         text: ctx.text(),
         estimated_tokens: ctx.estimated_tokens(),
         content_hash: ctx.content_hash(),
+        sections: ctx
+            .sections
+            .into_iter()
+            .map(|(title, body)| dto::SectionDto { title, body })
+            .collect(),
         as_of_seq: as_of_seq.unwrap_or(0),
     })
 }

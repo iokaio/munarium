@@ -2093,6 +2093,19 @@ impl AppState {
         }
     }
 
+    /// The store for one read, which counts its rows while they arrive. The
+    /// memory store has them in memory anyway.
+    pub(crate) async fn metered_store(
+        &self,
+        tenant_id: &str,
+        meter: Arc<dyn munarium_store_pg::metered::RowMeter>,
+    ) -> Result<Arc<dyn StorageBackend>> {
+        match &self.ledger.stores {
+            StoreRegistry::Mem(_) => self.store_for(tenant_id).await,
+            StoreRegistry::Pg(base) => Ok(Arc::new(base.with_tenant(tenant_id).with_meter(meter))),
+        }
+    }
+
     /// Resolves a bearer token to a tenant context (static tokens only —
     /// the control/management planes). Data-plane JWTs resolve through
     /// `authenticate_principal`.

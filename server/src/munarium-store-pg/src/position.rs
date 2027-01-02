@@ -2,6 +2,10 @@
 //! Optional physical standby reads. The decision on the primary names the
 //! data and a lower replay bound. No decision or release check uses this pool.
 
+use crate::{
+    metered::{Attempt, Meter, RowMeter},
+    FactError,
+};
 use munarium_core::{
     ledger::FactQuery,
     types::{Claim, Seq},
@@ -119,7 +123,13 @@ const FACT_EVENTS: [&str; 13] = [
 enum Statement<'a> {
     Words(Query<'a, Postgres, PgArguments>),
     /// Tenant, tables with the claims, chain and question.
-    Facts(&'a str, &'a str, &'a [(String, Seq)], &'a FactQuery),
+    Facts(
+        &'a str,
+        &'a str,
+        &'a [(String, Seq)],
+        &'a FactQuery,
+        Meter<'a>,
+    ),
 }
 
 // Tenant, leaf version and whether the query is scoped. Never retain a scope.
@@ -128,7 +138,7 @@ type Version = (String, String, bool);
 impl Statement<'_> {
     fn unlimited_version(&self) -> Option<Version> {
         match self {
-            Self::Facts(tenant, _, bounds, q) if q.limit.is_none() => bounds
+            Self::Facts(tenant, _, bounds, q, _) if q.limit.is_none() => bounds
                 .last()
                 .map(|(leaf, _)| ((*tenant).to_owned(), leaf.clone(), q.scope_prefix.is_some())),
             _ => None,
@@ -196,6 +206,8 @@ impl SlowVersions {
 enum Answer {
     Words(Vec<PgRow>),
     Facts(Vec<Claim>),
+    /// The meter had no room for the next fact.
+    Refused,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -295,6 +307,17 @@ impl Health {
                 matches!(reason, Event::History | Event::Connection),
                 now,
             ),
+        }
+    }
+}
+
+impl Health {
+    /// The caller had no room for the rows. The proof succeeded, but this says
+    /// nothing about the statement. A probe of its route is still due.
+    fn refused(&mut self, ticket: Ticket, now: Instant) {
+        self.shared.success(ticket.shared, now);
+        if ticket.local {
+            self.facts.retry = Some(now);
         }
     }
 }
@@ -544,10 +567,12 @@ impl ReplicaReads {
             .await?
         {
             Answer::Words(rows) => Some(rows),
-            Answer::Facts(_) => None,
+            Answer::Facts(_) | Answer::Refused => None,
         }
     }
 
+    /// `None` leaves the read to the primary, and nothing stays counted for it.
+    /// A refusal is the answer: the primary would find no more room.
     pub(crate) async fn fetch_facts(
         &self,
         position: Option<&LogPosition>,
@@ -555,12 +580,21 @@ impl ReplicaReads {
         claims: &str,
         chain: &[(String, Seq)],
         q: &FactQuery,
-    ) -> Option<Vec<Claim>> {
+        meter: Meter<'_>,
+    ) -> Option<Result<Vec<Claim>, FactError>> {
+        let attempt = meter.map(Attempt::new);
+        let meter = attempt.as_ref().map(|a| a as &dyn RowMeter);
         match self
-            .execute(position, Statement::Facts(tenant, claims, chain, q))
+            .execute(position, Statement::Facts(tenant, claims, chain, q, meter))
             .await?
         {
-            Answer::Facts(rows) => Some(rows),
+            Answer::Facts(rows) => {
+                if let Some(attempt) = &attempt {
+                    attempt.keep();
+                }
+                Some(Ok(rows))
+            }
+            Answer::Refused => Some(Err(FactError::Refused)),
             Answer::Words(_) => None,
         }
     }
@@ -619,8 +653,13 @@ impl ReplicaReads {
         if let (Some(key), Some(Event::Timeout)) = (version, error) {
             phase = self.slow().record_timeout(key, phase, now);
         }
-        self.health().finish(ticket, phase, error, now);
+        if matches!(result, Ok(Answer::Refused)) {
+            self.health().refused(ticket, now);
+        } else {
+            self.health().finish(ticket, phase, error, now);
+        }
         match result {
+            Ok(Answer::Refused) => Some(Answer::Refused),
             Ok(rows) if self.enabled() => {
                 self.record(facts, Event::Read);
                 Some(rows)
@@ -698,21 +737,21 @@ impl ReplicaReads {
                 Statement::Words(query) => {
                     Answer::Words(query.fetch_all(&mut *tx).await.map_err(data_error)?)
                 }
-                Statement::Facts(tenant, claims, bounds, q) => {
-                    let claims = crate::facts_up_to(&mut tx, tenant, claims, bounds, q)
-                        .await
-                        .map_err(|error| match error {
-                            crate::FactError::Decode(_) => Event::Decode,
-                            crate::FactError::Driver(e)
-                                if e.as_database_error()
-                                    .is_some_and(|db| db.code().as_deref() == Some("42501")) =>
-                            {
-                                Event::Permission
-                            }
-                            crate::FactError::Driver(e) => data_error(e),
-                        })?
-                        .ok_or(Event::Unvalidated)?;
-                    Answer::Facts(claims)
+                Statement::Facts(tenant, claims, bounds, q, meter) => {
+                    match crate::facts_up_to(&mut tx, tenant, claims, bounds, q, meter).await {
+                        Ok(Some(claims)) => Answer::Facts(claims),
+                        Ok(None) => return Err(Event::Unvalidated),
+                        // The connection closes, because rows are still on it.
+                        Err(FactError::Refused) => return Ok(Answer::Refused),
+                        Err(FactError::Decode(_)) => return Err(Event::Decode),
+                        Err(FactError::Driver(e))
+                            if e.as_database_error()
+                                .is_some_and(|db| db.code().as_deref() == Some("42501")) =>
+                        {
+                            return Err(Event::Permission)
+                        }
+                        Err(FactError::Driver(e)) => return Err(data_error(e)),
+                    }
                 }
             };
             *phase = Phase::Finish;
@@ -803,6 +842,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_neither_pauses_nor_clears_the_facts_route() {
+        let mut state = Health::default();
+        let start = Instant::now();
+        let first = state.enter(true, start).unwrap();
+        state.finish(first, Phase::Data, Some(Event::Permission), start);
+        let retry = start + PAUSE;
+        let probe = state.enter(true, retry).unwrap();
+        assert!(probe.local);
+        state.refused(probe, retry);
+        assert!(state.enter(true, retry).unwrap().local);
+        assert!(state.facts.last_read.is_none());
+    }
+
+    #[test]
     fn statement_timeouts_pause_only_the_slow_route() {
         for slow in [false, true] {
             let mut state = Health::default();
@@ -823,17 +876,17 @@ mod tests {
     fn slow_versions_expire_and_do_not_cross_tenants_or_limits() {
         let chain = vec![("root".into(), 5), ("leaf".into(), 10)];
         let q = FactQuery::default();
-        let key = Statement::Facts("a", "claims", &chain, &q)
+        let key = Statement::Facts("a", "claims", &chain, &q, None)
             .unlimited_version()
             .unwrap();
-        let other = Statement::Facts("b", "claims", &chain, &q)
+        let other = Statement::Facts("b", "claims", &chain, &q, None)
             .unlimited_version()
             .unwrap();
         let limited = FactQuery {
             limit: Some(1),
             ..Default::default()
         };
-        assert!(Statement::Facts("a", "claims", &chain, &limited)
+        assert!(Statement::Facts("a", "claims", &chain, &limited, None)
             .unlimited_version()
             .is_none());
         let mut slow = SlowVersions {
@@ -849,7 +902,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!slow.contains(
-            &Statement::Facts("a", "claims", &chain, &scoped)
+            &Statement::Facts("a", "claims", &chain, &scoped, None)
                 .unlimited_version()
                 .unwrap(),
             now
