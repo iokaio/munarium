@@ -13,6 +13,13 @@ test. Nothing on this page is an order or a budget.
 
 ## What a test contains
 
+The zone-loss drill for 1.7.0 is pending. It uses a small cluster on one
+machine with nodes labelled for three zones. Stop all nodes in one zone.
+Check that searches continue, the standby takes over when the primary is
+lost, writes resume and every acknowledged write survives. Bring the nodes
+back and check that they serve again. Record the outcome separately from
+the full-size tests. Loss of a real zone has not been tested.
+
 The test of a level is a series of runs, carried out by a person, whose
 receipts are put together afterwards. Each installation builds its fixture
 once and uses it for all its runs. A test may be split over two

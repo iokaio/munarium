@@ -29,6 +29,9 @@ calculated from the stated inputs, **(a)** assumed. Three groups are assumed
 as a whole and marked once where they appear: the machine layout of each
 level, the schedule of a test, and the row sizes behind the daily growth.
 Nothing on these pages was measured at the size of a level.
+The [zone-loss drill](tests.md#what-a-test-contains) for 1.7.0, with three
+zone labels on one machine, is pending. Loss of a real zone has not been
+tested.
 
 ## The four levels
 
