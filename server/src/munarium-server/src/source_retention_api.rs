@@ -11,29 +11,26 @@ use axum::{
     Json,
 };
 use munarium_api_types as dto;
-use munarium_core::KernelError;
-use sqlx::Row;
+use munarium_store_pg::source_retention::{self, Retention};
 use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "source_retention_tests.rs"]
 mod tests;
 
-fn record(row: sqlx::postgres::PgRow) -> dto::SourceRetentionRecord {
+/// Records on one page.
+const PAGE: usize = 100;
+
+fn record(state: Retention) -> dto::SourceRetentionRecord {
     dto::SourceRetentionRecord {
-        source_id: row.get("source_id"),
-        path: row.get("path"),
-        denied: row.get("denied"),
-        hold: row.get("hold"),
-        cleanup_state: row.get("cleanup_state"),
-        cleanup_blocked: row.get("cleanup_blocked"),
-        updated_at: row
-            .get::<chrono::DateTime<chrono::Utc>, _>("updated_at")
-            .to_rfc3339(),
+        source_id: state.source_id,
+        path: state.path,
+        denied: state.denied,
+        hold: state.hold,
+        cleanup_state: state.cleanup_state,
+        cleanup_blocked: state.cleanup_blocked,
+        updated_at: state.updated_at.to_rfc3339(),
     }
-}
-fn storage(error: sqlx::Error) -> KernelError {
-    KernelError::Storage(error.to_string())
 }
 
 #[utoipa::path(post, path="/v1/source-retention", request_body=dto::SourceRetentionRequest, responses((status=200,body=dto::SourceRetentionRecord)), tag="retention")]
@@ -52,20 +49,9 @@ pub async fn change_source_retention(
     }
     ctx.require_mgmt()?;
     let pool = pool(&state)?;
-    munarium_store_pg::source_retention::change(
-        pool,
-        &ctx.tenant_id,
-        &request.path,
-        &request.action,
-    )
-    .await?;
-    let row = sqlx::query("SELECT * FROM source_retention WHERE tenant_id=$1 AND path=$2")
-        .bind(&ctx.tenant_id)
-        .bind(&request.path)
-        .fetch_one(pool)
-        .await
-        .map_err(storage)?;
-    Ok(Json(record(row)))
+    source_retention::change(pool, &ctx.tenant_id, &request.path, &request.action).await?;
+    let state = source_retention::state_of(pool, &ctx.tenant_id, &request.path).await?;
+    Ok(Json(record(state)))
 }
 
 #[derive(serde::Deserialize)]
@@ -80,10 +66,11 @@ pub async fn list_source_retention(
 ) -> Result<Json<dto::SourceRetentionList>, ApiError> {
     let ctx = auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let rows = sqlx::query("SELECT * FROM source_retention WHERE tenant_id=$1 AND source_id>$2 ORDER BY source_id LIMIT 101")
-        .bind(&ctx.tenant_id).bind(query.after.unwrap_or_default()).fetch_all(pool(&state)?).await.map_err(storage)?;
-    let more = rows.len() > 100;
-    let records: Vec<_> = rows.into_iter().take(100).map(record).collect();
+    let after = query.after.unwrap_or_default();
+    let states =
+        source_retention::list(pool(&state)?, &ctx.tenant_id, &after, PAGE as i64 + 1).await?;
+    let more = states.len() > PAGE;
+    let records: Vec<_> = states.into_iter().take(PAGE).map(record).collect();
     let next = if more {
         records.last().map(|r| r.source_id.clone())
     } else {

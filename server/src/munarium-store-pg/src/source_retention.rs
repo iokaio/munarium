@@ -282,6 +282,44 @@ pub async fn change_in(
     Ok(())
 }
 
+/// The retention state of one source.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Retention {
+    pub source_id: String,
+    pub path: String,
+    pub denied: bool,
+    pub hold: bool,
+    pub cleanup_state: String,
+    pub cleanup_blocked: Option<String>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+const RETENTION: &str = "SELECT source_id, path, denied, hold, cleanup_state,
+     cleanup_blocked, updated_at FROM source_retention WHERE tenant_id = $1";
+
+/// The state of a path that [`change`] has touched.
+pub async fn state_of(pool: &PgPool, tenant: &str, path: &str) -> Result<Retention> {
+    sqlx::query_as(&format!("{RETENTION} AND path = $2"))
+        .bind(tenant)
+        .bind(path)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)
+}
+
+/// Up to `limit` states after the source ID `after`, in the order of the IDs.
+pub async fn list(pool: &PgPool, tenant: &str, after: &str, limit: i64) -> Result<Vec<Retention>> {
+    sqlx::query_as(&format!(
+        "{RETENTION} AND source_id > $2 ORDER BY source_id LIMIT $3"
+    ))
+    .bind(tenant)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)
+}
+
 /// A failed transaction leaves both bytes and pending work intact. Shared
 /// collection ownership or a hold keeps the job pending with an explicit reason.
 pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> {
