@@ -51,7 +51,8 @@ pub enum Parts {
     Elsewhere,
     /// The database role may not change the table.
     NotAllowed,
-    /// An open transaction was in the way. Nothing is lost by trying again soon.
+    /// An open transaction was in the way, or an index or a right changed meanwhile.
+    /// Nothing is lost by trying again soon.
     Postponed,
     /// A Server that does not know the parts is running or may be.
     OlderServer,
@@ -143,8 +144,8 @@ async fn prepare_on(conn: &mut PgConnection, parts: u16) -> sqlx::Result<Parts> 
         if let Some(id) = check(conn).await? {
             return Ok(Parts::ReservedId(id));
         }
-        if let Some(names) = divide(conn, parts).await? {
-            return Ok(Parts::Additions(names));
+        if let Some(obstacle) = divide(conn, parts).await? {
+            return Ok(obstacle);
         }
         (found, analyzed) = state(conn).await?;
     }
@@ -216,10 +217,21 @@ async fn present(conn: &mut PgConnection) -> sqlx::Result<Vec<(String, bool)>> {
     .await
 }
 
-/// Makes the parts and puts the old table among them. Returns what somebody has
-/// added to the table since the first look.
-async fn divide(conn: &mut PgConnection, parts: u16) -> sqlx::Result<Option<String>> {
+/// The owner and the rights of a table, to compare.
+async fn rights(conn: &mut PgConnection, table: &str) -> sqlx::Result<String> {
+    sqlx::query_scalar(
+        "SELECT concat(relowner, ' ', relacl) FROM pg_class WHERE oid = $1::text::regclass",
+    )
+    .bind(table)
+    .fetch_one(conn)
+    .await
+}
+
+/// Makes the parts and puts the old table among them. Returns why not, if
+/// somebody has changed the table since the first look.
+async fn divide(conn: &mut PgConnection, parts: u16) -> sqlx::Result<Option<Parts>> {
     let indexes = present(conn).await?;
+    let rights_before = rights(conn, "claims").await?;
     let mut tx = conn.begin().await?;
     // First the new tables. Nobody waits for these.
     run(
@@ -276,22 +288,25 @@ async fn divide(conn: &mut PgConnection, parts: u16) -> sqlx::Result<Option<Stri
     .await?;
     if let Some(names) = additions(&mut tx, "claims", &ours()).await? {
         tx.rollback().await?;
-        return Ok(Some(names));
+        return Ok(Some(Parts::Additions(names)));
     }
     if present(&mut tx).await? != indexes {
         // The next pass takes the other indexes.
-        return Err(sqlx::Error::Protocol(
-            "an index of claims has changed meanwhile".into(),
-        ));
+        tx.rollback().await?;
+        return Ok(Some(Parts::Postponed));
+    }
+    run(&mut tx, format!("ALTER TABLE claims RENAME TO {OLD}")).await?;
+    // A GRANT does not wait for the lock on the table, only for a change of its
+    // row in the catalog. So the rights stay as they are from here on.
+    if rights(&mut tx, OLD).await? != rights_before {
+        tx.rollback().await?;
+        return Ok(Some(Parts::Postponed));
     }
     let mut statements: Vec<String> = TRIGGERS
         .iter()
-        .map(|trigger| format!("DROP TRIGGER {trigger} ON claims"))
+        .map(|trigger| format!("DROP TRIGGER {trigger} ON {OLD}"))
         .collect();
-    statements.extend([
-        format!("ALTER TABLE claims RENAME TO {OLD}"),
-        format!("ALTER TABLE {NEW} RENAME TO claims"),
-    ]);
+    statements.push(format!("ALTER TABLE {NEW} RENAME TO claims"));
     for (name, valid) in &indexes {
         statements.push(format!(
             "ALTER INDEX {name} RENAME TO {}",

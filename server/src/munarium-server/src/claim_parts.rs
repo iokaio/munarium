@@ -69,7 +69,7 @@ impl Division {
             }
             Ok(Parts::Elsewhere | Parts::Unchecked) => {}
             Ok(Parts::Postponed) => tracing::info!(
-                "a transaction was open on claims; the table is divided later"
+                "the table claims was in use or has just been changed; it is divided later"
             ),
             Ok(Parts::OlderServer) => tracing::info!(
                 "an older Server is running or stopped less than ten minutes ago; the table claims is divided when it is gone"

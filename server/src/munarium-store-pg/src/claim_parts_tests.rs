@@ -330,6 +330,61 @@ async fn nothing_changes_while_something_stands_in_the_way() {
     database.drop(store).await;
 }
 
+/// The first look at the table is over when these changes are made.
+#[tokio::test]
+async fn a_change_shortly_before_the_exchange_is_not_lost() {
+    let Some((database, store)) = Database::create().await else {
+        return;
+    };
+    let pool = store.pool().clone();
+    assert_eq!(
+        claim_values::prepare(&pool, None).await.unwrap(),
+        claim_values::Check::Done
+    );
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(check(&mut conn).await.unwrap(), None);
+    // The first statement is open while the division begins. The second one comes
+    // when the division waits for it.
+    for (open, then) in [
+        ("DROP INDEX idx_claims_supersedes", "SELECT 1"),
+        (
+            "LOCK TABLE claims IN ROW EXCLUSIVE MODE",
+            "GRANT SELECT ON claims TO PUBLIC",
+        ),
+    ] {
+        let mut other = pool.begin().await.unwrap();
+        run(&mut other, open.to_owned()).await.unwrap();
+        let meanwhile = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND relation = 'claims'::regclass)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            run_all(&pool, then).await;
+            other.commit().await.unwrap();
+        };
+        let (found, ()) = tokio::join!(divide(&mut conn, 2), meanwhile);
+        assert_eq!(found.unwrap(), Some(Parts::Postponed), "{open}");
+        assert_eq!(state(&mut conn).await.unwrap().0, 0);
+    }
+    assert_eq!(divide(&mut conn, 2).await.unwrap(), None);
+    let readable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_class c, aclexplode(c.relacl) AS r
+          WHERE c.relname LIKE 'claims%' AND r.grantee = 0 AND r.privilege_type = 'SELECT'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    // The table and its three parts.
+    assert_eq!(readable, 4);
+    drop(conn);
+    database.drop(store).await;
+}
+
 /// Both indexes of the gates are missing when the table is divided.
 #[tokio::test]
 async fn an_interrupted_index_goes_on_with_each_part() {

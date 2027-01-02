@@ -106,6 +106,21 @@ the primary continues to answer the affected reads.
 GRANT SELECT ON public.claims, public.index_version_replaced TO replica_reader;
 ```
 
+Server 1.7.0 [divides `claims` into parts](server-1.7.md#claims-in-parts) and reads the parts by their names. The
+division gives each part the rights that roles have on `claims` at that time. If
+`claims_00000` exists when you run a grant on `claims` from this page, the division is done, and the role also needs
+`SELECT` on every part. This statement gives it:
+
+```sql
+DO $$
+DECLARE part regclass;
+BEGIN
+    FOR part IN SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.claims'::regclass LOOP
+        EXECUTE format('GRANT SELECT ON %s TO replica_reader', part);
+    END LOOP;
+END $$;
+```
+
 Apply migrations first. On the primary, as the database administrator, replace
 `app_primary` and `replica_reader` with your existing Server and standby roles.
 The latter needs database access but no write rights. Use the application
