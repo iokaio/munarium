@@ -32,6 +32,9 @@ use munarium_retrieval::build_metrics::{
 /// The last answer of `check_claim_values`.
 pub(crate) static CLAIMS_CHECKED: AtomicBool = AtomicBool::new(false);
 
+/// The last answer of `session_ranges::keep`.
+pub(crate) static SESSION_RANGES: AtomicBool = AtomicBool::new(false);
+
 /// Histogram buckets in seconds. Fixed for every duration metric: request
 /// latencies and provider calls share a range from sub-10ms to the 30s
 /// provider timeout.
@@ -47,6 +50,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_db_pool_waits_total", "counter", "Explicit checkouts pending at pool saturation."),
     ("munarium_db_pool_wait_seconds_total", "counter", "Elapsed seconds pending on saturated explicit checkouts."),
     ("munarium_claims_checked", "gauge", "1 while every stored claim is known to be readable, so that fact reads with a limit or a scope read only their part."),
+    ("munarium_session_ranges_ready", "gauge", "1 while the turns of sessions are in ranges by time and the range after the present one exists."),
     ("munarium_gate_reads_total", "counter", "Reads of a lineage for the checks of an append, by what was read."),
     ("munarium_admission_requests_total", "counter", "Permit requests at the evidence and inference queues."),
     ("munarium_admission_waits_total", "counter", "Permit requests that had to wait."),
@@ -739,6 +743,11 @@ pub fn render_with(
         out.push_str(&format!(
             "munarium_claims_checked {}\n",
             u8::from(CLAIMS_CHECKED.load(Ordering::Relaxed))
+        ));
+        help_type_once(&mut out, "munarium_session_ranges_ready", &mut emitted);
+        out.push_str(&format!(
+            "munarium_session_ranges_ready {}\n",
+            u8::from(SESSION_RANGES.load(Ordering::Relaxed))
         ));
         help_type_once(&mut out, "munarium_db_pool_connections", &mut emitted);
         out.push_str(&format!("munarium_db_pool_connections {}\n", pool.size()));

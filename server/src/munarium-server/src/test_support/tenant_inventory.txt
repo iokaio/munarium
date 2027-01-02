@@ -121,6 +121,9 @@ munarium-store-pg/src/run_leases.rs take_interrupted runbook_runs 1: any Server 
 munarium-store-pg/src/search_servers.rs ready index_artifact_bindings 1: joined on the tenant of each version that waits
 munarium-store-pg/src/search_servers.rs ready index_artifact_residency_snapshots 1: compared with the tenant of each version that waits
 munarium-store-pg/src/search_servers.rs ready index_version_waits 1: a search Server serves all tenants and activates each version under its own tenant
+munarium-store-pg/src/session_ranges.rs is_empty {table} 1: asks whether a range has any row, of no matter which tenant
+munarium-store-pg/src/session_ranges.rs reaches_beyond {table} 1: a range has one bound for all tenants
+munarium-store-pg/src/session_ranges.rs time_order session_turns 1: reads no row, the column only gives its sort order
 munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant
 munarium-store-pg/src/vocabulary_turns.rs take vocabulary_tenant_turns 2: the worker takes the next tenants that are due and then works on each by itself
 munarium-store-pg/src/warmer.rs publish index_artifact_residency_snapshots 2: withdraw or renew all tenant observations of this environment and node, using tenant in every artifact key

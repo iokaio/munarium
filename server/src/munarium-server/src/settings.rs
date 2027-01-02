@@ -309,6 +309,11 @@ pub(crate) mod values {
         spec: catalog::VOCABULARY_CHANGE_PERCENT,
         parse: parse_percent,
     };
+    pub(crate) const SESSION_TURN_RANGE: Setting<munarium_store_pg::session_ranges::Width> =
+        Setting {
+            spec: catalog::SESSION_TURN_RANGE,
+            parse: parse_number,
+        };
     pub(crate) const REQUIRE_UID: Setting<bool> = Setting {
         spec: catalog::REQUIRE_UID,
         parse: parse_bool,

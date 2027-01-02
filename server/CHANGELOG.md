@@ -7,6 +7,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- The turns of sessions are now stored in ranges by time, which prepares
+  the removal of old turns without deleting single rows. Nothing is removed by this. After the
+  upgrade, one Server [converts the table](docs/guides/server-1.7.md#session-turns-in-ranges)
+  in the background while requests go on. It begins when no older Server is left.
+  `MUNARIUM_SESSION_TURN_RANGE` sets the width of a range.
+
 - Separate Servers can now hold the search indexes. Set
   `MUNARIUM_SERVER_ROLE=search` on them and `serving` on the Servers that answer
   requests. Rights are decided and checked only by the serving Servers, and the

@@ -122,6 +122,7 @@ settings! {
         IDENTITY_RETENTION_DAYS: UnsignedInteger, UNSET, Value, "Days that Server keeps expired access tokens, receipts of application operations and the application audit history. Unset keeps them indefinitely.";
         REGISTRY_TTL_SECS: Seconds, "15", Value, "Refresh interval for shared registries. Zero loads them once.";
         SESSION_IDLE_TTL_SECS: Seconds, "0", Value, "Idle expiration for question sessions. Zero disables idle expiration.";
+        SESSION_TURN_RANGE: Choice, "month", Value, "Time that one range of the table of session turns covers: day, week or month. A change applies to ranges made later. Each range makes reads of many sessions a little slower, so choose a shorter time only if a month of turns is too large.";
         EVIDENCE_PURGE_INTERVAL_SECS: Seconds, "0", Value, "Interval between expired-evidence cleanup runs. Zero disables periodic cleanup.";
     }
     "Token budgets" => {

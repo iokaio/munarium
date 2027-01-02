@@ -10,6 +10,11 @@ pub(crate) struct Database {
 
 impl Database {
     pub(crate) async fn create() -> Option<(Self, PgStore)> {
+        Self::create_as("").await
+    }
+
+    /// With a sort order of its own.
+    pub(crate) async fn create_as(order: &str) -> Option<(Self, PgStore)> {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
             eprintln!("unavailable: isolated PostgreSQL not configured");
             return None;
@@ -17,14 +22,21 @@ impl Database {
         let name = format!("own_{}", uuid::Uuid::new_v4().simple());
         let own = format!("{}/{name}", url.rsplit_once('/').unwrap().0);
         let database = Self { url, name };
-        database.run("CREATE DATABASE").await;
+        let template = if order.is_empty() {
+            ""
+        } else {
+            "TEMPLATE template0"
+        };
+        database
+            .run("CREATE DATABASE", &format!("{template} {order}"))
+            .await;
         let store = PgStore::connect(&own, DEFAULT_TENANT).await.unwrap();
         Some((database, store))
     }
 
-    async fn run(&self, statement: &str) {
+    async fn run(&self, statement: &str, options: &str) {
         let mut admin = sqlx::PgConnection::connect(&self.url).await.unwrap();
-        sqlx::query(&format!("{statement} {}", self.name))
+        sqlx::query(&format!("{statement} {} {options}", self.name))
             .execute(&mut admin)
             .await
             .unwrap();
@@ -32,6 +44,6 @@ impl Database {
 
     pub(crate) async fn drop(self, store: PgStore) {
         store.pool.close().await;
-        self.run("DROP DATABASE").await;
+        self.run("DROP DATABASE", "").await;
     }
 }

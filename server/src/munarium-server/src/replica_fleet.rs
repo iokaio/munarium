@@ -175,6 +175,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
     let mut caps = vec![
         CAP_VOCABULARY.to_owned(),
         CAP_INDEX_PARTS.to_owned(),
+        munarium_store_pg::session_ranges::CAPABILITY.to_owned(),
         CAP_CHANGED_ROWS.to_owned(),
         CAP_VOCABULARY_FINGERPRINT.to_owned(),
         CAP_BULK_PARTS.to_owned(),

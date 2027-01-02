@@ -210,6 +210,48 @@ Do not change the text: Server compares it. A later version that can read more
 values replaces the constraint in a migration before it writes one. During such a
 rolling upgrade, older Servers go back to slow reads.
 
+## Session turns in ranges
+
+Server 1.7.0 divides the table `session_turns` by the time at which a session started.
+Nothing is removed by this. It prepares a later removal of old turns, which then drops
+a range and not single rows. All turns of a session are in one range, and requests and
+responses do not change.
+
+**Before the upgrade**, plan to let it finish: one Server converts the table in the background
+after the last Server of an older version has been gone for ten minutes. The present table becomes
+the first range. No row is written again, and reads and writes go on, except for a moment at the
+end. In a test with a million turns (1.2 GB) the check of the rows took 2.6 seconds. When it is
+done, the log has `session turns are in ranges and the next range is ready`, and the metric
+`munarium_session_ranges_ready` is 1.
+
+**If you stop every 1.7.0 Server before that** and only a 1.6 Server goes on, remove the check that
+the conversion uses. It would refuse new sessions after the end of the next range:
+
+```sql
+SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', conrelid::regclass, conname)
+  FROM pg_constraint WHERE conname LIKE 'session\_ids\_%';
+```
+
+Run the statement that this returns. No row means that there is nothing to do. A 1.7.0 Server
+that starts removes an old check by itself before it takes requests.
+
+`MUNARIUM_SESSION_TURN_RANGE` sets the width of a range: `month` (default), `week` or `day`.
+Keep `month` unless a month of turns is too large to remove at once. Reports that read many
+sessions visit every range. PostgreSQL can also lock every range for a
+prepared statement that needs only one of them. A year has 12 ranges by month and 365 by day. With `day`,
+check that `max_locks_per_transaction` leaves room for them.
+
+If the table stays as it is, a warning gives the reason. Everything works as before:
+
+- `the database role may not change the table session_turns`: Server needs the owner's role
+  for each new range. Set `MUNARIUM_DATABASE_DIRECT_URL` with that role.
+- `a session ID that Server did not make`: a program has written its own rows.
+- `the sort order of the database`: the IDs begin with their time in hexadecimal digits. Most sort orders keep
+  that order, among them `C`, `en_US.utf8` and ICU `en-US`. Danish and Norwegian do not, because they sort `aa` after `z`.
+- `session_turns has additions`: your own indexes, statistics, views, triggers, publications, policies or
+  rights on columns refer to the table. Remove them and create them again after the conversion.
+  Storage parameters stay with the first range; later ranges have those of the server.
+
 ## Going back to 1.6
 
 Once migration 0104 has been applied, a fresh 1.6 process refuses to

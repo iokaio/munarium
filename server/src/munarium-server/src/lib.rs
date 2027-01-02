@@ -171,6 +171,7 @@ mod scale_diagnostics;
 mod search_servers;
 mod search_v12;
 mod service;
+mod session_ranges;
 mod sessions_api;
 mod settings;
 mod shadow_plane;
@@ -692,7 +693,12 @@ impl Listeners {
                     .transpose()?;
                 state
                     .workers
-                    .start(check_claim_values(pool.clone(), direct, indexes));
+                    .start(check_claim_values(pool.clone(), direct.clone(), indexes));
+                session_ranges::before_serving(pool, direct.as_ref()).await;
+                let width = settings::values::SESSION_TURN_RANGE.read()?;
+                state
+                    .workers
+                    .start(session_ranges::keep(pool.clone(), direct, width));
             }
             if let Some(export) = export {
                 export.start(state)?;
