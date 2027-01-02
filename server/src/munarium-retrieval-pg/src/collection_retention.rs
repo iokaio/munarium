@@ -133,6 +133,8 @@ impl PgRetrieval {
         collection: &str,
         exclusions: &RetentionExclusions,
     ) -> Result<()> {
+        // No denial can commit between this check and the commit of the build.
+        source_retention::hold_denials(tx, &self.tenant_id).await?;
         let denied: bool = sqlx::query_scalar("SELECT collection_retention_denied($1, $2, $3)")
             .bind(&self.tenant_id)
             .bind(collection)

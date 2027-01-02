@@ -19,7 +19,7 @@ pub fn denied() -> KernelError {
     ))
 }
 
-/// Migration 0040's trigger can still refuse a write after a caller's check.
+/// The write trigger can still refuse a write after a caller's check.
 pub fn storage_or_denied(error: sqlx::Error) -> KernelError {
     if error.as_database_error().is_some_and(|e| {
         e.code().as_deref() == Some("23514")
@@ -48,12 +48,70 @@ pub async fn lock_source(
     Ok(())
 }
 
+// Writers of a tenant share one lock and a denial takes it alone, whatever the
+// number of documents. The database takes it for each written row and each new
+// denial (migration 0181). These statements name the same lock.
+
+/// An index build calls this when it starts. It promises [`hold_denials`] and a
+/// check of its sources before it commits, so that its extraction states lock
+/// nothing until then.
+pub async fn build_checks_retention(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+    sqlx::query("SELECT set_config('munarium.build_checks_retention', 'on', true)")
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+    Ok(())
+}
+
+/// Waits for the denials of the tenant that are in progress and holds back new
+/// ones until this transaction ends. A later check sees every denial.
+pub async fn hold_denials(tx: &mut Transaction<'_, Postgres>, tenant: &str) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtext('munarium:source-retention'), hashtext($1))",
+    )
+    .bind(tenant)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_err)?;
+    Ok(())
+}
+
+/// Waits for every writer of the tenant and holds back new ones until this
+/// transaction ends.
+async fn exclude_writers(tx: &mut Transaction<'_, Postgres>, tenant: &str) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('munarium:source-retention'), hashtext($1))",
+    )
+    .bind(tenant)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_err)?;
+    Ok(())
+}
+
 pub async fn assert_sources(pool: &PgPool, tenant: &str, ids: &[String]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
     let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_retention WHERE tenant_id=$1 AND source_id=ANY($2) AND denied)")
         .bind(tenant).bind(ids).fetch_one(pool).await.map_err(storage_err)?;
+    if found {
+        Err(denied())
+    } else {
+        Ok(())
+    }
+}
+
+/// The last step of an index build that started with [`build_checks_retention`]:
+/// refuse it if one of the sources that it read is denied by now.
+pub async fn assert_built_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    ids: &[String],
+) -> Result<()> {
+    hold_denials(tx, tenant).await?;
+    let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_retention WHERE tenant_id=$1 AND source_id=ANY($2) AND denied)")
+        .bind(tenant).bind(ids).fetch_one(&mut **tx).await.map_err(storage_err)?;
     if found {
         Err(denied())
     } else {
@@ -398,7 +456,11 @@ pub async fn change_in(
             "unknown source retention action".into(),
         ));
     }
+    // The path first, then the tenant: a writer takes them in this order.
     lock_source(tx, tenant, path).await?;
+    if action.starts_with("deny") {
+        exclude_writers(tx, tenant).await?;
+    }
     if action == "deny-and-erase-pg-original"
         && !pg_original(tx, tenant, &key.source_id(), path).await?
     {

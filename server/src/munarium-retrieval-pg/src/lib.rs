@@ -361,6 +361,14 @@ pub(crate) fn recipe_version_id(identity: &str) -> String {
 // the backend
 // ---------------------------------------------------------------------------
 
+/// What a build says about one source, written at the end of the build.
+pub(crate) struct SourceState<'a> {
+    source_id: &'a str,
+    content_hash: &'a str,
+    status: &'static str,
+    method: &'static str,
+}
+
 /// What one upload did to its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSource {
@@ -887,23 +895,16 @@ impl PgRetrieval {
         Ok(())
     }
 
-    /// Record how a source's text was obtained. Visible on the source row so
-    /// a document that silently contributed zero chunks — a scan with no text
-    /// layer, a corrupt DOCX — is findable rather than quietly absent.
-    /// Records extraction status on the sources row. Takes an executor so
-    /// build paths run it on their OPEN transaction — acquiring a second pool
-    /// connection while a transaction holds one deadlocks the pool at
-    /// max_connections concurrent builds, and a status write outside the
-    /// build transaction would survive a rolled-back build.
-    pub(crate) async fn record_extraction<'e, E>(
+    /// Note how a source's text was obtained. The status on the source row
+    /// makes a document that silently contributed zero chunks — a scan with no
+    /// text layer, a corrupt DOCX — findable rather than quietly absent.
+    /// [`Self::write_extraction_states`] writes it at the end of the build.
+    pub(crate) fn note_extraction<'a>(
         &self,
-        ex: E,
-        source_id: &str,
+        source_id: &'a str,
+        content_hash: &'a str,
         extracted: &munarium_extract::Extracted,
-    ) -> Result<()>
-    where
-        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-    {
+    ) -> SourceState<'a> {
         if extracted.status != munarium_extract::ExtractionStatus::Ok {
             tracing::warn!(
                 tenant = %self.tenant_id, source = %source_id,
@@ -913,20 +914,57 @@ impl PgRetrieval {
                 "source produced no indexable text"
             );
         }
-        sqlx::query(
-            "UPDATE sources SET extraction_status = $3, extraction_method = $4
-              WHERE tenant_id = $1 AND source_id = $2",
-        )
-        .bind(&self.tenant_id)
-        .bind(source_id)
-        // v1.4 values for every v1.4 result; the isolated profile adds
-        // `over_budget`, `deferred` and `cancelled`.
-        .bind(extracted.status_label())
-        .bind(extracted.method.as_str())
-        .execute(ex)
-        .await
-        .map_err(storage_err)?;
-        Ok(())
+        SourceState {
+            source_id,
+            content_hash,
+            // v1.4 values for every v1.4 result; the isolated profile adds
+            // `over_budget`, `deferred` and `cancelled`.
+            status: extracted.status_label(),
+            method: extracted.method.as_str(),
+        }
+    }
+
+    /// Write the states of a build on its own transaction, so that a build that
+    /// rolls back leaves none. The rows are locked from here to the commit: this
+    /// is the last step of a build, so that no upload waits while it reads
+    /// documents. `states` are in the order of their IDs, and so are the locks.
+    /// A source whose content has changed since it was read keeps no state. The
+    /// result is the number of rows written.
+    pub(crate) async fn write_extraction_states(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        states: &[SourceState<'_>],
+    ) -> Result<usize> {
+        let mut written = 0;
+        for batch in states.chunks(1000) {
+            let ids: Vec<&str> = batch.iter().map(|s| s.source_id).collect();
+            sqlx::query(
+                "SELECT FROM sources WHERE tenant_id = $1 AND source_id = ANY($2)
+                  ORDER BY source_id FOR NO KEY UPDATE",
+            )
+            .bind(&self.tenant_id)
+            .bind(&ids)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_err)?;
+            written += sqlx::query(
+                "UPDATE sources s SET extraction_status = u.status, extraction_method = u.method
+                   FROM unnest($2::text[], $3::text[], $4::text[], $5::text[])
+                        u(source_id, content_hash, status, method)
+                  WHERE s.tenant_id = $1 AND s.source_id = u.source_id
+                    AND s.content_hash = u.content_hash",
+            )
+            .bind(&self.tenant_id)
+            .bind(&ids)
+            .bind(batch.iter().map(|s| s.content_hash).collect::<Vec<_>>())
+            .bind(batch.iter().map(|s| s.status).collect::<Vec<_>>())
+            .bind(batch.iter().map(|s| s.method).collect::<Vec<_>>())
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_err)?
+            .rows_affected() as usize;
+        }
+        Ok(written)
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -1496,6 +1534,7 @@ impl PgRetrieval {
         } else {
             timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            munarium_store_pg::source_retention::build_checks_retention(&mut tx).await?;
             if let Some(running) = self.worker_defaults {
                 munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
             }
@@ -1518,6 +1557,7 @@ impl PgRetrieval {
             .await
             .map_err(storage_err)?;
 
+            let mut states = Vec::with_capacity(sources.len());
             for row in &sources {
                 timer.begin_source();
                 let sid: String = row.get("source_id");
@@ -1539,8 +1579,11 @@ impl PgRetrieval {
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
                 timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, &sid, &extracted.extracted)
-                    .await?;
+                states.push(self.note_extraction(
+                    row.get("source_id"),
+                    row.get("content_hash"),
+                    &extracted.extracted,
+                ));
                 self.record_chunk_provenance(&mut tx, &index_id, &sid, &path, chunks.metadata)
                     .await?;
                 if let Some(outcome) = chunks.outcome {
@@ -1576,6 +1619,14 @@ impl PgRetrieval {
             }
             timer.phase(IndexBuildPhase::Write);
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            self.write_extraction_states(&mut tx, &states).await?;
+            let ids: Vec<String> = sources.iter().map(|row| row.get("source_id")).collect();
+            munarium_store_pg::source_retention::assert_built_sources(
+                &mut tx,
+                &self.tenant_id,
+                &ids,
+            )
+            .await?;
             timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
             timer.committed();

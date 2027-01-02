@@ -82,7 +82,7 @@ pub struct PreparedExtraction {
     pub method: Option<String>,
     pub extracted_text_sha256: Option<String>,
     /// The raw extraction result, kept so the commit can record it through
-    /// the same `record_extraction` the ordinary build uses.
+    /// the same `note_extraction` the ordinary build uses.
     pub(crate) raw: munarium_extract::Extracted,
     located_outcome: Option<(PreparedSource, SourceOutcome)>,
 }
@@ -1380,6 +1380,7 @@ impl PgRetrieval {
             None => None,
         };
         let mut tx = self.pool().begin().await.map_err(storage_err)?;
+        munarium_store_pg::source_retention::build_checks_retention(&mut tx).await?;
         if let Some(running) = self.worker_defaults {
             munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
         }
@@ -1446,9 +1447,9 @@ impl PgRetrieval {
             ));
         }
         if inserted == 0 {
+            self.complete_rows(&mut tx, collection_id, index_id).await?;
             self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
                 .await?;
-            self.complete_rows(&mut tx, collection_id, index_id).await?;
             // A replay can have attached metadata to a pre-upgrade version.
             tx.commit().await.map_err(storage_err)?;
             timer.converged();
@@ -1486,14 +1487,32 @@ impl PgRetrieval {
                     .await?;
             }
         }
-        self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
-            .await?;
-
         if fence.is_some() && only_in_parts.is_none() {
             // This must use the connection that holds the claim lock.
             self.record_lexeme_frequency_in(&mut tx, collection_id, index_id)
                 .await?;
         }
+        // The rows of the sources are held from here to the commit.
+        let states: Vec<_> = build
+            .sources
+            .iter()
+            .zip(&build.outcomes)
+            .map(|(source, outcome)| {
+                self.note_extraction(&source.source_id, &source.content_hash, &outcome.raw)
+            })
+            .collect();
+        // The committed chunks of a spool represent its frozen snapshot, so
+        // none of its sources may have changed.
+        if self.write_extraction_states(&mut tx, &states).await? != states.len()
+            && spooled.is_some()
+        {
+            return Err(KernelError::Storage(
+                "source changed before direct-build commit".into(),
+            ));
+        }
+        // After the long work: a denial waits from here to the commit.
+        self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
+            .await?;
         if let Some(spooled) = spooled {
             spooled.check_stop()?;
         }
@@ -1548,8 +1567,6 @@ impl PgRetrieval {
                     "prepared extraction belongs to a different source".into(),
                 ));
             }
-            self.record_extraction(&mut **tx, &outcome.source_id, &outcome.raw)
-                .await?;
             if let Some((pinned, receipt)) = &outcome.located_outcome {
                 let mut audit = SpanAudit::default();
                 for chunk in &chunks {
@@ -1678,25 +1695,6 @@ impl PgRetrieval {
     ) -> Result<()> {
         for (source, outcome) in build.summary.sources.iter().zip(&build.summary.outcomes) {
             build.check_stop()?;
-            // The committed chunks represent the frozen snapshot. Never
-            // write its extraction status onto a replacement source row.
-            let still_current: Option<bool> = sqlx::query_scalar(
-                "SELECT content_hash = $3 FROM sources
-                  WHERE tenant_id = $1 AND source_id = $2 FOR UPDATE",
-            )
-            .bind(&self.tenant_id)
-            .bind(&source.source_id)
-            .bind(&source.content_hash)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(storage_err)?;
-            if still_current != Some(true) {
-                return Err(KernelError::Storage(
-                    "source changed before direct-build commit".into(),
-                ));
-            }
-            self.record_extraction(&mut **tx, &source.source_id, &outcome.raw)
-                .await?;
             if let Some((_, receipt)) = &outcome.located_outcome {
                 self.record_source_outcome(
                     tx,

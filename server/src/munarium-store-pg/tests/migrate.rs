@@ -248,3 +248,29 @@ async fn check(url: String) {
         assert!(exists, "{table:?}");
     }
 }
+
+#[tokio::test]
+async fn the_retention_lock_of_0181_keeps_a_recorded_denial() {
+    with_database(retention_lock).await;
+}
+
+async fn retention_lock(url: String) {
+    let pool = released_database(&url).await;
+    for statement in [
+        "INSERT INTO sources (tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+         VALUES ('lake','kept','kept','h','text/plain','u','pg',1), ('lake','gone','gone','h','text/plain','u','pg',1)",
+        "INSERT INTO source_retention (tenant_id,source_id,path,denied) VALUES ('lake','gone','gone',true)",
+    ] {
+        pool.execute(statement).await.unwrap();
+    }
+    let mut conn = pool.acquire().await.unwrap();
+    migrate::run(&mut conn, None, false).await.unwrap();
+    pool.execute("UPDATE sources SET extraction_status='ok' WHERE source_id='kept'")
+        .await
+        .unwrap();
+    let refused = pool
+        .execute("UPDATE sources SET extraction_status='ok' WHERE source_id='gone'")
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("denied by retention policy"));
+}

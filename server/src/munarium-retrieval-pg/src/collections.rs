@@ -1092,6 +1092,7 @@ impl PgRetrieval {
         let (index_id, exists, mut tx) = loop {
             let (id, exists) = self.resolve_recipe_version(&identity).await?;
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            munarium_store_pg::source_retention::build_checks_retention(&mut tx).await?;
             if !exists {
                 if let Some(running) = self.worker_defaults {
                     munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
@@ -1131,9 +1132,9 @@ impl PgRetrieval {
             identity = format!("{identity}|after-metadata:{id}");
         };
         if exists {
-            self.assert_build_retention(&mut tx, collection_id, &exclusions)
-                .await?;
             self.complete_rows(&mut tx, collection_id, &index_id)
+                .await?;
+            self.assert_build_retention(&mut tx, collection_id, &exclusions)
                 .await?;
             tx.commit().await.map_err(storage_err)?;
             timer.reuse_sources();
@@ -1146,6 +1147,7 @@ impl PgRetrieval {
             }
             let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
             let mut batch = ChunkBatch::default();
+            let mut states = Vec::new();
             for row in &sources {
                 if unchanged.contains(row.get::<&str, _>("source_id")) {
                     timer.keep_source();
@@ -1179,8 +1181,11 @@ impl PgRetrieval {
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
                 timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, sid, &extracted.extracted)
-                    .await?;
+                states.push(self.note_extraction(
+                    row.get("source_id"),
+                    row.get("content_hash"),
+                    &extracted.extracted,
+                ));
                 self.record_chunk_provenance(&mut tx, &index_id, sid, path, chunks.metadata)
                     .await?;
                 if let Some(outcome) = chunks.outcome {
@@ -1216,6 +1221,7 @@ impl PgRetrieval {
                 .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                 .await?;
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            self.write_extraction_states(&mut tx, &states).await?;
             self.assert_build_retention(&mut tx, collection_id, &exclusions)
                 .await?;
             timer.phase(IndexBuildPhase::Commit);

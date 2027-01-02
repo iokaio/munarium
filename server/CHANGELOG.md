@@ -11,6 +11,11 @@ for registry availability, digests and public signing instructions. The detailed
   [a warning](docs/guides/server-1.7.md#check-the-version-of-postgresql) if the
   database has another major version, and continues.
 
+- Index builds and the binding of many sources now work on large collections. Each
+  document took a lock of its own until the transaction ended, so that about 12,500
+  documents stopped with `out of shared memory` on PostgreSQL with its default
+  settings. While Servers of 1.6 still run, their builds keep that limit.
+
 - You can now limit how long Server keeps the questions, answers and evidence of
   sessions. Set [`MUNARIUM_SESSION_RETENTION_DAYS`](docs/guides/server-1.7.md#remove-old-turns).
   It also expires sessions that are idle for this time. `POST /v1/session-holds` keeps
