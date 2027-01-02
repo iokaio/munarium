@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Database connections and request slots of this process, worked out at
-//! startup from the processors, the memory and what the database permits. A
-//! value the deployer set is never changed, only compared.
+//! Database connections, request slots and index builds of this process, worked
+//! out at startup from the processors, the memory and what the database permits.
+//! A value the deployer set is never changed, only compared.
 
 use crate::config::{Config, StoreKind};
 use munarium_limits::Limit;
@@ -198,6 +198,65 @@ impl ConnectionPlan {
     }
 }
 
+/// What one direct index build may use on this machine.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Builder {
+    pub processors: u32,
+    /// The part of the request memory that all builds may hold together.
+    pub memory: u64,
+}
+
+impl Builder {
+    pub(crate) fn new(memory: &crate::body_budget::Budget) -> Self {
+        Self {
+            processors: processors(),
+            memory: memory.build_limit(),
+        }
+    }
+
+    /// Bytes for preparation and where the number comes from. Two builds fit
+    /// side by side, except where that leaves one less than it usually has.
+    pub(crate) fn memory(self) -> (usize, &'static str) {
+        let usual = Limit::BuildMemory.default_value();
+        let bytes = (self.memory / 2)
+            .max(usual.min(self.memory))
+            .clamp(1, Limit::BuildMemory.max());
+        let source = if bytes == usual {
+            "default"
+        } else {
+            "request_memory"
+        };
+        (bytes as usize, source)
+    }
+
+    /// Sources prepared at once. Each keeps the memory that a source usually
+    /// has, because that also decides how large a document may be. The usual
+    /// number stays if the deployer set the memory.
+    pub(crate) fn sources(self, memory_set: bool) -> (usize, &'static str) {
+        let usual = Limit::BuildSources.default_value() as usize;
+        if memory_set {
+            return (usual, "default");
+        }
+        let each = Limit::BuildMemory.default_value() as usize / usual;
+        let by_memory = (self.memory().0 / each).max(1);
+        let by_processors = (self.processors as usize).max(usual);
+        let most = Limit::BuildSources.max() as usize;
+        let sources = by_memory.min(by_processors).min(most);
+        let source = if sources == usual {
+            "default"
+        } else if by_memory <= by_processors {
+            "request_memory"
+        } else {
+            "processors"
+        };
+        (sources, source)
+    }
+}
+
+fn processors() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+}
+
 fn requests(processors: u32, audit_memory: u64) -> (usize, &'static str) {
     let usual = Limit::PlaneRequests.default_value() as usize;
     let by_processors = REQUESTS_PER_PROCESSOR.saturating_mul(processors as usize);
@@ -222,8 +281,7 @@ impl Sizing {
         let set = |setting: crate::settings::Spec| {
             std::env::var(setting.name).is_ok_and(|value| !value.trim().is_empty())
         };
-        let processors = std::thread::available_parallelism()
-            .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+        let processors = processors();
         let requests_source = if set(crate::settings::MAX_CONCURRENCY) {
             "environment"
         } else {

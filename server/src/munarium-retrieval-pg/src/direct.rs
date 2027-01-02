@@ -127,6 +127,9 @@ pub struct DirectSpoolLimits {
     preparation_bytes: usize,
     spool_bytes: u64,
     seal_bytes: u64,
+    /// Each attempt takes a share of the disk that is free when it starts.
+    /// `spool_bytes` then counts only if that cannot be read.
+    shares_disk: bool,
 }
 
 impl DirectSpoolLimits {
@@ -156,7 +159,20 @@ impl DirectSpoolLimits {
             preparation_bytes,
             spool_bytes,
             seal_bytes: 0,
+            shares_disk: false,
         })
+    }
+
+    /// Let each attempt take a share of the disk that is free at its start.
+    pub fn sharing_disk(mut self) -> Self {
+        self.shares_disk = true;
+        self
+    }
+
+    /// Spool bytes that an attempt which follows the disk would get now,
+    /// beside the live attempts. None if the disk cannot be read.
+    pub fn disk_share(self, staging_root: &Path) -> Option<u64> {
+        space::current_share(staging_root, self, |path| fs4::available_space(path))
     }
 
     /// Parallel sources, total preparation bytes and temporary disk quota.
@@ -224,6 +240,7 @@ pub trait DirectBuildGuard: Send + Sync {
 
 const SPOOL_DIR: &str = "direct-spool-v1";
 const OWNER_LOCK: &str = "owner.lock";
+const ROOT_LOCK: &str = "reclaim.lock";
 const CHUNKS_FILE: &str = "chunks";
 
 fn spool_io(e: io::Error) -> KernelError {
@@ -266,7 +283,7 @@ fn spool_root_lock(staging_root: &Path) -> Result<(PathBuf, File)> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root.join("reclaim.lock"))
+        .open(root.join(ROOT_LOCK))
         .map_err(spool_io)?;
     guard.lock().map_err(spool_io)?;
     Ok((root, guard))
@@ -351,7 +368,8 @@ impl DirectSpool {
         guard: Option<std::sync::Arc<dyn DirectBuildGuard>>,
     ) -> Result<Self> {
         let (root, _guard) = spool_root_lock(staging_root)?;
-        space::check(
+        let mut limits = limits;
+        limits.spool_bytes = space::check(
             &root,
             limits,
             |path| fs4::available_space(path),

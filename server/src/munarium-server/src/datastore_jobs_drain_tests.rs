@@ -1581,7 +1581,8 @@ async fn direct_trial(trial: Trial) {
             let id = result["index_version_id"].as_str().unwrap();
             assert!(id.starts_with("idx2-"));
             for mode in [None, Some("off"), Some("enabled")] {
-                let limits = crate::config::direct_spool_from_lookup(|key| {
+                let machine = crate::sizing::Builder::new(&state.memory);
+                let limits = crate::config::direct_spool_from_lookup(machine, |key| {
                     match key {
                         "MUNARIUM_DATASTORE_DIRECT_SPOOL" => mode,
                         "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES" => Some("16777216"),

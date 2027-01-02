@@ -98,6 +98,10 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
         PdfExtractionConfig::Isolated(profile, _) => Some(profile),
     };
     let spool = state.spool_limits();
+    let disk_share = state.spool_disk_share().await;
+    let builder = crate::sizing::Builder::new(&state.memory);
+    let set = |setting: crate::settings::Spec| std::env::var_os(setting.name).is_some();
+    let memory_set = set(crate::settings::DATASTORE_DIRECT_PREPARATION_BYTES);
     let mcp = &state.mcp;
     let cfg = &state.config;
     let sizing = state.sizing.get();
@@ -183,9 +187,28 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     DocIntelConfig::None => None,
                     DocIntelConfig::Azure { max_bytes, .. } => Some(*max_bytes as u64),
                 },
-                BuildSources => spool.map(|p| p.0 as u64),
-                BuildMemory => spool.map(|p| p.1 as u64),
-                BuildDisk => spool.map(|p| p.2),
+                BuildSources => {
+                    if !set(crate::settings::DATASTORE_DIRECT_SPOOL_SOURCES) {
+                        source = builder.sources(memory_set).1;
+                    }
+                    spool.map(|p| p.0 as u64)
+                }
+                BuildMemory => {
+                    if !memory_set {
+                        source = builder.memory().1;
+                    }
+                    spool.map(|p| p.1 as u64)
+                }
+                BuildDisk => {
+                    let share = match set(crate::settings::DATASTORE_DIRECT_SPOOL_BYTES) {
+                        true => None,
+                        false => {
+                            source = disk_share.map_or("default", |_| "free_disk");
+                            disk_share
+                        }
+                    };
+                    share.or(spool.map(|p| p.2))
+                }
                 GeneratedGroups | SampleDocuments | SampleDocumentChars => {
                     vocabulary.as_ref().map(|v| {
                         if v.revision > 0 {
@@ -298,6 +321,12 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     Some(cache_size(state, id).default)
                 } else if id == Limit::PdfWorkers {
                     Some(state.extraction.worker_default as u64)
+                } else if id == Limit::BuildMemory {
+                    Some(builder.memory().0 as u64)
+                } else if id == Limit::BuildSources {
+                    Some(builder.sources(memory_set).0 as u64)
+                } else if id == Limit::BuildDisk {
+                    disk_share.or(id.fallback())
                 } else {
                     id.fallback()
                 },

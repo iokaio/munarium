@@ -215,9 +215,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_SEARCH_CERT_FILE` | file path | unset | no | yes | Certificate chain of this Server for connections between serving and search Servers. |
 | `MUNARIUM_SEARCH_KEY_FILE` | file path | unset | no | yes | Private key file for the certificate in MUNARIUM_SEARCH_CERT_FILE. |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL` | choice | off | no | yes | Enables a bounded staging spool for direct Datastore builds. |
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | unsigned integer | 2 | no | yes | Maximum source preparations in flight in the direct build spool. |
-| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | bytes | 268435456 | no | yes | Bytes reserved per spooled direct attempt before claiming. Must fit in half the process pool. |
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | bytes | 8589934592 | no | yes | Spool bytes per attempt. Checked against available staging space with the seal and outstanding attempts before extraction. |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | unsigned integer | one per processor within the preparation bytes at 128 MiB each, minimum 2 where they fit. 2 if MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES is set | no | yes | Maximum source preparations in flight in the direct build spool. |
+| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | bytes | one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 256 MiB within half of it, maximum 1 GiB | no | yes | Bytes reserved per spooled direct attempt before claiming. Must fit in half the process pool. |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | bytes | one quarter of the staging disk that is free when the attempt starts, minimum 8 GiB where that fits, otherwise half of the free space | no | yes | Spool bytes per attempt. Checked against available staging space with the seal and outstanding attempts before extraction. |
 | `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` | bytes | unset | no | yes | Optional staging disk budget for bounded direct sealing, in addition to the preparation spool. |
 | `MUNARIUM_DATASTORE_BUILDER` | choice | disabled | no | yes | Enables the durable Datastore build-job worker. |
 | `MUNARIUM_DATASTORE_BUILDER_POLL_MS` | milliseconds | 5000 | no | yes | Interval for polling the durable build queue. |

@@ -72,6 +72,19 @@ impl DirectSpoolLimits {
         self.pg.bounds()
     }
 
+    /// Let each attempt take a share of the disk that is free at its start.
+    pub fn sharing_disk(mut self) -> Self {
+        self.pg = self.pg.sharing_disk();
+        self
+    }
+
+    /// Spool bytes of an attempt that started now and follows the disk.
+    pub fn disk_share(self, staging_root: &std::path::Path) -> Option<u64> {
+        self.pg
+            .with_seal_budget(self.seal_bytes.unwrap_or(0))
+            .disk_share(staging_root)
+    }
+
     /// Opt into streaming Datastore seal with a positive staging byte cap.
     pub fn with_seal_bytes(mut self, bytes: u64) -> Result<Self> {
         if bytes == 0 {

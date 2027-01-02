@@ -39,7 +39,7 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use sqlx::Row as _;
 
-fn staging_root() -> Result<std::path::PathBuf> {
+pub(crate) fn staging_root() -> Result<std::path::PathBuf> {
     std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
         .or_else(|_| {
             std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")

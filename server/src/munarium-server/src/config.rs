@@ -5,11 +5,14 @@ use crate::settings::{self, values};
 use munarium_retrieval::direct::DirectSpoolLimits;
 
 /// Queued PostgreSQL direct preparation is opt-in on builders.
-pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoolLimits>> {
-    direct_spool_from_lookup(|key| std::env::var(key))
+pub(crate) fn direct_spool_from_env(
+    machine: crate::sizing::Builder,
+) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+    direct_spool_from_lookup(machine, |key| std::env::var(key))
 }
 
 pub(crate) fn direct_spool_from_lookup(
+    machine: crate::sizing::Builder,
     lookup: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> munarium_core::Result<Option<DirectSpoolLimits>> {
     use munarium_core::KernelError;
@@ -39,23 +42,22 @@ pub(crate) fn direct_spool_from_lookup(
         }
     }
 
-    let limits = DirectSpoolLimits::new(
+    const MEMORY: &str = "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES";
+    const DISK: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
+    let set = |key| !matches!(lookup(key), Err(VarError::NotPresent));
+    let sources = machine.sources(set(MEMORY)).0;
+    let mut limits = DirectSpoolLimits::new(
+        number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", sources)?,
+        number(&lookup, MEMORY, machine.memory().0)?,
         number(
             &lookup,
-            "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES",
-            munarium_limits::Limit::BuildSources.default_value() as usize,
-        )?,
-        number(
-            &lookup,
-            "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
-            munarium_limits::Limit::BuildMemory.default_value() as usize,
-        )?,
-        number(
-            &lookup,
-            "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
+            DISK,
             munarium_limits::Limit::BuildDisk.default_value(),
         )?,
     )?;
+    if !set(DISK) {
+        limits = limits.sharing_disk();
+    }
     const SEAL_BYTES: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
     if matches!(lookup(SEAL_BYTES), Err(VarError::NotPresent)) {
         return Ok(Some(limits));
@@ -1934,8 +1936,18 @@ mod direct_spool_tests {
     const QUOTA: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
     const SEAL: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
 
+    const GIB: u64 = 1 << 30;
+
     fn lookup(settings: &[(&str, &str)]) -> munarium_core::Result<Option<DirectSpoolLimits>> {
-        direct_spool_from_lookup(|key| {
+        on((1, GIB / 2), settings)
+    }
+
+    fn on(
+        (processors, memory): (u32, u64),
+        settings: &[(&str, &str)],
+    ) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+        let machine = crate::sizing::Builder { processors, memory };
+        direct_spool_from_lookup(machine, |key| {
             settings
                 .iter()
                 .find_map(|&(k, v)| (k == key).then(|| v.to_owned()))
@@ -1949,12 +1961,35 @@ mod direct_spool_tests {
         assert_eq!(lookup(&[(MODE, "off"), (SOURCES, "unused")]).unwrap(), None);
         assert_eq!(
             lookup(&[(MODE, "enabled")]).unwrap(),
-            Some(DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024).unwrap())
+            Some(
+                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * GIB)
+                    .unwrap()
+                    .sharing_disk()
+            )
         );
         assert!(lookup(&[(MODE, "automatic")])
             .unwrap_err()
             .to_string()
             .contains(MODE));
+    }
+
+    /// The machine decides only what the deployer left open. A source keeps
+    /// at least the room it always had, so each document still fits.
+    #[test]
+    fn build_defaults_follow_the_machine() {
+        let bounds = |machine, settings: &[(&str, &str)]| {
+            let all = [&[(MODE, "enabled")], settings].concat();
+            on(machine, &all).unwrap().unwrap().bounds()
+        };
+        let small = (1, GIB / 8);
+        let large = (16, 8 * GIB);
+        assert_eq!(bounds(small, &[]), (1, 128 << 20, 8 * GIB));
+        assert_eq!(bounds(large, &[]), (8, 1 << 30, 8 * GIB));
+        assert_eq!(bounds((4, 8 * GIB), &[]), (4, 1 << 30, 8 * GIB));
+        let memory = [(PREPARATION, "536870912")];
+        assert_eq!(bounds(large, &memory), (2, 512 << 20, 8 * GIB));
+        let sources = [(SOURCES, "3"), (QUOTA, "7")];
+        assert_eq!(bounds(large, &sources), (3, 1 << 30, 7));
     }
 
     #[test]
@@ -1992,8 +2027,9 @@ mod direct_spool_tests {
         assert_eq!(
             lookup(&[(MODE, "enabled"), (SEAL, "1000000")]).unwrap(),
             Some(
-                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * GIB)
                     .unwrap()
+                    .sharing_disk()
                     .with_seal_bytes(1_000_000)
                     .unwrap()
             ),

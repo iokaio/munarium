@@ -164,8 +164,8 @@ the larger allowance.
 ### Index builds
 
 The [1.7 builder settings](../../server/docs/guides/datastore.md#postgresql-direct-build-preparation)
-keep the current direct build defaults on upgrade. The proposed values
-below require an explicit operator choice because they consume shared resources.
+follow the memory, the processors and the free disk of the machine. The
+proposed values below are what a large machine gets.
 
 | Limit | 1.6 today | Proposed default | Proposed ceiling | Needed first |
 |---|---|---|---|---|

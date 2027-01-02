@@ -85,6 +85,13 @@ for registry availability, digests and public signing instructions. The detailed
   `GET /v1/reports/scale` and the Health page warn if all planned Servers need more
   connections than the database permits. Server 1.8 will refuse to start then.
 
+- On builders with `MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled`, the memory, the
+  sources at once and the disk of a build now follow the request memory, the
+  processors and the free staging disk. Before, they were 256 MiB, 2 and 8 GiB
+  on every machine. Values that you set stay as they are, and a builder with
+  little memory or disk no longer needs smaller settings. See
+  [direct-build preparation](docs/guides/datastore.md#postgresql-direct-build-preparation).
+
 - Heavy requests such as builds, runs and answers now get at most three quarters
   of the request slots, so that they cannot shut out short ones. Set
   `MUNARIUM_HEAVY_CONCURRENCY=0` for the earlier behavior. Nothing

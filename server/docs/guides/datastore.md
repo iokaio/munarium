@@ -229,9 +229,16 @@ builder from starting.
 
 | Variable | Default when enabled | Limit |
 |---|---|---|
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | `2` | Source slots per attempt, from 1 to 32. Completed extractions keep their slot until the builder writes them in source order |
-| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | `268435456` (256 MiB) | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | `8589934592` (8 GiB) | Maximum spool bytes per attempt, including record framing. Must be positive |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | One per processor, as far as each gets 128 MiB of the preparation bytes. At least 2 where they fit | Source slots per attempt, from 1 to 32. Completed extractions keep their slot until the builder writes them in source order |
+| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | One quarter of the request memory, at most 1 GiB. At least 256 MiB, or half of the request memory if that is less | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | One quarter of the free staging disk, at least 8 GiB where that fits. Half of the free disk if less than 8 GiB is free | Maximum spool bytes per attempt, including record framing. Must be positive |
+
+A value that you set is used as it is. If you set only the preparation bytes,
+Server prepares 2 sources at once, as in earlier releases, so that the largest
+document that fits does not change. The free disk is read when an attempt
+starts, without the space that running attempts still need. `GET /v1/limits`
+shows the present values and where they come from: `default`, `request_memory`,
+`processors`, `free_disk` or `environment`.
 
 **Size the process first.** A builder loop runs one job at a time. Before
 claiming a spooled direct job, it reserves the entire preparation budget

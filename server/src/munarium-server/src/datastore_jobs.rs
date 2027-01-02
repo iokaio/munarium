@@ -229,7 +229,7 @@ pub(crate) struct BuilderSettings {
 impl BuilderSettings {
     /// `None` when `MUNARIUM_DATASTORE_BUILDER` is not `enabled`. `Some(Err)`
     /// names a setting that stops the builder from starting.
-    fn from_env() -> Option<std::result::Result<Self, String>> {
+    fn from_env(machine: crate::sizing::Builder) -> Option<std::result::Result<Self, String>> {
         let enabled = std::env::var("MUNARIUM_DATASTORE_BUILDER")
             .map(|v| v.eq_ignore_ascii_case("enabled"))
             .unwrap_or(false);
@@ -269,7 +269,7 @@ impl BuilderSettings {
             .and_then(|v| v.parse().ok())
             .unwrap_or(600i64)
             .max(30);
-        let direct_spool = match crate::config::direct_spool_from_env() {
+        let direct_spool = match crate::config::direct_spool_from_env(machine) {
             Ok(limits) => limits,
             Err(e) => return Some(Err(e.to_string())),
         };
@@ -290,8 +290,11 @@ const DRAIN_CHECK: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Resolve once so the limits page and the running loop agree. Invalid
 /// settings disable this worker without changing the serving role.
-pub(crate) fn builder_settings(has_postgres: bool) -> Option<BuilderSettings> {
-    match BuilderSettings::from_env()? {
+pub(crate) fn builder_settings(
+    has_postgres: bool,
+    machine: crate::sizing::Builder,
+) -> Option<BuilderSettings> {
+    match BuilderSettings::from_env(machine)? {
         Ok(settings) if has_postgres => Some(settings),
         Ok(_) => {
             tracing::error!("MUNARIUM_DATASTORE_BUILDER=enabled requires the postgres store");

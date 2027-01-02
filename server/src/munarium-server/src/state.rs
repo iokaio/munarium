@@ -431,6 +431,7 @@ impl Retrieval {
         workers: &crate::lifecycle::Workers,
         metrics: &Arc<crate::metrics::Metrics>,
         index_memory: u64,
+        machine: crate::sizing::Builder,
     ) -> Result<Self> {
         use crate::search_servers::Role;
         use munarium_retrieval::RetrievalMode;
@@ -492,7 +493,7 @@ impl Retrieval {
         };
         // Other Servers do not see a search Server, and a builder they must see.
         let builds = matches!(stores, StoreRegistry::Pg(_)) && !matches!(role, Role::Search(_));
-        let builder = crate::datastore_jobs::builder_settings(builds);
+        let builder = crate::datastore_jobs::builder_settings(builds, machine);
         Ok(Self {
             capabilities,
             parts,
@@ -1336,6 +1337,7 @@ impl AppState {
             &workers,
             &metrics,
             cache_sizes.indexes.limit,
+            crate::sizing::Builder::new(&memory),
         )?;
         if let Some(spool) = retrieval.builder.and_then(|builder| builder.direct_spool) {
             memory
@@ -1489,6 +1491,15 @@ impl AppState {
             .builder?
             .direct_spool
             .map(|spool| spool.bounds())
+    }
+
+    /// Spool bytes of a build that started now and follows the free disk.
+    pub(crate) async fn spool_disk_share(&self) -> Option<u64> {
+        let spool = self.retrieval.builder?.direct_spool?;
+        let root = crate::datastore_builds::staging_root().ok()?;
+        tokio::task::spawn_blocking(move || spool.disk_share(&root))
+            .await
+            .ok()?
     }
 
     /// Only available in shadow mode with all prerequisites present.
