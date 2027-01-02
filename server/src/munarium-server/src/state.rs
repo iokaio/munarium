@@ -204,6 +204,7 @@ pub struct AppState {
     pub max_tokens: Arc<crate::max_tokens_api::MaxTokensRegistry>,
     pub(crate) tokens: crate::capability_tokens::CapabilityTokens,
     /// Interaction capture: the bounded channel to the writer task.
+    pub(crate) audit_bodies: Option<crate::interactions::bodies::Storage>,
     pub interactions_tx: crate::interactions::InteractionSender,
     pub idempotency: Arc<crate::idempotency::Records>,
     documents: Documents,
@@ -855,6 +856,7 @@ async fn start_audit_archive(
     memory: u64,
     workers: &crate::lifecycle::Workers,
     retention: Option<u32>,
+    bodies: Option<crate::interactions::bodies::Storage>,
 ) -> Result<()> {
     let name = crate::settings::INTERACTION_ARCHIVE.name;
     let target = match std::env::var(name) {
@@ -868,13 +870,30 @@ async fn start_audit_archive(
             "{name} requires PostgreSQL and MUNARIUM_INTERACTION_RETENTION_DAYS"
         )));
     };
+    let (archive, identity) = audit_target(config, name, target)?;
+    let store = build_source_store(&archive, stores, memory)?;
+    munarium_store_pg::interaction_archive::register(
+        base.pool(),
+        &request_hash(identity.as_bytes()),
+    )
+    .await?;
+    crate::interactions::archive::start(workers, base.pool().clone(), days, store, bodies);
+    Ok(())
+}
+
+pub(crate) fn audit_target(
+    config: &Config,
+    name: &str,
+    target: String,
+) -> Result<(Config, String)> {
     let mut archive = config.clone();
     let invalid = || {
         KernelError::InvalidInput(format!("{name} requires a separate container or bucket on the configured Azure, S3 or GCS store"))
     };
-    if !target
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
+    if target.is_empty()
+        || !target
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
         || target == "."
         || target == ".."
     {
@@ -911,14 +930,7 @@ async fn start_audit_archive(
         }
         _ => return Err(invalid()),
     };
-    let store = build_source_store(&archive, stores, memory)?;
-    munarium_store_pg::interaction_archive::register(
-        base.pool(),
-        &request_hash(identity.as_bytes()),
-    )
-    .await?;
-    crate::interactions::archive::start(workers, base.pool().clone(), days, store);
-    Ok(())
+    Ok((archive, identity))
 }
 
 /// Build the configured bytes store. The cloud and filesystem backends all
@@ -1300,7 +1312,20 @@ impl AppState {
             None => None,
         };
         let (matrix, memory) = Matrix::initialize(&config)?;
-        start_audit_archive(&config, stores, memory.limit, &workers, retention).await?;
+        let audit_memory =
+            crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
+        let audit_bodies =
+            crate::interactions::bodies::start(&config, ledger.pg_pool(), &workers, &audit_memory)
+                .await?;
+        start_audit_archive(
+            &config,
+            stores,
+            memory.limit,
+            &workers,
+            retention,
+            audit_bodies.clone(),
+        )
+        .await?;
         ledger.start(&workers, cleanup, metrics.clone(), retention);
         let documents = Documents::initialize(&config, stores, memory.limit, &workers)?;
         let run_leases = Arc::new(crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool()));
@@ -1313,8 +1338,6 @@ impl AppState {
         };
         let extraction = Extraction::initialize(&config, extraction_reuse, defaults, memory.limit)?;
         let admission = crate::admission::Admission::new(admission);
-        let audit_memory =
-            crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
         let idempotency = Arc::new(crate::idempotency::Records::new(ledger.pg_pool().cloned()));
         let interactions_tx = crate::interactions::start(
             &workers,
@@ -1323,6 +1346,7 @@ impl AppState {
             config.instance_id.clone(),
             &audit_memory,
             config.interaction_body_max,
+            audit_bodies.clone(),
         )
         .await?;
         let cache_sizes = crate::memory_plan::CacheSizes::from_env(memory.limit)
@@ -1488,6 +1512,7 @@ impl AppState {
             max_tokens,
             tokens,
             interactions_tx,
+            audit_bodies,
             idempotency,
             documents,
             evidence_tables: crate::evidence_tables::EvidenceTables::new(

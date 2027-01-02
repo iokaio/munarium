@@ -108,6 +108,7 @@ tempfile = "=3.27.0"
 ring = { workspace = true }
 
 [dev-dependencies]
+object_store = { workspace = true }
 munarium-compute-wire = { path = "../munarium-compute-wire", features = ["test-worker"] }
 ed25519-dalek = { workspace = true }
 syn = { version = "2", features = ["full", "visit"] }

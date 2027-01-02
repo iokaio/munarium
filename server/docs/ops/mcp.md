@@ -592,12 +592,13 @@ After a possibly committed but unacknowledged claim, the server marks the key
 `withheld` when the store returns, so its receipt says the work never ran.
 
 Discovery, `initialize` and `tools/list` are protocol operations and execute no
-tool. Each admitted call also writes one content-free interaction row on the
-`mcp` plane (`method = "tools/call <tool>"` and a bounded action in the request
-metadata), best effort like native capture.
-The durable record is `mcp_invocations`. The native `rest` and `grpc` capture
-is unchanged, and the in-process dispatch behind a tool is neither admitted nor
-recorded a second time.
+tool. Each audited tool call writes one content-free interaction on the
+`mcp` plane with `method = "tools/call <tool>"` and a bounded action in the
+request metadata. If the server refuses the call before admission commits,
+the interaction records status 503 and there is no invocation. Admitted
+calls also have a durable record in `mcp_invocations`. Native `rest` and
+`grpc` capture stays unchanged. The server records the tool call once,
+including when it dispatches the work in process.
 
 Migration `0105_evidence_read_measurement.sql` adds two nullable columns for
 whole-table evidence read measurement: `evidence_access.mcp_invocation_id`

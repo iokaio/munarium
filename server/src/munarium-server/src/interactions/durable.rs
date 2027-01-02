@@ -30,6 +30,8 @@ impl Stamp {
 
 pub(super) struct Write {
     pub row: InteractionRecord,
+    pub links: Option<super::bodies::Links>,
+    pub failed: bool,
     pub request: Option<Box<str>>,
     pub response: Option<Box<str>>,
     pub stamp: Stamp,
@@ -46,6 +48,8 @@ impl Write {
             request: row.request.take().map(|v| v.to_string().into_boxed_str()),
             response: row.response.take().map(|v| v.to_string().into_boxed_str()),
             row,
+            links: None,
+            failed: false,
             stamp: Stamp::new(),
             phase: Phase::Result,
             done: None,
@@ -214,6 +218,8 @@ impl Ticket {
                 request: row.request.take().map(|v| v.to_string().into_boxed_str()),
                 response: row.response.take().map(|v| v.to_string().into_boxed_str()),
                 row,
+                links: None,
+                failed: false,
                 stamp: self.stamp.clone(),
                 phase,
                 done: Some(done),
@@ -256,6 +262,7 @@ async fn admission_cancelled_before_dispatch() {
         .unwrap();
     let state = crate::AppState::new(cfg).await.unwrap();
     let row = InteractionRecord {
+        captured: [false; 2],
         tenant_id: "cancel".into(),
         uid: "writer".into(),
         request_id: "abandoned".into(),

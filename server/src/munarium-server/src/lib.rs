@@ -311,6 +311,10 @@ async fn serve() {
         logging::output::exit(migrate::run(&args).await);
     }
 
+    if std::env::args().nth(1).as_deref() == Some("audit-bodies") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(interactions::bodies::command(&args).await);
+    }
     if std::env::args().nth(1).as_deref() == Some("originals") {
         let args: Vec<_> = std::env::args().skip(2).collect();
         std::process::exit(original_move::run(&args).await);
@@ -337,7 +341,7 @@ async fn serve() {
 
     if let Some(name) = std::env::args().nth(1) {
         if !ONE_SHOT_SUBCOMMANDS.contains(&name.as_str()) {
-            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, migrate, originals, document-defaults, recovery-epoch, object-check, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
+            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, migrate, audit-bodies, originals, document-defaults, recovery-epoch, object-check, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
             std::process::exit(2);
         }
     }

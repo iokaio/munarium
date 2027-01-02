@@ -52,6 +52,7 @@ async fn concurrent_servers_repair_a_missing_range_once() {
         .unwrap();
     async fn call(service: &crate::AppState) -> Result<Ticket, crate::error::CustomError> {
         let row = InteractionRecord {
+            captured: [false; 2],
             tenant_id: "repair".into(),
             uid: "operator".into(),
             session_id: None,

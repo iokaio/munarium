@@ -1288,8 +1288,9 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// One interaction row per ADMITTED call, plane `mcp`. Content-free on
-    /// purpose: the tool name and outcome, never arguments or results.
+    /// One content-free interaction per audited tool call on the `mcp` plane.
+    /// A refusal before admission commits records 503 without an invocation.
+    /// Record the tool name and outcome, never arguments or results.
     fn row(
         &self,
         invocation_id: &str,
@@ -1298,6 +1299,7 @@ impl<'a> Record<'a> {
     ) -> crate::interactions::InteractionRecord {
         let access = &self.caller.access;
         crate::interactions::InteractionRecord {
+            captured: [false; 2],
             tenant_id: self.caller.access.tenant_id.clone(),
             uid: self.caller.access.uid.clone(),
             session_id,

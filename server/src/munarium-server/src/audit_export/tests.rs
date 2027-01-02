@@ -806,6 +806,7 @@ async fn partial_otlp_advances_and_marks_the_next_batch_until_success() {
 
 fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
     crate::interactions::InteractionRecord {
+        captured: [false; 2],
         tenant_id: tenant.into(),
         uid: "marker".into(),
         session_id: None,

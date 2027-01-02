@@ -15,10 +15,11 @@ pub(crate) fn start(
     pool: PgPool,
     days: u32,
     store: Arc<dyn SourceStore>,
+    bodies: Option<super::bodies::Storage>,
 ) {
     workers.start(async move {
         loop {
-            let wait = match export_next(&pool, days, store.as_ref()).await {
+            let wait = match export_next(&pool, days, store.as_ref(), bodies.as_deref()).await {
                 Ok(true) => continue,
                 Ok(false) => 300,
                 Err(_) => {
@@ -53,7 +54,12 @@ async fn put(store: &dyn SourceStore, path: &str, media_type: &str, bytes: &[u8]
     .map_err(|_| KernelError::Storage("audit archive timed out".into()))?
 }
 
-async fn export_next(pool: &PgPool, days: u32, store: &dyn SourceStore) -> Result<bool> {
+async fn export_next(
+    pool: &PgPool,
+    days: u32,
+    store: &dyn SourceStore,
+    bodies: Option<&munarium_store_objects::audit_bodies::AuditBodies>,
+) -> Result<bool> {
     // Resume an earlier retirement before starting another upload.
     // Every cleanup call commits a bounded page or drops one cleared child.
     while munarium_store_pg::partitions::cleanup_audit(pool).await? {
@@ -62,12 +68,17 @@ async fn export_next(pool: &PgPool, days: u32, store: &dyn SourceStore) -> Resul
     let Some(lease) = claim(pool, days).await? else {
         return Ok(false);
     };
-    export(pool, store, &lease).await?;
+    export(pool, store, &lease, bodies).await?;
     munarium_store_pg::partitions::expire_audit(pool, days).await?;
     Ok(true)
 }
 
-async fn export(pool: &PgPool, store: &dyn SourceStore, lease: &Lease) -> Result<()> {
+async fn export(
+    pool: &PgPool,
+    store: &dyn SourceStore,
+    lease: &Lease,
+    bodies: Option<&munarium_store_objects::audit_bodies::AuditBodies>,
+) -> Result<()> {
     let prefix = format!("{}/{}", lease.name, lease.ticket);
     let mut digest = Sha256::new();
     let mut after = None;
@@ -80,7 +91,8 @@ async fn export(pool: &PgPool, store: &dyn SourceStore, lease: &Lease) -> Result
         }
         let mut bytes = Vec::new();
         for (tenant, id, at, row) in page {
-            bytes.extend_from_slice(row.as_bytes());
+            let payload = archive_row(bodies, &tenant, &id, row).await?;
+            bytes.extend_from_slice(payload.as_bytes());
             bytes.push(b'\n');
             after = Some((tenant, id, at));
             rows += 1;
@@ -106,6 +118,37 @@ async fn export(pool: &PgPool, store: &dyn SourceStore, lease: &Lease) -> Result
     lease
         .renew(pool, Some(&format!("interactions/{path}")))
         .await
+}
+
+// The archived copy is self-contained. The manifest authenticates the
+// hydrated records, including the descriptors and both body digests.
+pub(super) async fn archive_row(
+    store: Option<&munarium_store_objects::audit_bodies::AuditBodies>,
+    tenant: &str,
+    id: &str,
+    text: String,
+) -> Result<String> {
+    let missing = || KernelError::Storage("audit archive body unavailable".into());
+    let mut row: serde_json::Value = serde_json::from_str(&text).map_err(|_| missing())?;
+    if row["body_links"].is_null() {
+        return Ok(text);
+    }
+    let links =
+        super::bodies::Links::decode(row["body_links"].clone(), id).map_err(|_| missing())?;
+    let mut request = Some(row["request"].take());
+    let mut response = Some(row["response"].take());
+    links
+        .hydrate(
+            store.ok_or_else(missing)?,
+            tenant,
+            &mut request,
+            &mut response,
+        )
+        .await
+        .map_err(|_| missing())?;
+    row["request"] = request.unwrap_or_default();
+    row["response"] = response.unwrap_or_default();
+    Ok(row.to_string())
 }
 
 #[cfg(test)]
@@ -148,7 +191,7 @@ async fn audit_archive_requires_verified_readback_before_retirement() {
         .fetch_one(pool)
     };
     assert_eq!(retire().await.unwrap(), 0);
-    export(pool, &store, &lease).await.unwrap();
+    export(pool, &store, &lease, None).await.unwrap();
     let manifest: String = sqlx::query_scalar(
         "SELECT manifest FROM interaction_archives WHERE ticket=$1 AND verified_at IS NOT NULL",
     )
@@ -168,7 +211,7 @@ async fn audit_archive_requires_verified_readback_before_retirement() {
     .await
     .unwrap();
     assert!(detached);
-    assert!(!export_next(pool, 365, &store).await.unwrap());
+    assert!(!export_next(pool, 365, &store, None).await.unwrap());
     let removed = sqlx::query_scalar::<_, bool>(
         "SELECT to_regclass(relation_name::text) IS NULL FROM interaction_archives WHERE ticket=$1",
     )

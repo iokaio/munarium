@@ -486,6 +486,7 @@ async fn grant_flush_matches_each_row_to_its_own_issuance() {
         f.second
             .interactions_tx
             .record(crate::interactions::InteractionRecord {
+                captured: [false; 2],
                 tenant_id: f.tenant.clone(),
                 uid: user.into(),
                 session_id: None,

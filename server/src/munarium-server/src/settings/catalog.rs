@@ -121,6 +121,10 @@ settings! {
         REPORT_AUDIT_BYTES: Bytes, munarium_limits::Limit::AuditBytes.default_text(), Value, "Target JSON byte limit per audit page with bodies. A single larger row is sent whole. Follow next_cursor even on short pages.";
         INTERACTION_ARCHIVE: Text, UNSET, Value, "Separate Azure container, S3 bucket or GCS bucket for verified PostgreSQL audit exports before range expiry. Unset disables the worker.";
         INTERACTION_RETENTION_DAYS: UnsignedInteger, UNSET, Value, "Keep audit history indefinitely when unset. A positive number expires whole PostgreSQL ranges after this many days unless held or unfinished.";
+        INTERACTION_BODY_STORE: Text, UNSET, Value, "Dedicated container or bucket for audit bodies. Provision and enable it by range with audit-bodies.";
+        INTERACTION_BODY_UPLOADS: UnsignedInteger, UNSET, Value, "Concurrent audit uploads. By default, fit their buffers into one quarter of audit memory.";
+        INTERACTION_BODY_COLLECT_MS: Milliseconds, "0", Value, "Optional delay before grouping ready audit completions for object storage.";
+        INTERACTION_BODY_TIMEOUT_MS: Milliseconds, "5000", Value, "Deadline for an audit object operation or a whole page of body reads. Must be shorter than the recovery window.";
         INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
         IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";
         IDENTITY_RETENTION_DAYS: UnsignedInteger, UNSET, Value, "Days that Server keeps expired access tokens, receipts of application operations and the application audit history. Unset keeps them indefinitely.";

@@ -182,6 +182,101 @@ abandoned and reclaimed once its job lease lapses. Neither path records a
 failure for a routine drain, except that a drained final claim is failed with
 `attempts_exhausted`.
 
+## Planning storage for audit bodies
+
+Small and medium installations keep audit bodies inline by default.
+Migration 0168 adds a nullable reference column. It leaves all existing
+rows and their JSON in place, including attached 1.6 history. The range
+worker runs `ANALYZE interactions` in the background after conversion and
+after each group of new partitions. This refreshes parent statistics
+without taking the exclusive writer lock.
+
+### Enable object storage for future ranges
+
+1. Upgrade every Server and stop old writers. With the same source
+   credentials and backend on every replica, set
+   `MUNARIUM_INTERACTION_BODY_STORE` to a separate Azure container, S3
+   bucket or GCS bucket. Keep both originals and the optional audit archive
+   in other destinations. Set `MUNARIUM_RECOVERY_WINDOW_DAYS` to cover the
+   oldest restorable backup. Disable bucket expiry of current objects.
+2. Run `munarium-server audit-bodies provision` once with the new settings.
+   The command binds this installation to the destination and creates its
+   sweep counter. Start all replicas with those settings and verify that
+   they are ready before running `munarium-server audit-bodies enable`.
+   The switch applies to empty future ranges without admissions and to
+   newly prepared ranges. A late writer with the wrong placement fails.
+3. To switch back, run `munarium-server audit-bodies inline`. New ranges
+   use inline storage. Already assigned ranges retain their placement.
+   Keep the destination and reader configured through rollback and restore.
+
+The row keeps the length and SHA-256 of each serialized body. Redactions,
+digest summaries and protocol metadata stay inline. A body report reads
+only the selected rows. If a body is missing, differs, times out or loses
+its range, the page fails without a cursor. Metadata reports still work.
+A range archive includes the actual bodies before its manifest is verified.
+
+`MUNARIUM_INTERACTION_BODY_TIMEOUT_MS` defaults to 5000 and bounds an
+object operation or one complete page of body reads. Keep this shorter
+than the recovery window. Set `MUNARIUM_INTERACTION_BODY_COLLECT_MS` below
+that timeout, with zero for immediate writes. Use
+`MUNARIUM_INTERACTION_BODY_UPLOADS` to limit concurrent uploads. The
+default fits three buffers per upload in a quarter of
+`MUNARIUM_AUDIT_MEMORY_BYTES`. Each buffer holds the larger of 1 MiB
+and twice `MUNARIUM_INTERACTION_BODY_MAX`. Account for collection and
+verification within the client and database deadlines.
+
+To count unreferenced bytes, pause writers and cleanup and run
+`munarium-server audit-bodies inventory RANGE_UUID` against a closed,
+still attached range. Use its prefix UUID from `interaction_body_ranges`.
+The command uses PostgreSQL temporary space proportional to the number
+of objects and reports missing objects separately. It removes nothing.
+
+Before recovery, stop old sweep workers. Run
+`munarium-server audit-bodies status` and compare the two counters. A
+missing marker, unsupported conditional update or disagreement suspends
+deletion. Reconcile the destination against every live reference and
+retained backup before running `munarium-server audit-bodies resume`.
+That command advances the destination counter conditionally and records
+it in PostgreSQL. A destination older than the database requires separate
+recovery. Without a configured recovery window, deletion remains disabled
+and resume is refused. Increasing the window extends recorded deadlines.
+Shortening it cannot bring an already recorded deadline forward.
+
+Use a dedicated destination. Each immutable object holds bodies for one
+installation, range and tenant. The adapter uses a digest of the tenant
+identifier as a path component. It returns an offset, length and SHA-256
+for each body only after verifying the whole write.
+
+| Backend | Write verification | Automatic deletion |
+|---|---|---|
+| S3 | Bounded read-back and byte comparison | Requires conditional updates |
+| Azure Blob | Bounded read-back and byte comparison | Requires conditional updates |
+| Google Cloud Storage | Bounded read-back and byte comparison | Requires conditional updates |
+| Local filesystem | Bounded read-back and byte comparison | Disabled because the adapter cannot update the counter conditionally |
+
+The client returns no confirmed SHA-256 for these writes. An ETag alone
+cannot replace verification. Object deletion addresses the current key.
+Check provider version retention separately when estimating physical space.
+
+The adapter checks the group size, concurrent uploads and memory together.
+Allow three times the group byte limit per concurrent upload for encoding,
+verification and descriptors, in addition to the request captures and
+provider overhead. The collection delay defaults to zero. A positive
+delay lets the writer collect more ready bodies for the same tenant and
+range. It can reduce writes at the cost of waiting up to that delay before
+upload. Measure the group sizes and latency. At three results per object,
+261 million results would require 87 million uploads and as many
+verification reads.
+
+Keep the recovery window longer than the maximum whole-page read time.
+Disable independent expiry. The retirement worker must wait the full
+window from its first observation of a committed detach, then clear the
+prefix in pages and recheck after the longest possible upload time.
+Unreferenced uploads stay with the range. A counter mismatch between the
+database and destination stops deletion pending explicit operator
+reconciliation. Use a separate destination or read-only access for a
+restore rehearsal.
+
 ## Pool math
 
 ```

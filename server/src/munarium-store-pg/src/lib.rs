@@ -102,6 +102,7 @@ pub mod idempotency;
 pub mod inference;
 pub mod installation;
 pub mod interaction_archive;
+pub mod interaction_bodies;
 pub mod interactions;
 pub mod job_failure;
 pub mod jobs;

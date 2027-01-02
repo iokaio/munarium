@@ -128,6 +128,10 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_REPORT_AUDIT_BYTES` | bytes | 8388608 | no | yes | Target JSON byte limit per audit page with bodies. A single larger row is sent whole. Follow next_cursor even on short pages. |
 | `MUNARIUM_INTERACTION_ARCHIVE` | text | unset | no | yes | Separate Azure container, S3 bucket or GCS bucket for verified PostgreSQL audit exports before range expiry. Unset disables the worker. |
 | `MUNARIUM_INTERACTION_RETENTION_DAYS` | unsigned integer | unset | no | yes | Keep audit history indefinitely when unset. A positive number expires whole PostgreSQL ranges after this many days unless held or unfinished. |
+| `MUNARIUM_INTERACTION_BODY_STORE` | text | unset | no | yes | Dedicated container or bucket for audit bodies. Provision and enable it by range with audit-bodies. |
+| `MUNARIUM_INTERACTION_BODY_UPLOADS` | unsigned integer | unset | no | yes | Concurrent audit uploads. By default, fit their buffers into one quarter of audit memory. |
+| `MUNARIUM_INTERACTION_BODY_COLLECT_MS` | milliseconds | 0 | no | yes | Optional delay before grouping ready audit completions for object storage. |
+| `MUNARIUM_INTERACTION_BODY_TIMEOUT_MS` | milliseconds | 5000 | no | yes | Deadline for an audit object operation or a whole page of body reads. Must be shorter than the recovery window. |
 | `MUNARIUM_INTERACTION_BODY_MAX` | bytes | 32768 | no | yes | Maximum interaction body stored verbatim before Server stores a summary. |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | seconds | 86400 | no | yes | Retention period for idempotency records. Zero keeps them indefinitely. |
 | `MUNARIUM_IDENTITY_RETENTION_DAYS` | unsigned integer | unset | no | yes | Days that Server keeps expired access tokens, receipts of application operations and the application audit history. Unset keeps them indefinitely. |

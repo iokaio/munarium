@@ -549,6 +549,7 @@ pub async fn capture(
         // Original downloads still require admission before the first byte.
         let admission = !read || route == crate::original_api::ROUTE;
         let row = InteractionRecord {
+            captured: [false; 2],
             tenant_id: tenant_id.clone(),
             uid: uid.clone(),
             session_id: None,
@@ -621,6 +622,7 @@ pub async fn capture(
                 axum::http::HeaderValue::from_str(&request_id)
                     .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
             );
+            let mut verbatim = false;
             let record = (!mcp_inner).then(|| InteractionRecord {
                 tenant_id,
                 uid,
@@ -633,7 +635,8 @@ pub async fn capture(
                 collection_ids: None,
                 token_jti,
                 owner,
-                request: interactions::body_json(&req_bytes, cap),
+                request: interactions::capture(&req_bytes, cap, &mut verbatim),
+                captured: [verbatim, false],
                 response: None, // filled at end of stream: streamed marker + byte count
                 status: Some(res_parts.status.as_u16() as i32),
                 latency_ms: 0, // measured at stream end by the wrapper
@@ -724,6 +727,7 @@ pub async fn capture(
         let redact = private || credentials || meta.redact_response;
         // Arm the interaction before the first await after dispatch, so a
         // cancelled response read still records the completed operation.
+        let mut verbatim = false;
         let mut audit = CompletedInteraction {
             state: &state,
             record: (!mcp_inner).then(|| InteractionRecord {
@@ -743,8 +747,9 @@ pub async fn capture(
                 } else if private {
                     Some(interactions::redacted())
                 } else {
-                    file_summary.or_else(|| interactions::body_json(&req_bytes, cap))
+                    file_summary.or_else(|| interactions::capture(&req_bytes, cap, &mut verbatim))
                 },
+                captured: [verbatim, false],
                 response: None,
                 status: Some(res_parts.status.as_u16() as i32),
                 latency_ms,
@@ -762,7 +767,7 @@ pub async fn capture(
             } else if redact {
                 Some(interactions::redacted())
             } else {
-                interactions::body_json(&res_bytes, cap)
+                interactions::capture(&res_bytes, cap, &mut record.captured[1])
             };
         }
         record_http_metrics(
@@ -1252,6 +1257,7 @@ where
                 && path != "/mmp.v1.ProviderService/ProviderHealth"
             {
                 let row = InteractionRecord {
+                    captured: [false; 2],
                     tenant_id: tenant_id.clone(),
                     uid: uid.clone(),
                     request_id: request_id.clone(),
@@ -1319,6 +1325,7 @@ where
 
                 let owner = interactions::client::owner(token_jti.as_deref(), &uid);
                 let record = InteractionRecord {
+                    captured: [false; 2],
                     tenant_id,
                     uid,
                     session_id: meta.session_id,

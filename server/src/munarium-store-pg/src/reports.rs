@@ -314,6 +314,7 @@ pub struct Interaction {
     pub latency_ms: Option<i32>,
     pub request: Option<Value>,
     pub response: Option<Value>,
+    pub body_links: Option<Value>,
     pub created_at: String,
 }
 
@@ -333,7 +334,8 @@ pub async fn interactions(
         "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
                 token_jti, status, latency_ms,
                 CASE WHEN $12 THEN request END AS request,
-                CASE WHEN $12 THEN response END AS response, created_at::text
+                CASE WHEN $12 THEN response END AS response, created_at::text,
+                CASE WHEN $12 THEN body_links END AS body_links
            FROM audit_interactions
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR uid = $2)

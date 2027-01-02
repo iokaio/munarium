@@ -29,6 +29,10 @@ class RetentionInventoryTests(unittest.TestCase):
             (directory / "9999_retention_negative_control.sql").write_text(sql, encoding="utf-8")
             return checker.schema(directory)
 
+    def test_added_audit_column_reaches_attached_history(self):
+        actual = self.changed_schema("ALTER TABLE interactions ADD COLUMN future_key text;")
+        self.assertEqual("text", actual["interactions_prior"]["columns"]["future_key"])
+
     def test_repository_inventory(self):
         self.assertEqual([], self.errors())
 

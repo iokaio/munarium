@@ -89,6 +89,7 @@ def audit_conversion(statement: str, result: dict[str, dict], step: int, origin:
         if "interactions" in result:
             raise ValueError("duplicate audit parent")
         result["interactions"] = {"columns": dict(result["interactions_prior"]["columns"]), "origin": origin}
+        result["interactions_prior"]["parent"] = "interactions"
     return step + 1
 
 

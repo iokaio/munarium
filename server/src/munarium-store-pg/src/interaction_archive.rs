@@ -75,11 +75,13 @@ impl Lease {
         }
         let query = format!(
             "WITH page AS (
-            SELECT tenant_id,id,created_at,row_to_json(r)::text AS body
+            SELECT tenant_id,id,created_at,row_to_json(r)::text AS body,
+            coalesce((body_links->'request'->>'len')::bigint,0)
+            + coalesce((body_links->'response'->>'len')::bigint,0) AS extra
             FROM {} r WHERE ($1::text IS NULL OR (tenant_id,id,created_at)>($1,$2,$3))
             ORDER BY tenant_id,id,created_at LIMIT 256
         ), sized AS (
-            SELECT *,sum(octet_length(body)+1) OVER (ORDER BY tenant_id,id,created_at) AS bytes,
+            SELECT *,sum(octet_length(body)+extra+1) OVER (ORDER BY tenant_id,id,created_at) AS bytes,
             row_number() OVER (ORDER BY tenant_id,id,created_at) AS ordinal FROM page
         ) SELECT tenant_id,id,created_at,body FROM sized
             WHERE bytes<=$4 OR ordinal=1 ORDER BY tenant_id,id,created_at",

@@ -44,6 +44,7 @@
 )]
 
 pub mod artifacts;
+pub mod audit_bodies;
 pub use artifacts::ObjectArtifactStore;
 
 pub mod inspect;

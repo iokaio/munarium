@@ -33,6 +33,15 @@ pub(crate) async fn sweep(pool: &PgPool, metrics: &Metrics, retention: Option<u3
     metrics
         .audit_horizon
         .store(horizon.timestamp() as u64, Ordering::Relaxed);
+    // The partitioned parent needs its own sample after conversion or
+    // attachment. Run outside the preparation transaction. A concurrent
+    // attachment leaves a newer generation for the next pass.
+    if munarium_store_pg::interaction_bodies::analyze(pool)
+        .await
+        .is_err()
+    {
+        tracing::warn!("Audit parent statistics pending. Will retry on the next sweep.");
+    }
     use munarium_store_pg::partitions::{cleanup_audit, overdue_audit};
     loop {
         if let Some(days) = retention {

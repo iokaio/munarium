@@ -14,7 +14,8 @@ pub enum Phase {
     Cancel,
 }
 
-pub struct Entry<'a> {
+pub struct Entry<'a, L> {
+    pub links: Option<&'a L>,
     pub phase: Phase,
     pub tenant_id: &'a str,
     pub id: &'a str,
@@ -46,17 +47,17 @@ pub struct Entry<'a> {
 /// repeats after a lost connection and not after an entry that PostgreSQL
 /// refused. `lookup` reads the application and the subject of an entry without
 /// them from the record of its token.
-pub async fn insert<'a>(
+pub async fn insert<'a, L: serde::Serialize + Sync + 'a>(
     pool: &PgPool,
     instance_id: &'a str,
-    entries: impl IntoIterator<Item = Entry<'a>>,
+    entries: impl IntoIterator<Item = Entry<'a, L>>,
     lookup: bool,
 ) -> sqlx::Result<()> {
     let mut query = sqlx::QueryBuilder::new(
         "WITH input(tenant_id,id,uid,session_id,request_id,plane,method,
             runbook_ref,collection_ids,token_jti,request,response,status,latency_ms,
             instance_id,route_template,created_at,admission,admitted_as,cancelled,
-            application_id,grant_subject) AS (",
+            application_id,grant_subject,body_links) AS (",
     );
     query.push_values(entries, |mut b, item| {
         b.push_bind(item.tenant_id)
@@ -80,7 +81,8 @@ pub async fn insert<'a>(
             .push_bind(item.admitted_as)
             .push_bind(item.phase == Phase::Cancel)
             .push_bind(item.application_id)
-            .push_bind(item.grant_subject);
+            .push_bind(item.grant_subject)
+            .push_bind(item.links.map(sqlx::types::Json));
     });
     query.push(
         "), opened AS (
@@ -95,10 +97,10 @@ pub async fn insert<'a>(
          INSERT INTO interactions
            (tenant_id,id,uid,session_id,request_id,plane,method,runbook_ref,collection_ids,
             token_jti,request,response,status,latency_ms,instance_id,route_template,created_at,
-            application_id,grant_subject)
+            body_links,application_id,grant_subject)
          SELECT r.tenant_id,r.id,r.uid,r.session_id,r.request_id,r.plane,r.method,r.runbook_ref,
                 r.collection_ids,r.token_jti,r.request::jsonb,r.response::jsonb,r.status,r.latency_ms,r.instance_id,
-                r.route_template,r.created_at,",
+                r.route_template,r.created_at,r.body_links,",
     );
     query.push(if lookup {
         "coalesce(r.application_id,a.application_id),

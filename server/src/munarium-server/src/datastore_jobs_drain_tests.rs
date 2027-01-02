@@ -874,6 +874,7 @@ async fn lifecycle_stops_the_writer_even_when_a_sender_survives() {
 
 fn interaction(tenant: &str, index: usize) -> crate::interactions::InteractionRecord {
     crate::interactions::InteractionRecord {
+        captured: [false; 2],
         tenant_id: tenant.into(),
         uid: "shutdown-test".into(),
         session_id: None,

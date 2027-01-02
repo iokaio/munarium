@@ -7,6 +7,7 @@
 //! The memory store logs and discards records.
 
 pub(crate) mod archive;
+pub(crate) mod bodies;
 pub(crate) mod client;
 mod durable;
 #[cfg(test)]
@@ -38,13 +39,20 @@ fn fits_jsonb(v: &serde_json::Value) -> bool {
 
 /// Body capture cap comes from MUNARIUM_INTERACTION_BODY_MAX; bodies above it
 /// (or non-JSON bodies) are stored as a {sha256, bytes_len} summary.
+#[cfg(test)]
 pub fn body_json(body: &[u8], cap: usize) -> Option<serde_json::Value> {
+    capture(body, cap, &mut false)
+}
+
+pub(crate) fn capture(body: &[u8], cap: usize, captured: &mut bool) -> Option<serde_json::Value> {
+    *captured = false;
     if body.is_empty() {
         return None;
     }
     if body.len() <= cap {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
             if fits_jsonb(&v) {
+                *captured = true;
                 return Some(v);
             }
         }
@@ -85,6 +93,8 @@ pub struct InteractionRecord {
     /// The application of `token_jti`, when the request has read it. Without
     /// it the writer reads the issuance of an application token.
     pub owner: Option<Owner>,
+    /// Verbatim request and reply, distinguished before constructing a summary.
+    pub(crate) captured: [bool; 2],
     pub request: Option<serde_json::Value>,
     pub response: Option<serde_json::Value>,
     pub status: Option<i32>,
@@ -127,12 +137,17 @@ pub(crate) const FLUSH_LIMIT: std::time::Duration = std::time::Duration::from_mi
 pub type InteractionSender = Arc<InteractionQueue>;
 
 /// Interaction capture of one process: its queue, its writer and its counters.
+struct Inputs {
+    results: mpsc::UnboundedSender<Pending>,
+    openings: Option<mpsc::UnboundedSender<Pending>>,
+}
+
 pub struct InteractionQueue {
     // Absent without PostgreSQL, where no record is stored.
     admission: Option<durable::Admission>,
     // All handles share the only sender. Taking it closes admission even
     // when the writer is stuck acquiring a database connection.
-    sender: Mutex<Option<mpsc::UnboundedSender<Pending>>>,
+    sender: Mutex<Option<Inputs>>,
     pending: Arc<AtomicU64>,
     online: Arc<AtomicBool>,
     lifetime: tokio::sync::watch::Sender<()>,
@@ -141,7 +156,7 @@ pub struct InteractionQueue {
 }
 
 impl InteractionQueue {
-    fn sender(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Pending>>> {
+    fn sender(&self) -> std::sync::MutexGuard<'_, Option<Inputs>> {
         self.sender.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -155,7 +170,9 @@ impl InteractionQueue {
 
     fn accepting(&self) -> bool {
         self.online.load(Ordering::Acquire)
-            && self.sender().as_ref().is_some_and(|s| !s.is_closed())
+            && self.sender().as_ref().is_some_and(|s| {
+                !s.results.is_closed() && !s.openings.as_ref().is_some_and(|t| t.is_closed())
+            })
     }
 
     // A durable write already owns its byte reservation. Only legacy
@@ -169,6 +186,11 @@ impl InteractionQueue {
             return Err((mpsc::error::TrySendError::Full(()), value.row.tenant_id));
         }
         self.pending.fetch_add(1, Ordering::Relaxed);
+        let tx = if value.phase == Phase::Result {
+            &tx.results
+        } else {
+            tx.openings.as_ref().unwrap_or(&tx.results)
+        };
         tx.send(value).map_err(|e| {
             self.pending.fetch_sub(1, Ordering::Relaxed);
             (mpsc::error::TrySendError::Closed(()), e.0.row.tenant_id)
@@ -304,6 +326,7 @@ pub(crate) async fn start(
     instance_id: String,
     memory: &Arc<crate::body_budget::Budget>,
     body_max: usize,
+    storage: Option<bodies::Storage>,
 ) -> munarium_core::Result<InteractionSender> {
     let (space, admission) = match &pool {
         Some(pool) => {
@@ -320,18 +343,85 @@ pub(crate) async fn start(
         }
         None => (None, None),
     };
-    let (tx, mut rx) = mpsc::unbounded_channel::<Pending>();
+    let upload_space = storage
+        .as_ref()
+        .map(|store| {
+            let plan = store.settings();
+            memory
+                .reserve_exact(3 * plan.group_bytes * plan.concurrent_uploads)
+                .map_err(|_| {
+                    munarium_core::KernelError::InvalidInput(
+                        "insufficient audit upload memory".into(),
+                    )
+                })
+        })
+        .transpose()?;
+    let (results, rx) = mpsc::unbounded_channel::<Pending>();
+    let (openings, early) = if storage.is_some() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let tx = Inputs { results, openings };
     let online = Arc::new(AtomicBool::new(true));
     let available = online.clone();
     let pending = Arc::new(AtomicU64::new(0));
     let outstanding = pending.clone();
-    // The only receiver lives exactly as long as the writer, including
+    // Both receivers live exactly as long as the writer, including
     // cancellation on startup failure and unexpected task exit.
     let (lifetime, guard) = tokio::sync::watch::channel(());
     let counters = metrics.clone();
     let writer = workers.start(async move {
         let _guard = guard;
-        let _space=space;
+        let _space = (space, upload_space);
+        let writer = Writer {
+            pool,
+            metrics,
+            instance_id,
+            outstanding,
+            available,
+        };
+        // Cancellations stay behind their admissions. An upload cannot
+        // block unrelated requests waiting to enter the ledger.
+        if let Some(early) = early {
+            tokio::join!(writer.drain(early, None), writer.drain(rx, storage));
+        } else {
+            writer.drain(rx, None).await;
+        }
+    });
+    Ok(Arc::new(InteractionQueue {
+        admission,
+        online,
+        sender: Mutex::new(Some(tx)),
+        pending,
+        lifetime,
+        writer,
+        metrics: counters,
+    }))
+}
+
+struct Writer {
+    pool: Option<sqlx::PgPool>,
+    metrics: Arc<crate::metrics::Metrics>,
+    instance_id: String,
+    outstanding: Arc<AtomicU64>,
+    available: Arc<AtomicBool>,
+}
+
+impl Writer {
+    async fn drain(
+        &self,
+        mut rx: mpsc::UnboundedReceiver<Pending>,
+        storage: Option<bodies::Storage>,
+    ) {
+        let Self {
+            pool,
+            metrics,
+            instance_id,
+            outstanding,
+            available,
+        } = self;
         let mut rows = Vec::new();
         let mut deferred = None;
         loop {
@@ -348,13 +438,17 @@ pub(crate) async fn start(
                 continue;
             };
             rows.push(rec);
-            // Drain the ready prefix before taking a connection. Never
-            // delay a lone row or wait for a batch to fill.
+            if let Some(store) = storage.as_ref() {
+                let delay = store.settings().collect;
+                if !delay.is_zero() && !rx.is_closed() && rx.len() < BATCH_ROWS - 1 {
+                    tokio::time::sleep(delay).await;
+                }
+            }
             if !rx.is_empty() {
-                let mut bytes = rows[0].bytes(&instance_id);
+                let mut bytes = rows[0].bytes(instance_id);
                 while rows.len() < BATCH_ROWS && bytes < BATCH_BYTES {
                     let Ok(row) = rx.try_recv() else { break };
-                    let next = row.bytes(&instance_id);
+                    let next = row.bytes(instance_id);
                     if next > BATCH_BYTES - bytes {
                         deferred = Some(row);
                         break;
@@ -366,46 +460,55 @@ pub(crate) async fn start(
             // Never create an admission for a caller who already timed out
             // waiting for a previous batch. Completions survive disconnect.
             rows.retain(|item| {
-                let expired = item.phase == Phase::Admission && item.done.as_ref().is_some_and(|tx| tx.is_closed());
-                if expired {outstanding.fetch_sub(1,Ordering::Relaxed);}
+                let expired = item.phase == Phase::Admission
+                    && item.done.as_ref().is_some_and(|tx| tx.is_closed());
+                if expired {
+                    outstanding.fetch_sub(1, Ordering::Relaxed);
+                }
                 !expired
             });
-            if rows.is_empty(){continue}
+            if rows.is_empty() {
+                continue;
+            }
+            if let Some(store) = storage.as_ref() {
+                if bodies::prepare(store, pool, &mut rows).await.is_err() {
+                    for item in &mut rows {
+                        item.failed = true;
+                    }
+                }
+            }
             // A rejected statement rolls back the whole group. Keep each
             // good half together and acknowledge in submission order.
             let mut later = Vec::new();
             loop {
-                let ok = persist(pool, &instance_id, &rows, &available).await.is_ok();
+                let ok = !rows.iter().any(|r| r.failed)
+                    && persist(pool, instance_id, &rows, available).await.is_ok();
                 if !ok && rows.len() > 1 {
                     later.push(rows.split_off(rows.len() / 2));
                     continue;
                 }
                 for mut item in rows.drain(..) {
                     if !ok {
-                        metrics.export.loss(&item.row.tenant_id,true);
-                        metrics.inc("munarium_interactions_insert_failures_total",String::new());
-                        tracing::warn!(event.name = crate::logging::AUDIT_WRITE, "interaction write unconfirmed");
+                        metrics.export.loss(&item.row.tenant_id, true);
+                        metrics.inc("munarium_interactions_insert_failures_total", String::new());
+                        tracing::warn!(
+                            event.name = crate::logging::AUDIT_WRITE,
+                            "interaction write unconfirmed"
+                        );
                     }
-                    if ok || !rx.is_closed() { outstanding.fetch_sub(1,Ordering::Relaxed); }
-                    if let Some(done)=item.done.take(){
+                    if ok || !rx.is_closed() {
+                        outstanding.fetch_sub(1, Ordering::Relaxed);
+                    }
+                    if let Some(done) = item.done.take() {
                         drop(item);
-                        let _=done.send(ok);
+                        let _ = done.send(ok);
                     }
                 }
                 let Some(next) = later.pop() else { break };
                 rows = next;
             }
         }
-    });
-    Ok(Arc::new(InteractionQueue {
-        admission,
-        online,
-        sender: Mutex::new(Some(tx)),
-        pending,
-        lifetime,
-        writer,
-        metrics: counters,
-    }))
+    }
 }
 
 // Ambiguous connection loss must never mint a second identity. No connection
@@ -485,10 +588,11 @@ async fn insert(pool: &sqlx::PgPool, instance: &str, rows: &[Pending]) -> Result
     store::insert(pool, instance, rows.iter().map(entry), lookup).await
 }
 
-fn entry(item: &Pending) -> Entry<'_> {
+fn entry(item: &Pending) -> Entry<'_, bodies::Links> {
     let row = &item.row;
     Entry {
         phase: item.phase,
+        links: item.links.as_ref(),
         tenant_id: &row.tenant_id,
         id: &item.stamp.id,
         created_at: item.stamp.at,
@@ -522,6 +626,7 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
     // The current-thread runtime cannot drain until we yield. Two large
     // rows cannot share a statement, but the preceding small rows can.
     let row = |n: usize| InteractionRecord {
+        captured: [false; 2],
         tenant_id: "batch".into(),
         uid: "reader".into(),
         request_id: format!("r{n}"),

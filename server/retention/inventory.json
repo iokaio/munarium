@@ -1935,12 +1935,14 @@
         "instance_id": "text",
         "route_template": "text",
         "application_id": "text",
-        "grant_subject": "text"
+        "grant_subject": "text",
+        "body_links": "jsonb"
       },
       "content": "Pre-upgrade history attached as the oldest range. Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template. Application requests carry the application and subject when the matching issuance is known. Credential bodies are omitted or redacted. Retained indefinitely unless whole-range expiry is configured. A hold or pending admission defers expiry.",
       "json_content": {
         "request": "Inbound DTO/body including queries and source text; oversized capture becomes sha256/bytes_len.",
-        "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len."
+        "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len.",
+        "body_links": "Range and record IDs, immutable object IDs, offsets, lengths and digests for captured bodies."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "interactions",
@@ -1949,7 +1951,8 @@
         "src/munarium-store-pg/migrations/0016_interactions_instance.sql",
         "src/munarium-store-pg/migrations/0095_interactions_route_template.sql",
         "src/munarium-store-pg/migrations/0121_application_grants.sql",
-        "src/munarium-store-pg/migrations/0142_interaction_ranges.sql"
+        "src/munarium-store-pg/migrations/0142_interaction_ranges.sql",
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
       ]
     },
     "interactions": {
@@ -1972,12 +1975,14 @@
         "instance_id": "text",
         "route_template": "text",
         "application_id": "text",
-        "grant_subject": "text"
+        "grant_subject": "text",
+        "body_links": "jsonb"
       },
       "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template. Application requests carry the application and subject when the matching issuance is known. Credential bodies are omitted or redacted.",
       "json_content": {
         "request": "Inbound DTO/body including queries and source text; oversized capture becomes sha256/bytes_len.",
-        "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len."
+        "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len.",
+        "body_links": "Range and record IDs, immutable object IDs, offsets, lengths and digests for captured bodies."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "interactions",
@@ -1985,7 +1990,8 @@
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
         "src/munarium-store-pg/migrations/0016_interactions_instance.sql",
         "src/munarium-store-pg/migrations/0095_interactions_route_template.sql",
-        "src/munarium-store-pg/migrations/0121_application_grants.sql"
+        "src/munarium-store-pg/migrations/0121_application_grants.sql",
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
       ]
     },
     "collections": {
@@ -5139,6 +5145,59 @@
         "src/munarium-store-pg/migrations/0167_original_retirement.sql"
       ]
     },
+    "interaction_statistics": {
+      "columns": {
+        "singleton": "boolean",
+        "requested": "bigint",
+        "completed": "bigint"
+      },
+      "content": "Requested and analyzed parent generations, no tenant data.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
+      ]
+    },
+    "interaction_body_policy": {
+      "columns": {
+        "singleton": "boolean",
+        "destination": "text",
+        "installation": "uuid",
+        "external": "boolean",
+        "counter": "bigint",
+        "provisioned": "boolean",
+        "stopped": "boolean"
+      },
+      "content": "Dedicated destination fingerprint, installation ID and restore counter. Keep through every rollback.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
+      ]
+    },
+    "interaction_body_ranges": {
+      "columns": {
+        "prefix": "uuid",
+        "relation_name": "name",
+        "lower_at": "timestamptz",
+        "upper_at": "timestamptz",
+        "detached": "boolean",
+        "observed_at": "timestamptz",
+        "eligible_at": "timestamptz",
+        "recheck_at": "timestamptz",
+        "removed": "bigint",
+        "finished_at": "timestamptz"
+      },
+      "content": "Range bounds, random object prefix and deletion checkpoints. Detached prefixes cannot be reused.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
+      ]
+    },
     "evaluation_runs": {
       "columns": {
         "tenant_id": "text",
@@ -5467,6 +5526,22 @@
       "origins": [
         "src/munarium-core/src/platform.rs",
         "src/munarium-server/src/platform_records.rs"
+      ]
+    },
+    "audit_body_objects": {
+      "content": "Verbatim approved audit JSON grouped by tenant and range, including unreferenced uploads. Delete only after verified retirement and the recovery window.",
+      "policy": "interactions",
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "origins": [
+        "src/munarium-store-objects/src/audit_bodies.rs"
+      ]
+    },
+    "audit_archive_objects": {
+      "content": "Verified range copies with their complete audit bodies, independent of live range expiry. Retained by the archive operator.",
+      "policy": "interactions",
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "origins": [
+        "src/munarium-server/src/interactions/archive.rs"
       ]
     }
   }

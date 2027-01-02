@@ -375,6 +375,8 @@ async fn audit_page(
     // One snapshot keeps a concurrent capture or retention pass from
     // moving the boundary while a body page is being assembled.
     let db = pool(state)?;
+    let mut external = Vec::new();
+    let unavailable = || KernelError::Overloaded("audit body unavailable".into());
     let mut snapshot = if q.bodies {
         Some(reports::read_only(db).await?)
     } else {
@@ -382,7 +384,7 @@ async fn audit_page(
     };
     let mut after = page.after.clone();
     let mut entries = Vec::new();
-    let mut entry_bytes = 0;
+    let mut entry_bytes = 0usize;
     let mut result = dto::AuditResponse {
         entries: Vec::new(),
         next_cursor: None,
@@ -419,23 +421,28 @@ async fn audit_page(
             None => reports::interactions(db, tenant, &read).await,
         }?;
         let count = rows.len();
-        let items = rows.into_iter().map(|row| dto::AuditEntryDto {
-            id: row.id,
-            uid: row.uid,
-            session_id: row.session_id,
-            request_id: row.request_id,
-            plane: row.plane,
-            method: row.method,
-            runbook_ref: row.runbook_ref,
-            token_jti: row.token_jti,
-            status: row.status,
-            latency_ms: row.latency_ms,
-            request: row.request,
-            response: row.response,
-            created_at: row.created_at,
+        let items = rows.into_iter().map(|row| {
+            (
+                dto::AuditEntryDto {
+                    id: row.id,
+                    uid: row.uid,
+                    session_id: row.session_id,
+                    request_id: row.request_id,
+                    plane: row.plane,
+                    method: row.method,
+                    runbook_ref: row.runbook_ref,
+                    token_jti: row.token_jti,
+                    status: row.status,
+                    latency_ms: row.latency_ms,
+                    request: row.request,
+                    response: row.response,
+                    created_at: row.created_at,
+                },
+                row.body_links,
+            )
         });
         if !q.bodies {
-            entries.extend(items);
+            entries.extend(items.map(|(entry, _)| entry));
             result.next_cursor =
                 page.finish(&mut entries, |row| (row.created_at.clone(), row.id.clone()))?;
             if entries.len() == size {
@@ -443,7 +450,7 @@ async fn audit_page(
             }
             break;
         }
-        for (i, entry) in items.take(batch).enumerate() {
+        for (i, (entry, links)) in items.take(batch).enumerate() {
             let more = i + 1 < count;
             let key = (entry.created_at.clone(), entry.id.clone());
             let envelope = dto::AuditResponse {
@@ -455,10 +462,25 @@ async fn audit_page(
                 },
                 next_before: (more || entries.len() + 1 == size).then(|| entry.created_at.clone()),
             };
-            entry_bytes += usize::from(!entries.is_empty()) + json_bytes(&entry)?;
+            let links = links
+                .map(|v| crate::interactions::bodies::Links::decode(v, &entry.id))
+                .transpose()
+                .map_err(|_| unavailable())?;
+            let mut bytes = json_bytes(&entry)?;
+            if let Some(ref links) = links {
+                bytes = links.adjust(bytes).map_err(|_| unavailable())?;
+            }
+            entry_bytes = entry_bytes
+                .saturating_add(usize::from(!entries.is_empty()))
+                .saturating_add(bytes);
             // Always make progress. Never split an oversized first row.
-            if !entries.is_empty() && entry_bytes + json_bytes(&envelope)? > state.audit_bytes {
+            if !entries.is_empty()
+                && entry_bytes.saturating_add(json_bytes(&envelope)?) > state.audit_bytes
+            {
                 break 'batches;
+            }
+            if let Some(links) = links {
+                external.push((entries.len(), links));
             }
             entries.push(entry);
             after = Some(key);
@@ -472,6 +494,31 @@ async fn audit_page(
         tx.commit()
             .await
             .map_err(|e| KernelError::Storage(e.to_string()))?;
+    }
+    // No database snapshot or partition lock across network I/O. An
+    // unavailable page returns neither partial entries nor a cursor.
+    if !external.is_empty() {
+        let store = state.audit_bodies.as_ref().ok_or_else(unavailable)?;
+        tokio::time::timeout(store.settings().read_timeout, async {
+            let mut ranges = Vec::new();
+            for (index, links) in external {
+                let entry = &mut entries[index];
+                links
+                    .hydrate(store, tenant, &mut entry.request, &mut entry.response)
+                    .await
+                    .map_err(|_| unavailable())?;
+                ranges.push(links.range);
+            }
+            let valid: bool = munarium_store_pg::interaction_bodies::attached(db, &ranges)
+                .await
+                .map_err(|_| unavailable())?;
+            if !valid {
+                return Err(unavailable());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| unavailable())??;
     }
     result.entries = entries;
     Ok(result)
