@@ -95,6 +95,7 @@ impl RowSet {
         self.len == 0
     }
 
+    #[cfg(feature = "lexical-tantivy")]
     pub(crate) fn resident_bytes(&self) -> usize {
         self.words.len() * 8
     }

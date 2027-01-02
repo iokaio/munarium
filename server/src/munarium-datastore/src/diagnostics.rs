@@ -46,6 +46,7 @@ impl CandidateDiagnostics {
 
     /// The work of one search over several artifacts. A figure that one of
     /// them does not report stays unknown.
+    #[cfg(feature = "lexical-tantivy")]
     pub(crate) fn of_parts<'a>(
         requested: usize,
         parts: impl Iterator<Item = &'a Self> + Clone,

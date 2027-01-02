@@ -1206,6 +1206,8 @@ pub struct OpenShard {
     /// Absent from older artifacts.
     documents: Option<DocumentTable>,
     parts: Option<PartList>,
+    // All builds read the build specification. Only multipart lexical search compares it.
+    #[cfg_attr(not(feature = "lexical-tantivy"), allow(dead_code))]
     reading: Option<Reading>,
     #[cfg(feature = "lexical-tantivy")]
     lexical: Option<crate::lexical::TantivyLexicalIndex>,
@@ -1586,11 +1588,13 @@ impl OpenShard {
         self.parts.as_ref().map_or(&[], |list| &list.parts)
     }
 
+    #[cfg(feature = "lexical-tantivy")]
     pub(crate) fn reading(&self) -> Option<&Reading> {
         self.reading.as_ref()
     }
 
     /// Passages of the whole index that this artifact heads.
+    #[cfg(feature = "lexical-tantivy")]
     pub(crate) fn index_passages(&self) -> Option<u64> {
         self.parts.as_ref().map(|list| list.passages)
     }
@@ -1614,6 +1618,7 @@ impl OpenShard {
         self.records.len()
     }
 
+    #[cfg(feature = "lexical-tantivy")]
     pub(crate) fn table(&self) -> &Records {
         &self.records
     }

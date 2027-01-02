@@ -201,6 +201,7 @@ impl Records {
     }
 
     /// The documents that have one of `rows`, or any row at all.
+    #[cfg(feature = "lexical-tantivy")]
     pub(crate) fn sources_in(&self, rows: Option<&RowSet>) -> Vec<&str> {
         let Some(rows) = rows else {
             return self.sources.iter().map(String::as_str).collect();
