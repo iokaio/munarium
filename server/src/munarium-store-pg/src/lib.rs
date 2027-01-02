@@ -66,6 +66,7 @@ pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
 pub mod audit_refusals;
+pub mod authoring_drafts;
 pub mod budget;
 pub mod bulk;
 pub mod capacity;
