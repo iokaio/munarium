@@ -4,7 +4,8 @@
 --
 -- `munarium-server migrate --prepare` can have made the column before. Then
 -- old rows get their numbers from a sequence of their own, below those of new
--- rows, and a valid check makes a scan for NOT NULL unnecessary.
+-- rows, and a valid check makes a scan for NOT NULL unnecessary. Server removes
+-- that check and that sequence after the last migration.
 CREATE SEQUENCE IF NOT EXISTS gate_findings_finding_id_seq;
 ALTER TABLE gate_findings ADD COLUMN IF NOT EXISTS finding_id BIGINT NOT NULL
     DEFAULT nextval('gate_findings_finding_id_seq');
@@ -13,17 +14,11 @@ DO $$
 BEGIN
     IF EXISTS (SELECT FROM pg_constraint
                 WHERE conrelid = 'gate_findings'::regclass
-                  AND conname = 'gate_findings_prepared') THEN
-        IF EXISTS (SELECT FROM pg_constraint
-                    WHERE conrelid = 'gate_findings'::regclass
-                      AND conname = 'gate_findings_prepared' AND NOT convalidated) THEN
-            UPDATE gate_findings SET finding_id = nextval('gate_findings_prepared_seq')
-             WHERE finding_id IS NULL;
-        END IF;
-        ALTER TABLE gate_findings ALTER COLUMN finding_id SET NOT NULL;
-        ALTER TABLE gate_findings DROP CONSTRAINT gate_findings_prepared;
-        DROP SEQUENCE gate_findings_prepared_seq;
+                  AND conname = 'gate_findings_prepared' AND NOT convalidated) THEN
+        UPDATE gate_findings SET finding_id = nextval('gate_findings_prepared_seq')
+         WHERE finding_id IS NULL;
     END IF;
+    ALTER TABLE gate_findings ALTER COLUMN finding_id SET NOT NULL;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS gate_finding_identity ON gate_findings(tenant_id, finding_id);
 

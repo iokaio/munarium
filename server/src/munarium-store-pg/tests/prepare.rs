@@ -240,6 +240,18 @@ async fn update(options: PgConnectOptions, way: Way, filled: bool) -> (Vec<Strin
             reader.rollback().await.unwrap();
         });
     }
+    if way == Way::Prepared {
+        // This process ends after the last migration. The next start does the rest.
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let left: bool = sqlx::query_scalar(
+            "SELECT to_regclass('gate_findings_prepared_seq') IS NOT NULL
+                AND EXISTS (SELECT FROM pg_constraint WHERE conname = 'gate_findings_prepared')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(left);
+    }
     migrate::run(&mut conn, None, false).await.unwrap();
     assert!(migrate::complete(&mut conn).await.unwrap());
     let schema = sqlx::query_scalar(SCHEMA).fetch_all(&pool).await.unwrap();

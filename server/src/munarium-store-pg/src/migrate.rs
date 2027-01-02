@@ -367,6 +367,7 @@ async fn apply_pending(
     adopt_former(conn).await?;
     let status = status(conn).await?;
     if status.pending.is_empty() {
+        prepare::finish(conn, lock_wait).await?;
         return Ok(status);
     }
     // The lock protects the same check reported by --check. Refuse
@@ -433,7 +434,7 @@ async fn update(
             apply(conn, migration, status.needs_update()).await?;
         }
     }
-    Ok(())
+    prepare::finish(conn, lock_wait).await
 }
 
 /// Sets the longest wait for a lock in this session: that of the caller, or

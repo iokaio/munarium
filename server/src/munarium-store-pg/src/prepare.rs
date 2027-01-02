@@ -197,6 +197,29 @@ async fn work(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<()
     Ok(())
 }
 
+/// Removes the aids of the preparation that 0118 has used. The process that
+/// migrates calls this also when nothing is pending, because an earlier one can
+/// have ended before it came to this.
+pub(crate) async fn finish(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<()> {
+    let left: bool =
+        sqlx::query_scalar("SELECT to_regclass('gate_findings_prepared_seq') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(storage_err)?;
+    if !left {
+        return Ok(());
+    }
+    migrate::limit_wait(conn, lock_wait).await?;
+    brief(
+        conn,
+        118,
+        "ALTER TABLE gate_findings DROP CONSTRAINT IF EXISTS gate_findings_prepared;
+         DROP SEQUENCE gate_findings_prepared_seq",
+    )
+    .await
+    .map_err(storage_err)
+}
+
 /// The changes of the catalog, in the order of the migrations. Each one names
 /// few tables and reads no rows.
 fn columns() -> Result<Vec<(i64, String)>> {
