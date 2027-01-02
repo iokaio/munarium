@@ -372,12 +372,12 @@ autoscaler acts. Let such a tool ignore `spec.replicas` of the Deployment.
   memory for reuse, so the use does not fall with the load.
 - `behavior` and `metrics` are rendered verbatim (`autoscaling/v2`).
 
-**Database connections.** Each Server process has its own pool and one
-connection for its heartbeat. One more connection renews all its runbook leases
+**Database connections.** Each Server process has its own pool, one
+connection for its heartbeat and up to two for its own work on tables. One more connection renews all its runbook leases
 and opens only while a run executes. Server chooses the size of the pool from its
 processors and from what PostgreSQL permits, unless `MUNARIUM_DB_MAX_CONNS` is set
 ([pool math](../../../docs/ops/clustering.md#pool-math)). Allow at least
-12 primary connections per process for a pool of 10, or 13 on each serving
+14 primary connections per process for a pool of 10, or 15 on each serving
 pod that joins the Code Mode queue. Of those 10, eight serve requests and two
 serve seals on a queue participant. Set at least four connections in that
 budget with a worker. With `compute.enabled`, the notes budget

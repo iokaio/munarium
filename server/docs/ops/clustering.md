@@ -293,7 +293,8 @@ restore rehearsal.
 ## Pool math
 
 ```
-Servers × (MUNARIUM_DB_MAX_CONNS + 2)
+Servers × (MUNARIUM_DB_MAX_CONNS + 4)
+    + Servers with MUNARIUM_DATABASE_DIRECT_URL, twice with an audit archive
     + Servers participating in the Code Mode queue
     + audit export connections across all Servers
     < usable PostgreSQL connections
@@ -304,17 +305,19 @@ separately, including the overlap during a rolling update.
 
 Count the maximum during an update at every deployment level. Add groups
 separately if they have different pool sizes. Each Server allows two extra
-connections for its heartbeat and runbook leases. With
-`MUNARIUM_DATABASE_DIRECT_URL` it also allows one for the work on its tables,
-and one more with an audit archive (`table_work`). A Server with MCP enabled
+connections for its heartbeat and runbook leases, and two for its own work on
+tables: one for the claims and their indexes, one for the session turns
+(`table_work`). With `MUNARIUM_DATABASE_DIRECT_URL`, `table_work` has one more
+for the daily work on the ledger and the audit, and another with an audit
+archive. A Server with MCP enabled
 and a compute worker configured reserves one more for [queue claims](code-mode.md#changing-queue-policy).
 
 With a Code Mode worker, Server reserves one in eight of
 `MUNARIUM_DB_MAX_CONNS` for seal transactions, rounded up, with a minimum of
 two. At least two ordinary request connections must remain. Server refuses
 to start with a worker if the budget is below four. For a budget of 10,
-eight serve requests and two serve seals. Allow 13 primary connections on
-that Server and 12 on each other Server before audit export.
+eight serve requests and two serve seals. Allow 15 primary connections on
+that Server and 14 on each other Server before audit export.
 
 In `GET /v1/reports/scale`, add `sizing.database.pool_connections` (ordinary
 requests) and the entries in `sizing.database.other_connections`. The latter

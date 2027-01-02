@@ -15,7 +15,7 @@ use crate::{
     claim_values::DEFINITION,
     gate_reads::{CLAIMS_OF_KEY, CLAIMS_OF_SUBJECT},
     session_ranges::{
-        additions, connect, copy_rights, limit_lock, older_server, run, take_work, Ours,
+        additions, copy_rights, limit_lock, older_server, open_own, run, take_work, Ours,
     },
     storage_err,
 };
@@ -101,7 +101,7 @@ pub async fn prepare(
     if found > 0 && analyzed {
         return Ok(Parts::Ready(found as usize));
     }
-    let mut conn = connect(pool, direct).await?;
+    let mut conn = open_own(pool, direct).await?;
     let result = prepare_on(&mut conn, parts).await;
     // Its lock and its settings end with the session.
     conn.close().await.map_err(storage_err)?;

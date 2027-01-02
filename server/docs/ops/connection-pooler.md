@@ -128,14 +128,15 @@ client per Server in the Code Mode queue. Include the pods that overlap in
 an update. With a budget of 40, 35 clients serve requests and five serve seals.
 For 50 participating Servers, allow
 2,150 clients before [audit export](audit-export.md). If enabled, add one
-per destination and one coordinator per Server.
+per destination and one coordinator per Server. The `table_work` of the scale
+report does not pass through PgBouncer; it is in the sum below.
 
 The sessions behind PgBouncer have to fit into PostgreSQL:
 
 ```text
 default_pool_size × PgBouncer instances
   + one direct connection for each Server that starts at the same time
-  + one for the table work of each Server, two with an audit archive
+  + three for the table work of each Server, four with an audit archive
   + monitoring, backup and administration
   < max_connections
 ```

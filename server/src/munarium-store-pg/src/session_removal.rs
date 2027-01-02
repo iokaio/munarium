@@ -8,7 +8,7 @@
 //! the detached table is dropped after that, also by another Server.
 use crate::{
     session_ranges::{
-        closed_ranges, connect, id_at, limit_lock, older_server, outcome, run, take_work, Ranges,
+        closed_ranges, id_at, limit_lock, older_server, open_own, outcome, run, take_work, Ranges,
         CAPABILITY, WORK,
     },
     storage_err,
@@ -210,7 +210,7 @@ pub async fn remove_old(
     direct: Option<&PgConnectOptions>,
     days: i32,
 ) -> Result<Vec<Found>> {
-    let mut conn = connect(pool, direct).await?;
+    let mut conn = open_own(pool, direct).await?;
     let result = remove_old_on(&mut conn, days, WAIT).await;
     conn.close().await.map_err(storage_err)?;
     result

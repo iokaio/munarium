@@ -51,7 +51,7 @@ async fn in_ranges(order: &str) -> Option<(Database, PgStore)> {
 
 /// One look. A range that was ready for `wait` is removed.
 async fn look_after(store: &PgStore, wait: Duration) -> Vec<Found> {
-    let mut conn = connect(store.pool(), None).await.unwrap();
+    let mut conn = open_own(store.pool(), None).await.unwrap();
     let found = remove_old_on(&mut conn, DAYS, wait).await.unwrap();
     conn.close().await.unwrap();
     found
@@ -276,7 +276,7 @@ async fn nothing_goes_beside_an_older_server_and_a_stopped_removal_is_finished()
     .await;
     // The Server stops between the removal and the drop of the table.
     look_after(&store, WAIT).await;
-    let mut conn = connect(pool, None).await.unwrap();
+    let mut conn = open_own(pool, None).await.unwrap();
     let first = closed_ranges(&mut conn).await.unwrap();
     let (range, from, to) = first.iter().find(|(name, _, _)| name == FIRST).unwrap();
     assert_eq!(

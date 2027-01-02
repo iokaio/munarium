@@ -1709,19 +1709,24 @@ class ScalingTests(unittest.TestCase):
 
         default = notes()
         self.assertIn("Up to 3 Server processes", default)
-        self.assertIn("at most 36 connections together.", default)
-        self.assertIn("one connection for its heartbeat", default)
+        self.assertIn("at most 42 connections together.", default)
+        self.assertIn("one connection for its heartbeat and up to two for its own work on tables.", default)
         self.assertIn("Server chooses a larger pool", default)
         self.assertIn("One more connection renews all its leases and is open only while a run executes.", default)
         self.assertNotIn("one more for each runbook execution", default)
         # Six serving pods and a quarter more in an update, one builder and one more.
         full = notes(*self.AUTO, "--set", "builder.enabled=true")
         self.assertIn("Up to 10 Server processes can run at the same time: 6 serving, 1 building and 3 more", full)
-        self.assertIn("at most 120 connections together.", full)
+        self.assertIn("at most 140 connections together.", full)
         queue = notes(*self.AUTO, *COMPUTE, "--set", "builder.enabled=true")
         self.assertIn("Code Mode claims on each of the 8 serving pods", queue)
         self.assertIn("8 serve requests and 2 serve seals", queue)
-        self.assertIn("at most 128 connections together.", queue)
+        self.assertIn("at most 148 connections together.", queue)
+        # The work on tables passes a pooler by, so the notes count it apart.
+        self.assertNotIn("With a pooler", default)
+        pooled = notes("--set", "database.poolerSecretName=bouncer")
+        self.assertIn("allow up to 3 connections there for each process, 4 with an audit archive.", pooled)
+        self.assertIn("at most 42 connections together.", pooled)
         bounded = notes("--set", "strategy.rollingUpdate.maxSurge=0")
         self.assertIn("Up to 2 Server processes", bounded)
 

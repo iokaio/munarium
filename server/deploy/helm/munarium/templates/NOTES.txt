@@ -27,14 +27,18 @@ only behind a load balancer that terminates TLS.
 {{- $all := add $serving $builders $searches $extra }}
 
 Up to {{ $all }} Server processes can run at the same time: {{ $serving }} serving, {{ $builders }} building{{ if $searches }}, {{ $searches }} for searches{{ end }}
-and {{ $extra }} more during an update. Each opens a pool of connections and
-one connection for its heartbeat.
+and {{ $extra }} more during an update. Each opens a pool of connections,
+one connection for its heartbeat and up to two for its own work on tables.
 One more connection renews all its leases and is open only while a run executes.
 {{- if $claims }}
 Allow one more for Code Mode claims on each of the {{ $claims }} serving pods including surge.
 Of a budget of 10 on those pods, 8 serve requests and 2 serve seals. The minimum is 4.
 {{- end }}
-With a pool of 10, these processes use at most {{ add (mul $all 12) $claims }} connections together.
+With a pool of 10, these processes use at most {{ add (mul $all 14) $claims }} connections together.
+{{- if (.Values.database | default dict).poolerSecretName }}
+With a pooler, the work on tables goes to PostgreSQL itself: allow up to 3 connections there for each
+process, 4 with an audit archive.
+{{- end }}
 Add configured audit export connections separately.
 PostgreSQL's max_connections must be higher than that. Unless MUNARIUM_DB_MAX_CONNS
 is set, Server chooses a larger pool if its processors and max_connections allow

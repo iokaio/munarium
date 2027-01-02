@@ -351,11 +351,13 @@ impl Sizing {
                         .as_deref()
                         .is_none_or(|url| crate::settings::through_pooler(url, direct))
                 });
-                // Work on tables has connections of its own under the owner's address:
-                // the daily sweep, and the audit archive beside it.
-                let table_work = direct
-                    .as_ref()
-                    .map(|_| 1 + u32::from(set(crate::settings::INTERACTION_ARCHIVE)));
+                // Connections of a Server's own for work on tables, at most at once:
+                // one for the claims and their indexes and one for the session turns.
+                // With the owner's address also the daily sweep, and the audit
+                // archive beside it.
+                let table_work = 2 + direct.as_ref().map_or(0, |_| {
+                    1 + u32::from(set(crate::settings::INTERACTION_ARCHIVE))
+                });
                 // Without a pooler, requests come with the role of their own address.
                 let asked = if through_pooler {
                     direct
@@ -372,6 +374,10 @@ impl Sizing {
                 }
                 let mut others = vec![
                     ConnectionUse {
+                        part: "table_work",
+                        connections: table_work,
+                    },
+                    ConnectionUse {
                         part: "heartbeat",
                         connections: munarium_store_pg::upkeep::CONNECTIONS,
                     },
@@ -380,12 +386,6 @@ impl Sizing {
                         connections: crate::runbooks_api::runs::CONNECTIONS,
                     },
                 ];
-                if let Some(connections) = table_work {
-                    others.push(ConnectionUse {
-                        part: "table_work",
-                        connections,
-                    });
-                }
                 #[cfg(feature = "code-mode")]
                 let queue = set(crate::settings::COMPUTE_URL)
                     && std::env::var(crate::settings::MCP.name)
@@ -617,17 +617,28 @@ mod tests {
         assert_eq!(requests(64, 16 << 20), (512, "default"));
     }
 
-    /// Every pool, every use of the pool options, and every connection taken
-    /// out of a pool, is counted above or named here with its reason. Add a new
-    /// one to [`Sizing::resolve`] before it is added here.
+    /// Every pool, every use of the pool options, every `.connect()` and every
+    /// connection taken out of a pool is counted above or named here with its
+    /// reason. Add a new one to [`Sizing::resolve`] before it is added here.
     ///
-    /// Counted: `beside` opens the other pools; `table_work` opens those for
-    /// the owner's work on tables. In the store, `lib` opens the pool of the
-    /// requests with the options that `position` gives it.
+    /// Counted: `beside` opens the other pools. In the store, `lib` opens the
+    /// pool of the requests with the options that `position` gives it.
     ///
-    /// Open only while a Server starts, and closed before it serves: the two
-    /// other uses in the store's `lib`, which migrate under the owner's address,
-    /// beside an owner or through a pooler. `capacity` is this module's read.
+    /// Counted as `table_work`: the pools of `table_work`, for the daily sweep
+    /// and the audit archive, and the connections of two background tasks. One
+    /// task looks at the claims (`claim_values`, then `claim_parts`, then
+    /// `gate_reads`), the other at the session turns (`session_ranges`, then
+    /// `session_removal`); each has one connection at a time. `open_own` in the
+    /// store's `session_ranges` is the helper for such a connection.
+    ///
+    /// Open only while a Server starts, and closed before it serves, so not
+    /// counted: the two other uses in the store's `lib`, which migrate under the
+    /// owner's address, beside an owner or through a pooler, and the removal of
+    /// an old check by `session_ranges`. `capacity` is this module's read.
+    ///
+    /// Not database connections: syntax does not tell what `.connect()` is
+    /// called on; in `mcp_compute/links` and `mcp_compute/worker` it opens a
+    /// gRPC channel.
     ///
     /// Commands of their own process, which no serving process runs:
     /// `document_adoption`, `migrate`, `original_move`, `operator`, `audit-bodies`
@@ -649,13 +660,18 @@ mod tests {
                 "munarium-server/document_adoption.rs session::pool_options",
                 "munarium-server/evidence_reads.rs detach",
                 "munarium-server/interactions/bodies/settings.rs PgPool::connect",
+                "munarium-server/mcp_compute/links.rs .connect()",
                 "munarium-server/mcp_compute/registry.rs session::beside",
+                "munarium-server/mcp_compute/worker.rs .connect()",
                 "munarium-server/migrate.rs session::pool_options",
                 "munarium-server/original_move.rs session::pool_options",
                 "munarium-server/replica_fleet/operator.rs PgPoolOptions::new",
                 "munarium-server/runbooks_api/runs.rs session::beside",
                 "munarium-server/table_work.rs session::pool_options",
                 "munarium-store-pg/capacity.rs PgConnection::connect_with",
+                "munarium-store-pg/claim_parts.rs open_own",
+                "munarium-store-pg/claim_values.rs .connect()",
+                "munarium-store-pg/gate_reads.rs .connect()",
                 "munarium-store-pg/lib.rs session::pool_options",
                 "munarium-store-pg/lib.rs session::pool_options",
                 "munarium-store-pg/lib.rs session::pool_options",
@@ -666,6 +682,9 @@ mod tests {
                 "munarium-store-pg/position.rs session::pool_options",
                 "munarium-store-pg/session.rs PgPoolOptions::new",
                 "munarium-store-pg/session.rs PgPoolOptions::new",
+                "munarium-store-pg/session_ranges.rs .connect()",
+                "munarium-store-pg/session_ranges.rs open_own",
+                "munarium-store-pg/session_removal.rs open_own",
                 "munarium-store-pg/sources/original.rs detach",
                 "munarium-store-pg/upkeep.rs PgPoolOptions::new",
             ]
@@ -714,11 +733,17 @@ mod tests {
                 if call.method == "detach" {
                     self.0.push("detach".into());
                 }
+                if call.method == "connect" && call.args.is_empty() {
+                    self.0.push(".connect()".into());
+                }
                 visit::visit_expr_method_call(self, call);
             }
 
             fn visit_path(&mut self, path: &'ast syn::Path) {
                 let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+                if names.last().is_some_and(|name| name == "open_own") {
+                    self.0.push("open_own".into());
+                }
                 if let [.., owner, name] = names.as_slice() {
                     let opens = match owner.as_str() {
                         "PgPoolOptions" => name == "new",

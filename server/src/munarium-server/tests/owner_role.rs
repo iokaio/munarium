@@ -71,8 +71,9 @@ async fn check(base: String, database: String, role: String) {
 
     // The same endpoint: no pooler, and the owner's work is done.
     let server = Server::start(requests.as_str(), Some(owner.as_str()));
-    // The pool of 10, the heartbeat, the run leases and the work on the tables.
-    server.says("can open 13 primary connections");
+    // The pool of 10, the heartbeat, the run leases, and for the work on the
+    // tables two background tasks and the owner's daily sweep.
+    server.says("can open 15 primary connections");
     server.says("new collections cannot be created");
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
@@ -124,7 +125,9 @@ async fn check(base: String, database: String, role: String) {
         .execute(&mut db)
         .await
         .unwrap();
-    Server::start(requests.as_str(), None).says("set MUNARIUM_DATABASE_DIRECT_URL with the role");
+    let server = Server::start(requests.as_str(), None);
+    server.says("can open 14 primary connections");
+    server.says("set MUNARIUM_DATABASE_DIRECT_URL with the role");
 }
 
 async fn make_due(db: &mut PgConnection, ledger: i64) {

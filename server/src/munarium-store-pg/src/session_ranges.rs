@@ -250,7 +250,7 @@ pub async fn remove_old_check(pool: &PgPool, direct: Option<&PgConnectOptions>) 
 }
 
 /// Its lock on the work and its settings end with this connection.
-pub(crate) async fn connect(
+pub(crate) async fn open_own(
     pool: &PgPool,
     direct: Option<&PgConnectOptions>,
 ) -> Result<PgConnection> {
@@ -263,7 +263,7 @@ async fn on_own_connection(
     direct: Option<&PgConnectOptions>,
     width: Option<Width>,
 ) -> Result<Ranges> {
-    let mut conn = connect(pool, direct).await?;
+    let mut conn = open_own(pool, direct).await?;
     let result = async {
         let now = clock(&mut conn).await?;
         match width {
