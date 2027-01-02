@@ -157,10 +157,16 @@ until_ready
 suite=queue step_with_probes queue_image $((896 << 20))
 docker rm "$name" >/dev/null
 
-# The kernel may kill just the child or the whole worker. Docker retains
-# the latter result after the cgroup disappears.
+# The kernel may kill just the child or the whole worker. Docker usually
+# retains the latter result after the cgroup disappears. It can also report
+# only exit 137, and then the count of the whole host still shows the kill.
+# That count includes other processes, so it says nothing without the exit.
+# A count that cannot be read is empty and shows nothing.
+host_oom_kills() {
+  sed -n 's/^oom_kill \([0-9][0-9]*\)$/\1/p' /proc/vmstat 2>/dev/null || true
+}
 control_oom() {
-  local events=$1 state status killed code counted=false
+  local events=$1 before=$2 after state status killed code counted=false
   for _ in {1..20}; do
     if grep -qE '^oom_kill [1-9][0-9]*$' "$events" 2>/dev/null; then
       counted=true
@@ -179,6 +185,11 @@ control_oom() {
       exited)
         if [ "$killed" = true ]; then
           echo "96 MiB control: Docker recorded an OOM kill"
+          return 0
+        fi
+        after=$(host_oom_kills)
+        if [ "$code" = 137 ] && [ -n "$before" ] && [ -n "$after" ] && [ "$after" -gt "$before" ]; then
+          echo "96 MiB control: exit 137 and the host counted an OOM kill"
           return 0
         fi
         break
@@ -209,10 +220,11 @@ if [ "$version" = 2 ]; then
     sleep 0.1
   done
   test -f "$dir/admitted"
+  before=$(host_oom_kills)
   docker update --memory 96m --memory-swap 96m "$name" >/dev/null
   touch "$dir/send"
   wait "$control" || step_failed=true
-  if ! control_oom "$events" || [ "$step_failed" != true ]; then
+  if ! control_oom "$events" "$before" || [ "$step_failed" != true ]; then
     echo "the memory check does not see a container that is too small" >&2
     exit 1
   fi
