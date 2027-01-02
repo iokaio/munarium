@@ -42,6 +42,7 @@ It has no credentials. The logs and the backups beside it have test data only.
 | `turn_ranges.py` | Session turns in ranges: numbers of turns, the update from 1.6.0, removal and restore | 15 minutes |
 | `turn_ranges.py locks size` | Locks by number of ranges, and the conversion of a large table. These measure, so nothing else should run beside them | by `--sessions` and `--gigabytes` |
 | `retention_clock.py` | The removal of old turns with real times | three to four days |
+| `facts.py` | Fact reads while 1.6.0 and this Server write, before and after the claims are divided, and after a restore | 15 minutes, 11 of them for `owner` |
 
 Correctness does not depend on the speed of the machine, so these cases can run on a hosted runner.
 
@@ -53,3 +54,8 @@ Servers, so do not publish it.
 
 - A tool set that hides collections answers for a removed turn as for an unknown one:
   `set_policy_rechecks_old_cursors_receipts_and_sessions` in `mcp_tests.rs`.
+- In a pinned view, claims with equal numbers in a parent and its child stay in order:
+  `fact_reads::a_pinned_view_with_equal_numbers_stays_as_it_is` in `munarium-store-pg`.
+- Writes of a parent leave the past of its child as it was: `tests/lineage_numbers.rs` in `munarium-store-pg`.
+- A claim that replaces or disputes a fact ends the use of a certified answer:
+  `facts_require_live_claims_and_static_authority` in `certified_cases.rs`.
