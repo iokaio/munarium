@@ -56,10 +56,8 @@ fn api_path(job_id: &str, read: &str) -> String {
 }
 
 fn jobs_of(state: &AppState) -> Result<BuildJobs, KernelError> {
-    state
-        .pg_pool()
-        .map(|p| BuildJobs::new(p.clone()))
-        .ok_or_else(|| KernelError::InvalidInput("build jobs require the postgres store".into()))
+    let pool = crate::postgres_only::BUILD_JOBS.pool(state)?;
+    Ok(BuildJobs::new(pool.clone()))
 }
 
 fn muted(text: &str) -> String {

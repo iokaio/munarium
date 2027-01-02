@@ -150,6 +150,7 @@ mod platform_api;
 mod platform_identity;
 mod platform_records;
 mod platform_tls;
+mod postgres_only;
 mod providers_api;
 mod query_api;
 #[cfg(test)]

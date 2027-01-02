@@ -318,6 +318,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 - A Code Mode result with an unpaired surrogate now names that cause.
 
+- The [capability report](docs/api/capabilities.md#features-that-need-postgresql)
+  has a new field, `postgres_features`. It lists the features that need
+  PostgreSQL and says what the replica does with each of them. On the memory
+  store most are refused. Capability tokens are issued there without a record,
+  and provider settings last until the process ends.
+
 - PostgreSQL now releases the original download queue when a waiting
   replica goes silent for five seconds, even if its connection stays open.
 

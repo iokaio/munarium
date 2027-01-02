@@ -10910,7 +10910,8 @@
           "installation_id",
           "recovery_epoch",
           "continuity",
-          "capabilities"
+          "capabilities",
+          "postgres_features"
         ],
         "properties": {
           "capabilities": {
@@ -10943,6 +10944,13 @@
           "observed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "postgres_features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresFeature"
+            },
+            "description": "Features that need PostgreSQL, and what this replica does with them."
           },
           "recovery_epoch": {
             "type": [
@@ -16326,6 +16334,25 @@
           }
         }
       },
+      "PostgresFeature": {
+        "type": "object",
+        "required": [
+          "id",
+          "description",
+          "support"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "support": {
+            "$ref": "#/components/schemas/StoreSupport"
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "RFC 9457 problem details, extended with mesh members.\nFull registry: docs/api/errors.md.",
@@ -19272,6 +19299,16 @@
           "refused",
           "unreachable",
           "error"
+        ]
+      },
+      "StoreSupport": {
+        "type": "string",
+        "description": "What a caller can expect of a feature on the answering replica.",
+        "enum": [
+          "stored",
+          "refused",
+          "not_recorded",
+          "until_restart"
         ]
       },
       "StoredFindingDto": {

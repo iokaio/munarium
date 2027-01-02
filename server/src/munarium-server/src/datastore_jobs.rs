@@ -852,11 +852,7 @@ pub async fn enqueue_job(
 ) -> ApiResult<axum::Json<dto::IndexBuildJobDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_rw()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let kind = JobKind::parse(&req.kind)?;
     let target = match (
         kind,
@@ -970,11 +966,7 @@ pub async fn get_job(
     headers: axum::http::HeaderMap,
 ) -> ApiResult<axum::Json<dto::IndexBuildJobDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let job = BuildJobs::new(pool.clone())
         .get(&ctx.tenant_id, &job_id)
         .await?
@@ -997,11 +989,7 @@ pub async fn list_jobs(
     headers: axum::http::HeaderMap,
 ) -> ApiResult<axum::Json<dto::IndexBuildJobListResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     const LISTED: usize = 50;
     let mut jobs = BuildJobs::new(pool.clone())
         .list(&ctx.tenant_id, LISTED as i64 + 1)
@@ -1029,11 +1017,7 @@ pub async fn cancel_job(
 ) -> ApiResult<axum::Json<dto::OkResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_rw()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let cancelled = BuildJobs::new(pool.clone())
         .cancel(&ctx.tenant_id, &job_id)
         .await?;
@@ -1140,11 +1124,7 @@ pub async fn get_job_progress(
 ) -> ApiResult<axum::Json<dto::IndexBuildJobProgressDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     let job_id = path.parse()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let p = BuildJobs::new(pool.clone())
         .progress(&ctx.tenant_id, &job_id)
         .await?
@@ -1215,11 +1195,7 @@ pub async fn list_job_events(
 ) -> ApiResult<axum::Json<dto::IndexBuildJobEventsResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     let job = path.parse()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let limit = page.limit()?;
     let job_id = job.to_string();
     let after = match page.cursor.as_deref() {
@@ -1279,11 +1255,7 @@ pub async fn list_job_versions(
         .as_deref()
         .map(VersionCursor::parse)
         .transpose()?;
-    let pool = state.pg_pool().ok_or_else(|| {
-        ApiError::from(KernelError::InvalidInput(
-            "build jobs require the postgres store".into(),
-        ))
-    })?;
+    let pool = crate::postgres_only::BUILD_JOBS.pool(&state)?;
     let limit = page.limit()?;
     let history = BuildJobs::new(pool.clone())
         .version_history(&ctx.tenant_id, &job_id, cursor.as_ref(), limit)

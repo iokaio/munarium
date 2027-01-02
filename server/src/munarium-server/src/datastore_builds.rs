@@ -212,13 +212,7 @@ pub(crate) fn artifact_store_factory(
 impl AppState {
     /// A tenant-scoped mirror-build context.
     pub fn mirror_context(&self, tenant_id: &str) -> Result<MirrorContext> {
-        let pool = self.pg_pool().ok_or_else(|| {
-            KernelError::InvalidInput(
-                "index artifacts require the postgres store (MUNARIUM_STORE=postgres): the \
-                 catalog, bindings and attempts are all durable truth"
-                    .into(),
-            )
-        })?;
+        let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
         mirror_context(
             pool,
             &self.config.source_store,
@@ -644,9 +638,7 @@ pub(crate) async fn check_promotion(
     tenant_id: &str,
     index_version_id: &str,
 ) -> Result<()> {
-    let pool = state
-        .pg_pool()
-        .ok_or_else(|| KernelError::InvalidInput("promotion requires the postgres store".into()))?;
+    let pool = crate::postgres_only::INDEX_PROMOTION.pool(state)?;
 
     let env = state.deployment_environment_id();
     let expectations = sqlx::query(

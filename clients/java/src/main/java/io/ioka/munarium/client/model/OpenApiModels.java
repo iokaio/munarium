@@ -556,6 +556,7 @@ public final class OpenApiModels {
             @JsonProperty("coverage") String coverage,
             @JsonProperty("installation_id") String installationId,
             @JsonProperty("observed_at") String observedAt,
+            @JsonProperty("postgres_features") List<PostgresFeature> postgresFeatures,
             @JsonProperty("recovery_epoch") Long recoveryEpoch,
             @JsonProperty("report_version") Long reportVersion,
             @JsonProperty("tenant_id") String tenantId) {
@@ -2000,6 +2001,12 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PatternsResponse(
             @JsonProperty("patterns") List<PatternSummaryDto> patterns) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PostgresFeature(
+            @JsonProperty("description") String description,
+            @JsonProperty("id") String id,
+            @JsonProperty("support") String support) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Problem(

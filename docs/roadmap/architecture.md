@@ -92,9 +92,18 @@ has one implementation for each mode, and
 [one set of checks](../../server/src/munarium-store-pg/tests/console_audit.rs)
 runs against both.
 
+The features that still need PostgreSQL stand in
+[one list](../../server/src/munarium-server/src/postgres_only.rs). Their
+errors and a field of the
+[capability report](../../server/docs/api/capabilities.md#features-that-need-postgresql)
+come from it. A test calls every documented route on the memory store and
+fails if the list and the answers differ. Its
+[header](../../server/src/munarium-server/src/postgres_only_tests.rs) names
+what it cannot see. A feature leaves the list with its memory store.
+
 **Why it slows change.** A feature's schema, SQL and handler sit in two
 crates with no interface between them. Memory mode loses features one at a
-time, often without saying so. Most features still supply tenant conditions
+time. Most features still supply tenant conditions
 by hand.
 
 **Proposal.** Give each feature a store trait in a store crate, with a

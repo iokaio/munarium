@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tenant-scoped observations. No discovery, upstream requests or business writes.
+use crate::postgres_only::{self, PostgresFeature};
 use crate::{error::ApiError, state::AppState};
 use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
 use chrono::{DateTime, Utc};
@@ -25,6 +26,8 @@ pub(crate) struct CapabilityReport {
     recovery_epoch: Option<i64>,
     continuity: Continuity,
     capabilities: Vec<CapabilityObservation>,
+    /// Features that need PostgreSQL, and what this replica does with them.
+    postgres_features: Vec<PostgresFeature>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -345,6 +348,7 @@ async fn observe(state: &AppState, tenant_id: String) -> Result<CapabilityReport
             .iter()
             .map(|d| facts.observation(d, observed_at))
             .collect(),
+        postgres_features: postgres_only::report(facts.postgres),
     })
 }
 

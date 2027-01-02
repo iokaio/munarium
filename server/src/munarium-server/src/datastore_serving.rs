@@ -992,9 +992,7 @@ pub async fn op_rollout_set(
 }
 
 fn require_pool(state: &AppState) -> Result<&sqlx::PgPool> {
-    state.pg_pool().ok_or_else(|| {
-        KernelError::InvalidInput("the rollout selector requires the postgres store".into())
-    })
+    crate::postgres_only::ROLLOUT.pool(state)
 }
 
 // ---------------------------------------------------------------------------

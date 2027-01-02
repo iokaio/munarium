@@ -280,6 +280,8 @@ impl Modify for SecurityAddon {
         crate::capabilities::CapabilityReason,
         crate::capabilities::Coverage,
         crate::capabilities::Continuity,
+        crate::postgres_only::PostgresFeature,
+        crate::postgres_only::StoreSupport,
         crate::certified::CertifiedSetting,
         crate::certified::AnswerReview,
         crate::certified::AnswerPage,

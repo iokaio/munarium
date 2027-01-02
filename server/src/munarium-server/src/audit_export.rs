@@ -137,7 +137,7 @@ impl Export {
             return Ok(None);
         };
         if !postgres {
-            return Err("audit export requires PostgreSQL");
+            return Err(crate::postgres_only::AUDIT_EXPORT.error);
         }
         let data = tokio::fs::read(path)
             .await
@@ -261,7 +261,9 @@ impl Export {
     }
 
     pub fn start(self, state: &crate::state::AppState) -> Result<(), &'static str> {
-        let serving = state.pg_pool().ok_or("audit export requires PostgreSQL")?;
+        let serving = state
+            .pg_pool()
+            .ok_or(crate::postgres_only::AUDIT_EXPORT.error)?;
         let pool = munarium_store_pg::session::beside(serving, self.connections())
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with((*serving.connect_options()).clone());

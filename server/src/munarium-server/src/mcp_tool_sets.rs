@@ -545,9 +545,7 @@ fn ensure_writable(state: &crate::state::AppState) -> munarium_core::Result<&sql
         ));
     }
     state.pg_pool().ok_or_else(|| {
-        munarium_core::KernelError::Storage(
-            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
-        )
+        munarium_core::KernelError::Storage(crate::postgres_only::MCP_TOOL_SETS.error.into())
     })
 }
 
@@ -1514,9 +1512,7 @@ pub(crate) async fn load_tenant_snapshot(
     }
 
     let pool = state.pg_pool().ok_or_else(|| {
-        munarium_core::KernelError::Storage(
-            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
-        )
+        munarium_core::KernelError::Storage(crate::postgres_only::MCP_TOOL_SETS.error.into())
     })?;
     let states: Vec<(String, bool)> =
         sqlx::query_as("SELECT name,enabled FROM mcp_builtin_tool_set_states WHERE tenant_id=$1")
@@ -1614,9 +1610,7 @@ pub(crate) async fn load_set_history(
     }
 
     let pool = state.pg_pool().ok_or_else(|| {
-        munarium_core::KernelError::Storage(
-            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
-        )
+        munarium_core::KernelError::Storage(crate::postgres_only::MCP_TOOL_SETS.error.into())
     })?;
     type VerRow = (i64, Vec<String>, String);
     let versions: Vec<VerRow> = sqlx::query_as(
@@ -1740,9 +1734,7 @@ pub(crate) async fn apply_reviewed_change(
     }
 
     let pool = state.pg_pool().ok_or_else(|| {
-        ApplyToolSetError::StoreUnavailable(
-            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
-        )
+        ApplyToolSetError::StoreUnavailable(crate::postgres_only::MCP_TOOL_SETS.error.into())
     })?;
     apply_reviewed_change_pg(pool, tenant, change, actor_uid, decision_id).await
 }

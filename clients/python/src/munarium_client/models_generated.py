@@ -24,6 +24,7 @@ MonetaryBasis = str
 ProvenanceDto = str
 SeverityDto = str
 StatusState = str
+StoreSupport = str
 UsageSource = str
 Value = Any
 
@@ -452,6 +453,7 @@ class CapabilityReport(_Model):
     coverage: Coverage
     installation_id: str
     observed_at: str
+    postgres_features: list[PostgresFeature]
     recovery_epoch: int | None = None
     report_version: UInt32
     tenant_id: str
@@ -1665,6 +1667,12 @@ class PatternSummaryDto(_Model):
 
 class PatternsResponse(_Model):
     patterns: list[PatternSummaryDto]
+
+
+class PostgresFeature(_Model):
+    description: str
+    id: str
+    support: StoreSupport
 
 
 class Problem(_Model):

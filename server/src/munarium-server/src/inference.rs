@@ -213,9 +213,9 @@ impl InferenceRuntime {
     }
 
     fn pool(&self) -> Result<&PgPool> {
-        self.pool.as_ref().ok_or_else(|| {
-            KernelError::InvalidInput("inference requires the postgres store".into())
-        })
+        self.pool
+            .as_ref()
+            .ok_or_else(|| crate::postgres_only::INFERENCE.missing())
     }
 
     fn client(

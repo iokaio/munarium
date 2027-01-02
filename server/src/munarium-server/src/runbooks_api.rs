@@ -5,6 +5,7 @@
 //! event. Deliberately NOT a workflow engine (architecture.md §15.3).
 
 use crate::error::ApiError;
+pub(crate) use crate::postgres_only::pool;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -24,17 +25,6 @@ mod crash_tests;
 #[cfg(test)]
 #[path = "runbook_lock_tests.rs"]
 mod lock_tests;
-
-/// The pg pool or a uniform "this endpoint requires postgres" error — shared
-/// by every pg-only feature route (runbooks, sessions, ingest, reports) so
-/// they present one error contract.
-pub(crate) fn pool(state: &AppState) -> Result<&sqlx::PgPool> {
-    state.pg_pool().ok_or_else(|| {
-        KernelError::InvalidInput(
-            "this endpoint requires the postgres store (MUNARIUM_STORE=postgres)".into(),
-        )
-    })
-}
 
 /// Load by name (latest version) or exact name@version, with lifecycle
 /// status. Removed runbooks resolve only when `include_removed`.

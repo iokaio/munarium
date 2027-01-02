@@ -1510,9 +1510,7 @@ impl AppState {
     pub(crate) async fn pg_store_for(&self, tenant: &str) -> munarium_core::Result<PgStore> {
         match &self.ledger.stores {
             StoreRegistry::Pg(base) => Ok(base.with_tenant(tenant)),
-            StoreRegistry::Mem(_) => Err(munarium_core::KernelError::InvalidInput(
-                "this endpoint requires the postgres store (MUNARIUM_STORE=postgres)".into(),
-            )),
+            StoreRegistry::Mem(_) => Err(crate::postgres_only::missing()),
         }
     }
 
@@ -1703,11 +1701,7 @@ impl AppState {
     /// unchanged; the mode is carried on the handle so a later dispatch has
     /// somewhere to read it from.
     pub fn retrieval_for(&self, tenant_id: &str) -> Result<munarium_retrieval::Retrieval> {
-        let pool = self.pg_pool().ok_or_else(|| {
-            KernelError::InvalidInput(
-                "retrieval requires the postgres store (MUNARIUM_STORE=postgres)".into(),
-            )
-        })?;
+        let pool = crate::postgres_only::RETRIEVAL.pool(self)?;
         let mut pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
             pool.clone(),
             tenant_id,

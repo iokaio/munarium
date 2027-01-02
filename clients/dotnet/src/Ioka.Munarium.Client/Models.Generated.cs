@@ -533,6 +533,7 @@ public sealed record CapabilityReport
     [JsonPropertyName("coverage")] public required string Coverage { get; init; }
     [JsonPropertyName("installation_id")] public required string InstallationId { get; init; }
     [JsonPropertyName("observed_at")] public required string ObservedAt { get; init; }
+    [JsonPropertyName("postgres_features")] public required List<PostgresFeature> PostgresFeatures { get; init; }
     [JsonPropertyName("recovery_epoch")] public long? RecoveryEpoch { get; init; }
     [JsonPropertyName("report_version")] public required uint ReportVersion { get; init; }
     [JsonPropertyName("tenant_id")] public required string TenantId { get; init; }
@@ -2047,6 +2048,14 @@ public sealed record PatternsResponse
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record PostgresFeature
+{
+    [JsonPropertyName("description")] public required string Description { get; init; }
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("support")] public required string Support { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record Problem
 {
     [JsonPropertyName("actual")] public ulong? Actual { get; init; }
@@ -3423,6 +3432,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(PatternDetailResponse))]
 [JsonSerializable(typeof(PatternSummaryDto))]
 [JsonSerializable(typeof(PatternsResponse))]
+[JsonSerializable(typeof(PostgresFeature))]
 [JsonSerializable(typeof(Problem))]
 [JsonSerializable(typeof(PromiseDto))]
 [JsonSerializable(typeof(PromisesResponse))]

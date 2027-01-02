@@ -85,7 +85,7 @@ impl Quotas {
     fn database(&self) -> Result<&PgPool> {
         self.pool
             .as_ref()
-            .ok_or_else(|| KernelError::InvalidInput("quotas require PostgreSQL".into()))
+            .ok_or_else(|| crate::postgres_only::QUOTAS.missing())
     }
 
     /// One operator token per enabled tenant. Keep only its fingerprint.

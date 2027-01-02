@@ -17,6 +17,7 @@ pub type MonetaryBasis = String;
 pub type ProvenanceDto = String;
 pub type SeverityDto = String;
 pub type StatusState = String;
+pub type StoreSupport = String;
 pub type UsageSource = String;
 pub type Value = serde_json::Value;
 
@@ -675,6 +676,7 @@ pub struct CapabilityReport {
     pub coverage: Coverage,
     pub installation_id: String,
     pub observed_at: String,
+    pub postgres_features: Vec<PostgresFeature>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_epoch: Option<i64>,
     pub report_version: u32,
@@ -2572,6 +2574,15 @@ pub struct PatternSummaryDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatternsResponse {
     pub patterns: Vec<PatternSummaryDto>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostgresFeature {
+    pub description: String,
+    pub id: String,
+    pub support: StoreSupport,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
