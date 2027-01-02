@@ -167,6 +167,11 @@ mod trial {
         if args.get(1).is_some_and(|s| s == "fail") {
             return isolation::fail(&args[2]);
         }
+        if args.get(1).is_some_and(|s| s == "policy-failures") {
+            isolation::check_failures();
+            println!("native policy failure cases passed");
+            return;
+        }
         if args.len() == 1 {
             isolation::check_failures();
         }

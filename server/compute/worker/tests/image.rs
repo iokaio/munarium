@@ -155,6 +155,92 @@ fn wide(columns: usize) -> (Open, Vec<u8>) {
     (o, table)
 }
 
+async fn concurrent_full_tables(workloads: Vec<(Open, Vec<u8>, &'static [u8])>) {
+    use munarium_compute_wire::v2::transfer_reply::Frame::Admitted;
+    let mut client = client("server");
+    let mut admitted = Vec::new();
+    for (open, table, want) in workloads {
+        let (tx, stream, reply) = begin(&mut client, open.clone()).await;
+        assert!(matches!(reply, Admitted(_)), "full table admission");
+        admitted.push((tx, stream, open, table, want));
+    }
+    // Hold every admission before sending any table. All reservations must
+    // coexist in one worker, including in the mixed-profile case.
+    client.reserved(admitted.len() as u64).await;
+    client.check_full(example(PROGRAM)).await;
+    let mut runs = tokio::task::JoinSet::new();
+    for (tx, stream, open, table, want) in admitted {
+        runs.spawn(async move {
+            let done = finish(upload(tx, stream, PROGRAM, &table).await).await;
+            validate_done(&open, &done).unwrap();
+            assert_eq!(done.outcome, Some(Outcome::CanonicalJson(want.to_vec())));
+            eprintln!(
+                "profile {}: {} bytes, {} us, peak {} bytes",
+                open.profile,
+                table.len(),
+                done.run_micros,
+                done.peak_memory_bytes
+            );
+        });
+    }
+    while let Some(result) = runs.join_next().await {
+        result.unwrap();
+    }
+    client.reserved(0).await;
+}
+
+async fn kubernetes_standard_tables(runs: usize) {
+    let (open, table) = padded(
+        PROGRAM,
+        engine::MAX_TABLE_BYTES as usize,
+        engine::MAX_ROWS as usize,
+    );
+    concurrent_full_tables(
+        (0..runs)
+            .map(|_| {
+                (
+                    open.clone(),
+                    table.clone(),
+                    &br#"{"east":50000,"west":50000}"#[..],
+                )
+            })
+            .collect(),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the 2496 MiB chart fixture on a native cgroup v2 node"]
+async fn kubernetes_seven_full_standard_tables() {
+    kubernetes_standard_tables(7).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the 3 GiB chart fixture on a native cgroup v2 node"]
+async fn kubernetes_eight_full_standard_tables() {
+    kubernetes_standard_tables(8).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the 2 GiB mixed-profile chart fixture on a native cgroup v2 node"]
+async fn kubernetes_large_beside_standard() {
+    let (standard, standard_table) = padded(
+        PROGRAM,
+        engine::MAX_TABLE_BYTES as usize,
+        engine::MAX_ROWS as usize,
+    );
+    let (large, large_table) = large(
+        PROGRAM,
+        engine::LARGE.table_bytes as usize,
+        engine::LARGE.rows as usize,
+    );
+    concurrent_full_tables(vec![
+        (large, large_table, br#"{"east":500000,"west":500000}"#),
+        (standard, standard_table, br#"{"east":50000,"west":50000}"#),
+    ])
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "third step of image.sh"]
 async fn a_full_large_table_runs_alone() {
