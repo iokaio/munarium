@@ -21,6 +21,7 @@ async fn reads_write_nothing_and_the_first_write_makes_the_tenant() {
             .unwrap(),
         tenant_id: DEFAULT_TENANT.into(),
         gate_reads: Default::default(),
+        replicas: None,
     }
     .with_tenant(&tenant);
     let rows = || async {

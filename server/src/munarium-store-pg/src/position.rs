@@ -2,6 +2,10 @@
 //! Optional physical standby reads. The decision on the primary names the
 //! data and a lower replay bound. No decision or release check uses this pool.
 
+use munarium_core::{
+    ledger::FactQuery,
+    types::{Claim, Seq},
+};
 use sqlx::{
     pool::PoolConnection,
     postgres::{PgArguments, PgPoolOptions, PgRow},
@@ -62,7 +66,7 @@ fn data_error(error: sqlx::Error) -> Event {
 }
 
 #[derive(Default)]
-struct Health {
+struct Gate {
     retry: Option<Instant>,
     last_read: Option<Instant>,
 }
@@ -78,6 +82,9 @@ enum Event {
     Paused,
     Probe,
     Disabled,
+    Permission,
+    Unvalidated,
+    Decode,
 }
 
 const EVENTS: [&str; 9] = [
@@ -92,12 +99,139 @@ const EVENTS: [&str; 9] = [
     "disabled",
 ];
 
+const FACT_EVENTS: [&str; 12] = [
+    "fact_read",
+    "fact_fallback_lag",
+    "fact_fallback_history",
+    "fact_fallback_unavailable",
+    "fact_fallback_connection",
+    "fact_fallback_timeout",
+    "fact_fallback_paused",
+    "fact_probe",
+    "fact_fallback_disabled",
+    "fact_fallback_permission",
+    "fact_fallback_unvalidated",
+    "fact_fallback_decode",
+];
+
+enum Statement<'a> {
+    Words(Query<'a, Postgres, PgArguments>),
+    Facts(&'a str, &'a [(String, Seq)], &'a FactQuery),
+}
+
+enum Answer {
+    Words(Vec<PgRow>),
+    Facts(Vec<Claim>),
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Phase {
+    Connect,
+    Proof,
+    Data,
+    Finish,
+}
+
+#[derive(Default)]
+struct Health {
+    shared: Gate,
+    facts: Gate,
+    words: Gate,
+}
+
+impl Gate {
+    fn paused(&self, now: Instant) -> bool {
+        self.retry.is_some_and(|after| now < after)
+    }
+
+    fn reserve(&mut self, now: Instant) -> bool {
+        // A cancelled probe leaves a bounded pause.
+        if self.retry.is_some() {
+            self.retry = Some(now + PAUSE);
+            return true;
+        }
+        false
+    }
+
+    fn success(&mut self, probe: bool, now: Instant) {
+        self.last_read = Some(now);
+        if probe {
+            self.retry = None;
+        }
+    }
+
+    fn failure(&mut self, probe: bool, force: bool, now: Instant) {
+        if probe
+            || force
+            || self
+                .last_read
+                .is_none_or(|last| now.duration_since(last) >= PAUSE)
+        {
+            self.retry = Some(now + PAUSE);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ticket {
+    shared: bool,
+    local: bool,
+    facts: bool,
+}
+
+impl Health {
+    fn enter(&mut self, facts: bool, now: Instant) -> Option<Ticket> {
+        let route = if facts {
+            &mut self.facts
+        } else {
+            &mut self.words
+        };
+        if self.shared.paused(now) || route.paused(now) {
+            return None;
+        }
+        Some(Ticket {
+            shared: self.shared.reserve(now),
+            local: route.reserve(now),
+            facts,
+        })
+    }
+
+    fn finish(&mut self, ticket: Ticket, phase: Phase, error: Option<Event>, now: Instant) {
+        let route = if ticket.facts {
+            &mut self.facts
+        } else {
+            &mut self.words
+        };
+        match error {
+            None => {
+                self.shared.success(ticket.shared, now);
+                route.success(ticket.local, now);
+            }
+            Some(reason) if phase == Phase::Data && !matches!(reason, Event::Connection) => {
+                // Proof succeeded. Only this statement's route can pause.
+                self.shared.success(ticket.shared, now);
+                route.failure(
+                    ticket.local,
+                    ticket.facts && !matches!(reason, Event::Timeout),
+                    now,
+                );
+            }
+            Some(reason) => self.shared.failure(
+                ticket.shared,
+                matches!(reason, Event::History | Event::Connection),
+                now,
+            ),
+        }
+    }
+}
+
 pub struct ReplicaReads {
     backend: Option<(PgPool, String)>,
     identity: OnceLock<Identity>,
     marker: OnceLock<Uuid>,
     disabled: AtomicBool,
     health: Mutex<Health>,
+    fact_counts: [AtomicU64; FACT_EVENTS.len()],
     counts: [AtomicU64; EVENTS.len()],
 }
 
@@ -140,6 +274,7 @@ impl ReplicaReads {
             disabled: AtomicBool::new(false),
             health: Mutex::default(),
             counts: Default::default(),
+            fact_counts: Default::default(),
         });
         if reads.backend.is_none() {
             reads.disable();
@@ -151,10 +286,28 @@ impl ReplicaReads {
         self.counts[event as usize].fetch_add(1, Ordering::Relaxed);
     }
 
+    fn record(&self, facts: bool, event: Event) {
+        if !facts {
+            self.count(event);
+            return;
+        }
+        let previous = self.fact_counts[event as usize].fetch_add(1, Ordering::Relaxed);
+        if matches!(event, Event::Permission) && previous == 0 {
+            tracing::warn!(
+                "Standby denied the claims read. Check SELECT on claims for the read role."
+            );
+        }
+    }
+
     pub fn counters(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         EVENTS
             .into_iter()
             .zip(self.counts.iter().map(|v| v.load(Ordering::Relaxed)))
+            .chain(
+                FACT_EVENTS
+                    .into_iter()
+                    .zip(self.fact_counts.iter().map(|v| v.load(Ordering::Relaxed))),
+            )
     }
 
     pub fn enabled(&self) -> bool {
@@ -266,59 +419,85 @@ impl ReplicaReads {
         position: &LogPosition,
         query: Query<'q, Postgres, PgArguments>,
     ) -> Option<Vec<PgRow>> {
-        if !self.enabled() || self.marker.get() != Some(&position.marker) {
-            return None;
+        match self
+            .execute(Some(position), Statement::Words(query))
+            .await?
+        {
+            Answer::Words(rows) => Some(rows),
+            Answer::Facts(_) => None,
         }
-        let probe = {
-            let mut health = self
-                .health
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match health.retry {
-                Some(after) if Instant::now() < after => {
-                    self.count(Event::Paused);
-                    return None;
-                }
-                Some(_) => {
-                    // Reserve the probe. Cancellation leaves a bounded pause.
-                    health.retry = Some(Instant::now() + PAUSE);
-                    self.count(Event::Probe);
-                    true
-                }
-                None => false,
-            }
-        };
-        let mut connected = false;
-        let result = tokio::time::timeout(ATTEMPT, self.attempt(position, query, &mut connected))
-            .await
-            .unwrap_or(Err(if connected {
-                Event::Timeout
-            } else {
-                Event::Connection
-            }));
-        let mut health = self
-            .health
+    }
+
+    pub(crate) async fn fetch_facts(
+        &self,
+        position: Option<&LogPosition>,
+        tenant: &str,
+        chain: &[(String, Seq)],
+        q: &FactQuery,
+    ) -> Option<Vec<Claim>> {
+        match self
+            .execute(position, Statement::Facts(tenant, chain, q))
+            .await?
+        {
+            Answer::Facts(rows) => Some(rows),
+            Answer::Words(_) => None,
+        }
+    }
+
+    fn health(&self) -> std::sync::MutexGuard<'_, Health> {
+        self.health
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn execute(
+        &self,
+        position: Option<&LogPosition>,
+        statement: Statement<'_>,
+    ) -> Option<Answer> {
+        let facts = matches!(statement, Statement::Facts(..));
+        let Some(position) =
+            position.filter(|p| self.enabled() && self.marker.get() == Some(&p.marker))
+        else {
+            if facts {
+                self.record(true, Event::Disabled);
+            }
+            return None;
+        };
+        let Some(ticket) = self.health().enter(facts, Instant::now()) else {
+            self.record(facts, Event::Paused);
+            return None;
+        };
+        if ticket.shared || ticket.local {
+            self.record(facts, Event::Probe);
+        }
+        let mut phase = Phase::Connect;
+        let result = tokio::time::timeout(ATTEMPT, self.attempt(position, statement, &mut phase))
+            .await
+            .unwrap_or(Err(if phase == Phase::Connect {
+                Event::Connection
+            } else {
+                Event::Timeout
+            }));
+        self.health().finish(
+            ticket,
+            phase,
+            result.as_ref().err().copied(),
+            Instant::now(),
+        );
         match result {
             Ok(rows) if self.enabled() => {
-                self.count(Event::Read);
-                health.last_read = Some(Instant::now());
-                if probe {
-                    health.retry = None;
-                }
+                self.record(facts, Event::Read);
                 Some(rows)
             }
-            Ok(_) => None,
-            Err(reason) => {
-                self.count(reason);
-                // An isolated lag or slow statement is not a fleet outage.
-                if probe
-                    || matches!(reason, Event::History | Event::Connection)
-                    || health.last_read.is_none_or(|last| last.elapsed() >= PAUSE)
-                {
-                    health.retry = Some(Instant::now() + PAUSE);
+            Ok(_) => {
+                if facts {
+                    self.record(true, Event::Disabled);
                 }
+                None
+            }
+            Err(reason) => {
+                self.record(facts, reason);
                 None
             }
         }
@@ -327,9 +506,9 @@ impl ReplicaReads {
     async fn attempt(
         &self,
         position: &LogPosition,
-        query: Query<'_, Postgres, PgArguments>,
-        connected: &mut bool,
-    ) -> Result<Vec<PgRow>, Event> {
+        statement: Statement<'_>,
+        phase: &mut Phase,
+    ) -> Result<Answer, Event> {
         let (pool, proof) = self.backend.as_ref().ok_or(Event::Unavailable)?;
         // A restart can leave several dead idle sockets. Discard those
         // before sending the statement, within the same attempt budget.
@@ -359,7 +538,7 @@ impl ReplicaReads {
                 }
                 Err(_) => return Err(Event::Connection),
             };
-            *connected = true;
+            *phase = Phase::Proof;
             let check = || {
                 sqlx::query_as::<_, (bool, bool)>(proof)
                     .bind(position.marker)
@@ -379,7 +558,29 @@ impl ReplicaReads {
                     (false, _) => return Err(Event::History),
                 }
             }
-            let rows = query.fetch_all(&mut *tx).await.map_err(data_error)?;
+            *phase = Phase::Data;
+            let rows = match statement {
+                Statement::Words(query) => {
+                    Answer::Words(query.fetch_all(&mut *tx).await.map_err(data_error)?)
+                }
+                Statement::Facts(tenant, bounds, q) => {
+                    let claims = crate::facts_up_to(&mut tx, tenant, bounds, q)
+                        .await
+                        .map_err(|error| match error {
+                            crate::FactError::Decode(_) => Event::Decode,
+                            crate::FactError::Driver(e)
+                                if e.as_database_error()
+                                    .is_some_and(|db| db.code().as_deref() == Some("42501")) =>
+                            {
+                                Event::Permission
+                            }
+                            crate::FactError::Driver(e) => data_error(e),
+                        })?
+                        .ok_or(Event::Unvalidated)?;
+                    Answer::Facts(claims)
+                }
+            };
+            *phase = Phase::Finish;
             // Promotion during the query must also discard an empty result.
             if !sqlx::query_scalar::<_, bool>("SELECT pg_is_in_recovery()")
                 .fetch_one(&mut *tx)
@@ -440,4 +641,46 @@ fn proof_sql(function: &str) -> Option<String> {
                  AND pg_last_wal_replay_lsn() >= $2::text::pg_lsn),false)
           FROM "{schema}"."{name}"() AS r CROSS JOIN replica_history h"#
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_denial_releases_shared_probe() {
+        let mut state = Health::default();
+        let now = Instant::now();
+        let first = state.enter(false, now).unwrap();
+        state.finish(first, Phase::Connect, Some(Event::Connection), now);
+        assert!(state.enter(true, now).is_none());
+        let retry = now + PAUSE;
+        let probe = state.enter(true, retry).unwrap();
+        assert!(probe.shared);
+        assert!(state.enter(false, retry).is_none());
+        state.finish(probe, Phase::Data, Some(Event::Permission), retry);
+        assert!(!state.enter(false, retry).unwrap().shared);
+        assert!(state.enter(true, retry).is_none());
+        let next = state.enter(true, retry + PAUSE).unwrap();
+        assert!(next.local && !next.shared);
+        state.finish(next, Phase::Data, Some(Event::Unvalidated), retry + PAUSE);
+        assert!(state.enter(true, retry + PAUSE).is_none());
+    }
+
+    #[test]
+    fn statement_timeouts_pause_only_the_slow_route() {
+        for slow in [false, true] {
+            let mut state = Health::default();
+            let start = Instant::now();
+            let first = state.enter(slow, start).unwrap();
+            state.finish(first, Phase::Finish, None, start);
+            let now = start + PAUSE;
+            let busy = state.enter(!slow, now).unwrap();
+            state.finish(busy, Phase::Finish, None, now);
+            let late = state.enter(slow, now).unwrap();
+            state.finish(late, Phase::Data, Some(Event::Timeout), now);
+            assert!(state.enter(slow, now).is_none());
+            assert!(state.enter(!slow, now).is_some());
+        }
+    }
 }

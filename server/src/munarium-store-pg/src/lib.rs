@@ -209,6 +209,7 @@ pub struct PgStore {
     pool: PgPool,
     tenant_id: String,
     gate_reads: gate_reads::GateReads,
+    replicas: Option<std::sync::Arc<position::ReplicaReads>>,
 }
 
 impl PgStore {
@@ -252,7 +253,9 @@ impl PgStore {
         if let Some(reads) = reads {
             reads.register(&pool).await;
         }
-        Self::open(pool, tenant_id).await
+        let mut store = Self::open(pool, tenant_id).await?;
+        store.replicas = reads.cloned();
+        Ok(store)
     }
 
     /// The same through a transaction pooler. Migrations hold a lock of their
@@ -287,6 +290,7 @@ impl PgStore {
             pool,
             tenant_id: tenant_id.to_string(),
             gate_reads: Default::default(),
+            replicas: None,
         })
     }
 
@@ -311,6 +315,7 @@ impl PgStore {
             pool: self.pool.clone(),
             tenant_id: tenant_id.to_string(),
             gate_reads: self.gate_reads,
+            replicas: self.replicas.clone(),
         }
     }
 
@@ -709,9 +714,34 @@ pub(crate) async fn visible_claims(
     q: &FactQuery,
 ) -> Result<Vec<Claim>> {
     let chain: Vec<_> = chain.iter().map(|id| (id.clone(), Seq::MAX)).collect();
-    match facts_up_to(db, tenant, &chain, q).await? {
+    primary_claims(db, tenant, &chain, q).await
+}
+
+async fn primary_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+) -> Result<Vec<Claim>> {
+    match facts_up_to(db, tenant, chain, q).await? {
         Some(claims) => Ok(claims),
-        None => all_claims(db, tenant, &chain, q).await,
+        None => Ok(all_claims(db, tenant, chain, q).await?),
+    }
+}
+
+// Preserve the driver class until the route knows which pool failed.
+#[derive(Debug)]
+pub(crate) enum FactError {
+    Driver(sqlx::Error),
+    Decode(KernelError),
+}
+
+impl From<FactError> for KernelError {
+    fn from(error: FactError) -> Self {
+        match error {
+            FactError::Driver(e) => storage_err(e),
+            FactError::Decode(e) => e,
+        }
     }
 }
 
@@ -734,7 +764,7 @@ pub(crate) async fn facts_up_to(
     tenant: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
-) -> Result<Option<Vec<Claim>>> {
+) -> std::result::Result<Option<Vec<Claim>>, FactError> {
     // PostgreSQL refuses a text parameter with NUL. No stored scope has one.
     let in_sql = match &q.scope_prefix {
         Some(prefix) => !prefix.contains('\0'),
@@ -752,7 +782,7 @@ async fn all_claims(
     tenant: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
-) -> Result<Vec<Claim>> {
+) -> std::result::Result<Vec<Claim>, FactError> {
     let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
     let rows = sqlx::query(
         "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)
@@ -762,11 +792,12 @@ async fn all_claims(
     .bind(ids)
     .fetch_all(db)
     .await
-    .map_err(storage_err)?;
+    .map_err(FactError::Driver)?;
     let mut claims = rows
         .iter()
         .map(row_to_claim)
-        .collect::<Result<Vec<Claim>>>()?;
+        .collect::<Result<Vec<Claim>>>()
+        .map_err(FactError::Decode)?;
     let last: HashMap<&str, Seq> = chain
         .iter()
         .map(|(id, last)| (id.as_str(), *last))
@@ -786,7 +817,7 @@ async fn part_of_claims(
     tenant: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
-) -> Result<Option<Vec<Claim>>> {
+) -> std::result::Result<Option<Vec<Claim>>, FactError> {
     let statuses: Vec<&str> = match q.statuses.as_slice() {
         [] => vec![status_str(ClaimStatus::Accepted)],
         given => given.iter().map(|s| status_str(*s)).collect(),
@@ -827,14 +858,19 @@ async fn part_of_claims(
     .bind(claim_values::DEFINITION.as_str())
     .fetch_all(db)
     .await
-    .map_err(storage_err)?;
+    .map_err(FactError::Driver)?;
     // One row without a claim stands for no fact.
     let ready = rows.first().is_some_and(|row| row.get("ready"));
     let claims = rows
         .iter()
         .filter(|row| row.get::<Option<&str>, _>("id").is_some());
     Ok(match ready {
-        true => Some(claims.map(row_to_claim).collect::<Result<_>>()?),
+        true => Some(
+            claims
+                .map(row_to_claim)
+                .collect::<Result<_>>()
+                .map_err(FactError::Decode)?,
+        ),
         false => None,
     })
 }

@@ -3,6 +3,7 @@
 //! the whole point-in-time view. The chain is walked and its policies are
 //! checked once for each read, and every part of a view comes from one
 //! database snapshot.
+use crate::position::{self, ReplicaReads};
 use crate::{locked_anchors, pg_pin, storage_err, unsigned_bigint, visible_claims, PgStore};
 use munarium_core::ledger::{resolve_slice, FactQuery};
 use munarium_core::promises::status_as_of;
@@ -16,9 +17,21 @@ pub(crate) async fn chain_and_head(
     tenant_id: &str,
     version_id: &str,
 ) -> Result<(Vec<String>, Seq)> {
+    let rows = chain_rows(db, tenant_id, version_id, false)
+        .await
+        .map_err(storage_err)?;
+    let (bounds, head) = checked_chain(rows, version_id)?;
+    Ok((bounds.into_iter().map(|(id, _)| id).collect(), head))
+}
+
+async fn chain_rows(
+    db: impl PgExecutor<'_>,
+    tenant_id: &str,
+    version_id: &str,
+    project: bool,
+) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
     // Each version looks its own highest numbers up at the end of an index.
-    let rows = sqlx::query(
-        "WITH RECURSIVE chain AS (
+    const SQL: &str = "WITH RECURSIVE chain AS (
              SELECT id, parent_id, metadata, 0 AS depth
                FROM memory_versions
               WHERE tenant_id = $1 AND id = $2
@@ -37,13 +50,24 @@ pub(crate) async fn chain_and_head(
                     COALESCE((SELECT MAX(seq) FROM mesh_counters
                                WHERE tenant_id = $1 AND version_id = chain.id), 0)
                 ) AS head
-           FROM chain ORDER BY depth DESC",
-    )
-    .bind(tenant_id)
-    .bind(version_id)
-    .fetch_all(db)
-    .await
-    .map_err(storage_err)?;
+           FROM chain ORDER BY depth DESC";
+    let extended;
+    let sql: &str = if project {
+        extended = SQL.replace("AS head", &format!("AS head, {}", position::ADMISSION));
+        &extended
+    } else {
+        SQL
+    };
+    sqlx::query(sql)
+        .bind(tenant_id)
+        .bind(version_id)
+        .fetch_all(db)
+        .await
+}
+
+type Bounds = Vec<(String, Seq)>;
+
+fn checked_chain(rows: Vec<sqlx::postgres::PgRow>, version_id: &str) -> Result<(Bounds, Seq)> {
     if rows.is_empty() {
         return Err(KernelError::NotFound {
             kind: "version",
@@ -58,10 +82,51 @@ pub(crate) async fn chain_and_head(
         munarium_core::governance::GovernancePolicy::from_stored_metadata(
             metadata.as_ref().map(|m| &m.0 .0),
         )?;
-        head = unsigned_bigint(row.get("head"), "head")?.max(head);
-        chain.push(row.get("id"));
+        let last = unsigned_bigint(row.get("head"), "head")?;
+        head = last.max(head);
+        chain.push((row.get("id"), last));
     }
     Ok((chain, head))
+}
+
+fn eligible(q: &FactQuery) -> bool {
+    q.limit.is_some() && q.scope_prefix.as_ref().is_none_or(|s| !s.contains('\0'))
+}
+
+async fn routed_facts(
+    store: &PgStore,
+    version: &str,
+    q: &FactQuery,
+    reads: &ReplicaReads,
+) -> Result<(Vec<Claim>, Seq)> {
+    let tenant = &store.tenant_id;
+    // Borrow only for admission. A replay wait holds no primary connection.
+    let project = reads.enabled();
+    let rows = match chain_rows(&store.pool, tenant, version, project).await {
+        Err(e) if project && position::proof_unavailable(&e) => {
+            reads.disable();
+            chain_rows(&store.pool, tenant, version, false)
+                .await
+                .map_err(storage_err)?
+        }
+        result => result.map_err(storage_err)?,
+    };
+    let position = rows
+        .first()
+        .filter(|_| reads.enabled())
+        .and_then(|row| reads.position(row));
+    let (bounds, head) = checked_chain(rows, version)?;
+    if let Some(facts) = reads
+        .fetch_facts(position.as_ref(), tenant, &bounds, q)
+        .await
+    {
+        return Ok((facts, head));
+    }
+    // Never decide again. Even a later correction on a parent below the
+    // leaf's head must stay outside the admitted view.
+    let mut db = store.pool.acquire().await.map_err(storage_err)?;
+    let facts = crate::primary_claims(&mut db, tenant, &bounds, q).await?;
+    Ok((facts, head))
 }
 
 /// The facts as they are at the head that is returned with them. A claim
@@ -71,6 +136,9 @@ pub(crate) async fn facts_and_head(
     version_id: &str,
     q: &FactQuery,
 ) -> Result<(Vec<Claim>, Seq)> {
+    if let Some(reads) = store.replicas.as_ref().filter(|_| eligible(q)) {
+        return routed_facts(store, version_id, q, reads).await;
+    }
     let mut db = store.pool.acquire().await.map_err(storage_err)?;
     let (chain, head) = chain_and_head(&mut *db, &store.tenant_id, version_id).await?;
     let q = FactQuery {
@@ -371,5 +439,88 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn standby_fact_eligibility() {
+        let mut q = FactQuery::default();
+        assert!(!eligible(&q));
+        q.scope_prefix = Some("part".into());
+        assert!(!eligible(&q));
+        q.limit = Some(1);
+        assert!(eligible(&q));
+        q.scope_prefix = Some("part\0".into());
+        assert!(!eligible(&q));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated primary and physical standby with SELECT on claims"]
+    async fn standby_facts_after_correction() {
+        let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap();
+        let reader = std::env::var("MUNARIUM_TEST_REPLICA_URL").unwrap();
+        let reads = ReplicaReads::new(&reader, "replica_ops.receiver", 1);
+        let tenant = format!("facts-{}", uuid::Uuid::new_v4().simple());
+        let store = PgStore::connect_with_replica(&url, &tenant, 3, Some(&reads))
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::claim_values::prepare(store.pool(), None)
+                .await
+                .unwrap(),
+            crate::claim_values::Check::Done
+        );
+        let root = store.create_version(None, None).await.unwrap();
+        let first = store
+            .append_claim(&root, NewClaim::fact("hero", "home", "Oslo"), None)
+            .await
+            .unwrap();
+        let leaf = store.create_version(Some(&root), None).await.unwrap();
+        let mut edit = NewClaim::fact("hero", "home", "Rome");
+        edit.claim_type = ClaimType::Correction;
+        edit.supersedes_id = Some(first.id);
+        let last = store.append_claim(&leaf, edit, None).await.unwrap();
+        let mut query = FactQuery {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let check = async |q: &FactQuery, city: &str| {
+            let (facts, head) = store
+                .with_tenant(&tenant)
+                .facts_and_head(&leaf, q)
+                .await
+                .unwrap();
+            assert_eq!(head, last.seq);
+            assert_eq!(facts.len(), 1);
+            assert_eq!(facts[0].value, city);
+        };
+        check(&query, "Rome").await;
+        query.as_of_seq = Some(first.seq);
+        check(&query, "Oslo").await;
+        assert!(matches!(
+            store
+                .with_tenant("other")
+                .facts_and_head(&leaf, &query)
+                .await,
+            Err(KernelError::NotFound { .. })
+        ));
+        let count = |name: &str| reads.counters().find(|(k, _)| *k == name).unwrap().1;
+        // A lagging first attempt may correctly use the primary. Require
+        // a real standby answer once this isolated follower has caught up.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let before = count("fact_read");
+                check(&query, "Oslo").await;
+                if count("fact_read") > before {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        reads.disable();
+        let before = count("fact_fallback_disabled");
+        check(&query, "Oslo").await;
+        assert_eq!(count("fact_fallback_disabled"), before + 1);
     }
 }

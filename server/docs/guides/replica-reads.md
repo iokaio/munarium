@@ -1,4 +1,4 @@
-# Reading word search candidates from a physical standby
+# Reading facts and word search candidates from a physical standby
 
 Use this option only with a fenced PostgreSQL writer and its direct physical
 standby, serving the same database. Leave it off on managed services that do
@@ -24,13 +24,35 @@ limits. Allow for other clients. Server opens this pool on demand and
 cannot assume a direct connection to PostgreSQL, so it starts without
 probing the standby. The primary fit check excludes these connections.
 
-Only word candidates for a primary-approved tenant, collection and index
+Word candidates for a primary-approved tenant, collection and index
 version can move. The request must have a lexical plan, no semantic leg
 and no source filter. The built-in vector leg stays on the primary. Decisions, rights, retention, provenance and the
-last source check stay on the primary. So do fact and session reads. This
+last source check stay on the primary. So do session reads. This
 option provides no benefit for a search that reads Datastore artifacts.
 
+Direct REST and gRPC fact reads with a limit can also use the standby.
+A scope containing NUL takes the primary path. The primary checks the tenant
+and policies and supplies each version's head in one snapshot. Both routes
+apply these bounds and the caller's pin to claims and corrections. The reply
+reports the maximum head even at an older pin. Append gates, snapshots and
+runbook layers including `newestFacts` stay on the primary.
+
+For fact reads, include the primary decision in the cost below. Six warm
+exchanges cost 15 ms at 2.5 ms each. If the standby fails, the primary
+uses the original bounds. It reads the full chain if `claims_readable_1`
+has not been validated. Only primary errors reach the caller. In
+`munarium_replica_events_total`, compare `fact_read` with the sum of
+`fact_fallback_*` events. Each fallback counts once by cause. Count
+`fact_probe` separately. A missing claims grant, unvalidated constraint or
+claim decoding failure pauses facts alone. A slow statement pauses facts
+after a second without a successful fact read. Connection and history
+failures pause both routes.
+
 ## Installation
+
+For an existing word search installation, run
+`GRANT SELECT ON public.claims TO replica_reader` on the primary to enable
+fact reads. Without this grant the primary continues to answer them.
 
 Apply migrations first. On the primary, as the database administrator, replace
 `app_primary` and `replica_reader` with your existing Server and standby roles.
@@ -63,7 +85,7 @@ GRANT USAGE ON SCHEMA replica_ops TO replica_reader;
 GRANT EXECUTE ON FUNCTION replica_ops.receiver() TO replica_reader;
 RESET ROLE;
 GRANT USAGE ON SCHEMA public TO replica_reader;
-GRANT SELECT ON public.collection_chunks, public.index_version_replaced,
+GRANT SELECT ON public.collection_chunks, public.claims, public.index_version_replaced,
     public.replica_history TO replica_reader;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO app_primary;
 ALTER ROLE replica_reader SET default_transaction_read_only = on;
@@ -134,7 +156,7 @@ REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system(),
     pg_catalog.pg_control_checkpoint() FROM replica_observer;
 REVOKE pg_read_all_stats FROM replica_observer;
 DROP ROLE replica_observer;
-REVOKE SELECT ON public.collection_chunks, public.index_version_replaced,
+REVOKE SELECT ON public.collection_chunks, public.claims, public.index_version_replaced,
     public.replica_history FROM replica_reader;
 REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM app_primary;
 COMMIT;
