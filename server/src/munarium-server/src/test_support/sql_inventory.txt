@@ -16,5 +16,3 @@ quotas/bytes.rs 20
 quotas/minute.rs 1
 sessions_api.rs 7
 state.rs 2
-vocabulary_api.rs 13
-vocabulary_api/index.rs 9

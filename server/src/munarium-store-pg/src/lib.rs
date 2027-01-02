@@ -134,6 +134,7 @@ pub mod storage_report;
 pub mod stored_settings;
 pub mod turn_decisions;
 pub mod upkeep;
+pub mod vocabularies;
 pub mod vocabulary_corpus;
 pub mod vocabulary_turns;
 pub mod warmer;
