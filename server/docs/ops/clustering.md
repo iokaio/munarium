@@ -300,6 +300,21 @@ giving up the second copy, run two standbys and require one of them (`ANY 1`).
 With one standby you choose between waiting (CloudNativePG `required`) and going
 on with a single copy (`preferred`).
 
+With one required standby, requests wait while it is gone. After about 45 to 90
+seconds the Servers report not ready and the Service has no endpoint, and they
+return by themselves within seconds after the standby. To see this time, read the
+metrics from each pod: no Server answers through the Service then. In one local
+trial the standby was gone for 150 seconds, no request was acknowledged for 158,
+the Server on the lost machine reported not ready after 45 seconds and the other
+two after 83 and 87, and every acknowledged write was there afterwards.
+
+With two standbys and `ANY 1`, requests go on. In the same trial with this layout
+the two Servers outside the lost machine stayed ready, requests that still went
+to the Server on it failed for about a minute, the longest time without any
+acknowledged answer was 4 seconds for new facts, 6 for reads and 16 for uploads,
+and every acknowledged write was there afterwards. The trial ran at small size on
+one workstation.
+
 On an installation that has read replicas anyway, as large and extra large do,
 the second candidate can be one of them, so it costs no further machine. That
 replica then needs:
@@ -319,8 +334,8 @@ replica then needs:
 
 Whatever the database does, the loss of a machine that runs a Server delays
 requests for a while: the Kubernetes Service goes on sending requests to that
-Server until Kubernetes marks it not ready, which took 40 to 46 seconds in a
-trial. This applies to the loss of any such machine.
+Server until Kubernetes marks it not ready, which took 40 to 53 seconds in
+trials. This applies to the loss of any such machine.
 
 ## Pool math
 

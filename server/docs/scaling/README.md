@@ -74,9 +74,12 @@ gives the calculations.
   standby, the originals in an object store or on a shared mount, one Code
   Mode worker of 8 processors on the shared queue, and separate builders.
 - **A failure** of a Server: the others keep serving. Of the primary:
-  protected reads and writes stop until the standby has taken over. Of the
-  standby: if it is the only synchronous one and required, every request stops,
-  reads included, until it returns or you change the setting
+  protected reads and writes stop until the standby has taken over. Of a
+  standby: run two and require one of them (`ANY 1`), as the chart's zone
+  profile does. In a local trial of this layout at small size, requests went on
+  while a standby machine was gone. One required standby alone is the choice of
+  someone who accepts that every request stops, reads included, until it returns
+  or the setting is changed
   ([standbys](../ops/clustering.md#standbys-and-the-loss-of-a-database-machine)).
 - **Ends** where every search still runs in PostgreSQL on the primary: about
   300 retrievals a second arrive at large (c: 200 searches, and 33 turns

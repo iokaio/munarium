@@ -504,7 +504,7 @@ synchronous standby and commit setting before admitting traffic.
   provider calls in the current minute because that temporary counter
   commits asynchronously.
 - Route requests to healthy serving pods. Until Kubernetes marks a lost node
-  not ready, which took 40 to 46 seconds in a trial, the Service goes on sending
+  not ready, which took 40 to 53 seconds in trials, the Service goes on sending
   requests to the Server on it. Use the other warm search copy
   while a zonal disk is unavailable. Rebuild from a published version
   where necessary. Builders and workers recover eligible work through
