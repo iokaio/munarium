@@ -19,6 +19,16 @@ const READERS: &[(&str, &str, &str)] = &[
         include_str!("../src/collections.rs"),
         "pub async fn indexed_documents(",
     ),
+    (
+        "certified_answers.rs",
+        include_str!("../src/certified_answers.rs"),
+        "pub async fn passages(",
+    ),
+    (
+        "certified_answers/passages.sql",
+        include_str!("../src/certified_answers/passages.sql"),
+        "JOIN collection_chunks k ON",
+    ),
 ];
 
 #[test]

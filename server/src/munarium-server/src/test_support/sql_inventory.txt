@@ -1,9 +1,5 @@
 capabilities.rs 1
 capability_tokens.rs 1
-certified.rs 11
-certified/api.rs 8
-certified/evidence.rs 6
-certified/reuse.rs 3
 idempotency.rs 2
 mcp_set_policy.rs 1
 mcp_tools.rs 3

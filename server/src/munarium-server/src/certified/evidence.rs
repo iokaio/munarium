@@ -3,17 +3,8 @@ use super::*;
 use crate::answers_api::{AnswerSource, SourceReference};
 use munarium_core::hierarchy::EvidenceBlock;
 use std::collections::{BTreeSet, HashMap};
+use store::Passage;
 
-#[derive(Serialize, Deserialize, sqlx::FromRow)]
-pub(super) struct Passage {
-    pub collection_id: String,
-    index_version: String,
-    pub source_id: String,
-    source_path: String,
-    source_hash: String,
-    chunk_id: String,
-    body: String,
-}
 #[derive(Serialize, Deserialize)]
 pub(super) struct ClaimPin {
     pub id: String,
@@ -61,25 +52,10 @@ impl Pins {
             let wanted = e.chunk_ids.into_iter().collect::<BTreeSet<_>>();
             let missing = wanted.difference(&chunks).cloned().collect::<Vec<_>>();
             if !missing.is_empty() {
-                let extra = sqlx::query_as::<_, Passage>(
-                    "SELECT k.collection_id,$3::text AS index_version,k.source_id,
-                    s.filename AS source_path,k.source_hash,k.chunk_id,k.text AS body
-                    FROM collection_chunks k JOIN sources s USING(tenant_id,source_id)
-                    WHERE k.tenant_id=$1 AND k.collection_id=$2 AND k.chunk_id=ANY($4)
-                      AND k.index_version_id=ANY(ARRAY[$3,(SELECT passage_base($1,$3))])
-                      AND (k.index_version_id=$3 OR NOT EXISTS (
-                          SELECT FROM index_version_replaced r
-                           WHERE r.tenant_id=$1 AND r.index_version_id=$3 AND r.source_id=k.source_id))
-                    ORDER BY k.chunk_id",
-                )
-                .persistent(munarium_store_pg::session::named())
-                .bind(tenant)
-                .bind(collection)
-                .bind(&e.index_version)
-                .bind(&missing)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(database)?;
+                let extra =
+                    store::passages(&mut **tx, tenant, collection, &e.index_version, &missing)
+                        .await
+                        .map_err(database)?;
                 for p in extra {
                     chunks.insert(p.chunk_id.clone());
                     sources.insert(p.source_id.clone());
@@ -248,19 +224,10 @@ impl Record {
         {
             return Ok(false);
         }
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM collections WHERE tenant_id=$1
-            AND id=ANY($2) AND status='active' AND access_level<=$3
-            AND ($4 OR compartments <@ $5::text[])",
-        )
-        .bind(&a.tenant_id)
-        .bind(&self.collections)
-        .bind(a.level)
-        .bind(a.all_compartments)
-        .bind(&a.compartments)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(database)?;
+        let count =
+            store::visible_collections(&mut **tx, &a.tenant_id, &self.collections, &reader(a))
+                .await
+                .map_err(database)?;
         Ok(count as usize == self.collections.len())
     }
 
@@ -278,20 +245,9 @@ impl Record {
         {
             return Ok(None);
         }
-        // Include row versions to detect a change followed by a restoration.
-        let policies:Vec<(Value,Option<Value>)>=sqlx::query_as(
-            "SELECT jsonb_build_array(c.id,c.xmin::text,c.shape_ref,c.access_level,c.compartments,
-                a.xmin::text, g.revision, b.revision, v.revision, i.id, i.xmin::text),g.policy
-             FROM collections c JOIN certified_answer_settings a ON a.tenant_id=c.tenant_id AND a.collection_id=c.id AND a.enabled
-             LEFT JOIN LATERAL (SELECT revision,policy FROM collection_governance
-                WHERE tenant_id=c.tenant_id AND collection_id=c.id ORDER BY revision DESC LIMIT 1) g ON true
-             LEFT JOIN collection_inference_bindings b ON b.tenant_id=c.tenant_id AND b.collection_id=c.id
-             LEFT JOIN collection_vocabularies v ON v.tenant_id=c.tenant_id AND v.collection_id=c.id
-             LEFT JOIN index_versions i ON i.tenant_id=c.tenant_id AND i.collection_id=c.id AND i.active
-             WHERE c.tenant_id=$1 AND c.id=ANY($2) AND c.status='active'
-                AND NOT collection_retention_denied($1,c.id,i.manifest->'retention_exclusions')
-             ORDER BY c.id FOR SHARE OF c,a")
-            .bind(tenant).bind(&self.collections).fetch_all(&mut **tx).await.map_err(database)?;
+        let policies = store::lock_collections(&mut **tx, tenant, &self.collections)
+            .await
+            .map_err(database)?;
         if policies.len() != self.collections.len() {
             return Ok(None);
         }
@@ -313,60 +269,38 @@ impl Record {
             }
             revisions.push((stamp, publications));
         }
-        let passages = lock_passages(tx, tenant, &pins.passages).await?;
+        let passages = store::lock_passages(&mut **tx, tenant, &pins.passages)
+            .await
+            .map_err(database)?;
         if passages.len() != pins.passages.len() {
             return Ok(None);
         }
         let mut claims = Vec::new();
         for pin in &pins.claims {
-            let stamp:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_array(c.xmin::text,m.xmin::text,h.current_seq)
-                FROM claims c JOIN memory_versions m ON (m.tenant_id,m.id)=(c.tenant_id,c.version_id)
-                JOIN lineage_heads h ON (h.tenant_id,h.lineage_root_id)=(m.tenant_id,m.lineage_root_id)
-                WHERE c.tenant_id=$1 AND c.id=$2 AND c.version_id=$3 AND c.seq=$4 AND c.status='accepted'
-                 AND NOT EXISTS(SELECT FROM claims d WHERE d.tenant_id=$1 AND d.version_id=c.version_id
-                     AND d.subject=c.subject AND d.key=c.key AND d.status='disputed'
-                     AND NOT EXISTS(SELECT FROM claims next WHERE next.tenant_id=$1 AND next.supersedes_id=d.id))
-                 AND m.status='active' AND NOT EXISTS (SELECT FROM claims s WHERE s.tenant_id=$1 AND s.supersedes_id=c.id)
-                 FOR SHARE OF c,m,h")
-                .bind(tenant).bind(&pin.id).bind(&pin.version).bind(pin.seq as i64)
-                .fetch_optional(&mut **tx).await.map_err(database)?;
+            let stamp = store::lock_claim(&mut **tx, tenant, &pin.id, &pin.version, pin.seq as i64)
+                .await
+                .map_err(database)?;
             let Some(stamp) = stamp else { return Ok(None) };
             claims.push(stamp);
         }
         let mut parent = None;
         if let Some(session) = &self.session_id {
-            parent=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_array(t.xmin::text,r.xmin::text)
-                FROM sessions s JOIN session_turns t ON (t.tenant_id,t.session_id,t.uid)=(s.tenant_id,s.id,s.uid)
-                JOIN runbooks r ON (r.tenant_id,r.runbook_ref)=(s.tenant_id,s.runbook_ref)
-                WHERE s.tenant_id=$1 AND s.id=$2 AND s.uid=$3 AND s.runbook_ref=$4 AND t.ordinal=1
-                AND r.status='active' AND s.state<>'expired' AND (s.state<>'open' OR $5::float8=0 OR
-                    COALESCE(s.last_turn_at,s.created_at)>=clock_timestamp()-make_interval(secs=>$5))
-                FOR SHARE OF s,t,r")
-                .bind(tenant).bind(session).bind(&self.author).bind(&self.runbook_ref)
-                .bind(state.config.session_idle_ttl_secs as f64).fetch_optional(&mut **tx).await.map_err(database)?;
+            parent = store::lock_turn(
+                &mut **tx,
+                tenant,
+                session,
+                &self.author,
+                self.runbook_ref.as_deref(),
+                state.config.session_idle_ttl_secs as f64,
+            )
+            .await
+            .map_err(database)?;
             if parent.is_none() {
                 return Ok(None);
             }
         }
         Ok(Some(json!([revisions, passages, claims, parent])))
     }
-}
-
-async fn lock_passages(tx: &mut Tx<'_>, tenant: &str, passages: &[Passage]) -> Result<Vec<Value>> {
-    if passages.is_empty() {
-        return Ok(Vec::new());
-    }
-    // The join to a JSON recordset alone cannot prune partitions at plan time.
-    // Pass the same keys separately and plan with the values on every call.
-    let keys: BTreeSet<_> = passages.iter().map(|p| p.collection_id.as_str()).collect();
-    sqlx::query_scalar(include_str!("passages.sql"))
-        .persistent(munarium_store_pg::session::named())
-        .bind(tenant)
-        .bind(json!(passages))
-        .bind(keys.into_iter().collect::<Vec<_>>())
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(database)
 }
 
 #[cfg(test)]
@@ -421,7 +355,7 @@ async fn certified_passage_locks_cover_only_the_two_pinned_collections() {
     for _ in 0..7 {
         use sqlx::Connection;
         let mut tx = conn.begin().await.unwrap();
-        let stamps = lock_passages(&mut tx, tenant, &pins).await.unwrap();
+        let stamps = store::lock_passages(&mut *tx, tenant, &pins).await.unwrap();
         assert_eq!(stamps.len(), 2);
         let locked: Vec<i64> = sqlx::query_scalar(
             "SELECT DISTINCT relation::bigint FROM pg_locks JOIN pg_inherits ON inhrelid=relation

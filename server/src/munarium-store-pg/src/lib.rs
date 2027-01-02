@@ -73,6 +73,7 @@ pub mod authoring_drafts;
 pub mod budget;
 pub mod bulk;
 pub mod capacity;
+pub mod certified_answers;
 pub mod chronology_rules;
 pub mod claim_values;
 pub mod cleanup;

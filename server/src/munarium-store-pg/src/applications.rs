@@ -624,3 +624,25 @@ pub async fn activate_policy(
         .await?;
     Ok(changed.rows_affected() == 1)
 }
+
+/// Locks a registration against changes. False when it does not exist.
+pub async fn share(db: impl PgExecutor<'_>, tenant: &str, app: &str) -> Result<bool> {
+    let row = sqlx::query(
+        "SELECT 1 FROM application_registrations
+                    WHERE tenant_id=$1 AND application_id=$2 FOR SHARE",
+    )
+    .bind(tenant)
+    .bind(app)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Locks the grant policy of the tenant against changes. False without one.
+pub async fn share_policy(db: impl PgExecutor<'_>, tenant: &str) -> Result<bool> {
+    let row = sqlx::query("SELECT 1 FROM application_grant_policies WHERE tenant_id=$1 FOR SHARE")
+        .bind(tenant)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.is_some())
+}

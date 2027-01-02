@@ -60,52 +60,44 @@ pub(crate) struct AnswerPage {
     pub next_after: Option<i64>,
 }
 
-fn actor(r: &Reviewer) -> &'static str {
-    if r.asserted {
+fn actor(r: &Reviewer) -> store::Actor<'_> {
+    let kind = if r.asserted {
         "asserted"
     } else if r.issuer.is_some() {
         "console"
     } else {
         "capability"
+    };
+    store::Actor {
+        uid: &r.access.uid,
+        kind,
     }
 }
 async fn audit(tx: &mut Tx<'_>, r: &Reviewer, id: Option<i64>, action: &str) -> Result<()> {
-    sqlx::query("INSERT INTO certified_answer_events(tenant_id,answer_id,actor,actor_kind,action) VALUES($1,$2,$3,$4,$5)")
-        .bind(&r.access.tenant_id).bind(id).bind(&r.access.uid).bind(actor(r)).bind(action)
-        .execute(&mut **tx).await.map_err(database)?;
-    Ok(())
+    store::audit(&mut **tx, &r.access.tenant_id, id, &actor(r), action)
+        .await
+        .map_err(database)
 }
 impl Record {
     pub(super) async fn for_update(tx: &mut Tx<'_>, tenant: &str, id: i64) -> Result<Self> {
-        sqlx::query_as::<_, Self>(
-            "WITH candidate AS MATERIALIZED (
-                SELECT id, pg_advisory_xact_lock(
-                    hashtextextended('certified-answer/' || tenant_id || '/' || id, 0)),
-                    (SELECT set_config(name, least(nullif(setting::int, 0), 2000)::text, true)
-                     FROM pg_settings WHERE name='idle_in_transaction_session_timeout')
-                FROM certified_answers WHERE tenant_id=$1 AND id=$2
-            )
-            SELECT a.* FROM certified_answers a JOIN candidate USING (id)
-            WHERE a.tenant_id=$1 FOR UPDATE OF a",
-        )
-        .bind(tenant)
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(database)?
-        .ok_or_else(missing)
+        store::for_update(&mut **tx, tenant, id)
+            .await
+            .map_err(database)?
+            .map(Self)
+            .ok_or_else(missing)
     }
 
     fn summary(self) -> AnswerReview {
+        let r = self.0;
         AnswerReview {
-            id: self.id,
-            author: self.author,
-            state: self.state,
-            collections: self.collections,
-            created_at: self.created_at.to_rfc3339(),
-            reviewer: self.reviewer,
-            reviewed_at: self.reviewed_at.map(|v| v.to_rfc3339()),
-            ended_at: self.ended_at.map(|v| v.to_rfc3339()),
+            id: r.id,
+            author: r.author,
+            state: r.state,
+            collections: r.collections,
+            created_at: r.created_at.to_rfc3339(),
+            reviewer: r.reviewer,
+            reviewed_at: r.reviewed_at.map(|v| v.to_rfc3339()),
+            ended_at: r.ended_at.map(|v| v.to_rfc3339()),
             question: None,
             answer: None,
             reason: None,
@@ -134,20 +126,20 @@ pub(crate) async fn page(state: &AppState, r: &Reviewer, q: AnswerPageQuery) -> 
     let a = &r.access;
     application(state, &mut tx, a).await?;
     // Apply all reviewer visibility constraints before the extra cursor row.
-    let rows=sqlx::query_as::<_,Record>("SELECT id,author,session_id,runbook_ref,collections,claim_ids,
-        state,NULL::jsonb AS contents,reviewer,reviewed_at,created_at,ended_at
-        FROM certified_answers z WHERE tenant_id=$1 AND id>$2
-        AND (reviewed_at IS NOT NULL OR state='candidate')
-        AND ($3 OR cardinality(claim_ids)=0)
-        AND (runbook_ref IS NULL OR $4::text[] IS NULL OR split_part(runbook_ref,'@',1)=ANY($4))
-        AND NOT EXISTS(SELECT FROM unnest(z.collections) x(id)
-            WHERE NOT EXISTS(SELECT FROM collections c WHERE c.tenant_id=$1 AND c.id=x.id AND c.status='active'
-                AND c.access_level<=$5 AND ($3 OR c.compartments <@ $6::text[])))
-        ORDER BY id LIMIT $7")
-        .bind(&a.tenant_id).bind(q.after.unwrap_or_default()).bind(a.all_compartments)
-        .bind(&a.runbooks).bind(a.level).bind(&a.compartments).bind((limit+1) as i64)
-        .fetch_all(&mut *tx).await.map_err(database)?;
-    let mut items = rows.into_iter().map(Record::summary).collect::<Vec<_>>();
+    let after = q.after.unwrap_or_default();
+    let rows = store::page(
+        &mut *tx,
+        &a.tenant_id,
+        after,
+        &reader(a),
+        (limit + 1) as i64,
+    )
+    .await
+    .map_err(database)?;
+    let mut items = rows
+        .into_iter()
+        .map(|r| Record(r).summary())
+        .collect::<Vec<_>>();
     let next_after = if items.len() > limit {
         items.truncate(limit);
         items.last().map(|r| r.id)
@@ -232,24 +224,10 @@ pub(crate) async fn review(
             }
             let encoded = json!(contents);
             check_contents(&encoded)?;
-            record = sqlx::query_as::<_, Record>(
-                "UPDATE certified_answers SET contents=$3,
-                state=CASE WHEN $4 THEN 'certified' ELSE 'withdrawn' END,
-                reviewer=CASE WHEN $4 THEN $5 ELSE reviewer END,
-                reviewer_kind=CASE WHEN $4 THEN $6 ELSE reviewer_kind END,
-                reviewed_at=CASE WHEN $4 THEN clock_timestamp() ELSE reviewed_at END,
-                ended_at=CASE WHEN $4 THEN NULL ELSE clock_timestamp() END
-                WHERE tenant_id=$1 AND id=$2 RETURNING *",
-            )
-            .bind(tenant)
-            .bind(id)
-            .bind(encoded)
-            .bind(certify)
-            .bind(&a.uid)
-            .bind(actor(r))
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(database)?;
+            record = store::decide(&mut *tx, tenant, id, encoded, certify, &actor(r))
+                .await
+                .map(Record)
+                .map_err(database)?;
             if certify {
                 "certify"
             } else {
@@ -265,9 +243,9 @@ pub(crate) async fn review(
         result.reason = contents.reason;
         result.withdrawal = contents.withdrawal;
     }
-    result.history=sqlx::query_scalar("SELECT jsonb_build_object('actor',actor,'actor_kind',actor_kind,'action',action,'at',at)
-          FROM certified_answer_events WHERE tenant_id=$1 AND answer_id=$2 AND action<>'read' ORDER BY event_id")
-        .bind(tenant).bind(id).fetch_all(&mut *tx).await.map_err(database)?;
+    result.history = store::history(&mut *tx, tenant, id)
+        .await
+        .map_err(database)?;
     tx.commit().await.map_err(database)?;
     Ok(result)
 }
@@ -287,43 +265,22 @@ pub(crate) async fn set_certified_answers(
     }
     let c = crate::governance_api::collection(&state, &ctx.tenant_id, &id).await?;
     let mut tx = begin(&state).await?;
-    sqlx::query(
-        "INSERT INTO certified_answer_settings(tenant_id,collection_id,enabled,actor)
-        VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,collection_id) DO UPDATE
-        SET enabled=excluded.enabled,actor=excluded.actor,changed_at=clock_timestamp()
-        WHERE certified_answer_settings.enabled<>excluded.enabled",
-    )
-    .bind(&ctx.tenant_id)
-    .bind(&c.id)
-    .bind(input.enabled)
-    .bind(&uid.0)
-    .execute(&mut *tx)
-    .await
-    .map_err(database)?;
-    sqlx::query(
-        "INSERT INTO certified_answer_events(tenant_id,actor,actor_kind,action)
-      VALUES ($1,$2,'asserted',$3)",
-    )
-    .bind(&ctx.tenant_id)
-    .bind(&uid.0)
-    .bind(format!(
-        "{}:{}",
-        if input.enabled { "enable" } else { "disable" },
-        c.id
-    ))
-    .execute(&mut *tx)
-    .await
-    .map_err(database)?;
-    if !input.enabled {
-        sqlx::query(
-            "UPDATE certified_answers SET contents=NULL,state='invalid'
-           WHERE tenant_id=$1 AND $2=ANY(collections) AND state IN ('candidate','certified')",
-        )
-        .bind(&ctx.tenant_id)
-        .bind(&c.id)
-        .execute(&mut *tx)
+    store::set_enabled(&mut *tx, &ctx.tenant_id, &c.id, input.enabled, &uid.0)
         .await
         .map_err(database)?;
+    let actor = store::Actor {
+        uid: &uid.0,
+        kind: "asserted",
+    };
+    let action = if input.enabled { "enable" } else { "disable" };
+    let action = format!("{action}:{}", c.id);
+    store::audit(&mut *tx, &ctx.tenant_id, None, &actor, &action)
+        .await
+        .map_err(database)?;
+    if !input.enabled {
+        store::invalidate_collection(&mut *tx, &ctx.tenant_id, &c.id)
+            .await
+            .map_err(database)?;
     }
     tx.commit().await.map_err(database)?;
     Ok(Json(input))

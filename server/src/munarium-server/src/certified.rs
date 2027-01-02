@@ -5,11 +5,12 @@ use crate::{
     curation::review::Reviewer,
     state::{request_hash, AppState},
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use munarium_access::AccessCtx;
 use munarium_api_types as dto;
 use munarium_core::{retrieval::CollectionInfo, KernelError, Result};
 use munarium_limits::Limit;
+use munarium_store_pg::{access_tokens, applications, certified_answers as store, session_turns};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
@@ -56,37 +57,31 @@ fn invalid(message: &str) -> KernelError {
 }
 
 async fn begin(state: &AppState) -> Result<Tx<'static>> {
-    let mut tx = crate::runbooks_api::pool(state)?
-        .begin()
+    store::begin(crate::runbooks_api::pool(state)?)
         .await
-        .map_err(database)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    // Owner writes lock evidence and then invalidate the answer by trigger.
-    // Give up our inverse lock order before the usual deadlock detector runs.
-    sqlx::query("SET LOCAL lock_timeout='250ms'")
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    Ok(tx)
+        .map_err(database)
 }
 
-#[derive(sqlx::FromRow)]
-struct Record {
-    id: i64,
-    author: String,
-    session_id: Option<String>,
-    runbook_ref: Option<String>,
-    collections: Vec<String>,
-    claim_ids: Vec<String>,
-    state: String,
-    contents: Option<Value>,
-    reviewer: Option<String>,
-    reviewed_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    ended_at: Option<DateTime<Utc>>,
+struct Record(store::Record);
+impl std::ops::Deref for Record {
+    type Target = store::Record;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Record {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+fn reader(a: &AccessCtx) -> store::Reader<'_> {
+    store::Reader {
+        level: a.level,
+        compartments: &a.compartments,
+        all_compartments: a.all_compartments,
+        runbooks: a.runbooks.as_deref(),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,42 +128,34 @@ async fn application(state: &AppState, tx: &mut Tx<'_>, a: &AccessCtx) -> Result
     if a.jti.is_empty() {
         return Ok(None);
     }
-    let application:Option<String>=sqlx::query_scalar(
-        "SELECT application_id FROM access_tokens WHERE tenant_id=$1 AND jti=$2
-        AND uid=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp()
-        AND access_level=$4 AND compartments=$5 AND scopes=$6 AND runbook_refs IS NOT DISTINCT FROM $7::text[]
-        AND mcp_sets IS NOT DISTINCT FROM $8::text[] FOR SHARE",
-    )
-    .bind(&a.tenant_id)
-    .bind(&a.jti)
-    .bind(&a.uid).bind(a.level).bind(&a.compartments).bind(&a.scopes).bind(&a.runbooks).bind(&a.mcp_sets)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(database)?
-    .ok_or_else(missing)?;
+    let token = access_tokens::Carried {
+        jti: &a.jti,
+        uid: &a.uid,
+        access_level: a.level,
+        compartments: &a.compartments,
+        scopes: &a.scopes,
+        runbooks: a.runbooks.as_deref(),
+        mcp_sets: a.mcp_sets.as_deref(),
+    };
+    let application = access_tokens::lock_valid(&mut **tx, &a.tenant_id, &token)
+        .await
+        .map_err(database)?
+        .ok_or_else(missing)?;
     if application.is_some() != crate::applications::is_application_token(&a.jti) {
         return Err(missing());
     }
     if let Some(id) = &application {
         // A plain snapshot read could miss a change committed after the
         // answer lookup. Lock all authority rows before checking their values.
-        sqlx::query(
-            "SELECT 1 FROM application_registrations
-                    WHERE tenant_id=$1 AND application_id=$2 FOR SHARE",
-        )
-        .bind(&a.tenant_id)
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(database)?
-        .ok_or_else(missing)?;
-        if a.jti.starts_with("grant-") {
-            sqlx::query("SELECT 1 FROM application_grant_policies WHERE tenant_id=$1 FOR SHARE")
-                .bind(&a.tenant_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(database)?
-                .ok_or_else(missing)?;
+        if !applications::share(&mut **tx, &a.tenant_id, id)
+            .await
+            .map_err(database)?
+            || (a.jti.starts_with("grant-")
+                && !applications::share_policy(&mut **tx, &a.tenant_id)
+                    .await
+                    .map_err(database)?)
+        {
+            return Err(missing());
         }
         crate::applications::check_live_on(state, a, tx).await?;
     }
@@ -200,29 +187,18 @@ impl Question {
             .map(|c| (c.name.clone(), c.id.clone()))
             .collect();
         let ids: Vec<_> = collections.values().cloned().collect();
-        let enabled: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM certified_answer_settings
-             WHERE tenant_id=$1 AND collection_id=ANY($2) AND enabled",
-        )
-        .bind(tenant)
-        .bind(&ids)
-        .fetch_one(pool)
-        .await
-        .map_err(database)
-        .ok()?;
+        let enabled = store::enabled(pool, tenant, &ids)
+            .await
+            .map_err(database)
+            .ok()?;
         if enabled as usize != ids.len() {
             return None;
         }
         if let Some(s) = &session {
-            if sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT FROM session_turns WHERE tenant_id=$1 AND session_id=$2)",
-            )
-            .bind(tenant)
-            .bind(s.id)
-            .fetch_one(pool)
-            .await
-            .map_err(database)
-            .ok()?
+            if session_turns::any(pool, tenant, s.id)
+                .await
+                .map_err(database)
+                .ok()?
             {
                 return None;
             }
@@ -297,10 +273,7 @@ impl Question {
         // A count and insert under repeatable read can race a second writer
         // using an older snapshot. A serialization failure skips this optional
         // capture and the caller still receives the ordinary answer.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *tx)
-            .await
-            .map_err(database)?;
+        store::serializable(&mut *tx).await.map_err(database)?;
         if application(state, &mut tx, a).await? != self.application {
             return Ok(());
         }
@@ -310,19 +283,23 @@ impl Question {
             return Ok(());
         }
         if let Some(session) = &self.session {
-            let unchanged:bool=sqlx::query_scalar("SELECT EXISTS (SELECT FROM session_turns WHERE tenant_id=$1
-                AND session_id=$2 AND ordinal=1 AND uid=$3 AND query=$4 AND hits=$5 AND envelope=$6
-                AND completion->>'text'=$7 AND completion->'statement_support' IS NOT DISTINCT FROM $8::jsonb
-                AND completion->'multi_collection' IS NOT DISTINCT FROM $9::jsonb FOR SHARE)")
-                .bind(tenant).bind(session).bind(&a.uid).bind(&self.question)
-                .bind(&reply["hits"]).bind(&reply["envelopes"]).bind(reply["completion"]["text"].as_str())
-                .bind(reply["completion"].get("statement_support")).bind(reply["completion"].get("multi_collection"))
-                .fetch_one(&mut *tx).await.map_err(database)?;
+            let turn = session_turns::FirstTurn {
+                uid: &a.uid,
+                query: &self.question,
+                hits: &reply["hits"],
+                envelopes: &reply["envelopes"],
+                text: reply["completion"]["text"].as_str(),
+                statement_support: reply["completion"].get("statement_support"),
+                multi_collection: reply["completion"].get("multi_collection"),
+            };
+            let unchanged = session_turns::lock_first(&mut *tx, tenant, session, &turn)
+                .await
+                .map_err(database)?;
             if !unchanged {
                 return Ok(());
             }
         }
-        let mut record = Record {
+        let mut record = Record(store::Record {
             id: 0,
             author: a.uid.clone(),
             session_id: self.session.clone(),
@@ -335,7 +312,7 @@ impl Question {
             reviewed_at: None,
             created_at: Utc::now(),
             ended_at: None,
-        };
+        });
         for p in &pins.passages {
             if !record.collections.contains(&p.collection_id) {
                 record.collections.push(p.collection_id.clone())
@@ -365,15 +342,19 @@ impl Question {
             self.log_skipped(tenant, Limit::CertifiedBytes);
             return Ok(());
         }
-        let inserted = sqlx::query("INSERT INTO certified_answers(tenant_id,author,session_id,runbook_ref,collections,source_ids,claim_ids,rule,match_key,contents)
-            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
-            WHERE (SELECT count(*) FROM certified_answers WHERE tenant_id=$1 AND contents IS NOT NULL)<$11")
-            .bind(tenant).bind(&a.uid).bind(&self.session).bind(&self.runbook)
-            .bind(&record.collections).bind(sources).bind(&record.claim_ids).bind(RULE).bind(&self.key)
-            .bind(contents).bind(state.curation.certified_max_records as i64)
-            .execute(&mut *tx).await.map_err(database)?;
+        let candidate = store::Candidate {
+            record: &record,
+            sources: &sources,
+            rule: RULE,
+            key: &self.key,
+            contents: &contents,
+        };
+        let max = state.curation.certified_max_records as i64;
+        let added = store::add(&mut *tx, tenant, &candidate, max)
+            .await
+            .map_err(database)?;
         tx.commit().await.map_err(database)?;
-        if inserted.rows_affected() == 0 {
+        if !added {
             self.log_skipped(tenant, Limit::CertifiedRecords);
         }
         Ok(())
@@ -385,21 +366,14 @@ impl Question {
 /// retained access metadata independently of the review state and contents.
 pub(crate) async fn check_transcript(state: &AppState, a: &AccessCtx, ids: &[i64]) -> Result<()> {
     let mut tx = begin(state).await?;
-    let rows = sqlx::query_as::<_, Record>(
-        "SELECT id,author,session_id,runbook_ref,collections,claim_ids,
-          state,NULL::jsonb AS contents,reviewer,reviewed_at,created_at,ended_at
-          FROM certified_answers WHERE tenant_id=$1 AND id=ANY($2)",
-    )
-    .bind(&a.tenant_id)
-    .bind(ids)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(database)?;
+    let rows = store::list(&mut *tx, &a.tenant_id, ids)
+        .await
+        .map_err(database)?;
     if rows.len() != ids.len() {
         return Err(crate::multi_collection::denied());
     }
     for row in rows {
-        if !row.visible(&mut tx, a).await? {
+        if !Record(row).visible(&mut tx, a).await? {
             return Err(crate::multi_collection::denied());
         }
     }

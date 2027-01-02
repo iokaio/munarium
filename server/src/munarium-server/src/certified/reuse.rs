@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::query_api::CollectionQueryResponse;
-use munarium_store_pg::session_turns;
 
 pub(crate) enum Reused {
     Query(Box<CollectionQueryResponse>),
@@ -20,8 +19,9 @@ impl Record {
         let had_contents = self.contents.is_some();
         let checked = self.checked(tx, state, a).await?;
         if had_contents && checked.is_none() {
-            sqlx::query("UPDATE certified_answers SET contents=NULL,state=CASE WHEN state='withdrawn' THEN state ELSE 'invalid' END
-                WHERE tenant_id=$1 AND id=$2").bind(&a.tenant_id).bind(self.id).execute(&mut **tx).await.map_err(database)?;
+            store::invalidate(&mut **tx, &a.tenant_id, self.id)
+                .await
+                .map_err(database)?;
             if self.state != "withdrawn" {
                 self.state = "invalid".into()
             }
@@ -65,32 +65,13 @@ impl Question {
     async fn try_reuse(&self, state: &AppState, a: &AccessCtx) -> Result<Option<Reused>> {
         let mut tx = begin(state).await?;
         let tenant = &a.tenant_id;
-        // Row locks alone let new readers join ahead of a waiting withdrawal.
-        // Queue on the same key as Record::for_update before locking the row.
-        // The row lock still detects an edit since our repeatable-read snapshot.
-        // Both queue holders cap idle time at two seconds in case a client
-        // disappears. Preserve any shorter limit set by the operator.
-        let Some(mut record) = sqlx::query_as::<_, Record>(
-            "WITH candidate AS MATERIALIZED (
-                SELECT id, pg_advisory_xact_lock_shared(
-                    hashtextextended('certified-answer/' || tenant_id || '/' || id, 0)),
-                    (SELECT set_config(name, least(nullif(setting::int, 0), 2000)::text, true)
-                     FROM pg_settings WHERE name='idle_in_transaction_session_timeout')
-                FROM certified_answers
-                WHERE tenant_id=$1 AND match_key=$2 AND rule=$3 AND state='certified'
-            )
-            SELECT a.* FROM certified_answers a JOIN candidate USING (id)
-            WHERE a.tenant_id=$1 FOR SHARE OF a",
-        )
-        .bind(tenant)
-        .bind(&self.key)
-        .bind(RULE)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(database)?
+        let Some(record) = store::certified(&mut *tx, tenant, &self.key, RULE)
+            .await
+            .map_err(database)?
         else {
             return Ok(None);
         };
+        let mut record = Record(record);
         if !record.visible(&mut tx, a).await?
             || application(state, &mut tx, a).await? != self.application
         {
@@ -185,10 +166,16 @@ impl Question {
             reply.effective_on = Utc::now().date_naive().to_string();
             Reused::Query(Box::new(reply))
         };
-        sqlx::query("INSERT INTO certified_answer_usage(tenant_id,answer_id,uid,session_id,runbook_ref,collections)
-            VALUES($1,$2,$3,$4,$5,$6)")
-            .bind(tenant).bind(record.id).bind(&a.uid).bind(&self.session).bind(&self.runbook)
-            .bind(self.collections.keys().collect::<Vec<_>>()).execute(&mut *tx).await.map_err(database)?;
+        let usage = store::Use {
+            answer: record.id,
+            uid: &a.uid,
+            session: self.session.as_deref(),
+            runbook: self.runbook.as_deref(),
+            collections: &self.collections.keys().collect::<Vec<_>>(),
+        };
+        store::record_use(&mut *tx, tenant, &usage)
+            .await
+            .map_err(database)?;
         tx.commit().await.map_err(database)?;
         state.metrics.inc(
             "munarium_certified_answers_total",

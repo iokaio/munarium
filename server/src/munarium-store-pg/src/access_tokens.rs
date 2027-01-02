@@ -212,3 +212,40 @@ pub async fn revoke_once(db: impl PgExecutor<'_>, tenant: &str, jti: &str) -> Re
     .map_err(storage_err)?;
     Ok(updated.rows_affected() == 1)
 }
+
+/// The rights that a presented token carries.
+pub struct Carried<'a> {
+    pub jti: &'a str,
+    pub uid: &'a str,
+    pub access_level: i32,
+    pub compartments: &'a [String],
+    pub scopes: &'a [String],
+    pub runbooks: Option<&'a [String]>,
+    pub mcp_sets: Option<&'a [String]>,
+}
+
+/// Locks an issued token against a revocation while it is valid and was issued
+/// with exactly these rights. The value is the application it belongs to. The
+/// caller maps the driver error.
+pub async fn lock_valid(
+    db: impl PgExecutor<'_>,
+    tenant: &str,
+    token: &Carried<'_>,
+) -> sqlx::Result<Option<Option<String>>> {
+    sqlx::query_scalar(
+        "SELECT application_id FROM access_tokens WHERE tenant_id=$1 AND jti=$2
+        AND uid=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp()
+        AND access_level=$4 AND compartments=$5 AND scopes=$6 AND runbook_refs IS NOT DISTINCT FROM $7::text[]
+        AND mcp_sets IS NOT DISTINCT FROM $8::text[] FOR SHARE",
+    )
+    .bind(tenant)
+    .bind(token.jti)
+    .bind(token.uid)
+    .bind(token.access_level)
+    .bind(token.compartments)
+    .bind(token.scopes)
+    .bind(token.runbooks)
+    .bind(token.mcp_sets)
+    .fetch_optional(db)
+    .await
+}

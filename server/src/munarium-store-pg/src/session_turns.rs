@@ -4,7 +4,7 @@
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{PgPool, Postgres, Row};
+use sqlx::{PgExecutor, PgPool, Postgres, Row};
 
 /// A turn to record. It gets its number from its session.
 pub struct NewTurn<'a> {
@@ -136,5 +136,52 @@ pub async fn first_hierarchy(
     .bind(tenant)
     .bind(session)
     .fetch_one(conn)
+    .await
+}
+
+pub async fn any(db: impl PgExecutor<'_>, tenant: &str, session: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM session_turns WHERE tenant_id=$1 AND session_id=$2)",
+    )
+    .bind(tenant)
+    .bind(session)
+    .fetch_one(db)
+    .await
+}
+
+/// What a caller holds of the first turn of a session.
+pub struct FirstTurn<'a> {
+    pub uid: &'a str,
+    pub query: &'a str,
+    pub hits: &'a Value,
+    pub envelopes: &'a Value,
+    pub text: Option<&'a str>,
+    pub statement_support: Option<&'a Value>,
+    pub multi_collection: Option<&'a Value>,
+}
+
+/// Whether the first turn is recorded exactly so. Locks it if it is.
+pub async fn lock_first(
+    db: impl PgExecutor<'_>,
+    tenant: &str,
+    session: &str,
+    turn: &FirstTurn<'_>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM session_turns WHERE tenant_id=$1
+                AND session_id=$2 AND ordinal=1 AND uid=$3 AND query=$4 AND hits=$5 AND envelope=$6
+                AND completion->>'text'=$7 AND completion->'statement_support' IS NOT DISTINCT FROM $8::jsonb
+                AND completion->'multi_collection' IS NOT DISTINCT FROM $9::jsonb FOR SHARE)",
+    )
+    .bind(tenant)
+    .bind(session)
+    .bind(turn.uid)
+    .bind(turn.query)
+    .bind(turn.hits)
+    .bind(turn.envelopes)
+    .bind(turn.text)
+    .bind(turn.statement_support)
+    .bind(turn.multi_collection)
+    .fetch_one(db)
     .await
 }
