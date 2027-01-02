@@ -317,7 +317,7 @@ impl Limit {
 }
 
 limits! {
-    DownloadDisk, "download.disk_bytes", "bytes", SharedResource, Deployment, 1, 137438953472, None, "Temporary files for original downloads, native REST evidence uploads and Code Mode staging";
+    DownloadDisk, "download.disk_bytes", "bytes", SharedResource, Deployment, 1, 137438953472, None, "Temporary files for original downloads, large documents, native REST evidence uploads and Code Mode staging";
     QuotaDay, "quota.ingested_bytes_per_day", "bytes", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Content ingested during the current UTC day";
     QuotaStored, "quota.stored_bytes", "bytes", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Current source and evidence content";
     QuotaRequests, "quota.requests_per_minute", "requests", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Requests granted across all replicas in the current UTC minute";

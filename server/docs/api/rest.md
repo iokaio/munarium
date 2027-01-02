@@ -1093,8 +1093,10 @@ Tenants explicitly activated for [guarded recovery](../ops/command-recovery.md)
 record claims before execution. Unknown outcomes remain `command-unresolved`
 instead of permitting duplicate execution; client retry policies are unchanged.
 
-`PUT /v1/sources` accepts bodies up to 256 MiB (the handler buffers the body,
-so the limit is the memory guard).
+`PUT /v1/sources` and the gRPC stream `PutSource` accept documents up to
+256 MiB. With the file store, Azure Blob, S3 or GCS, a large document waits in
+a temporary file and not in memory. See
+[large documents](../ops/admission.md#large-documents).
 
 **`X-Filename` is required** on `PUT /v1/sources`, as is `filename` on
 `POST /v1/ingest[/batch]` and `SourceHeader.filename` on the gRPC stream. The

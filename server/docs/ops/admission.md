@@ -123,7 +123,8 @@ default, value and source (`container`, `upgrade_floor`, `default` or `environme
 The floor allows a 256 MiB native ingest to hold the decoded files,
 about 342 MiB of base64 and a 256 MiB file copy, or to decode the wire and
 owned messages together. A streaming upload can hold two 256 MiB message
-buffers and a 256 MiB accumulator. The individual route limits still apply.
+buffers and, with the PostgreSQL store, a 256 MiB accumulator
+([large documents](#large-documents) explains the other stores). The individual route limits still apply.
 The native ingest example needs about 854 MiB, so it cannot fit alongside
 a 256 MiB build reservation in a 1 GiB pool.
 
@@ -274,8 +275,10 @@ replica, is in `GET /v1/reports/scale` and on the console Health page
 ## Temporary disk for original downloads
 
 `MUNARIUM_DOWNLOAD_DISK_BYTES` sets a positive byte count per Server process.
-Original downloads and raw REST evidence uploads share it. Add the selected
-download ranges and the full manifest lengths of simultaneous uploads.
+Original downloads, raw REST evidence uploads and
+[large documents](#large-documents) share it. Add the selected download ranges,
+the full manifest lengths of simultaneous uploads and the sizes of the large
+documents that arrive at the same time.
 For example, ten 64 MiB uploads and five 8 MiB ranges need at least 680 MiB.
 The default is 137,438,953,472 bytes (128 GiB), enough for 512 default REST
 slots at 256 MiB each. The gRPC `DownloadOriginal` bridge uses the same
@@ -344,6 +347,30 @@ Server checks access, quota and grant again. If the store refuses the copy
 before the grant is used, retry with the same grant. A storage failure after
 the grant has been spent leaves it spent. Artifacts that fit into one piece,
 inline seals, the unary bridge and gRPC keep their existing buffering and limits.
+
+## Large documents
+
+`PUT /v1/sources` and the gRPC stream `IngestService.PutSource` take documents
+of up to 256 MiB. Where a document waits while it arrives depends on the store
+of originals:
+
+- **File store, Azure Blob, S3 and GCS.** A document that fits into one piece
+  of the store stays in memory: 1 MiB for the file store and 8 MiB for an
+  object store. A larger `MUNARIUM_INTERACTION_BODY_MAX` raises this size. A
+  larger document goes to an anonymous temporary file, which takes its space
+  from the [shared disk](#temporary-disk-for-original-downloads). Server then
+  copies it to the store piece by piece, as it does for
+  [raw evidence](#raw-evidence-uploads), and reserves memory for one piece.
+- **PostgreSQL.** Server keeps the whole document in memory.
+
+If the disk space is unavailable, the response is 503 `overloaded` and names
+`download.disk_bytes`. Nothing was stored. Wait for `Retry-After` and send the
+document again. Server reserves the space for a declared `Content-Length` with
+the first data, and for a document without one as it grows. A gRPC message
+still needs memory for itself, so send a large document in many small chunks.
+
+The JSON routes `POST /v1/ingest`, `/v1/ingest/batch` and `/v1/ingest/bulk`,
+`IngestService.IngestFiles` and the unary bridge keep whole documents in memory.
 
 ## PostgreSQL original reads
 

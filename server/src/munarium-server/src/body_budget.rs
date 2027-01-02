@@ -394,6 +394,13 @@ impl AsRef<[u8]> for HeldBytes {
     }
 }
 
+pub(crate) fn held(bytes: Vec<u8>, reservation: Reservation) -> Bytes {
+    Bytes::from_owner(HeldBytes {
+        bytes: bytes.into(),
+        _reservation: reservation,
+    })
+}
+
 pub fn response(error: impl Into<ApiError>) -> Response {
     let mut r = error.into().into_response();
     if r.status() == StatusCode::SERVICE_UNAVAILABLE {

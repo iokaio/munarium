@@ -35,6 +35,63 @@ pub trait VerifiedWrite: Send {
     async fn abort(self: Box<Self>) {}
 }
 
+/// One original whose length and digest are known. Its bytes stay outside
+/// memory until they are written.
+#[async_trait]
+pub trait StagedSource: Send {
+    fn size(&self) -> usize;
+    fn sha256(&self) -> &str;
+    /// Pass every byte once and in order, in pieces that the store asked for.
+    async fn write_to(self: Box<Self>, write: &mut dyn SourceWrite<'_>) -> SourceWriteResult<()>;
+}
+
+pub enum SourceContent<'a> {
+    Bytes(&'a [u8]),
+    Staged(Box<dyn StagedSource>),
+}
+
+impl SourceContent<'_> {
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Staged(staged) => staged.size(),
+        }
+    }
+
+    pub fn sha256(&self) -> String {
+        match self {
+            Self::Bytes(bytes) => hex::encode(sha2::Sha256::digest(bytes)),
+            Self::Staged(staged) => staged.sha256().to_owned(),
+        }
+    }
+
+    /// Replace the original at `key`, whose hash must be that of this content.
+    pub async fn store(
+        self,
+        store: &(impl SourceStore + ?Sized),
+        key: &SourceKey,
+        media_type: &str,
+    ) -> Result<String> {
+        let staged = match self {
+            Self::Bytes(bytes) => return store.put(key, media_type, bytes).await,
+            Self::Staged(staged) => staged,
+        };
+        let changed = |error| match error {
+            SourceWriteError::Store(error) => error,
+            SourceWriteError::Length(_) | SourceWriteError::Digest(_) => {
+                KernelError::Storage("a staged original changed before it was stored".into())
+            }
+        };
+        let size = staged.size();
+        let mut write = store
+            .begin_write(key, media_type, size, size)
+            .await
+            .map_err(changed)?;
+        staged.write_to(write.as_mut()).await.map_err(changed)?;
+        write.verify().map_err(changed)?.finish().await
+    }
+}
+
 struct Buffered<'a, S: ?Sized> {
     store: &'a S,
     key: &'a SourceKey,

@@ -79,6 +79,14 @@ for registry availability, digests and public signing instructions. The detailed
   [raw evidence uploads](docs/ops/admission.md#raw-evidence-uploads). For S3 and
   GCS, add a [rule for parts of unfinished uploads](docs/guides/source-stores.md#parts-of-unfinished-uploads).
 
+- With the same stores, `PUT /v1/sources` and the gRPC stream `PutSource` no
+  longer keep a large document in memory. It waits in a temporary file, which
+  counts against `MUNARIUM_DOWNLOAD_DISK_BYTES`, so give that setting room for
+  the documents that arrive at the same time. A container with a read-only root
+  filesystem needs a writable temporary directory, as the Helm chart provides.
+  Downloads of originals already need one. See
+  [large documents](docs/ops/admission.md#large-documents).
+
 - A bulk upload with its manifest in parts can no longer start while a Server of an
   earlier release runs. That Server could not find the session, so a long upload
   could fail in the middle. The refusal names it. See

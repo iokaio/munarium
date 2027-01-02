@@ -1324,6 +1324,27 @@ impl Retrieval {
             .await
     }
 
+    pub async fn put_source_content(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        content: munarium_core::sources::SourceContent<'_>,
+    ) -> Result<StoredSource> {
+        self.pg
+            .put_source_content(
+                declared_sha256,
+                media_type,
+                filename,
+                shape_ref,
+                document_date,
+                content,
+            )
+            .await
+    }
+
     pub async fn source_info(&self, source_id: &str) -> Result<SourceInfo> {
         self.pg.source_info(source_id).await
     }

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Only the native REST grant PUT reaches this collector.
+pub(crate) mod document;
+
 use super::{hash_mismatch, length_mismatch, AppState, EvidenceManifest};
 use crate::{
     body_budget::{self, staged::Staged, Reservation},
+    error::ApiError,
     quotas::Refusal,
 };
 use axum::body::Body;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use munarium_core::{
-    sources::{SourceDigest, SourceHasher, SourceWrite, SourceWriteResult},
+    sources::{SourceDigest, SourceHasher, SourceWrite, SourceWriteResult, StagedSource},
     KernelError,
 };
 use munarium_limits::Limit;
@@ -38,9 +41,32 @@ pub(crate) struct VerifiedFile {
     len: usize,
     piece: usize,
     memory: Arc<Reservation>,
+    sha256: String,
 }
 
 impl VerifiedFile {
+    /// Rewind a complete file and reserve the memory for one piece.
+    async fn new(
+        state: &AppState,
+        stage: Staged,
+        len: usize,
+        sha256: String,
+    ) -> Result<Self, ApiError> {
+        let piece = state.source_store().write_piece(len);
+        let memory = Arc::new(state.memory.reserve_exact(piece)?);
+        let stage = stage
+            .update(|file| file.rewind())
+            .await
+            .map_err(unavailable)?;
+        Ok(Self {
+            stage,
+            len,
+            piece,
+            memory,
+            sha256,
+        })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -58,6 +84,19 @@ impl VerifiedFile {
             write.write_chunk(bytes).await?;
         }
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl StagedSource for VerifiedFile {
+    fn size(&self) -> usize {
+        self.len
+    }
+    fn sha256(&self) -> &str {
+        &self.sha256
+    }
+    async fn write_to(self: Box<Self>, write: &mut dyn SourceWrite<'_>) -> SourceWriteResult<()> {
+        (*self).write_to(write).await
     }
 }
 
@@ -97,8 +136,19 @@ pub(crate) struct Received {
     pub(crate) summary: Option<serde_json::Value>,
 }
 
+impl Received {
+    fn file(file: VerifiedFile) -> Self {
+        let summary = crate::interactions::body_summary(&file.sha256, file.len);
+        Self {
+            marker: FromFile(Arc::new(Mutex::new(Some(file)))),
+            body: Bytes::new(),
+            summary: Some(summary),
+        }
+    }
+}
+
 fn unavailable(_: std::io::Error) -> KernelError {
-    KernelError::Storage("evidence staging unavailable".into())
+    KernelError::Storage("upload staging unavailable".into())
 }
 
 fn timed_out(limit: Limit) -> Refusal {
@@ -186,24 +236,10 @@ pub(crate) async fn receive(
     })
     .await
     .map_err(|_| timed_out(Limit::UploadTime))??;
-    let piece = state.source_store().write_piece(expected);
-    if piece < expected {
-        let memory = Arc::new(state.memory.reserve_exact(piece)?);
-        let stage = stage
-            .update(|file| file.rewind())
-            .await
-            .map_err(unavailable)?;
-        let file = VerifiedFile {
-            stage,
-            len: expected,
-            piece,
-            memory,
-        };
-        return Ok(Received {
-            marker: FromFile(Arc::new(Mutex::new(Some(file)))),
-            body: Bytes::new(),
-            summary: Some(crate::interactions::body_summary(&sha256, expected)),
-        });
+    if state.source_store().write_piece(expected) < expected {
+        return Ok(Received::file(
+            VerifiedFile::new(state, stage, expected, sha256).await?,
+        ));
     }
     let memory = state.memory.reserve(expected)?;
     Ok(Received {

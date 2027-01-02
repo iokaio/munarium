@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use munarium_api_conv::{convert, Convert};
 use munarium_api_types as dto;
+use munarium_core::sources::SourceContent;
 use munarium_core::storage::StorageBackend;
 use munarium_core::types::ClaimStatus;
 use munarium_core::KernelError;
@@ -1078,6 +1079,7 @@ struct ShapeApplyQuery {
 async fn put_source(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    staged: Option<axum::Extension<crate::evidence_api::upload::FromFile>>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<dto::PutSourceResponse>> {
     let ctx = auth_ctx(&state, &headers)?;
@@ -1110,21 +1112,27 @@ async fn put_source(
     let document_date = headers
         .get("x-document-date")
         .map(|v| v.to_str().unwrap_or("unreadable"));
+    // A document in a file reaches the store without a copy in memory.
+    let content = match staged.and_then(|staged| staged.take()) {
+        Some(file) => SourceContent::Staged(Box::new(file)),
+        None => SourceContent::Bytes(&body),
+    };
+    let bytes_len = content.size() as u64;
     let _store = state.memory.reserve(body.len())?;
     let stored = retrieval
-        .put_dated_source(
+        .put_source_content(
             declared,
             media_type,
             filename,
             shape_ref,
             document_date,
-            &body,
+            content,
         )
         .await?;
     Ok(Json(dto::PutSourceResponse {
         source_id: stored.source_id,
         content_hash: stored.content_hash,
-        bytes_len: body.len() as u64,
+        bytes_len,
         already_existed: stored.existed,
         document_date: document_date.map(String::from),
         document_date_removed: stored.date_removed,

@@ -47,6 +47,11 @@ impl Staged {
         .await?
     }
 
+    /// Reserve space for content whose length was not declared.
+    pub(crate) fn grow(&mut self, len: usize) -> Result<(), super::CustomError> {
+        self._disk.grow_to(len)
+    }
+
     /// Read the next bytes. A cancelled read keeps the file and the charge for
     /// the piece until its blocking task ends.
     pub(crate) async fn read_piece(

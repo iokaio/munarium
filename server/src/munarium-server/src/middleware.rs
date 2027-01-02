@@ -449,7 +449,12 @@ pub async fn capture(
         };
     // A verified file stays outside the request. Its summary replaces the body.
     let mut file_summary = None;
-    let req_bytes = if incoming.is_some() || upload.is_some() {
+    let document = http_method == "PUT"
+        && route == "/v1/sources"
+        && !bridge
+        && !mcp_inner
+        && crate::evidence_api::upload::document::threshold(&state).is_some();
+    let req_bytes = if incoming.is_some() || upload.is_some() || document {
         let collected = match incoming {
             Some(manifest) => {
                 crate::evidence_api::upload::receive(&state, body, received, &manifest)
@@ -460,6 +465,18 @@ pub async fn capture(
                         received.body
                     })
             }
+            None if document => crate::evidence_api::upload::document::receive(
+                &state,
+                body,
+                received,
+                upload.as_mut(),
+            )
+            .await
+            .map(|received| {
+                parts.extensions.insert(received.marker);
+                file_summary = received.summary;
+                received.body
+            }),
             None => {
                 crate::body_budget::collect_upload(
                     &state.memory,

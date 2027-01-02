@@ -36,7 +36,7 @@
 
 use munarium_core::docintel::DocumentIntelligence;
 use munarium_core::retrieval::*;
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{SourceContent, SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
 use munarium_store_pg::run_leases::RunLease;
 use pgvector::Vector;
@@ -941,6 +941,27 @@ impl PgRetrieval {
         document_date: Option<&str>,
         bytes: &[u8],
     ) -> Result<StoredSource> {
+        self.put_source_content(
+            declared_sha256,
+            media_type,
+            filename,
+            shape_ref,
+            document_date,
+            SourceContent::Bytes(bytes),
+        )
+        .await
+    }
+
+    /// As `put_dated_source`, also for content that stays in a file.
+    pub async fn put_source_content(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        content: SourceContent<'_>,
+    ) -> Result<StoredSource> {
         munarium_store_pg::original_writers::run(
             Some(&self.pool),
             Self::put_admitted_source(
@@ -950,7 +971,7 @@ impl PgRetrieval {
                 filename,
                 shape_ref,
                 document_date,
-                bytes,
+                content,
             ),
         )
         .await
@@ -963,10 +984,10 @@ impl PgRetrieval {
         filename: &str,
         shape_ref: Option<&str>,
         document_date: Option<&str>,
-        bytes: &[u8],
+        content: SourceContent<'_>,
     ) -> Result<StoredSource> {
         munarium_core::sources::validate_document_date(document_date)?;
-        let actual = hex::encode(sha2::Sha256::digest(bytes));
+        let (size, actual) = (content.size(), content.sha256());
         if !declared_sha256.is_empty() && declared_sha256.to_lowercase() != actual {
             return Err(KernelError::InvalidInput(format!(
                 "declared sha256 {declared_sha256} does not match content {actual}"
@@ -1008,8 +1029,10 @@ impl PgRetrieval {
         // Bytes first, metadata second. If the metadata write fails, an
         // orphaned blob is inert (nothing reads a source that has no row);
         // the reverse would leave a row pointing at bytes that never landed.
-        munarium_store_pg::quota::renew(&self.pool, &self.tenant_id, bytes.len()).await?;
-        let blob_uri = self.sources.put(&key, media_type, bytes).await?;
+        munarium_store_pg::quota::renew(&self.pool, &self.tenant_id, size).await?;
+        let blob_uri = content
+            .store(self.sources.as_ref(), &key, media_type)
+            .await?;
 
         let metadata = sqlx::query(
             "INSERT INTO sources (tenant_id, source_id, filename, content_hash, media_type,
@@ -1036,7 +1059,7 @@ impl PgRetrieval {
         .bind(shape_ref)
         .bind(&blob_uri)
         .bind(self.sources.backend_id())
-        .bind(bytes.len() as i64)
+        .bind(size as i64)
         .bind(document_date);
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
         munarium_store_pg::original_writers::pin(&mut tx).await?;
@@ -1047,7 +1070,7 @@ impl PgRetrieval {
                 "source",
                 &source_id,
                 &actual,
-                bytes.len() as i64,
+                size as i64,
                 ticket,
             )
             .await?;

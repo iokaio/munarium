@@ -22,7 +22,10 @@ use sha2::Digest as _;
 
 mod write;
 pub use bytes::Bytes;
-pub use write::{buffered, SourceWrite, SourceWriteError, SourceWriteResult, VerifiedWrite};
+pub use write::{
+    buffered, SourceContent, SourceWrite, SourceWriteError, SourceWriteResult, StagedSource,
+    VerifiedWrite,
+};
 
 /// Is this a real calendar day, written `YYYY-MM-DD`, in the years 0001 to
 /// 9999? The fixed width also makes text order equal to date order.

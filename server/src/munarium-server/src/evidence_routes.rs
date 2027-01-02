@@ -338,6 +338,7 @@ pub(crate) mod tests {
 
     const SECRET: &[u8] = b"evidence-plane-test-secret-32-bytes!!";
 
+    mod document_upload;
     mod shared_loads;
     mod staged_write;
     mod streaming_upload;
