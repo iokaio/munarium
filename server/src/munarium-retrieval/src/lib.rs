@@ -1104,10 +1104,23 @@ impl Retrieval {
                     .into(),
             ));
         };
-        match plane.executor.catalog.binding(index_id, munarium_store_pg::artifacts::BindingSlot::Serving).await? {
-            None => Err(munarium_core::KernelError::InvalidInput(format!(
-                "{scope_kind} {scope_id} is datastore-served and version {index_id} has no serving binding; build and promote its artifact before activating"
-            ))),
+        match plane
+            .executor
+            .catalog
+            .binding(index_id, munarium_store_pg::artifacts::BindingSlot::Serving)
+            .await?
+        {
+            None => {
+                let rebuild = "build and promote its artifact before activating";
+                let how = plane
+                    .executor
+                    .catalog
+                    .how_to_bind(index_id, rebuild)
+                    .await?;
+                Err(munarium_core::KernelError::InvalidInput(format!(
+                    "{scope_kind} {scope_id} is datastore-served and version {index_id} has no serving binding; {how}"
+                )))
+            }
             Some(b) => {
                 let verified = plane
                     .executor
@@ -1120,10 +1133,12 @@ impl Retrieval {
                     "collection" => self.pg.semantic_identity(index_id).await?,
                     _ => None,
                 };
+                let rebuild = "build its artifact again and promote it before activating";
                 if let Some((space, _)) = semantic {
                     if !plane.holds_space(index_id, &space).await? {
+                        let how = plane.executor.catalog.advice(index_id, rebuild).await?;
                         return Err(munarium_core::KernelError::InvalidInput(format!(
-                            "{scope_kind} {scope_id} is datastore-served and version {index_id}'s serving-bound artifact holds no vectors of {space}; build its artifact again and promote it before activating"
+                            "{scope_kind} {scope_id} is datastore-served and version {index_id}'s serving-bound artifact holds no vectors of {space}; {how}"
                         )));
                     }
                 }
@@ -1132,17 +1147,32 @@ impl Retrieval {
                         "{scope_kind} {scope_id} is datastore-served and version {index_id}'s serving-bound artifact is not verified; re-verify or re-promote first"
                     )));
                 }
-                let parts = plane.executor.catalog.parts(index_id, &b.artifact_id).await?;
-                if parts.iter().any(|part| part.state != munarium_store_pg::artifacts::ArtifactState::Verified) {
+                let parts = plane
+                    .executor
+                    .catalog
+                    .parts(index_id, &b.artifact_id)
+                    .await?;
+                if parts
+                    .iter()
+                    .any(|part| part.state != munarium_store_pg::artifacts::ArtifactState::Verified)
+                {
+                    let how = plane.executor.catalog.advice(index_id, rebuild).await?;
                     return Err(munarium_core::KernelError::InvalidInput(format!(
-                        "{scope_kind} {scope_id} is datastore-served and a part of version {index_id}'s serving-bound artifact is not verified; build its artifact again and promote it before activating"
+                        "{scope_kind} {scope_id} is datastore-served and a part of version {index_id}'s serving-bound artifact is not verified; {how}"
                     )));
                 }
                 if let Some(damage) = &plane.executor.damage {
                     let mut pins = vec![(index_id, b.artifact_id.as_str())];
-                    pins.extend(parts.iter().map(|part| (part.index_version_id.as_str(), part.artifact_id.as_str())));
+                    pins.extend(
+                        parts.iter().map(|part| {
+                            (part.index_version_id.as_str(), part.artifact_id.as_str())
+                        }),
+                    );
                     let admitted = damage.ledger.admit_all(&pins).await?;
-                    if let Some((pin, incident)) = admitted.iter().find_map(|pin| Some((pin, pin.blocked_by.as_ref()?))) {
+                    if let Some((pin, incident)) = admitted
+                        .iter()
+                        .find_map(|pin| Some((pin, pin.blocked_by.as_ref()?)))
+                    {
                         return Err(munarium_core::KernelError::ArtifactBlocked(format!(
                             "artifact {} of version {index_id} is blocked by integrity incident {incident}",
                             pin.artifact_id

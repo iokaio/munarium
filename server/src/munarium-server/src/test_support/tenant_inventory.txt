@@ -45,6 +45,8 @@ munarium-store-pg/src/evaluations.rs take evaluation_runs 1: any Server continue
 munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scans expiry and declared erasures across tenants
 munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID
+munarium-store-pg/src/index_removals.rs release index_artifact_removals 2: dates the given up index files of all tenants, whoever gave them up
+munarium-store-pg/src/index_removals.rs versions_after index_artifacts 1: lists the versions of all tenants that have index files, each is looked at under its own tenant
 munarium-store-pg/src/interaction_archive.rs page {} 1: the verified export copies one whole expired range of every tenant, in the order of tenant and record
 munarium-store-pg/src/interaction_bodies.rs confirm interaction_admissions 1: any pending admission in the detached range blocks removal for the whole range
 munarium-store-pg/src/interaction_bodies.rs confirm interaction_holds 1: any hold in the detached range blocks removal for the whole range

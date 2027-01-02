@@ -101,6 +101,7 @@ pub mod form_key;
 pub mod gate_reads;
 pub mod governance;
 pub mod idempotency;
+pub mod index_removals;
 pub mod inference;
 pub mod installation;
 pub mod interaction_archive;

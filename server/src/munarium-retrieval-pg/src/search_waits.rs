@@ -4,6 +4,7 @@
 use crate::{storage_err, PgRetrieval};
 use munarium_core::{KernelError, Result};
 use munarium_store_pg::{
+    index_removals::{is_bound, lock_version},
     run_leases::RunLease,
     search_servers::{Gate, Holders},
 };
@@ -137,6 +138,10 @@ impl PgRetrieval {
         expected_active: Option<&str>,
         activate: bool,
     ) -> Result<()> {
+        // Between the look at its binding and this lock the version can have
+        // been retired.
+        lock_version(tx, &self.tenant_id, index).await?;
+        let bound = is_bound(tx, &self.tenant_id, index).await?;
         let found: Option<bool> = sqlx::query_scalar(
             "WITH version AS (
                  SELECT FROM index_versions v WHERE v.tenant_id=$1 AND v.id=$5
@@ -146,7 +151,7 @@ impl PgRetrieval {
                  INSERT INTO index_version_waits AS w
                      (tenant_id,scope_kind,scope_id,environment_id,index_version_id,
                       expected_active,activate,listed)
-                 SELECT $1,$2,$3,$4,$5,$6,$7,$8 FROM version
+                 SELECT $1,$2,$3,$4,$5,$6,$7,$8 FROM version WHERE $9
                  ON CONFLICT (tenant_id,scope_kind,scope_id) DO UPDATE SET
                      environment_id=excluded.environment_id,
                      index_version_id=excluded.index_version_id,
@@ -165,11 +170,21 @@ impl PgRetrieval {
         .bind(expected_active)
         .bind(activate)
         .bind(i32::try_from(gate.listed).unwrap_or(i32::MAX))
+        .bind(bound)
         .fetch_optional(&mut **tx)
         .await
         .map_err(storage_err)?;
         match found {
             Some(true) => Ok(()),
+            Some(false) if !bound => {
+                let rebuild = "build and promote its artifact first";
+                let tenant = &self.tenant_id;
+                let how = munarium_store_pg::index_removals::how_to_bind(tx, tenant, index, rebuild)
+                    .await?;
+                Err(KernelError::InvalidInput(format!(
+                    "version {index} has no serving binding to a verified artifact; {how}"
+                )))
+            }
             Some(false) => Err(KernelError::InvalidInput(format!(
                 "another version of {} {} waits for the search Servers; try again when it is in use",
                 scope.kind(),

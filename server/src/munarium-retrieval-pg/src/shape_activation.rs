@@ -95,6 +95,14 @@ impl PgRetrieval {
             shape_ref,
         )
         .await?;
+        munarium_store_pg::index_removals::refuse_retired(
+            tx,
+            &self.tenant_id,
+            "shape",
+            shape_ref,
+            index_id,
+        )
+        .await?;
         munarium_store_pg::search_servers::end(&mut **tx, &self.tenant_id, "shape", shape_ref)
             .await?;
         sqlx::query(

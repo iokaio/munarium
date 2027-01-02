@@ -34,6 +34,8 @@ pub struct Source {
 
 /// Read one statement snapshot. There is no saved high-water mark that could
 /// skip a late commit. Re-evaluate deactivation horizons even without writes.
+/// `Version::needed` in `index_removals.rs` counts the horizon from the same
+/// time, `coalesce(deactivated_at, built_at)`. Change both together.
 pub async fn scopes(pool: &PgPool, horizon: i64) -> Result<Vec<Scope>> {
     let rows = sqlx::query(
         r#"WITH denied AS MATERIALIZED (

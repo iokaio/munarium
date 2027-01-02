@@ -2795,6 +2795,28 @@
         "src/munarium-store-pg/migrations/0026_index_artifacts.sql"
       ]
     },
+    "index_artifact_removals": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "artifact_uri": "text",
+        "bytes_len": "bigint",
+        "added_at": "timestamptz",
+        "released_at": "timestamptz",
+        "claimed_by": "text",
+        "claimed_until": "timestamptz",
+        "removed_at": "timestamptz",
+        "closed_at": "timestamptz"
+      },
+      "content": "Paths and times of index files that nothing uses any more; no document text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0175_index_artifact_removals.sql"
+      ]
+    },
     "index_artifact_members": {
       "columns": {
         "tenant_id": "text",

@@ -159,6 +159,14 @@ impl PgRetrieval {
     ) -> Result<()> {
         source_retention::assert_collection_version(&mut **tx, &self.tenant_id, collection, index)
             .await?;
+        munarium_store_pg::index_removals::refuse_retired(
+            tx,
+            &self.tenant_id,
+            "collection",
+            collection,
+            index,
+        )
+        .await?;
         munarium_store_pg::rollout::hold_for_passages(&mut *tx, &self.tenant_id, collection, index)
             .await?;
         sqlx::query(

@@ -876,3 +876,138 @@ async fn a_version_without_rows_is_guarded() {
         run(sql, later.clone(), version.clone()).await.unwrap_err();
     }
 }
+
+/// A version whose artifact was retired can be built again. The plan is then
+/// another one, so the artifact has an id of its own, also if it holds nothing
+/// and would otherwise be the same file for file.
+#[tokio::test]
+async fn a_retired_version_is_built_again_as_another_artifact() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("PostgreSQL URL unset, skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let f = fixture(&url, dir.path()).await;
+    let tenant = f.ctx.catalog.tenant_id();
+    f.put("n1", "orchid nebula").await;
+    let version = f.version().await;
+    let (mut ids, mut plans) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let built = f.copy(&version).await;
+        assert!(
+            matches!(built, MirrorOutcome::Published { .. }),
+            "{built:?}"
+        );
+        let row = f.promote(&version).await;
+        assert_eq!(f.search(&version, "orchid").await.unwrap().len(), 1);
+        ids.push(row.artifact_id);
+        plans.push(row.artifact_plan_sha256);
+        for statement in [
+            "UPDATE index_versions SET built_at = now() - interval '9 days' WHERE tenant_id = $1",
+            "UPDATE index_artifacts SET created_at = now() - interval '9 days',
+                    verified_at = now() - interval '9 days' WHERE tenant_id = $1",
+            "UPDATE index_artifact_binding_events SET occurred_at = now() - interval '9 days'
+              WHERE tenant_id = $1",
+        ] {
+            let old = sqlx::query(statement).bind(tenant);
+            old.execute(f.pg.pool()).await.unwrap();
+        }
+        let hour = std::time::Duration::from_secs(3600);
+        let retired =
+            munarium_store_pg::index_removals::retire(f.pg.pool(), tenant, &version, hour);
+        assert_eq!(retired.await.unwrap(), 1);
+        f.search(&version, "orchid").await.unwrap_err();
+    }
+    for mut different in [ids, plans] {
+        different.sort_unstable();
+        different.dedup();
+        assert_eq!(different.len(), 3);
+    }
+}
+
+/// A refusal advises to build an artifact again only if PostgreSQL has the
+/// passages for it. Otherwise it asks for a new version, and giving up said so.
+#[tokio::test]
+async fn a_given_up_version_without_passages_is_not_built_again() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("UNAVAILABLE: requires MUNARIUM_TEST_DATABASE_URL");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let mut f = fixture(&url, dir.path()).await;
+    f.ctx.part_passages = Some(5);
+    let tenant = f.ctx.catalog.tenant_id().to_owned();
+    for i in 0..8 {
+        f.put(&format!("n{i}"), &format!("orchid number{i}")).await;
+    }
+    let in_parts = f.queued(1, Some(1)).await.index_version_id;
+    f.put("more", "orchid nebula").await;
+    let in_rows = f.queued(2, Some(1_000)).await.index_version_id;
+    assert!(f.pg.in_parts(&in_parts).await.unwrap() && f.rows(&in_rows).await > 0);
+    let pool = f.pg.pool();
+    for version in [&in_parts, &in_rows] {
+        f.promote(version).await;
+    }
+    for statement in [
+        "UPDATE index_versions SET built_at = now() - interval '9 days' WHERE tenant_id = $1",
+        "UPDATE index_artifacts SET created_at = now() - interval '9 days',
+                verified_at = now() - interval '9 days' WHERE tenant_id = $1",
+        "UPDATE index_artifact_binding_events SET occurred_at = now() - interval '9 days'
+          WHERE tenant_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(&tenant)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let hour = std::time::Duration::from_secs(3600);
+    for (version, says) in [(&in_parts, true), (&in_rows, false)] {
+        let retired = munarium_store_pg::index_removals::retire(pool, &tenant, version, hour);
+        assert!(retired.await.unwrap() > 0);
+        let reason: String = sqlx::query_scalar(
+            "SELECT reason FROM index_artifact_binding_events
+              WHERE tenant_id = $1 AND index_version_id = $2 AND operation = 'retire'",
+        )
+        .bind(&tenant)
+        .bind(version)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(reason.contains("not in PostgreSQL"), says, "{reason}");
+    }
+
+    let refusal = |version: String| {
+        let (pg, collection) = (f.pg.clone(), f.collection.clone());
+        async move {
+            let activated = pg.activate_collection_index(&collection, &version).await;
+            activated.unwrap_err().to_string()
+        }
+    };
+    let again = "build its artifact again";
+    let anew = munarium_store_pg::index_removals::BUILD_A_NEW_VERSION;
+    let told = refusal(in_parts.clone()).await;
+    assert!(told.contains(anew) && !told.contains(again), "{told}");
+    let told = refusal(in_rows.clone()).await;
+    assert!(told.contains(again), "{told}");
+    // `retireOld` takes the passages of old versions, and then the same holds.
+    // Server asks for the serving binding before it comes to the refusal above.
+    let served = async |version: &str| {
+        let activated = f.service.activate_collection_index(&f.collection, version);
+        activated.await.unwrap_err().to_string()
+    };
+    let bind = "build and promote its artifact";
+    let told = served(&in_parts).await;
+    assert!(told.contains(anew) && !told.contains(bind), "{told}");
+    let told = served(&in_rows).await;
+    assert!(told.contains(bind), "{told}");
+    // Only `in_rows` has passages in PostgreSQL, one for each document.
+    let removed = f.pg.retire_old_collection(&f.collection, 0).await.unwrap();
+    assert_eq!(removed, 9);
+    let told = served(&in_rows).await;
+    assert!(told.contains(anew) && !told.contains(bind), "{told}");
+    let told = refusal(in_rows.clone()).await;
+    assert!(told.contains(anew) && !told.contains(again), "{told}");
+}

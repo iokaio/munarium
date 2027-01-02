@@ -50,7 +50,8 @@ use munarium_retrieval_pg::direct::{BuiltChunk, SpooledChunks};
 use munarium_retrieval_pg::export::ExportedSource;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{
-    ArtifactCatalog, ArtifactState, BindingSlot, FencedBind, InsertOutcome, NewArtifact,
+    ArtifactCatalog, ArtifactRow, ArtifactState, BindingSlot, FencedBind, InsertOutcome,
+    NewArtifact,
 };
 use munarium_store_pg::attempts::{
     reconcile_sealed, AttemptMode, AttemptState, BuildAttempts, ClaimOutcome, IntentState,
@@ -400,6 +401,44 @@ enum Acquired {
     Finished(MirrorOutcome),
 }
 
+/// The plan for a build of this version, and its hash. If an artifact with
+/// this plan was retired, the plan also says how often it is repeated. The
+/// hash is part of the manifest, so the new artifact has another id than the
+/// retired one, whose files are being removed.
+async fn unspent_plan(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    plan: &ArtifactBuildPlan,
+) -> Result<(ArtifactBuildPlan, String)> {
+    let artifacts = ctx.catalog.artifacts_for_version(index_version_id).await?;
+    let (retired, kept): (Vec<_>, Vec<_>) = artifacts
+        .into_iter()
+        .partition(|a| a.state == ArtifactState::Retired);
+    let spent = |hash: &str| {
+        let has = |a: &ArtifactRow| a.artifact_plan_sha256 == hash;
+        retired.iter().any(has) && !kept.iter().any(has)
+    };
+    let mut repeated = plan.clone();
+    let mut repetition = 0;
+    loop {
+        let hash = repeated
+            .plan_sha256()
+            .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+        if !spent(&hash) {
+            return Ok((repeated, hash));
+        }
+        repetition += 1;
+        repeated.clone_from(plan);
+        repeated.shaper.decisions.push(ShaperDecision {
+            setting: "plan.repetition".into(),
+            chosen: Param::Int(repetition),
+            because: "the earlier artifact with this plan is no longer kept".into(),
+            threshold: None,
+            observed: None,
+        });
+    }
+}
+
 /// Steps 3a and 3b, shared by mirror and direct builds: reuse a verified
 /// artifact, defer to a live attempt on the plan, or claim a new attempt.
 ///
@@ -438,6 +477,13 @@ async fn acquire_attempt(
                 if let Some(fence) = ctx.job_fence.as_ref().filter(|_| !alone) {
                     bind_staged_fenced(ctx, index_version_id, &existing.artifact_id, fence).await?;
                     record_disposition(ctx, fence, index_version_id, "reused").await;
+                } else if !alone {
+                    // A version that was given up can still have its artifact,
+                    // as a part of a newer index.
+                    let serving = ctx.catalog.binding(index_version_id, BindingSlot::Serving);
+                    if serving.await?.is_none() {
+                        bind_staged_if_empty(ctx, index_version_id, &existing.artifact_id).await?;
+                    }
                 }
                 return Ok(Acquired::Finished(MirrorOutcome::AlreadyBuilt {
                     artifact_id: existing.artifact_id,
@@ -710,12 +756,10 @@ pub(crate) async fn mirror_index_in(
             spec.scope.id
         )));
     }
-    let plan_hash = plan
-        .plan_sha256()
-        .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+    let (plan, plan_hash) = &unspent_plan(ctx, index_version_id, plan).await?;
 
     let attempt_id =
-        match acquire_attempt(ctx, index_version_id, &plan_hash, AttemptMode::Mirror).await? {
+        match acquire_attempt(ctx, index_version_id, plan_hash, AttemptMode::Mirror).await? {
             Acquired::Claimed(id) => id,
             Acquired::Finished(done) => {
                 let outcome = Ok(done);
@@ -880,12 +924,10 @@ pub(crate) async fn direct_index_with_feed(
                 .into(),
         ));
     }
-    let plan_hash = plan
-        .plan_sha256()
-        .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
+    let (plan, plan_hash) = &unspent_plan(ctx, index_version_id, plan).await?;
 
     let attempt_id =
-        match acquire_attempt(ctx, index_version_id, &plan_hash, AttemptMode::Direct).await? {
+        match acquire_attempt(ctx, index_version_id, plan_hash, AttemptMode::Direct).await? {
             Acquired::Claimed(id) => id,
             Acquired::Finished(done) => {
                 let outcome = Ok(done);

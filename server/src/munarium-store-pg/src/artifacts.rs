@@ -16,6 +16,7 @@ use sqlx::{PgPool, Row};
 
 use munarium_core::{KernelError, Result};
 
+use crate::index_removals::lock_version;
 use crate::jobs::{lock_generation, JobFence};
 use crate::storage_err;
 
@@ -198,6 +199,10 @@ impl ArtifactCatalog {
     /// only question is which of them publishes.
     pub async fn insert_sealed(&self, a: &NewArtifact) -> Result<InsertOutcome> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        // Nothing of this version is retired until the end. A listed part of
+        // another version can have been retired since this build chose it.
+        lock_version(&mut tx, &self.tenant_id, &a.index_version_id).await?;
+        self.require_parts_locked(&mut tx, &a.parts).await?;
         let inserted = sqlx::query(
             "INSERT INTO index_artifacts (
                  tenant_id, index_version_id, artifact_id, engine_id, state,
@@ -425,6 +430,18 @@ impl ArtifactCatalog {
         Ok(())
     }
 
+    /// See [`crate::index_removals::advice`].
+    pub async fn advice(&self, version: &str, rebuild: &'static str) -> Result<&'static str> {
+        let mut conn = self.pool.acquire().await.map_err(storage_err)?;
+        crate::index_removals::advice(&mut conn, &self.tenant_id, version, rebuild).await
+    }
+
+    /// See [`crate::index_removals::how_to_bind`].
+    pub async fn how_to_bind(&self, version: &str, rebuild: &'static str) -> Result<&'static str> {
+        let mut conn = self.pool.acquire().await.map_err(storage_err)?;
+        crate::index_removals::how_to_bind(&mut conn, &self.tenant_id, version, rebuild).await
+    }
+
     fn to_artifact(row: sqlx::postgres::PgRow) -> Result<ArtifactRow> {
         Ok(ArtifactRow {
             index_version_id: row.get("index_version_id"),
@@ -488,6 +505,7 @@ impl ArtifactCatalog {
         index_version_id: &str,
         artifact_id: &str,
     ) -> Result<()> {
+        lock_version(tx, &self.tenant_id, index_version_id).await?;
         let row: Option<(String, bool)> = sqlx::query_as(
             "SELECT a.state,
                     COALESCE(a.artifact_plan #> '{envelope,feature_bits}' ? 'parts.v1', false)
@@ -516,12 +534,60 @@ impl ArtifactCatalog {
                 kind: "artifact",
                 id: artifact_id.to_string(),
             }),
-            Some(s) if s == ArtifactState::Verified.as_str() => Ok(()),
+            Some(s) if s == ArtifactState::Verified.as_str() => {
+                let parts: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT part_index_version_id, part_artifact_id FROM index_artifact_members
+                      WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3",
+                )
+                .bind(&self.tenant_id)
+                .bind(index_version_id)
+                .bind(artifact_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage_err)?;
+                self.require_parts_locked(tx, &parts).await
+            }
             Some(other) => Err(KernelError::InvalidInput(format!(
                 "artifact {artifact_id} is {other}, not verified; a binding asserts that an \
                  artifact is servable"
             ))),
         }
+    }
+
+    /// Refuse unless each of these parts is `verified`, and keep them so until
+    /// `tx` ends.
+    async fn require_parts_locked(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        parts: &[(String, String)],
+    ) -> Result<()> {
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let (versions, artifacts): (Vec<_>, Vec<_>) = parts.iter().cloned().unzip();
+        let usable = sqlx::query(
+            "SELECT FROM index_artifacts a
+              WHERE a.tenant_id = $1 AND a.state = 'verified'
+                AND (a.index_version_id, a.artifact_id) IN (
+                    SELECT * FROM unnest($2::text[], $3::text[]))
+              ORDER BY a.index_version_id, a.artifact_id FOR SHARE",
+        )
+        .bind(&self.tenant_id)
+        .bind(versions)
+        .bind(artifacts)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        if usable.len() != parts.len() {
+            return Err(KernelError::InvalidInput(format!(
+                "{} of {} parts of this index are not verified or are no longer kept; build it \
+                 again, or build a new version from the originals if PostgreSQL does not have \
+                 its passages",
+                parts.len() - usable.len(),
+                parts.len()
+            )));
+        }
+        Ok(())
     }
 
     pub async fn bind_new(
@@ -790,6 +856,22 @@ impl ArtifactCatalog {
         actor: &str,
         reason: Option<&str>,
     ) -> Result<BindingRow> {
+        // The version and the artifact are locked before the bindings, as in
+        // every other transaction that names an artifact. A staged binding
+        // that changes in between has another generation.
+        lock_version(tx, &self.tenant_id, index_version_id).await?;
+        let candidate: Option<(String, String)> = sqlx::query_as(
+            "SELECT a.artifact_id, a.state FROM index_artifacts a
+              WHERE a.tenant_id = $1 AND a.index_version_id = $2 AND a.artifact_id = (
+                    SELECT b.artifact_id FROM index_artifact_bindings b
+                     WHERE b.tenant_id = $1 AND b.index_version_id = $2 AND b.slot = 'staged')
+              FOR SHARE OF a",
+        )
+        .bind(&self.tenant_id)
+        .bind(index_version_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_err)?;
         // Stable lock order: both slots in one statement, ordered by slot
         // text, so two concurrent promotions serialize instead of deadlocking.
         let locked = sqlx::query(
@@ -832,18 +914,10 @@ impl ArtifactCatalog {
             )));
         }
 
-        // Re-verify under the lock: retirement or failure arriving after the
-        // caller's read must not be promoted past.
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM index_artifacts
-              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3",
-        )
-        .bind(&self.tenant_id)
-        .bind(index_version_id)
-        .bind(&staged_artifact)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage_err)?;
+        // Retirement or failure after the caller's read must not be promoted
+        // past.
+        let state = candidate.filter(|(artifact, _)| *artifact == staged_artifact);
+        let state = state.map(|(_, state)| state);
         if state.as_deref() != Some("verified") {
             return Err(KernelError::InvalidInput(format!(
                 "staged artifact {staged_artifact} is {}, not verified; a promotion asserts servability",
