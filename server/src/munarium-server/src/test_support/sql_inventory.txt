@@ -25,7 +25,6 @@ dashboard/mcp.rs 1
 dashboard/settings/stored.rs 1
 datastore_builds.rs 3
 evidence_reads.rs 3
-governance_api.rs 5
 idempotency.rs 2
 inference.rs 11
 ingest_api.rs 17

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+//! An index version can leave its unchanged passages in a base version. A
+//! query that reads only the rows of the version itself answers with too few.
+
+/// File, text and the start of the function that reads passages.
+const READERS: &[(&str, &str, &str)] = &[(
+    "governance.rs",
+    include_str!("../src/governance.rs"),
+    "pub async fn is_indexed(",
+)];
+
+#[test]
+fn the_queries_of_passages_read_the_base_version() {
+    for (file, text, start) in READERS {
+        let (_, rest) = text.split_once(start).expect(file);
+        let function = rest.split("\n}\n").next().unwrap_or(rest);
+        assert!(function.contains("passage_base("), "{file}: {start}");
+    }
+}
