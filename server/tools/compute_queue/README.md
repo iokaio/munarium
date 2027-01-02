@@ -70,8 +70,9 @@ separately on the joined build.
 
 ```console
 python run.py idle --seconds 60
-python run.py scale --servers 16 --workers 32 --depth 128 --cpus 4 --rate 300 --seconds 60 --warmup 10 --delay-ms 1
-python run.py scale --servers 16 --workers 32 --depth 128 --cpus 4 --rate 300 --seconds 60 --warmup 10 --delay-ms 2
+python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 150 --seconds 60 --warmup 10 --delay-ms 1
+python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 300 --seconds 60 --warmup 10 --delay-ms 1
+python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 300 --seconds 60 --warmup 10 --delay-ms 2
 ```
 
 The driver seeds a waiting queue. It schedules new offers at a fixed
@@ -80,19 +81,83 @@ for 300 completions per second). The fixture's `--wait-ms` defaults to the
 warm-up plus measurement duration plus 120 seconds, to keep even the last
 seeded jobs eligible for the entire interval. This extended wait applies
 only to scripted measurements.
-Each worker uses a separate connection and waits the selected delay before
-each prepared call. This models added request latency. The reported SQL
-latencies exclude the injected delay. The cycle includes scheduling lag and
-all calls through cleanup. The steady interval excludes warm-up and drain.
+
+Use `--processes` to divide the workers, connected Servers, prepared
+connections and offer schedule among independent Python processes (default
+one). Each needs at least one worker and one connected Server. All workers
+can select jobs from all connected Servers. The parent waits for every pool
+to be ready and sends a common monotonic start time. It samples the database
+and reconstructs the backlog at each sample time from the combined offer,
+dequeue, reservation and cleanup timestamps. It checks the combined event
+order and matches the completed and waiting job IDs and tenants to PostgreSQL.
+Fairness and percentiles use raw observations from all processes.
+
+Before creating a database, the driver requires enough places for 1.5 times
+the offered rate multiplied by the expected time in a place, rounded up,
+both overall and for each process. Use `--expected-ms` to set that estimate.
+The default is 61 ms at 1 ms delay, adjusted by eight times the difference
+from 1 ms for the eight calls. At 315 offers/s and 61 ms this requires
+29 places overall and at least 15 per process with two processes.
+
+Each simulated worker serves up to `--places` cycles concurrently (default 8).
+A place stays occupied from dequeue through confirmed cleanup. Reservations
+for one worker follow ticket order. Other steps can overlap. Each step waits
+the selected delay before borrowing a prepared connection for one call.
+The pool size is the smaller of total places and the larger of 32 and the
+worker count. Idle mode keeps one connection and one empty lookup per worker.
+
+A cycle without retries makes eight SQL calls. Targets of 150 and 300 runs/s
+correspond to 1,200 and 2,400 calls/s. The receipt counts confirmed cleanups
+in `runs_per_second` and all call replies, including recovery and retries, in
+`sql_calls_per_second`. Work spanning the timing boundaries can make these
+rates differ slightly from an exact factor of eight. The receipt shows each
+worker's peak occupancy including warm-up and drain. Fairness counts the
+tenant of the head actually completed at cleanup, including seeded heads.
+
+If a claim returns no job, the same statement records the row state,
+selected and asking owners, worker, ticket and time past the deadline.
+For an uncapped two-second claim the database clock gives the exact
+elapsed time from reservation. The receipt also gives the time from
+the start of the reserve statement, including any lock wait. An early
+miss, missing row, unexpected owner, state or shortened lease stops the
+run. Only an expired matching claim can return to waiting through the
+guarded return used by queue recovery. The worker takes a new ticket
+without a new admission or a second start of the expired job.
+
+Inspect `empty_claims` and `longest_lost_claim_ms`. Fewer than one claim
+per thousand completed cycles may be lost, both during measurement and
+over the entire trial. Each recovered job must complete exactly once.
+All other admissions must either complete exactly once or be among the
+original depth of jobs left waiting. The driver checks their IDs and
+tenants against database records after draining all offers.
+
+In each sample, `free_places` counts tasks waiting for another offer.
+`unreserved_places` counts places without a confirmed reservation. It also
+includes tasks preparing, enqueueing, marking a job ready or waiting for
+a ticket. Unsent offers usually occupy all available tasks immediately.
+Use the latency percentiles to investigate a growing backlog. SQL steps
+measure the queue and database round trip. `pool_wait` measures waiting
+for a driver connection. `ticket_wait` measures waiting for the worker's
+turn to reserve. Occupancy alone cannot establish the cause.
+
+SQL latencies exclude the injected delay and pool wait. The cycle includes
+scheduling lag and all calls through cleanup. The steady interval excludes warm-up and drain.
 Inspect the per-second samples. Growth means the median pending count
 in the final ten seconds exceeds the first ten seconds by more than one
 cycle. A shorter run uses two disjoint half-windows. The receipt reports
-actual added delay in milliseconds. Before warm-up the driver estimates
-wakeup overhead from 16 samples and subtracts at most 0.5 ms from the
-sleep request. The measured delay includes that overhead. The run is invalid when its median
-misses the request by over 0.5 ms or p95 exceeds the request by over 1 ms.
-A saturated driver, missing samples or a stop overrun of 100 ms also
-invalidate the run. Use a host with sufficient timer precision and CPU.
+the measured added delay in milliseconds. Each call waits the full
+requested interval before acquiring a connection. This delay includes
+timer dispatch and wakeup. Both the fifth percentile and median must
+reach the requested interval, overall and for each driver process.
+Longer delays are allowed. Report the measured median and p95 from
+`latency_ms.added_delay` with every rate. The requested interval is a
+lower bound. See `process_delay_ms` for the individual drivers.
+A run is invalid if any
+process uses more than 0.7 of one CPU core, misses a timing boundary by
+100 ms or more, or the parent misses a sample. The CPU seconds, CPU cores
+and boundary lag arrays list the parent first, followed by the drivers in
+process order. The delay arrays cover only the drivers. Use a host with
+sufficient timer precision and CPU.
 A target run requires at least 300 completed cycles per second for at least
 60 seconds after warm-up with 16 owners and one busy tenant, no growing
 backlog or expired rows, and at least half the database CPU budget free.

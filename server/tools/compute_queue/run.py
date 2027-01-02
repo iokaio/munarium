@@ -17,7 +17,7 @@ from pathlib import Path
 import asyncpg
 
 from cases import ENQUEUE_NAME, MIGRATIONS, Failure, check, scenarios
-from scale import measure
+from scale import measure, pool_size, required_places
 
 ROOT = Path(__file__).resolve().parent
 IMAGE = "pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b"
@@ -79,7 +79,7 @@ async def cluster(args):
         "-c",
         "track_io_timing=on",
         "-c",
-        f"max_connections={max(100, args.workers + 12)}",
+        f"max_connections={max(100, pool_size(args) + 12)}",
         env=dict(os.environ, POSTGRES_PASSWORD=password),
     )
     check(re.fullmatch("[a-f0-9]{64}", container), "container identity")
@@ -158,7 +158,9 @@ async def run(args):
     async with cluster(args) as (db, options, cpu):
         members = [uuid.uuid4() for _ in range(args.servers)]
         workers = [uuid.uuid4() for _ in range(args.workers)]
-        capacity = args.depth + args.workers * 2 + 16
+        # Each occupied place may have enqueued a job before taking a head.
+        places = args.places if args.mode == "scale" else 1
+        capacity = args.depth + args.workers * max(2, places) + 16
         await db.execute(
             "INSERT INTO cq_queue(environment_id,queue_name) VALUES('trial','default')"
         )
@@ -228,6 +230,18 @@ def parse():
     parser.add_argument("--prefix", default="compute-queue")
     parser.add_argument("--servers", type=positive, default=16)
     parser.add_argument("--workers", type=positive, default=32)
+    parser.add_argument(
+        "--places",
+        type=positive,
+        default=8,
+        help="concurrent cycles per worker in scale",
+    )
+    parser.add_argument(
+        "--processes", type=positive, default=1, help="scale driver processes"
+    )
+    parser.add_argument(
+        "--expected-ms", type=positive, help="expected time per occupied place in ms"
+    )
     parser.add_argument("--cpus", type=positive, default=4)
     parser.add_argument("--depth", type=positive, default=128)
     parser.add_argument("--rate", type=positive, default=300)
@@ -249,6 +263,16 @@ def parse():
         parser.error("the offered rate must exceed the target")
     duration = args.seconds + args.warmup
     if args.mode == "scale":
+        if args.processes > min(args.workers, args.servers - int(args.unfit)):
+            parser.error("each process needs a worker and a connected Server")
+        args.expected_ms = args.expected_ms or 61 + 8 * (args.delay_ms - 1)
+        required = required_places(args)
+        if args.workers * args.places < required:
+            parser.error(f"need at least {required} places including 50% reserve")
+        if (args.workers // args.processes) * args.places < required_places(
+            args, args.processes
+        ):
+            parser.error("too few places for the smallest process share")
         args.wait_ms = args.wait_ms or (duration + 120) * 1000
         if args.wait_ms <= duration * 1000 or args.wait_ms >= 7200000:
             parser.error(
@@ -256,6 +280,8 @@ def parse():
             )
         if args.seconds < 4:
             parser.error("the backlog comparison needs at least four seconds")
+    elif args.processes != 1 or args.expected_ms:
+        parser.error("process count and expected duration apply only to scale")
     elif args.wait_ms:
         parser.error("only scale accepts a wait override")
     else:
