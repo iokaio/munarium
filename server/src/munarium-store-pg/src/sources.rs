@@ -13,27 +13,40 @@
 //! seam does not depend on the metadata row's write ordering.
 
 mod original;
+mod write;
 
 use async_trait::async_trait;
 use munarium_core::sources::{
-    SourceDigest, SourceKey, SourceReadResult, SourceReceiver, SourceStore,
+    buffered, SourceDigest, SourceKey, SourceReadResult, SourceReceiver, SourceStore, SourceWrite,
+    SourceWriteResult,
 };
 use munarium_core::{KernelError, Result};
 use sqlx::PgPool;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 use crate::storage_err;
 
 pub struct PgSourceStore {
     pool: PgPool,
     downloads: original::Admission,
+    uploads: Arc<Semaphore>,
 }
 
 impl PgSourceStore {
     pub fn new(pool: PgPool) -> Self {
         Self {
             downloads: original::Admission::new(&pool),
+            uploads: write::allowance(0),
             pool,
         }
+    }
+
+    /// The bytes of large originals that this store may write at once. The
+    /// smallest value is the size of the largest original.
+    pub fn with_upload_bytes(mut self, bytes: u64) -> Self {
+        self.uploads = write::allowance(bytes);
+        self
     }
 }
 
@@ -65,6 +78,23 @@ impl SourceStore for PgSourceStore {
         .map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
         Ok(format!("pg://source_blobs/{blob_name}"))
+    }
+
+    async fn begin_write<'a>(
+        &'a self,
+        key: &'a SourceKey,
+        media_type: &'a str,
+        expected: usize,
+        limit: usize,
+    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+        if expected > limit || self.write_piece(expected) == expected {
+            return buffered(self, key, media_type, expected, limit);
+        }
+        Ok(Box::new(write::begin(self, key, expected).await?))
+    }
+
+    fn write_piece(&self, len: usize) -> usize {
+        len.min(write::PIECE)
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {

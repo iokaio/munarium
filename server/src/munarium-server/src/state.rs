@@ -550,9 +550,10 @@ impl Documents {
     fn initialize(
         config: &Config,
         stores: &StoreRegistry,
+        memory: u64,
         workers: &crate::lifecycle::Workers,
     ) -> Result<Self> {
-        let sources = build_source_store(config, stores)?;
+        let sources = build_source_store(config, stores, memory)?;
         if let StoreRegistry::Pg(base) = stores {
             let pool = base.pool().clone();
             workers.start(async move {
@@ -843,6 +844,7 @@ enum StoreRegistry {
 async fn start_audit_archive(
     config: &Config,
     stores: &StoreRegistry,
+    memory: u64,
     workers: &crate::lifecycle::Workers,
     retention: Option<u32>,
 ) -> Result<()> {
@@ -901,7 +903,7 @@ async fn start_audit_archive(
         }
         _ => return Err(invalid()),
     };
-    let store = build_source_store(&archive, stores)?;
+    let store = build_source_store(&archive, stores, memory)?;
     munarium_store_pg::interaction_archive::register(
         base.pool(),
         &request_hash(identity.as_bytes()),
@@ -915,12 +917,20 @@ async fn start_audit_archive(
 /// ride the object_store adapter (munarium-store-objects); Postgres keeps
 /// compose and tests running with no cloud account; memory is for the
 /// memory-ledger mode where there is no pool to write blobs into.
-fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn SourceStore>> {
+///
+/// An original in memory is charged twice while PostgreSQL stores it. One that
+/// waits in a file is not, so the store keeps the same bound for both.
+fn build_source_store(
+    config: &Config,
+    stores: &StoreRegistry,
+    memory: u64,
+) -> Result<Arc<dyn SourceStore>> {
     match &config.source_store {
         SourceStoreConfig::Pg => match stores {
-            StoreRegistry::Pg(base) => Ok(Arc::new(munarium_store_pg::PgSourceStore::new(
-                base.pool().clone(),
-            ))),
+            StoreRegistry::Pg(base) => Ok(Arc::new(
+                munarium_store_pg::PgSourceStore::new(base.pool().clone())
+                    .with_upload_bytes(memory / 2),
+            )),
             StoreRegistry::Mem(_) => Err(KernelError::InvalidInput(
                 "MUNARIUM_SOURCE_STORE=pg requires MUNARIUM_STORE=postgres".into(),
             )),
@@ -1281,9 +1291,10 @@ impl AppState {
             Some(pool) => crate::interactions::ranges::startup(pool, &metrics).await?,
             None => None,
         };
-        start_audit_archive(&config, stores, &workers, retention).await?;
+        let (matrix, memory) = Matrix::initialize(&config)?;
+        start_audit_archive(&config, stores, memory.limit, &workers, retention).await?;
         ledger.start(&workers, cleanup, metrics.clone(), retention);
-        let documents = Documents::initialize(&config, stores, &workers)?;
+        let documents = Documents::initialize(&config, stores, memory.limit, &workers)?;
         let run_leases = Arc::new(crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool()));
         let defaults = match ledger.pg_pool() {
             Some(pool) => munarium_store_pg::document_defaults::load(pool).await?,
@@ -1292,7 +1303,6 @@ impl AppState {
                 larger_workers: true,
             },
         };
-        let (matrix, memory) = Matrix::initialize(&config)?;
         let extraction = Extraction::initialize(&config, extraction_reuse, defaults, memory.limit)?;
         let admission = crate::admission::Admission::new(admission);
         let audit_memory =

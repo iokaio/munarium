@@ -71,15 +71,15 @@ for registry availability, digests and public signing instructions. The detailed
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.
 
-- With the file store, Azure Blob, S3 or GCS, an evidence upload no longer needs
-  memory for the whole artifact when Server stores it. Server copies it in pieces
-  of 1 MiB to the file store and in parts of 8 MiB to an object store. A failure
-  before the copy is complete also no longer uses up the upload grant. The limit
-  of 256 MiB and the PostgreSQL store are unchanged. See
+- An evidence upload no longer needs memory for the whole artifact when Server
+  stores it. Server copies it in pieces of 1 MiB to the file store and of 8 MiB
+  to Azure Blob, S3, GCS or PostgreSQL. A failure before the copy is complete
+  also no longer uses up the upload grant. The limit of 256 MiB and the form of
+  the stored data are unchanged. See
   [raw evidence uploads](docs/ops/admission.md#raw-evidence-uploads). For S3 and
   GCS, add a [rule for parts of unfinished uploads](docs/guides/source-stores.md#parts-of-unfinished-uploads).
 
-- With the same stores, `PUT /v1/sources` and the gRPC stream `PutSource` no
+- With these stores, `PUT /v1/sources` and the gRPC stream `PutSource` no
   longer keep a large document in memory. It waits in a temporary file, which
   counts against `MUNARIUM_DOWNLOAD_DISK_BYTES`, so give that setting room for
   the documents that arrive at the same time. A container with a read-only root

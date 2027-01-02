@@ -123,8 +123,8 @@ default, value and source (`container`, `upgrade_floor`, `default` or `environme
 The floor allows a 256 MiB native ingest to hold the decoded files,
 about 342 MiB of base64 and a 256 MiB file copy, or to decode the wire and
 owned messages together. A streaming upload can hold two 256 MiB message
-buffers and, with the PostgreSQL store, a 256 MiB accumulator
-([large documents](#large-documents) explains the other stores). The individual route limits still apply.
+buffers. The document itself
+[waits in a file](#large-documents). The individual route limits still apply.
 The native ingest example needs about 854 MiB, so it cannot fit alongside
 a 256 MiB build reservation in a 1 GiB pool.
 
@@ -339,9 +339,9 @@ What happens next depends on where originals are kept:
   that fails or is interrupted; Azure removes them after a week. If Server
   itself stops, S3 and GCS keep the parts and charge for them, so
   [set a rule that removes them](../guides/source-stores.md#parts-of-unfinished-uploads).
-- **PostgreSQL.** Server reserves memory to read back
-  the whole artifact, and the file closes after that. Allow for the artifact
-  and a storage copy in memory, up to 512 MiB for a 256 MiB upload.
+- **PostgreSQL.** Server sends the verified content in pieces of 8 MiB and
+  reserves memory for one piece. The artifact becomes visible when its
+  transaction commits. See [large originals in PostgreSQL](#large-originals-in-postgresql).
 
 Server checks access, quota and grant again. If the store refuses the copy
 before the grant is used, retry with the same grant. A storage failure after
@@ -354,14 +354,14 @@ inline seals, the unary bridge and gRPC keep their existing buffering and limits
 of up to 256 MiB. Where a document waits while it arrives depends on the store
 of originals:
 
-- **File store, Azure Blob, S3 and GCS.** A document that fits into one piece
-  of the store stays in memory: 1 MiB for the file store and 8 MiB for an
-  object store. A larger `MUNARIUM_INTERACTION_BODY_MAX` raises this size. A
+- **File store, Azure Blob, S3, GCS and PostgreSQL.** A document that fits into
+  one piece of the store stays in memory: 1 MiB for the file store and 8 MiB
+  for the others. A larger `MUNARIUM_INTERACTION_BODY_MAX` raises this size. A
   larger document goes to an anonymous temporary file, which takes its space
   from the [shared disk](#temporary-disk-for-original-downloads). Server then
   copies it to the store piece by piece, as it does for
   [raw evidence](#raw-evidence-uploads), and reserves memory for one piece.
-- **PostgreSQL.** Server keeps the whole document in memory.
+- **Memory store.** Server keeps the whole document in memory.
 
 If the disk space is unavailable, the response is 503 `overloaded` and names
 `download.disk_bytes`. Nothing was stored. Wait for `Retry-After` and send the
@@ -371,6 +371,20 @@ still needs memory for itself, so send a large document in many small chunks.
 
 The JSON routes `POST /v1/ingest`, `/v1/ingest/batch` and `/v1/ingest/bulk`,
 `IngestService.IngestFiles` and the unary bridge keep whole documents in memory.
+
+## Large originals in PostgreSQL
+
+PostgreSQL keeps an original as one value of at most 256 MiB. Server sends a
+value above 8 MiB in pieces, but PostgreSQL itself needs memory for the whole
+value while it stores it, up to twice its size. Each Server therefore limits
+the large originals that it writes at the same time to half of
+`MUNARIUM_REQUEST_MEMORY_BYTES`, and to at least one of the largest size.
+Further ones wait for as long as any request waits for a connection. Large
+reads and writes together use at most half of the connections of a Server.
+
+Each of these writes holds its connection until the copy ends. If the database
+has a `statement_timeout`, it must leave enough time for the largest original.
+For many or larger documents, use the file store or an object store.
 
 ## PostgreSQL original reads
 

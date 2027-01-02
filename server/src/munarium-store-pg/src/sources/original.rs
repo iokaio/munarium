@@ -11,9 +11,9 @@ use munarium_core::{
     KernelError,
 };
 use sqlx::{pool::PoolConnection, Connection, PgConnection, PgPool, Postgres};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::{
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
     time::{sleep, timeout, timeout_at, Instant},
 };
 
@@ -26,7 +26,7 @@ const ADMISSION_IDLE: Duration = Duration::from_secs(5);
 pub(super) struct Admission {
     turn: Mutex<()>,
     bytes: Semaphore,
-    connections: Semaphore,
+    connections: Arc<Semaphore>,
 }
 
 impl Admission {
@@ -37,8 +37,14 @@ impl Admission {
         Self {
             turn: Mutex::new(()),
             bytes: Semaphore::new(POSTGRES_SOURCE_LIMIT as usize),
-            connections: Semaphore::new(capacity as usize),
+            connections: Arc::new(Semaphore::new(capacity as usize)),
         }
+    }
+
+    /// Large reads and writes together leave half of the pool to other work.
+    /// The rest of an upload needs connections while its copy is open.
+    pub(super) async fn connection(&self) -> Option<OwnedSemaphorePermit> {
+        self.connections.clone().acquire_owned().await.ok()
     }
 
     pub(super) async fn stage(

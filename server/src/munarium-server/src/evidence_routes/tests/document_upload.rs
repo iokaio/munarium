@@ -114,20 +114,34 @@ async fn a_refused_document_releases_its_memory_and_file() {
     ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
 )]
 async fn rest_and_grpc_store_a_large_document_without_holding_it() {
-    use crate::pb::{self, ingest_service_server::IngestService as _};
-    use munarium_core::sources::{SourceKey, SourceStore};
-    use prost::Message;
-    use tonic::codec::Codec;
     let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable PostgreSQL");
     let dir = tempfile::tempdir().unwrap();
-    let store = local(&dir);
+    // The file store takes pieces of 1 MiB and PostgreSQL pieces of 8 MiB.
+    store_on_both_planes(&url, Some(local(&dir)), 4 * MIB, 2 * MIB).await;
+    store_on_both_planes(&url, None, 12 * MIB, 9 * MIB).await;
+}
+
+async fn store_on_both_planes(
+    url: &str,
+    store: Option<Arc<ObjectSourceStore>>,
+    memory: usize,
+    most: usize,
+) {
+    use crate::pb::{self, ingest_service_server::IngestService as _};
+    use munarium_core::sources::SourceKey;
+    use prost::Message;
+    use tonic::codec::Codec;
     let mut config = test_config();
     config.store = crate::config::StoreKind::Postgres;
-    config.database_url = Some(url);
+    config.source_store = crate::config::SourceStoreConfig::Pg;
+    config.database_url = Some(url.into());
     let mut st = Arc::into_inner(AppState::new(config).await.expect("state")).unwrap();
-    st.set_test_sources(store.clone());
-    st.memory = Budget::new(None, Some("4194304")).unwrap();
+    if let Some(store) = store {
+        st.set_test_sources(store);
+    }
+    st.memory = Budget::new(None, Some(&memory.to_string())).unwrap();
     let st = Arc::new(st);
+    let store = st.source_store();
     let data = document(9 * MIB + 5);
     let hash = sha(&data)[7..].to_owned();
     let run = uuid::Uuid::new_v4().simple().to_string();
@@ -195,6 +209,6 @@ async fn rest_and_grpc_store_a_large_document_without_holding_it() {
         assert!(store.get(&key).await.unwrap() == data, "{path}");
     }
     let peak = st.memory.peak.load(Relaxed);
-    assert!((1..2 * MIB as u64).contains(&peak), "{peak}");
+    assert!((1..most as u64).contains(&peak), "{peak}");
     assert_eq!(st.download_disk.current.load(Relaxed), 0);
 }
