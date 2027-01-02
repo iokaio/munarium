@@ -11,7 +11,7 @@ name = "mmctl"
 path = "src/main.rs"
 
 [dependencies]
-regex = { workspace = true }
+munarium-evaluation = { path = "../munarium-evaluation" }
 serde = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
 serde_json = { workspace = true }

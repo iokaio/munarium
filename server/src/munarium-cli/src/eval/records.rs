@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{array, fields, read, required, Result};
+use super::{array, digest, fields, read, required, seal, Result};
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path};
-
-pub(super) fn digest(v: &Value) -> String {
-    format!("sha256:{}", crate::sha256_hex(v.to_string().as_bytes()))
-}
-
-pub(super) fn seal(mut v: Value) -> Value {
-    v["id"] = json!(digest(&v));
-    v
-}
 
 pub(super) fn verified(path: impl AsRef<Path>, kind: &str) -> Result<Value> {
     let mut record = read(path)?;

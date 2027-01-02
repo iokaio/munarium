@@ -80,6 +80,11 @@ and a `capabilities_read` bearer in the authorization metadata. The
 `ServerApiResponse.body` bytes carry the same [versioned JSON report](capabilities.md)
 as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
 
+## Evaluations
+
+`ServerApiService.ListEvaluations` and `ServerApiService.GetEvaluation` return the
+JSON of [the two REST reads](rest.md#evaluations) and need the management role.
+
 ## Limits
 
 `ServerApiService.GetQuotas` and `ServerApiService.SetQuota` accept the

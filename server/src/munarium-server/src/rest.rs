@@ -1916,6 +1916,14 @@ pub(crate) fn native_routes() -> NativeRoutes {
             "/v1/quotas",
             get(crate::quotas::get_quotas).put(crate::quotas::set_quota),
         )
+        .route(
+            "/v1/evaluations",
+            get(crate::evaluations::api::list_evaluations),
+        )
+        .route(
+            "/v1/evaluations/{id}",
+            get(crate::evaluations::api::get_evaluation),
+        )
         .route("/v1/limits", get(crate::settings::limits::get_limits))
         .route(
             "/v1/max-tokens",

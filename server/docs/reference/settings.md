@@ -119,6 +119,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_ANSWER_MAX_CITATIONS` | unsigned integer | 4 | no | yes | Maximum citations requested and checked per stateless answer. |
 | `MUNARIUM_ANSWER_MAX_BYTES` | bytes | 16000 | no | yes | Maximum UTF-8 bytes of checked answer text. |
 | `MUNARIUM_CERTIFIED_MAX_RECORDS` | unsigned integer | 100000 | no | yes | Maximum retained answer candidates and reviews per tenant. Collection authors must also enable certification. |
+| `MUNARIUM_EVALUATION_MAX_QUESTIONS` | unsigned integer | 512 | no | yes | Maximum questions in one evaluation that the console stores. The file must also fit into one console request. |
+| `MUNARIUM_EVALUATION_PARALLEL` | unsigned integer | one per 8 database connections, minimum 1 | no | yes | Questions of console evaluations that one Server asks at the same time, over all runs. Zero leaves the work to other Servers. |
 | `MUNARIUM_CURATION_MAX_RECORDS` | unsigned integer | 1000 | no | yes | Maximum retained feedback and vocabulary proposals combined per tenant and author. |
 | `MUNARIUM_CURATION_MAX_TEXT_BYTES` | bytes | 2048 | no | yes | Maximum UTF-8 bytes in one feedback note or proposal reason. |
 | `MUNARIUM_CURATION_MAX_RECORD_BYTES` | bytes | 32768 | no | yes | Maximum encoded bytes per submission and per stored record, including provenance. |
@@ -470,6 +472,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `certified.answer_bytes` | bytes | 1 | 2097152 | 2097152 | refused | fixed in Server | Stored certified answer with evidence |
 | `certified.records` | records | 1 | 100000 | 1000000 | refused | deployment operator | Stored answer candidates and reviews per tenant |
 | `review.page` | rows | 1 | 25 | 100 | refused | caller | Review items per page |
+| `evaluation.questions` | questions | 1 | 512 | none | refused | deployment operator | Questions in one evaluation that the console stores |
+| `evaluation.page` | rows | 1 | 25 | 100 | refused | caller | Evaluations or questions of an evaluation per page |
 | `review.reason_bytes` | bytes | 0 | 2048 | 2048 | refused | fixed in Server | Review reason in UTF-8 |
 | `database.connections` | connections | 2 | 10 | none | refused | deployment operator | PostgreSQL connections per process |
 | `findings.dedup` | entries | 0 | 50000 | 50000 | capped | fixed in Server | Findings read for duplicate detection |

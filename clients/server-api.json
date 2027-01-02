@@ -490,6 +490,22 @@
       "streaming": false
     },
     {
+      "name": "list_evaluations",
+      "rpc": "ListEvaluations",
+      "method": "GET",
+      "path": "/v1/evaluations",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "get_evaluation",
+      "rpc": "GetEvaluation",
+      "method": "GET",
+      "path": "/v1/evaluations/{id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "seal",
       "rpc": "Seal",
       "method": "POST",

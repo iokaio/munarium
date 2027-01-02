@@ -2896,7 +2896,7 @@ mod model_integration_tests;
 
 #[cfg(test)]
 #[path = "clearview_c1_tests.rs"]
-mod clearview_c1_tests;
+pub(crate) mod clearview_c1_tests;
 
 /// The terminal event when a turn's own result or problem cannot be
 /// rendered: a constant, valid storage-error problem. The client sees an

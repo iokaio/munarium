@@ -639,10 +639,25 @@ async fn create_bound(
     })
 }
 
+/// A digest that recognizes the credential of `ctx` in a later check with
+/// [`current_authority`] under the same salt.
+pub(crate) fn bound_digest(ctx: &TenantCtx, salt: &str, credential: &str) -> String {
+    let bound = if ctx.disabled_mode {
+        DISABLED_CREDENTIAL
+    } else {
+        credential
+    };
+    credential_digest(salt, bound)
+}
+
 /// The authority a session's credential has on this replica NOW: the static
 /// token whose salted digest matches, resolved through the same
 /// `authenticate` every request uses.
-fn current_authority(state: &AppState, session_id: &str, digest: &str) -> Option<TenantCtx> {
+pub(crate) fn current_authority(
+    state: &AppState,
+    session_id: &str,
+    digest: &str,
+) -> Option<TenantCtx> {
     match &state.config.auth {
         crate::config::AuthMode::Disabled => {
             constant_time_eq(&credential_digest(session_id, DISABLED_CREDENTIAL), digest)

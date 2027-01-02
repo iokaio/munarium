@@ -1118,6 +1118,37 @@ public final class OpenApiModels {
             @JsonProperty("window") String window) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Evaluation(
+            @JsonProperty("created_at") String createdAt,
+            @JsonProperty("created_by") String createdBy,
+            @JsonProperty("delete_keys") Boolean deleteKeys,
+            @JsonProperty("done") Long done,
+            @JsonProperty("failed") Long failed,
+            @JsonProperty("finished_at") String finishedAt,
+            @JsonProperty("id") String id,
+            @JsonProperty("keys_deleted_at") String keysDeletedAt,
+            @JsonProperty("parallel") Integer parallel,
+            @JsonProperty("passed") Long passed,
+            @JsonProperty("plan") JsonNode plan,
+            @JsonProperty("questions") Long questions,
+            @JsonProperty("runbook_ref") String runbookRef,
+            @JsonProperty("started_at") String startedAt,
+            @JsonProperty("state") String state,
+            @JsonProperty("stop") String stop) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record EvaluationList(
+            @JsonProperty("evaluations") List<Evaluation> evaluations,
+            @JsonProperty("next_before") String nextBefore) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record EvaluationResult(
+            @JsonProperty("evaluation") Evaluation evaluation,
+            @JsonProperty("next_after") Integer nextAfter,
+            @JsonProperty("result") JsonNode result,
+            @JsonProperty("rows") List<JsonNode> rows) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record EvidenceAccessDto(
             @JsonProperty("at") String at,
             @JsonProperty("kind") String kind,

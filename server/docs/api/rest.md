@@ -379,6 +379,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | | `POST /v1/versions/{id}/ingests` | `RecordIngest` |
 | Shapes/Runbooks | `POST /v1/shapes` · `POST /v1/runbooks` · `POST /v1/runbooks/{ref}/runs` · `GET /v1/runs/{id}` · `POST /v1/runs/{id}/steps/{n}/approve` | `RunbookService/*` |
 | [Tenant and application quotas](../ops/quotas.md) | `GET /v1/quotas`, `PUT /v1/quotas` (management role, designated operator for tenant changes) | `ServerApiService.GetQuotas`, `ServerApiService.SetQuota` |
+| [Evaluations](#evaluations) | `GET /v1/evaluations` · `GET /v1/evaluations/{id}` (management role, read only, PostgreSQL) | `ServerApiService.ListEvaluations`, `ServerApiService.GetEvaluation` |
 | [Server limits](#server-limits) | `GET /v1/limits` (authenticated static role, read only) | `ServerApiService.GetLimits` |
 | Token budgets (2026-09-02) | `GET /v1/max-tokens` (any authenticated role: the eight per-call output-token ceilings in effect for the tenant, flattened, plus `source` = `tenant` \| `environment` and `updated_at`) · `POST /v1/max-tokens` (rw: **replace the whole set** — all eight fields required, a missing one is 400 `invalid-input`, each range-checked; no partial update, no delete — post the environment values to return to them). Precedence per call: the runbook's own `completion.maxTokens` / `modelQueryExpansion.maxTokens` > this replacement > `MUNARIUM_MAX_TOKENS_*` > the built-ins. Persisted per tenant on Postgres (migration 0031), cached per replica with the registry TTL. Reference: [../tokenbudgets.md](../tokenbudgets.md) | `ServerApiService` |
 | Providers | `POST /v1/providers` · `GET /v1/providers` (2026-08-23: free introspection — every applied config + the synthesized defaults with the concrete model each fast/capable tier resolves to; zero provider calls, `credentialRef` never echoed, only `credential_ok`) · `GET /v1/providers/{name}/health` · `POST /v1/providers/{name}/complete` · `POST /v1/providers/{name}/embed` (these three refuse an `openai-compatible` configuration with `inference-not-qualified` before any network call: an inference endpoint is reachable only through the governed inference path) · `POST /v1/providers/{name}/inference-probe` (mgmt: the [inference endpoint](../guides/inference-endpoints.md) conformance probe of an `openai-compatible` configuration) · `GET /healthai` | `ProviderService/*` (healthai + the list are `ServerApiService`) |
@@ -834,6 +835,31 @@ identify each name's source. `separation_checked` can be true only for
 a decision with two distinct `capability` identities. A matching name
 is always refused, including for `asserted`, `console` or `unknown`
 identity sources. `author_unknown` means the name itself is absent.
+
+## Evaluations
+
+These two reads return the [evaluations that an operator ran in the
+console](../guides/console-evaluations.md). They need the management role of the
+tenant and PostgreSQL. No route uploads, starts or changes an evaluation. Use the
+console, or `mmctl eval` on your computer.
+
+`GET /v1/evaluations` lists them with the newest first. Send `limit` (1 to 100,
+default 25), and `next_before` of the reply as `before` for older ones.
+
+`GET /v1/evaluations/{id}` returns:
+
+- `evaluation`: runbook version, state, progress, the caller of the questions, the
+  limits and whether the keys are still stored;
+- `result`: null until the run has finished, then the measures, the frozen pins and
+  `valid_frozen`, in the form of an [`mmctl eval`](../guides/evaluation-cli.md#read-the-measures)
+  result without its rows;
+- `rows`: the questions in the order of the file, from `after`, at most `limit`.
+  Send `next_after` as `after` for more. A row has the outcome, the score, the
+  session ID, the served sources and the answer text from the session. If a source
+  of the answer was withdrawn, `withheld` says so and there is no answer.
+
+The reply never has an expected answer or an expected path. Failed checks name
+what was missing, such as `a required source was not served`.
 
 ## Answer feedback and vocabulary proposals
 

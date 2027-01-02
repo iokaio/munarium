@@ -1,5 +1,9 @@
 # Evaluate a collection with mmctl
 
+To run the same question file on Server and read the result in a browser, see
+[evaluations in the console](console-evaluations.md). Server then stores the
+expected answers. With `mmctl` they stay on your computer.
+
 Use a PostgreSQL Server, an approved index, a completing runbook at a named
 version and a fixed local responder for this example. Memory mode cannot
 create sessions. Choose a runbook whose permitted collections are the ones

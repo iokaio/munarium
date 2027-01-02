@@ -86,6 +86,10 @@ REST	GET	/v1/ingest/bulk/{bulk_id}	minute	authenticated request
 bridge	BulkStatus	GET /v1/ingest/bulk/{bulk_id}	minute	outer call only, authenticated request
 REST	GET	/v1/ingest/bulk/{bulk_id}/needed	minute	authenticated request
 bridge	BulkNeeded	GET /v1/ingest/bulk/{bulk_id}/needed	minute	outer call only, authenticated request
+REST	GET	/v1/evaluations	minute	authenticated request
+bridge	ListEvaluations	GET /v1/evaluations	minute	outer call only, authenticated request
+REST	GET	/v1/evaluations/{id}	minute	authenticated request
+bridge	GetEvaluation	GET /v1/evaluations/{id}	minute	outer call only, authenticated request
 REST	GET	/v1/limits	minute	authenticated request
 bridge	GetLimits	GET /v1/limits	minute	outer call only, authenticated request
 REST	GET	/v1/max-tokens	minute	authenticated request
@@ -477,6 +481,11 @@ console	GET	/admin/approvals	minute	authenticated request
 console	POST	/admin/approvals	minute	authenticated request
 console	GET	/admin/approvals/{id}	minute	authenticated request
 console	POST	/admin/approvals/{id}	minute	authenticated request
+console	GET	/admin/evaluations	minute	authenticated request
+console	GET	/admin/evaluations/new	minute	authenticated request
+console	POST	/admin/evaluations/new	minute	authenticated request
+console	GET	/admin/evaluations/{id}	minute	authenticated request
+console	POST	/admin/evaluations/{id}/{operation}	minute	authenticated request
 console	GET	/admin/reviews	minute	authenticated request
 console	GET	/admin/reviews/{id}	minute	authenticated request
 console	POST	/admin/reviews/{id}	minute	authenticated request

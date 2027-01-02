@@ -81,6 +81,7 @@ mod document_capacity;
 #[cfg(test)]
 mod document_date_tests;
 mod error;
+mod evaluations;
 mod evidence_api;
 mod evidence_hierarchy;
 mod evidence_providers;
@@ -718,6 +719,7 @@ impl Listeners {
             }
             runbooks_api::runs::start_renewals(state);
             runbooks_api::runs::start_continuations(state);
+            evaluations::begin(state)?;
             // The replica heartbeat (ClearView SCALE-3 and LOGIN1): `quotas::startup`
             // wrote the first one before it read what is required of this process.
             // A later failure is never fatal.

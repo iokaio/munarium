@@ -278,6 +278,9 @@ pub(super) fn cases() -> Vec<Case> {
             .matrix(Transport::NameMismatch, Condition::Healthy)
             .expect(&["not-configured"]),
         Case::page("/admin/reviews").expect(&["empty"]),
+        Case::page("/admin/evaluations").expect(&[]),
+        Case::page("/admin/evaluations/new").expect(&[]),
+        Case::page("/admin/evaluations/new?runbook=a@1").view().expect(&[]),
         Case::page("/admin/reviews?kind=finding").expect(&["ok"]),
         Case::page("/admin/reviews?kind=finding")
             .view()

@@ -55,6 +55,17 @@ for registry availability, digests and public signing instructions. The detailed
   `public.index_version_replaced`. The primary continues to answer reads that
   the standby cannot serve.
 
+- The console can now [run an evaluation](docs/guides/console-evaluations.md): upload
+  a question file of `mmctl eval`, check the number of model calls, start the run
+  and read its result. Several Servers share the work, and a question that was
+  sent is never sent again. Server stores the expected answers in one PostgreSQL
+  table, so they are also in backups. They go when all answers are graded unless you choose
+  otherwise. `mmctl eval` remains the way without keys in Server.
+  `GET /v1/evaluations` and `GET /v1/evaluations/{id}` return results to the
+  management role. Starting needs the new permission `evaluation.start` and
+  `token.issue`. New settings are `MUNARIUM_EVALUATION_MAX_QUESTIONS` and
+  `MUNARIUM_EVALUATION_PARALLEL`. Migration 0170 adds four tables.
+
 - **Needs attention** in the console now shows
   [certified answers that Server withdrew because their evidence changed](docs/guides/certified-answers.md#when-the-evidence-changes),
   with a link to their review items. Only an operator who may change review items

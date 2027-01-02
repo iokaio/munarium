@@ -107,6 +107,8 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
     let sizing = state.sizing.get();
     let (filter_values, filter_bytes) =
         crate::metadata_filter::limits().map_err(KernelError::InvalidInput)?;
+    let evaluation_questions =
+        crate::evaluations::most_questions().map_err(KernelError::InvalidInput)?;
     let limits = Limit::ALL
         .iter()
         .map(|&id| {
@@ -267,6 +269,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 AnswerSourceBytes => Some(state.answer_limits.source_bytes),
                 AnswerCitations => Some(state.answer_limits.citations),
                 AnswerBytes => Some(state.answer_limits.bytes),
+                EvaluationQuestions => Some(evaluation_questions),
                 CertifiedRecords => Some(state.curation.certified_max_records as u64),
                 CurationRecords => Some(state.curation.max_records as u64),
                 CurationText => Some(state.curation.text_bytes as u64),

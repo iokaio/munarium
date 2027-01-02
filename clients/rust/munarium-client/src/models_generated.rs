@@ -1455,6 +1455,52 @@ pub struct EndpointsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Evaluation {
+    pub created_at: String,
+    pub created_by: String,
+    pub delete_keys: bool,
+    pub done: i64,
+    pub failed: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys_deleted_at: Option<String>,
+    pub parallel: i32,
+    pub passed: i64,
+    pub plan: serde_json::Value,
+    pub questions: i64,
+    pub runbook_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    pub state: String,
+    pub stop: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaluationList {
+    pub evaluations: Vec<Evaluation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<String>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaluationResult {
+    pub evaluation: Evaluation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    pub rows: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvidenceAccessDto {
     pub at: String,
     pub kind: String,

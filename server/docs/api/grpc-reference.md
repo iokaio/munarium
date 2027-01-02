@@ -1593,6 +1593,8 @@ Canonical gRPC surface for all documented REST operations. Add new RPCs here.
 | CommandRecoveryPolicy | ServerApiRequest | ServerApiResponse | GET /v1/command-recovery |
 | EnableCommandRecovery | ServerApiRequest | ServerApiResponse | POST /v1/command-recovery |
 | CommandRecoveryReceipt | ServerApiRequest | ServerApiResponse | GET /v1/command-recovery/receipt |
+| ListEvaluations | ServerApiRequest | ServerApiResponse | GET /v1/evaluations |
+| GetEvaluation | ServerApiRequest | ServerApiResponse | GET /v1/evaluations/{id} |
 | Seal | ServerApiRequest | ServerApiResponse | POST /v1/evidence |
 | Purge | ServerApiRequest | ServerApiResponse | DELETE /v1/evidence/{evidence_id} |
 | GetManifest | ServerApiRequest | ServerApiResponse | GET /v1/evidence/{evidence_id} |

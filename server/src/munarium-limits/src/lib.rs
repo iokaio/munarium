@@ -443,6 +443,8 @@ limits! {
     CertifiedBytes, "certified.answer_bytes", "bytes", Acceptance, Fixed, 1, 2097152, Some(2097152), "Stored certified answer with evidence";
     CertifiedRecords, "certified.records", "records", SharedResource, Deployment, 1, 100000, Some(1000000), "Stored answer candidates and reviews per tenant";
     ReviewPage, "review.page", "rows", Acceptance, Request, 1, 25, Some(100), "Review items per page";
+    EvaluationQuestions, "evaluation.questions", "questions", Acceptance, Deployment, 1, 512, None, "Questions in one evaluation that the console stores";
+    EvaluationPage, "evaluation.page", "rows", Acceptance, Request, 1, 25, Some(100), "Evaluations or questions of an evaluation per page";
     ReviewReason, "review.reason_bytes", "bytes", Acceptance, Fixed, 0, 2048, Some(2048), "Review reason in UTF-8";
     DatabaseConnections, "database.connections", "connections", SharedResource, Deployment, 2, 10, None, "PostgreSQL connections per process";
     FindingRead, "findings.dedup", "entries", SharedResource, Fixed, 0, 50_000, Some(50_000), "Findings read for duplicate detection";

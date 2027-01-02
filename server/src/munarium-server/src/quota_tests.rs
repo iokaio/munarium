@@ -573,6 +573,7 @@ async fn every_registered_operation_has_one_quota_decision() {
         include_str!("dashboard/matrix/author.rs"),
         include_str!("dashboard/inference.rs"),
         include_str!("dashboard/console_actions.rs"),
+        include_str!("dashboard/evaluations.rs"),
         include_str!("dashboard/operators.rs"),
         include_str!("dashboard/settings.rs"),
     ]

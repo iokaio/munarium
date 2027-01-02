@@ -192,6 +192,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/command-recovery/receipt */
     public ApiResponse commandRecoveryReceipt(ApiRequest request) { return call("CommandRecoveryReceipt", "GET", "/v1/command-recovery/receipt", "application/json", request); }
     public CompletableFuture<ApiResponse> commandRecoveryReceiptAsync(ApiRequest request) { return async(() -> commandRecoveryReceipt(request)); }
+    /** GET /v1/evaluations */
+    public ApiResponse listEvaluations(ApiRequest request) { return call("ListEvaluations", "GET", "/v1/evaluations", "application/json", request); }
+    public CompletableFuture<ApiResponse> listEvaluationsAsync(ApiRequest request) { return async(() -> listEvaluations(request)); }
+    /** GET /v1/evaluations/{id} */
+    public ApiResponse getEvaluation(ApiRequest request) { return call("GetEvaluation", "GET", "/v1/evaluations/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> getEvaluationAsync(ApiRequest request) { return async(() -> getEvaluation(request)); }
     /** POST /v1/evidence */
     public ApiResponse seal(ApiRequest request) { return call("Seal", "POST", "/v1/evidence", "application/json", request); }
     public CompletableFuture<ApiResponse> sealAsync(ApiRequest request) { return async(() -> seal(request)); }

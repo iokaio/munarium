@@ -801,6 +801,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_evaluations(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations"""
+        return self._call(
+            "ListEvaluations",
+            "GET",
+            "/v1/evaluations",
+            "application/json",
+            request,
+        )
+
+    def get_evaluation(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations/{id}"""
+        return self._call(
+            "GetEvaluation",
+            "GET",
+            "/v1/evaluations/{id}",
+            "application/json",
+            request,
+        )
+
     def seal(
         self,
         request: ApiRequest | None = None,
@@ -3127,6 +3153,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "CommandRecoveryReceipt",
             "GET",
             "/v1/command-recovery/receipt",
+            "application/json",
+            request,
+        )
+
+    async def list_evaluations(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations"""
+        return await self._call(
+            "ListEvaluations",
+            "GET",
+            "/v1/evaluations",
+            "application/json",
+            request,
+        )
+
+    async def get_evaluation(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/evaluations/{id}"""
+        return await self._call(
+            "GetEvaluation",
+            "GET",
+            "/v1/evaluations/{id}",
             "application/json",
             request,
         )

@@ -10,6 +10,7 @@ members = [
     "src/munarium-access",
     "src/munarium-platform-identity",
     "src/munarium-limits",
+    "src/munarium-evaluation",
     "src/munarium-core",
     "src/munarium-store-mem",
     "src/munarium-store-pg",

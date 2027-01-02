@@ -126,6 +126,7 @@ server/
 │   ├── munarium-runbooks/        # runbook parser + the checkpointed step machine's types
 │   ├── munarium-authoring/       # guided shape+runbook authoring: pattern catalog, interview, materialization
 │   ├── munarium-providers/       # ModelProvider trait + anthropic / openai / openrouter impls
+│   ├── munarium-evaluation/      # question files, grading and measures of frozen evaluations
 │   ├── munarium-server/          # binary and internal library for REST, direct gRPC and ops
 │   └── munarium-cli/             # mmctl: apply/run/approve, authoring, bulk upload, datastore ops
 ├── proto/                     # MMP: protobuf (normative, versioned)
@@ -143,6 +144,7 @@ Crate boundaries, from the kernel up:
 | Crate | Depends on | Must never depend on |
 |---|---|---|
 | `munarium-limits` | nothing | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-evaluation` | only `serde`, `serde_json`, `regex`, `sha2`, `hex` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
 | `munarium-core` | only `serde`, `serde_json`, `thiserror`, `uuid`, `sha2`, `hex`, `chrono`, `regex`, `async-trait`, `bytes`, `jsonschema`, `base64`, `ed25519-dalek`, `munarium-limits` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-cli`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-runbooks`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `tokio-postgres`, `axum`, `tonic`, `reqwest`, `utoipa` |
 | `munarium-platform-identity` | only `serde`, `serde_json`, `sha2`, `base64`, `ed25519-dalek` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest` |
 | `munarium-access` | only `serde`, `serde_json`, `jsonwebtoken`, `ring`, `base64`, `thiserror` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
@@ -164,8 +166,8 @@ Crate boundaries, from the kernel up:
 | `munarium-providers` | `munarium-core` (types only), `reqwest` | `munarium-store-*`, `munarium-retrieval*`, `sqlx*` |
 | `munarium-retrieval-pg` | `munarium-core`, `munarium-store-pg`, `munarium-extract`, `munarium-shapes`, `sqlx`, `pgvector`, `munarium-limits` | `munarium-datastore`, `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
 | `munarium-retrieval` | `munarium-core`, `munarium-retrieval-pg`, `munarium-datastore`, `munarium-store-pg` | `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
-| `munarium-server` | every library crate it wires: `munarium-core`, `munarium-platform-identity`, `munarium-access`, `munarium-datastore`, `munarium-proto`, `munarium-api-types`, `munarium-api-conv`, `munarium-store-mem`, `munarium-store-pg`, `munarium-store-objects`, `munarium-extract`, `munarium-docintel-az`, `munarium-shapes`, `munarium-runbooks`, `munarium-authoring`, `munarium-providers`, `munarium-retrieval-pg` (constructed only in state.rs), `munarium-retrieval`, `munarium-limits`, `munarium-compute-wire` (Code Mode), `munarium-search-wire` | `munarium-matrix*` (ground rule 1), `munarium-cli`, `mmp-conformance` |
-| `munarium-cli` | `reqwest` | `munarium-*`, `sqlx*`, `axum`, `tonic` |
+| `munarium-server` | every library crate it wires: `munarium-core`, `munarium-platform-identity`, `munarium-access`, `munarium-datastore`, `munarium-proto`, `munarium-api-types`, `munarium-api-conv`, `munarium-store-mem`, `munarium-store-pg`, `munarium-store-objects`, `munarium-extract`, `munarium-docintel-az`, `munarium-shapes`, `munarium-runbooks`, `munarium-authoring`, `munarium-providers`, `munarium-retrieval-pg` (constructed only in state.rs), `munarium-retrieval`, `munarium-limits`, `munarium-evaluation`, `munarium-compute-wire` (Code Mode), `munarium-search-wire` | `munarium-matrix*` (ground rule 1), `munarium-cli`, `mmp-conformance` |
+| `munarium-cli` | `reqwest`, `munarium-evaluation` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-compute-wire`, `munarium-core`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-limits`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-runbooks`, `munarium-search-wire`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `axum`, `tonic` |
 
 `boundaries.crates` in [the gate catalog](../guides/validation.md) reads this table and compares it with `cargo metadata`, over all features and all targets. Every crate under `server/src/` needs one row. Names in backticks are Cargo package names, and `*` ends a prefix. The second column lists every workspace crate that the crate depends on directly. It names the external crates that define the layer, or all of them where it says "only". The third column also covers indirect dependencies. Build and development dependencies are not part of the table.
 

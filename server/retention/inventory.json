@@ -1150,6 +1150,43 @@
         "restore": "Preserve identities/provenance; reconcile external bytes separately.",
         "coverage": "PostgreSQL fixtures cover the age limit, one Server at a time and records that must stay."
       }
+    },
+    "evaluations": {
+      "retrieval_exclusion": {
+        "read": "Current eligible retrieval excludes content; independently authorized history/audit copies may remain.",
+        "cleanup": "No physical deletion implied.",
+        "holds": "No general source hold API; pins and other collection owners can require content.",
+        "restore": "Reconcile exclusions before serving an older restore; no general denial journal exists.",
+        "coverage": "Gap: no universal exclusion fixture across all surfaces."
+      },
+      "access_revocation": {
+        "read": "Current endpoint authority applies; already delivered copies cannot be recalled.",
+        "cleanup": "Expiry/revocation does not erase bytes.",
+        "holds": "Retention/hold grants no authority.",
+        "restore": "Reconcile restored deny-list, grants and policies before serving.",
+        "coverage": "Named transport fixtures cover their endpoints; direct store access remains trusted."
+      },
+      "logical_removal": {
+        "read": "No general source tombstone API; surface-specific soft state governs availability.",
+        "cleanup": "Lifecycle state changes do not imply deletion.",
+        "holds": "No new hold mechanism.",
+        "restore": "Older backups can resurrect state; replay approved removals before serving.",
+        "coverage": "Gap: no general logical-removal/restore conformance suite."
+      },
+      "physical_erasure": {
+        "read": "No general source erasure API or deadline.",
+        "cleanup": "An operator deletes the keys or a whole run. By default the keys are deleted when all answers are graded. Deleting a run deletes its questions, keys and outcomes.",
+        "holds": "Requires shared-owner/reference and applicable hold review.",
+        "restore": "An older backup restores deleted keys and runs. Delete them again after the restore.",
+        "coverage": "The evaluation tests of Server check deletion in PostgreSQL. Gap: backups and standbys keep earlier copies."
+      },
+      "protected_retention": {
+        "read": "Retained for provenance/operations under current endpoint authority; not a general regulatory retention API.",
+        "cleanup": "No universal retention duration/expiry.",
+        "holds": "Evidence holds are separate; other surfaces have no general legal-hold API.",
+        "restore": "Preserve identities/provenance; reconcile external bytes separately.",
+        "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
+      }
     }
   },
   "tables": {
@@ -5091,6 +5128,100 @@
       "origins": [
         "src/munarium-store-pg/migrations/0166_original_switch.sql",
         "src/munarium-store-pg/migrations/0167_original_retirement.sql"
+      ]
+    },
+    "evaluation_runs": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "text",
+        "runbook_ref": "text",
+        "plan": "jsonb",
+        "outline": "jsonb",
+        "file_hash": "text",
+        "starter": "jsonb",
+        "created_by": "text",
+        "parallel": "integer",
+        "delete_keys": "boolean",
+        "keys_deleted_at": "timestamptz",
+        "state": "text",
+        "stop": "text",
+        "manifest": "jsonb",
+        "result": "jsonb",
+        "next_at": "timestamptz",
+        "created_at": "timestamptz",
+        "started_at": "timestamptz",
+        "finished_at": "timestamptz"
+      },
+      "content": "Evaluations that an operator started in the console: runbook version, limits, caller of the questions, who started them, progress and measures. file_hash identifies the uploaded file until its keys are deleted.",
+      "json_content": {
+        "plan": "Caller, limits, calculated model calls and a digest over the questions without their keys.",
+        "outline": "Question ID, text and split, and which kind of expectation each has. No expected answer and no path.",
+        "starter": "The issuer, audience, subject, object ID, roles and groups that the operator mapping reads, or a salted digest of the management credential. No name and no token.",
+        "manifest": "Version, runbook, index versions and model settings of the first question.",
+        "result": "Measures of the run with question IDs and reasons. No answer text and no key."
+      },
+      "owner": "Tenant operators with the evaluation permissions and the database operator, who controls retained copies.",
+      "policy": "evaluations",
+      "origins": [
+        "src/munarium-store-pg/migrations/0170_evaluations.sql"
+      ]
+    },
+    "evaluation_questions": {
+      "columns": {
+        "tenant_id": "text",
+        "run_id": "text",
+        "ordinal": "integer",
+        "question_id": "text",
+        "ask": "text",
+        "split": "text",
+        "state": "text",
+        "session_id": "text",
+        "holder": "uuid",
+        "lease_until": "timestamptz"
+      },
+      "content": "Question text and split of an evaluation, its progress, lease and session ID.",
+      "json_content": {},
+      "owner": "Tenant operators with the evaluation permissions and the database operator, who controls retained copies.",
+      "policy": "evaluations",
+      "origins": [
+        "src/munarium-store-pg/migrations/0170_evaluations.sql"
+      ]
+    },
+    "evaluation_keys": {
+      "columns": {
+        "tenant_id": "text",
+        "run_id": "text",
+        "ordinal": "integer",
+        "expectation": "jsonb"
+      },
+      "content": "Expected answers of an evaluation. Treat them as confidential. Only Server's grader and people who may start evaluations read them. Do not grant this table to a reporting role.",
+      "json_content": {
+        "expectation": "Expected answers and required or forbidden source paths of one question."
+      },
+      "owner": "Tenant operators with the evaluation permissions and the database operator, who controls retained copies.",
+      "policy": "evaluations",
+      "origins": [
+        "src/munarium-store-pg/migrations/0170_evaluations.sql"
+      ]
+    },
+    "evaluation_outcomes": {
+      "columns": {
+        "tenant_id": "text",
+        "run_id": "text",
+        "ordinal": "integer",
+        "outcome": "jsonb",
+        "evidence": "jsonb",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Scores of the questions of an evaluation and the sources that were served.",
+      "json_content": {
+        "outcome": "Status, scores, usage, model and support verdicts. No answer text and no expected path.",
+        "evidence": "Collection, path and chunk ID of the served passages."
+      },
+      "owner": "Tenant operators with the evaluation permissions and the database operator, who controls retained copies.",
+      "policy": "evaluations",
+      "origins": [
+        "src/munarium-store-pg/migrations/0170_evaluations.sql"
       ]
     }
   },

@@ -33,6 +33,11 @@ munarium-store-pg/src/document_defaults/adoption.rs impact index_versions 2: the
 munarium-store-pg/src/document_defaults/adoption.rs impact source_retention 2: joined on the tenant of each source
 munarium-store-pg/src/document_defaults/adoption.rs impact sources 2: the preview for the database operator counts the sources of all tenants
 munarium-store-pg/src/document_defaults/adoption.rs snapshot index_build_jobs 1: the change for the whole Server waits for the running jobs of all tenants
+munarium-store-pg/src/evaluations.rs complete evaluation_questions 1: joined on the tenant of each run
+munarium-store-pg/src/evaluations.rs complete evaluation_runs 1: any Server finishes the runs of all tenants, and each is then read and ended by its tenant and id
+munarium-store-pg/src/evaluations.rs settle_lost evaluation_questions 1: any Server settles abandoned questions of all tenants by age
+munarium-store-pg/src/evaluations.rs take evaluation_questions 2: joined on the tenant of each run
+munarium-store-pg/src/evaluations.rs take evaluation_runs 1: any Server continues the evaluations of all tenants, and each question is taken by its tenant and run
 munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scans expiry and declared erasures across tenants
 munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID

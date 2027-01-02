@@ -95,6 +95,7 @@ and API references when applying them to a new deployment.
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
 | [guides/replica-reads.md](guides/replica-reads.md) | Optional fact reads and word search on a physical PostgreSQL standby, replay checks and primary fallback |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |
+| [guides/console-evaluations.md](guides/console-evaluations.md) | Run a fixed question set in the console, read its result, and where its expected answers are stored |
 | [guides/evaluation-cli.md](guides/evaluation-cli.md) | Evaluate a collection with mmctl, resume an interrupted run and collect expert grades |
 | [guides/frozen-evaluation.md](guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and grading receipts, scripted offline pilot, non-blocking latency reports and the I3 retrieval-quality runner |
 | [guides/validation.md](guides/validation.md) | Selected validation profiles, truthful exits and source receipts, owned test resources, and JSON persistence feature qualification |

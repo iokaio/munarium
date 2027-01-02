@@ -103,7 +103,7 @@ pub(super) fn panel(uri: &Uri, info: &RunbookInfoResponse) -> String {
     let action = api_segment(&info.runbook_ref);
     format!(
         r#"<section id="evaluation"><h2>Plan a frozen evaluation</h2><div class="card">
-<p>This page does not start a run. Keep questions, expected answers and grading rules on your computer. Only the three numbers go in the page address.</p>
+<p>This plan does not start a run. It keeps questions, expected answers and grading rules on your computer. Only the three numbers go in the page address. To store them in Server and run them here, open <a href="/admin/evaluations/new?runbook={action}">a new evaluation</a>.</p>
 <p>Allow for embedding, reranking, statement support and any other extra calls, including retries. Enforce that allowance separately. If you cannot bound it, do not run. Use zero only when no extra calls can occur.</p>
 <p>mmctl calculates the binding figure from the actual file and runbook before asking any question. Counts cannot exceed 18446744073709551615.</p>
 <form method="get" action="/admin/runbooks/{action}">

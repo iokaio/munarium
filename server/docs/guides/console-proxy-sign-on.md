@@ -126,6 +126,7 @@ and refreshes. A link to another area still requires that area's permission.
 | `retrieval.read` | Collections, tiered storage and build jobs | `collection.index.activate`, `inference.enroll`, `inference.rollback` |
 | `sessions.read` | Conversation sessions and turns | None |
 | `runbooks.read` | Runbooks, shapes, chronology rules and runs | `run.step.approve` |
+| `evaluations.read` | Evaluations, their questions and results. Answers need `sessions.read` too | `evaluation.start` (with `token.issue`), `evaluation.stop`, `evaluation.delete` |
 | `inference.read` | Inference endpoints, bindings and providers | `inference.check`, `inference.probe` |
 | `tokens.read` | Capability tokens | `token.issue`, `token.revoke` |
 | `audit.read` | Audit trail, console actions and gate findings | None |

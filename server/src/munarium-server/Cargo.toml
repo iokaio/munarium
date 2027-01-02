@@ -32,6 +32,7 @@ caseless = "=0.2.2"
 unicode-normalization = "=0.1.25"
 munarium-search-wire = { path = "../munarium-search-wire" }
 munarium-limits = { path = "../munarium-limits" }
+munarium-evaluation = { path = "../munarium-evaluation" }
 munarium-platform-identity = { path = "../munarium-platform-identity" }
 munarium-core = { path = "../munarium-core" }
 munarium-store-mem = { path = "../munarium-store-mem" }

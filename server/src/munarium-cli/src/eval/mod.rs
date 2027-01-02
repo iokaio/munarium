@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Frozen evaluations. The network layer never receives a case or a key file.
-mod grade;
 mod html;
 mod input;
 mod journal;
@@ -8,59 +7,20 @@ mod records;
 mod report;
 mod server;
 
+use munarium_evaluation::{array, digest, fields, grade, parse, required, seal, Result, CASES};
 use serde_json::Value;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path};
 
-type Result<T> = std::result::Result<T, String>;
-
-fn required(v: &Value) -> Result<&str> {
-    v.as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "invalid or missing text".into())
-}
-fn array(v: &Value) -> Result<&[Value]> {
-    v.as_array()
-        .filter(|a| a.len() <= 512)
-        .map(Vec::as_slice)
-        .ok_or_else(|| "invalid or oversized list".into())
-}
-fn fields(v: &Value, allowed: &[&str]) -> Result<()> {
-    if !v
-        .as_object()
-        .is_some_and(|m| m.keys().all(|k| allowed.contains(&k.as_str())))
-    {
-        return Err("invalid object or unknown member".into());
-    }
-    Ok(())
-}
 fn questions(v: &Value, live: bool) -> Result<&[Value]> {
-    fields(v, &["schema_version", "cases"])?;
-    let cases = array(&v["cases"])?;
-    if v["schema_version"] != 1 || cases.is_empty() {
-        return Err("invalid question set version or empty set".into());
-    }
-    let mut ids = BTreeSet::new();
-    for case in cases {
-        let id = required(&case["id"])?;
-        if !ids.insert(id) {
-            return Err(format!("invalid duplicate id {id:?}"));
+    munarium_evaluation::questions(v, live, CASES).map_err(|e| {
+        // The shared rule quotes nothing. Here the file belongs to the caller.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ids = v["cases"].as_array().into_iter().flatten();
+        match ids.find_map(|c| c["id"].as_str().filter(|id| !seen.insert(*id))) {
+            Some(id) if e.ends_with("duplicate id") => format!("{e} {id:?}"),
+            _ => e,
         }
-        required(&case["ask"])?;
-        if live {
-            fields(case, &["id", "ask", "split", "expect", "expert"])?;
-            required(&case["split"])?;
-            if let Some(e) = case.get("expert") {
-                if e != true || case.get("expect").is_some() {
-                    return Err("invalid expert case".into());
-                }
-                continue;
-            }
-        } else if !case["caller"].is_object() {
-            return Err("invalid QA1 caller".into());
-        }
-        grade::expectations(&case["expect"])?;
-    }
-    Ok(cases)
+    })
 }
 fn read(path: impl AsRef<Path>) -> Result<Value> {
     let path = path.as_ref();
@@ -68,7 +28,7 @@ fn read(path: impl AsRef<Path>) -> Result<Value> {
         return Err("input must be a regular file".into());
     }
     let bytes = fs::read(path).map_err(|_| "cannot read input")?;
-    let value = input::parse(&bytes)?;
+    let value = parse(&bytes)?;
     input::check_credential(&value)?;
     Ok(value)
 }

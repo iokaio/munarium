@@ -114,8 +114,15 @@ the page address. Keep the question file and results on your computer.
 
 Run [mmctl eval](evaluation-cli.md) locally with your own API credential
 for this tenant. Follow progress in the terminal and open the offline HTML
-report locally. The console neither runs questions nor reads the report.
+report locally. The console does not read that report.
 Closing the page or signing out leaves the local process running.
+
+### Run an evaluation
+
+Open **Evaluations** to upload a question file, start the run on this Server and
+read its result. Server then stores the expected answers in PostgreSQL. Starting
+needs `evaluation.start` and `token.issue`. [Evaluations in the
+console](console-evaluations.md) explains the steps, the stored keys and the limits.
 
 ### Collections
 

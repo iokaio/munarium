@@ -91,6 +91,7 @@ pub mod console_sessions;
 pub mod console_sign_in;
 pub mod curation;
 pub mod document_defaults;
+pub mod evaluations;
 pub mod evidence;
 pub mod evidence_reads;
 pub mod fleet;

@@ -939,6 +939,37 @@ class EndpointsResponse(_Model):
     window: str
 
 
+class Evaluation(_Model):
+    created_at: str
+    created_by: str
+    delete_keys: bool
+    done: int
+    failed: int
+    finished_at: str | None = None
+    id: str
+    keys_deleted_at: str | None = None
+    parallel: int
+    passed: int
+    plan: Any
+    questions: int
+    runbook_ref: str
+    started_at: str | None = None
+    state: str
+    stop: str
+
+
+class EvaluationList(_Model):
+    evaluations: list[Evaluation]
+    next_before: str | None = None
+
+
+class EvaluationResult(_Model):
+    evaluation: Evaluation
+    next_after: int | None = None
+    result: Any | None = None
+    rows: list[Any]
+
+
 class EvidenceAccessDto(_Model):
     at: str
     kind: str

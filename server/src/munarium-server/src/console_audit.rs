@@ -28,6 +28,8 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum ServerAction<'a> {
     Review(&'a str),
+    /// The action and, once it exists, the ID of the run. Nothing else of it.
+    Evaluation(&'static str, Option<&'a str>),
     TokenIssue,
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
@@ -113,6 +115,7 @@ impl ServerAction<'_> {
                 });
                 ("review.change", valid.then(|| id.to_owned()))
             }
+            Self::Evaluation(action, id) => (action, id.and_then(|id| public_id(id, "eval-"))),
             Self::TokenIssue => ("token.issue", None),
             Self::TokenRevoke(id) => ("token.revoke", public_id(id, "tok-")),
             Self::SessionRevoke(id) => ("console-session.revoke", public_id(id, "cs-")),

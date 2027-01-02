@@ -124,6 +124,8 @@ curation.record_bytes bytes 1 32768 2097152
 certified.answer_bytes bytes 1 2097152 2097152
 certified.records records 1 100000 1000000
 review.page rows 1 25 100
+evaluation.questions questions 1 512 none
+evaluation.page rows 1 25 100
 review.reason_bytes bytes 0 2048 2048
 database.connections connections 2 10 none
 findings.dedup entries 0 50000 50000

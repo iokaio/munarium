@@ -2378,8 +2378,8 @@ version = "1.6.0"
 dependencies = [
  "base64",
  "hex",
+ "munarium-evaluation",
  "rcgen",
- "regex",
  "reqwest 0.12.28",
  "rustls",
  "serde",
@@ -2460,6 +2460,17 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "munarium-evaluation"
+version = "1.6.0"
+dependencies = [
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2627,6 +2638,7 @@ dependencies = [
  "munarium-core",
  "munarium-datastore",
  "munarium-docintel-az",
+ "munarium-evaluation",
  "munarium-extract",
  "munarium-limits",
  "munarium-platform-identity",

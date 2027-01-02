@@ -287,6 +287,8 @@ pub(crate) mod values {
         DOCUMENT_BYTES: u64,
         DOCINTEL_MAX_BYTES: usize,
         DOCINTEL_TIMEOUT_SECS: u64,
+        EVALUATION_MAX_QUESTIONS: u64,
+        EVALUATION_PARALLEL: u64,
         EVIDENCE_PURGE_INTERVAL_SECS: u64,
         IDEMPOTENCY_TTL_SECS: u64,
         INTERACTION_BODY_MAX: usize,

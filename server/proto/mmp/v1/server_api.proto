@@ -147,6 +147,10 @@ service ServerApiService {
   rpc EnableCommandRecovery(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/command-recovery/receipt
   rpc CommandRecoveryReceipt(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/evaluations
+  rpc ListEvaluations(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/evaluations/{id}
+  rpc GetEvaluation(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/evidence
   rpc Seal(ServerApiRequest) returns (ServerApiResponse);
   // DELETE /v1/evidence/{evidence_id}

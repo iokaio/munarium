@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QA1 rules. tests/evaluation.py compares the entire offline scorecard
+//! QA1 rules. tests/evaluation.py of munarium-cli compares the entire offline scorecard
 //! against scripts/qa1_benchmark.py, including missing rows and hard failures.
 use super::{array, required, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn refused(text: &str) -> bool {
+pub fn refused(text: &str) -> bool {
     matches!(
         text.trim(),
         "Insufficient evidence." | "Insufficient evidence"
@@ -37,7 +37,7 @@ fn portable(path: &str, prefix: bool) -> bool {
     })
 }
 
-pub(super) fn expectations(v: &Value) -> Result<()> {
+pub fn expectations(v: &Value) -> Result<()> {
     let map = v
         .as_object()
         .filter(|m| !m.is_empty())
@@ -274,7 +274,7 @@ fn citations(turn: &Value, hard: bool) -> Result<(Value, Value, bool)> {
     Ok((resolution, unsupported, failed))
 }
 
-pub(super) fn score(case: &Value, row: &Value) -> Result<Value> {
+pub fn score(case: &Value, row: &Value) -> Result<Value> {
     let expect = &case["expect"];
     let status = required(&row["status"])?;
     let reason = required(&row["reason"])?;
@@ -320,8 +320,25 @@ pub(super) fn score(case: &Value, row: &Value) -> Result<Value> {
     )
 }
 
+/// The checks without what they expected. `evidence` and `answer` name the
+/// wanted paths, which are part of the key.
+pub fn without_key(mut score: Value) -> Value {
+    for list in ["evidence_checks", "answer_checks"] {
+        for check in score[list].as_array_mut().into_iter().flatten() {
+            let text = match (check[0].as_str(), check[1].as_bool()) {
+                (Some("cite_any" | "cite_all"), Some(true)) => "every required source was served",
+                (Some("cite_any" | "cite_all"), _) => "a required source was not served",
+                (Some("must_not_cite"), Some(false)) => "a forbidden source was served",
+                _ => continue,
+            };
+            check[2] = json!(text);
+        }
+    }
+    score
+}
+
 #[derive(Default)]
-pub(super) struct Stats {
+pub struct Stats {
     pub passed: usize,
     pub failed: usize,
     pub incomplete: usize,
@@ -433,8 +450,8 @@ impl Stats {
     }
 }
 
-pub(super) fn offline(key: &Value, raw: &Value) -> Result<Value> {
-    let cases = super::questions(key, false)?;
+pub fn offline(key: &Value, raw: &Value) -> Result<Value> {
+    let cases = super::questions(key, false, super::CASES)?;
     if raw["schema_version"] != 1 {
         return Err("invalid saved version".into());
     }

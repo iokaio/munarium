@@ -112,6 +112,8 @@ settings! {
         ANSWER_MAX_CITATIONS: UnsignedInteger, munarium_limits::Limit::AnswerCitations.default_text(), Value, "Maximum citations requested and checked per stateless answer.";
         ANSWER_MAX_BYTES: Bytes, munarium_limits::Limit::AnswerBytes.default_text(), Value, "Maximum UTF-8 bytes of checked answer text.";
         CERTIFIED_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CertifiedRecords.default_text(), Value, "Maximum retained answer candidates and reviews per tenant. Collection authors must also enable certification.";
+        EVALUATION_MAX_QUESTIONS: UnsignedInteger, munarium_limits::Limit::EvaluationQuestions.default_text(), Value, "Maximum questions in one evaluation that the console stores. The file must also fit into one console request.";
+        EVALUATION_PARALLEL: UnsignedInteger, "one per 8 database connections, minimum 1", Value, "Questions of console evaluations that one Server asks at the same time, over all runs. Zero leaves the work to other Servers.";
         CURATION_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CurationRecords.default_text(), Value, "Maximum retained feedback and vocabulary proposals combined per tenant and author.";
         CURATION_MAX_TEXT_BYTES: Bytes, munarium_limits::Limit::CurationText.default_text(), Value, "Maximum UTF-8 bytes in one feedback note or proposal reason.";
         CURATION_MAX_RECORD_BYTES: Bytes, munarium_limits::Limit::CurationRecord.default_text(), Value, "Maximum encoded bytes per submission and per stored record, including provenance.";

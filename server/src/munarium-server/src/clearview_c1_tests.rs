@@ -14,10 +14,10 @@ use tower::ServiceExt;
 const TOKEN: &str = "c1-reader";
 const UID: &str = "c1-user";
 
-struct Fixture {
+pub(crate) struct Fixture {
     state: Arc<AppState>,
     router: axum::Router,
-    tenant: String,
+    pub tenant: String,
     prompts: Arc<Mutex<Vec<String>>>,
     reply: Arc<Mutex<Option<String>>>,
     _provider: AbortOnDrop,
@@ -30,7 +30,13 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn indexed(state: &AppState, tenant: &str, name: &str, level: i32, text: &[u8]) -> String {
+pub(crate) async fn indexed(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    level: i32,
+    text: &[u8],
+) -> String {
     let retrieval = state.retrieval_for(tenant).unwrap();
     let collection = retrieval
         .ensure_collection(name, "article@1", level, &[], None)
@@ -70,7 +76,7 @@ async fn damage(state: &AppState, tenant: &str, collection_id: &str) {
     .unwrap();
 }
 
-async fn fixture(url: String) -> Fixture {
+pub(crate) async fn fixture(url: String) -> Fixture {
     fixture_with_window(url, None).await
 }
 
@@ -283,7 +289,7 @@ impl Fixture {
         .map(|r| r.into_inner())
     }
 
-    fn take_prompts(&self) -> Vec<String> {
+    pub fn take_prompts(&self) -> Vec<String> {
         std::mem::take(&mut *self.prompts.lock().unwrap())
     }
 }

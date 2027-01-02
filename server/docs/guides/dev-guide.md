@@ -14304,6 +14304,8 @@ the problem slugs.
 | `/v1/collections/{id}/inference` | GET · PUT | collections | [inference endpoints](inference-endpoints.md) |
 | `/v1/collections/{id}/inference/enroll` | POST | collections | [inference endpoints](inference-endpoints.md) |
 | `/v1/collections/{id}/inference/rollback` | POST | collections | [inference endpoints](inference-endpoints.md) |
+| `/v1/evaluations` | GET | reports | [Evaluations](../api/rest.md#evaluations) |
+| `/v1/evaluations/{id}` | GET | reports | [Evaluations](../api/rest.md#evaluations) |
 | `/v1/evidence` | POST | evidence | §21C |
 | `/v1/evidence/{evidence_id}` | GET · DELETE | evidence | §21C |
 | `/v1/evidence/{evidence_id}/accesses` | GET | evidence | §21C |

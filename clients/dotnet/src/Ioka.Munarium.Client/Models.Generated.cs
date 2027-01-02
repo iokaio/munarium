@@ -1136,6 +1136,43 @@ public sealed record EndpointsResponse
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record Evaluation
+{
+    [JsonPropertyName("created_at")] public required string CreatedAt { get; init; }
+    [JsonPropertyName("created_by")] public required string CreatedBy { get; init; }
+    [JsonPropertyName("delete_keys")] public required bool DeleteKeys { get; init; }
+    [JsonPropertyName("done")] public required long Done { get; init; }
+    [JsonPropertyName("failed")] public required long Failed { get; init; }
+    [JsonPropertyName("finished_at")] public string? FinishedAt { get; init; }
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("keys_deleted_at")] public string? KeysDeletedAt { get; init; }
+    [JsonPropertyName("parallel")] public required int Parallel { get; init; }
+    [JsonPropertyName("passed")] public required long Passed { get; init; }
+    [JsonPropertyName("plan")] public required JsonElement Plan { get; init; }
+    [JsonPropertyName("questions")] public required long Questions { get; init; }
+    [JsonPropertyName("runbook_ref")] public required string RunbookRef { get; init; }
+    [JsonPropertyName("started_at")] public string? StartedAt { get; init; }
+    [JsonPropertyName("state")] public required string State { get; init; }
+    [JsonPropertyName("stop")] public required string Stop { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record EvaluationList
+{
+    [JsonPropertyName("evaluations")] public required List<Evaluation> Evaluations { get; init; }
+    [JsonPropertyName("next_before")] public string? NextBefore { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record EvaluationResult
+{
+    [JsonPropertyName("evaluation")] public required Evaluation Evaluation { get; init; }
+    [JsonPropertyName("next_after")] public int? NextAfter { get; init; }
+    [JsonPropertyName("result")] public JsonElement? Result { get; init; }
+    [JsonPropertyName("rows")] public required List<JsonElement> Rows { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record EvidenceAccessDto
 {
     [JsonPropertyName("at")] public required string At { get; init; }
@@ -3404,6 +3441,9 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(EndpointReport))]
 [JsonSerializable(typeof(EndpointRow))]
 [JsonSerializable(typeof(EndpointsResponse))]
+[JsonSerializable(typeof(Evaluation))]
+[JsonSerializable(typeof(EvaluationList))]
+[JsonSerializable(typeof(EvaluationResult))]
 [JsonSerializable(typeof(EvidenceAccessDto))]
 [JsonSerializable(typeof(EvidenceAccessesResponse))]
 [JsonSerializable(typeof(EvidenceGrantDto))]

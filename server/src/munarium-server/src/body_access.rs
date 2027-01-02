@@ -167,6 +167,8 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("GET", "/v1/command-recovery")
         | ("POST", "/v1/command-recovery")
         | ("GET", "/v1/command-recovery/receipt")
+        | ("GET", "/v1/evaluations")
+        | ("GET", "/v1/evaluations/{id}")
         | ("DELETE", "/v1/evidence/{evidence_id}")
         | ("GET", "/v1/evidence/{evidence_id}/accesses")
         | ("POST", "/v1/evidence/{evidence_id}/legal-hold")

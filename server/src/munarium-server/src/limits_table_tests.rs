@@ -438,6 +438,8 @@ fn proof(limit: Limit) -> Proof {
             "server/src/certified_cases.rs",
             "candidate_contents_stay_within_the_stored_size",
         ),
+        EvaluationQuestions => Check(|n| EvaluationQuestions.check(n)),
+        EvaluationPage => Send(|n| get(format!("/v1/evaluations?limit={n}"))),
         ReviewPage | ReviewReason => Test(
             "server/src/curation/tests.rs",
             "review_console_identity_and_limits",
@@ -450,7 +452,12 @@ fn proof(limit: Limit) -> Proof {
 
 /// Status, limit notices and body of one answer.
 async fn answered(app: &axum::Router, sent: Sent) -> (StatusCode, Vec<String>, String) {
-    let management = ["/v1/reports", "/v1/access-tokens", "/admin"];
+    let management = [
+        "/v1/reports",
+        "/v1/access-tokens",
+        "/v1/evaluations",
+        "/admin",
+    ];
     let management = sent.path.ends_with("/accesses")
         || sent.path.contains("/accesses?")
         || management.iter().any(|p| sent.path.starts_with(p));

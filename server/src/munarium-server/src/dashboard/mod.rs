@@ -50,6 +50,7 @@ mod attention;
 mod console_actions;
 mod console_sessions;
 mod direct;
+pub(crate) mod evaluations;
 #[cfg(test)]
 mod html_checks;
 mod inference;
@@ -244,7 +245,7 @@ fn view_only_requested(headers: &HeaderMap) -> bool {
 
 /// The credential this request authenticated with (bearer wins, cookie is
 /// the browser path) — the CSRF token is bound to it.
-fn admin_credential(state: &AppState, headers: &HeaderMap) -> String {
+pub(crate) fn admin_credential(state: &AppState, headers: &HeaderMap) -> String {
     crate::rest::bearer(headers)
         .map(String::from)
         .or_else(|| cookie_token(state, headers))
@@ -697,6 +698,10 @@ async fn form_body(
         let action = match path.as_slice() {
             ["", "admin", "mcp", "tool-sets", "confirm"] => Some(ServerAction::McpToolSetAttempt),
             ["", "admin", "tokens", "issue"] => Some(ServerAction::TokenIssue),
+            ["", "admin", "evaluations", "new"] => Some(ServerAction::Evaluation(
+                crate::evaluations::starter::START,
+                None,
+            )),
             ["", "admin", "tokens", id, "revoke", "confirm"] => Some(ServerAction::TokenRevoke(id)),
             ["", "admin", "console-sessions", id, "revoke", "confirm"] => {
                 Some(ServerAction::SessionRevoke(id))
@@ -1571,7 +1576,11 @@ pub(crate) const NAV: &[NavGroup] = &[
         pages: &[nav_page(
             "/admin/runbooks",
             "runbooks",
-            "Deployed runbooks, shapes and runs, including runs waiting for gate approval.", &["guides/getting-started.md", "ops/mmctl.md"])],
+            "Deployed runbooks, shapes and runs, including runs waiting for gate approval.", &["guides/getting-started.md", "ops/mmctl.md"]),
+            nav_page(
+                "/admin/evaluations",
+                "evaluations",
+                "Fixed question sets that Server asks and grades: start one, follow it and read its result.", &["guides/console-evaluations.md", "guides/evaluation-cli.md"])],
     },
     NavGroup {
         label: "matrix",
@@ -2683,6 +2692,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(attention::routes())
         .merge(approvals::routes())
         .merge(reviews::routes())
+        .merge(evaluations::routes())
         .merge(matrix::routes())
         .merge(inference::routes())
         .merge(console_actions::routes())
@@ -3294,6 +3304,7 @@ mod tests {
     /// Implemented navigation pages added after v1.4.
     const NEW_PAGES: &[&str] = &[
         "/admin/reviews",
+        "/admin/evaluations",
         "/admin/console-sessions",
         "/admin/build-jobs",
         "/admin/mcp",

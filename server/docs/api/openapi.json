@@ -2691,6 +2691,132 @@
         }
       }
     },
+    "/v1/evaluations": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "list_evaluations",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or no PostgreSQL store"
+          },
+          "403": {
+            "description": "Management role required"
+          }
+        }
+      }
+    },
+    "/v1/evaluations/{id}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "get_evaluation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or no PostgreSQL store"
+          },
+          "403": {
+            "description": "Management role required"
+          },
+          "404": {
+            "description": "No such evaluation in this tenant"
+          }
+        }
+      }
+    },
     "/v1/evidence": {
       "parameters": [
         {
@@ -13212,6 +13338,153 @@
           },
           "window": {
             "type": "string"
+          }
+        }
+      },
+      "Evaluation": {
+        "type": "object",
+        "required": [
+          "id",
+          "runbook_ref",
+          "state",
+          "stop",
+          "created_by",
+          "created_at",
+          "questions",
+          "done",
+          "passed",
+          "failed",
+          "parallel",
+          "delete_keys",
+          "plan"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "Who started the run, or who uploaded it before the start."
+          },
+          "delete_keys": {
+            "type": "boolean",
+            "description": "Whether the keys are deleted when the run finishes."
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Questions with an outcome, also those that were interrupted."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "keys_deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the keys were deleted. Null while Server stores them."
+          },
+          "parallel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Most questions of this run that are asked at the same time."
+          },
+          "passed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plan": {
+            "type": "object",
+            "description": "The caller, the limits and the largest number of model calls."
+          },
+          "questions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runbook_ref": {
+            "type": "string",
+            "description": "The frozen runbook version."
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`prepared`, `active`, `stopped`, `ending` or `finished`."
+          },
+          "stop": {
+            "type": "string",
+            "description": "Why the run stopped or ended early. Empty otherwise."
+          }
+        }
+      },
+      "EvaluationList": {
+        "type": "object",
+        "required": [
+          "evaluations"
+        ],
+        "properties": {
+          "evaluations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evaluation"
+            },
+            "description": "The newest first."
+          },
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send it as `before` for older evaluations."
+          }
+        }
+      },
+      "EvaluationResult": {
+        "type": "object",
+        "required": [
+          "evaluation",
+          "rows"
+        ],
+        "properties": {
+          "evaluation": {
+            "$ref": "#/components/schemas/Evaluation"
+          },
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Send it as `after` for the next questions."
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The measures, as in a report of `mmctl eval run` without its rows.\nNull until the run has finished."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Questions in the order of the file. `answer` is the text in the\nsession. It is null, with a reason in `withheld`, if a source of the\nanswer may no longer be shown."
           }
         }
       },

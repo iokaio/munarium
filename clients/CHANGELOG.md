@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The complete Server API has `ListEvaluations` and `GetEvaluation`, which return
+  the [evaluations run in the console](../server/docs/guides/console-evaluations.md)
+  to the management role.
+
 - The generated models have `multi_collection` in the requests and replies of
   collection queries and composed answers. It returns
   [possible conflicts between collections](README.md#multi-collection-answers)

@@ -65,6 +65,16 @@ const AREAS: &[Area] = &[
         actions: &["run.step.approve"],
     },
     Area {
+        read: "evaluations.read",
+        routes: &[
+            "/admin/evaluations",
+            "/admin/evaluations/new",
+            "/admin/evaluations/{id}",
+            "/admin/evaluations/{id}/{operation}",
+        ],
+        actions: &["evaluation.start", "evaluation.stop", "evaluation.delete"],
+    },
+    Area {
         read: "retrieval.read",
         routes: &[
             "/admin/collections",
@@ -201,6 +211,8 @@ fn post_actions(path: &str) -> Option<&'static [&'static str]> {
         "/admin/approvals" => area(path)?.actions,
         "/admin/approvals/{id}" => &["approval.approve", "approval.decline"],
         "/admin/reviews/{id}" => &["review.change"],
+        "/admin/evaluations/new" => &["evaluation.start"],
+        "/admin/evaluations/{id}/{operation}" => area(path)?.actions,
         "/admin/tokens/issue" => &["token.issue"],
         "/admin/tokens/{jti}/revoke" | "/admin/tokens/{jti}/revoke/confirm" => &["token.revoke"],
         "/admin/console-sessions/{session_id}/revoke/confirm" => &["console-session.revoke"],
