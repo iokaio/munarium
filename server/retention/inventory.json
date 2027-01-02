@@ -4042,7 +4042,7 @@
         "queue_id": "bigint",
         "tenant_id": "text"
       },
-      "content": "Readiness lock per queue and tenant. Removed with the route.",
+      "content": "Readiness locks left by queues before migration 0179. Removed with the route.",
       "json_content": {},
       "owner": "Server and database operators.",
       "policy": "mcp",

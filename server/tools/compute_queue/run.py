@@ -13,10 +13,12 @@ import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import monotonic, sleep
 
 import asyncpg
 
 from cases import ENQUEUE_NAME, MIGRATIONS, Failure, check, scenarios
+from rounds import MIGRATION, exercise
 from scale import measure, pool_size, required_places
 
 ROOT = Path(__file__).resolve().parent
@@ -46,6 +48,21 @@ def cpu_seconds(container):
     if raw.isdigit():
         return int(raw) / 1e9
     return int(dict(line.split() for line in raw.splitlines())["usage_usec"]) / 1e6
+
+
+def pause_database(container, name):
+    check(
+        docker("inspect", "-f", "{{.Name}}", container) == "/" + name, "pause identity"
+    )
+    before = monotonic()
+    try:
+        docker("pause", name)
+        frozen = monotonic()
+        sleep(1)
+    finally:
+        resume = monotonic()
+        docker("unpause", container)
+    return before, frozen, resume, monotonic()
 
 
 @asynccontextmanager
@@ -79,7 +96,11 @@ async def cluster(args):
         "-c",
         "track_io_timing=on",
         "-c",
-        f"max_connections={max(100, pool_size(args) + 12)}",
+        "track_wal_io_timing=on",
+        "-c",
+        "log_autovacuum_min_duration=0",
+        "-c",
+        f"max_connections={max(100, pool_size(args) + args.processes + 12)}",
         env=dict(os.environ, POSTGRES_PASSWORD=password),
     )
     check(re.fullmatch("[a-f0-9]{64}", container), "container identity")
@@ -113,9 +134,14 @@ async def cluster(args):
                 "queue migration",
             )
             fingerprint = hashlib.sha256()
+            if args.mode == "rounds":
+                files = [p for p in files if p.name <= MIGRATION]
+                check(files[-1].name == MIGRATION, "missing readiness migration")
             for path in files + [ROOT / "fixture.sql"]:
                 sql = path.read_bytes()
                 fingerprint.update(sql)
+                if args.mode == "rounds" and path.name == MIGRATION:
+                    continue  # Applied while the old readiness transaction is open.
                 async with db.transaction():
                     await db.execute(sql.decode("utf-8"))
             if args.mode == "smoke":
@@ -143,7 +169,12 @@ async def cluster(args):
                 ),
                 flush=True,
             )
-            yield db, options, lambda: cpu_seconds(container)
+            yield (
+                db,
+                options,
+                lambda: cpu_seconds(container),
+                lambda: pause_database(container, name),
+            )
         finally:
             await db.close()
     finally:
@@ -155,7 +186,7 @@ async def cluster(args):
 
 
 async def run(args):
-    async with cluster(args) as (db, options, cpu):
+    async with cluster(args) as (db, options, cpu, pause):
         members = [uuid.uuid4() for _ in range(args.servers)]
         workers = [uuid.uuid4() for _ in range(args.workers)]
         # Each occupied place may have enqueued a job before taking a head.
@@ -188,8 +219,11 @@ async def run(args):
                          FROM unnest($1::uuid[]) id""",
             workers,
         )
-        if args.mode in ("scale", "idle"):
-            report = await measure(args, db, options, members, workers, cpu)
+        if args.mode == "rounds":
+            async with asyncio.timeout(45):
+                report = await exercise(db, options, members[0], workers[0])
+        elif args.mode in ("scale", "idle"):
+            report = await measure(args, db, options, members, workers, cpu, pause)
         else:
             report = await scenarios(args, db, options, members, workers)
             if args.mode == "smoke":
@@ -222,7 +256,7 @@ def positive(value):
 def parse():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "mode", choices=["smoke", "failures", "containment", "scale", "idle"]
+        "mode", choices=["smoke", "failures", "containment", "scale", "idle", "rounds"]
     )
     parser.add_argument(
         "--control", choices=["duplicate-start", "early-send", "stale-release"]
@@ -253,7 +287,12 @@ def parse():
     parser.add_argument("--tenants", choices=["one", "mixed", "even"], default="one")
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--unfit", action="store_true")
+    parser.add_argument(
+        "--pause", action="store_true", help="freeze this trial database for one second"
+    )
     args = parser.parse_args()
+    if args.pause and (args.mode != "scale" or args.seconds < 120):
+        parser.error("pause needs a scale trial of at least 120 seconds")
     if not re.fullmatch("[a-z0-9][a-z0-9-]{0,47}", args.prefix):
         parser.error(
             "use a short lowercase container prefix with letters, digits and dashes"
@@ -286,6 +325,9 @@ def parse():
         parser.error("only scale accepts a wait override")
     else:
         args.wait_ms = 30000
+    if args.mode == "rounds":
+        args.wait_ms = 120000
+        args.depth = 550
     if args.control and args.mode != "smoke":
         parser.error("controls run on smoke only")
     if args.snapshot and (args.mode != "scale" or args.seconds < 600):

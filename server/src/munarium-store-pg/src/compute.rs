@@ -63,13 +63,16 @@ impl Completion<'_> {
     /// The caller holds the evidence lock until this transaction commits.
     /// A missing invocation or duplicate completion cannot count as success.
     pub async fn save(&self, db: &mut PgConnection) -> sqlx::Result<()> {
+        // Look up the global primary key even before the first ANALYZE.
+        // Keep the non-null tenant check as a filter, as in cq_finish_v2.
         let summary = match self.outcome {
             "completed" | "refused" => self.outcome,
             _ => "withheld",
         };
         sqlx::query(
             "UPDATE mcp_invocations SET outcome=$3,outcome_status=$4,outcome_at=clock_timestamp()
-           WHERE tenant_id=$1 AND invocation_id=$2 AND outcome IS NULL RETURNING invocation_id",
+           WHERE invocation_id=$2 AND tenant_id IS NOT DISTINCT FROM $1
+             AND outcome IS NULL RETURNING invocation_id",
         )
         .bind(self.tenant)
         .bind(self.invocation)

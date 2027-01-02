@@ -7,10 +7,12 @@ from types import SimpleNamespace
 from scale import (
     Failure,
     acceptable_losses,
+    backlog,
     combine,
     expired_claim,
     fairness,
     percentiles,
+    recovery,
     required_places,
     valid_delay,
 )
@@ -44,6 +46,24 @@ class ScaleTest(unittest.TestCase):
             expected_ms=61,
         )
         self.parts = [share(0, 4, [0.001] * 20), share(1, 3, [0.1])]
+
+    def test_backlog_windows_and_pause(self):
+        samples = [{"pending": 8}] * 30 + [{"pending": 310}] * 60
+        steady = backlog(samples + [{"pending": 9}] * 30)
+        self.assertEqual(steady["window_seconds"], 30)
+        self.assertEqual(steady["peak_sample"], 310)
+        self.assertFalse(steady["growing"])
+        self.assertTrue(backlog(samples + [{"pending": 10}] * 30)["growing"])
+
+        def sample(t):
+            return {"pending": 310 if 45 <= t < 56 else 8}
+
+        result = recovery(sample, 0, 120, (45, 45, 46, 46.1))
+        self.assertEqual(result["recovery_seconds"], 10)
+        self.assertTrue(result["within_ten_seconds"])
+        self.assertFalse(
+            recovery(sample, 0, 120, (45, 45, 45.9, 46))["within_ten_seconds"]
+        )
 
     def test_shared_window(self):
         labels, events, raw, _, samples, _ = combine(self.args, self.parts, [(0, 3.5)])

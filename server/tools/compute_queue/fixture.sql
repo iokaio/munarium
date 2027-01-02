@@ -27,7 +27,7 @@ BEGIN
     UPDATE mcp_invocations SET outcome=CASE
         WHEN outcome_name IN ('completed','refused') THEN outcome_name ELSE 'withheld' END,
         outcome_status=CASE WHEN success THEN 200 ELSE 503 END, outcome_at=clock_timestamp()
-        WHERE invocation_id=job AND tenant_id=r.tenant_id AND outcome IS NULL;
+        WHERE invocation_id=job AND tenant_id IS NOT DISTINCT FROM r.tenant_id AND outcome IS NULL;
     IF NOT FOUND THEN RAISE EXCEPTION 'completion already exists'; END IF;
     INSERT INTO mcp_compute_completions(invocation_id,tenant_id,evidence_id,
         artifact_hash,program_sha256,result_sha256,worker,fuel_used,peak_memory_bytes,

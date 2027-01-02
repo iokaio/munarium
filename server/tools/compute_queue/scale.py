@@ -129,7 +129,8 @@ async def stats(db, cpu):
             xact_commit,deadlocks FROM pg_stat_database WHERE datname=current_database()
     """)
     statements = await db.fetch("""
-        SELECT query,calls,total_exec_time,blk_read_time,blk_write_time
+        SELECT query,calls,total_exec_time,blk_read_time,blk_write_time,
+            shared_blks_hit,shared_blks_read,shared_blks_dirtied,wal_bytes
         FROM pg_stat_statements WHERE toplevel
           AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
     """)
@@ -138,7 +139,16 @@ async def stats(db, cpu):
         rows = [r for r in statements if r["query"].startswith(sql.split("(")[0] + "(")]
         times[name] = [
             sum(r[k] for r in rows)
-            for k in ("calls", "total_exec_time", "blk_read_time", "blk_write_time")
+            for k in (
+                "calls",
+                "total_exec_time",
+                "blk_read_time",
+                "blk_write_time",
+                "shared_blks_hit",
+                "shared_blks_read",
+                "shared_blks_dirtied",
+                "wal_bytes",
+            )
         ]
     return dict(row), times, usage, monotonic(), process_time()
 
@@ -201,12 +211,13 @@ def valid_delay(ms, measured):
 def backlog(samples):
     # Compare disjoint windows. A single cycle crossing a sampling boundary
     # may change pending by one even when arrivals and service are balanced.
-    width = min(10, len(samples) // 2)
+    width = min(30, len(samples) // 2)
     check(width >= 2, "insufficient backlog samples")
     first = median(row["pending"] for row in samples[:width])
     last = median(row["pending"] for row in samples[-width:])
     return {
         "window_seconds": width,
+        "peak_sample": max(row["pending"] for row in samples),
         "first_median": first,
         "last_median": last,
         "growing": last > first + 1,
@@ -294,6 +305,7 @@ async def drive_share(args, options, members, workers, rank, pipe):
     # connection is borrowed for one SQL statement, never during the delay.
     connections = len(range(rank, pool_size(args), args.processes))
     scripts = asyncio.Queue(maxsize=connections)
+    claims = asyncio.Queue(maxsize=1)
 
     async def drive(worker):
         boot = worker.boot
@@ -303,12 +315,13 @@ async def drive_share(args, options, members, workers, rank, pipe):
         async def call(name, *params):
             elapsed = await delay(args.delay_ms / 1000)
             queued = monotonic()
-            prepared = await scripts.get()
+            pool = claims if name == "claim" else scripts
+            prepared = await pool.get()
             try:
                 before = monotonic()
                 row = await prepared[name].fetchrow(*params)
             finally:
-                scripts.put_nowait(prepared)
+                pool.put_nowait(prepared)
             now = monotonic()
             if name in ("reserve", "claim"):
                 timings[name] = {
@@ -317,7 +330,8 @@ async def drive_share(args, options, members, workers, rank, pipe):
                     "sql_ms": (now - before) * 1000,
                 }
             if start <= now < end:
-                latencies["pool_wait"].append(before - queued)
+                queue = "claim_pool_wait" if name == "claim" else "pool_wait"
+                latencies[queue].append(before - queued)
                 latencies[name].append(now - before)
                 latencies["added_delay"].append(elapsed)
             return row
@@ -416,6 +430,10 @@ async def drive_share(args, options, members, workers, rank, pipe):
             scripts.put_nowait(
                 {name: await conn.prepare(sql) for name, sql in CALLS.items()}
             )
+        if not idle:
+            conn = await asyncpg.connect(**options)
+            stack.push_async_callback(conn.close)
+            claims.put_nowait({"claim": await conn.prepare(OBSERVE_CLAIM)})
         pipe.send("ready")
         origin = pipe.recv()
         start = origin + args.warmup
@@ -457,7 +475,7 @@ async def drive_share(args, options, members, workers, rank, pipe):
         "cpu": used,
         "start_lag": late,
         "stop_lag": lag,
-        "connections": connections,
+        "connections": connections + int(not idle),
     }
 
 
@@ -588,12 +606,50 @@ def combine(args, parts, stamps):
     return labels, events, latencies, trace, samples, sample
 
 
-async def measure(args, db, options, members, workers, cpu):
+async def sample_seconds(start, seconds, stamps):
+    # Waiting on the database must not interrupt the driver's own clock.
+    for i in range(seconds):
+        await wait_until(start + i)
+        now = monotonic()
+        if start + i <= now < start + i + 1:
+            stamps.append((i, now))
+
+
+async def interrupt(start, pause):
+    await wait_until(start + 45)
+    return await asyncio.to_thread(pause)
+
+
+def recovery(sample, start, end, times):
+    before, frozen, resume, after = times
+    baseline = median(sample(before - i)["pending"] for i in range(1, 31))
+    elapsed = next(
+        (
+            i / 100
+            for i in range(int((end - resume) * 100))
+            if sample(resume + i / 100)["pending"] <= baseline
+        ),
+        None,
+    )
+    return {
+        "pause_requested_at": before - start,
+        "pause_confirmed_at": frozen - start,
+        "resume_requested_at": resume - start,
+        "resume_confirmed_at": after - start,
+        "previous_median": baseline,
+        "recovery_seconds": elapsed,
+        "within_ten_seconds": elapsed is not None and elapsed <= 10,
+    }
+
+
+async def measure(args, db, options, members, workers, cpu, pause):
     idle = args.mode == "idle"
     if not idle:
         await seed(args, db, members)
     waits = Counter()
     stamps = []
+    by_second = defaultdict(Counter)
+    storage = {}
     async with AsyncExitStack() as stack:
         if args.snapshot:
             snapshot = await asyncpg.connect(**options)
@@ -613,24 +669,46 @@ async def measure(args, db, options, members, workers, cpu):
             await wait_until(start)
             start_lag = monotonic() - start
             host0 = process_time()
-            initial, steps0, cpu0, _, _ = await stats(db, cpu)
-            if not idle:
-                while monotonic() < end:
+            interruption = None
+            async with asyncio.TaskGroup() as observers:
+                if not idle:
+                    observers.create_task(sample_seconds(start, args.seconds, stamps))
+                if args.pause:
+                    interruption = observers.create_task(interrupt(start, pause))
+                initial, steps0, cpu0, _, _ = await stats(db, cpu)
+                while not idle and monotonic() < end:
                     for pipe in pipes:
                         if pipe.poll():
                             await receive(pipe)
                             raise Failure("driver ended early")
-                    now = monotonic()
-                    second = int(now - start)
-                    if now < end and (not stamps or stamps[-1][0] != second):
-                        stamps.append((second, now))
+                    # Keep only fixed step and wait names. Never store query text.
                     values = await db.fetch("""
-                        SELECT coalesce(wait_event_type,'active') AS kind,count(*) AS n
+                        SELECT coalesce(wait_event_type,'active') AS kind,
+                               coalesce(wait_event,'running') AS event,
+                               CASE WHEN backend_type='autovacuum worker' THEN 'vacuum'
+                                    WHEN query LIKE '%cq_reserve_v2(%' THEN 'reserve'
+                                    WHEN query LIKE '%cq_enqueue_v3(%' THEN 'enqueue'
+                                    WHEN query LIKE '%cq_source_ready_v2(%' THEN 'ready'
+                                    WHEN query LIKE '%trial_finish(%' THEN 'finish'
+                                    ELSE 'other' END AS step, count(*) AS n
                         FROM pg_stat_activity WHERE datname=current_database() AND state='active'
-                        AND pid<>pg_backend_pid() GROUP BY 1
+                        AND pid<>pg_backend_pid() GROUP BY 1,2,3
                     """)
+                    second = int(monotonic() - start)
                     for row in values:
                         waits[row["kind"]] += row["n"]
+                        by_second[second][row["step"] + "/" + row["event"]] += row["n"]
+                    if second not in storage:
+                        storage[second] = dict(
+                            await db.fetchrow("""
+                            SELECT checkpoints_timed + checkpoints_req AS checkpoints,
+                                wal_write,wal_sync,wal_write_time,wal_sync_time,
+                                (SELECT json_object_agg(relname,autovacuum_count)
+                                 FROM pg_stat_user_tables WHERE relname IN
+                                 ('cq_run','mcp_invocations','mcp_compute_completions'))::text AS vacuums
+                            FROM pg_stat_bgwriter,pg_stat_wal
+                        """)
+                        )
                     await asyncio.sleep(min(0.1, max(0, end - monotonic())))
             await wait_until(end)
             lag = monotonic() - end
@@ -673,13 +751,17 @@ async def measure(args, db, options, members, workers, cpu):
     ]
     statements = {}
     for stage in CALLS:
-        calls, elapsed, reads, writes = [
+        calls, elapsed, reads, writes, hits, blocks, dirty, wal = [
             b - a for a, b in zip(steps0[stage], steps1[stage])
         ]
         statements[stage] = {
             "calls": calls,
             "execution_ms": round(elapsed, 3),
             "block_io_ms": round(reads + writes, 3),
+            "shared_hits": hits,
+            "shared_reads": blocks,
+            "shared_dirtied": dirty,
+            "wal_bytes": int(wal),
         }
     largest = max(statements, key=lambda k: statements[k]["execution_ms"])
     count = await db.fetchval(
@@ -710,14 +792,17 @@ async def measure(args, db, options, members, workers, cpu):
         and acceptable_losses(len(losses), issued)
         and acceptable_losses(measured_misses, completed)
     )
-    valid = (
-        loss_ok
-        and delay_ok
-        and max(driver_use) <= 0.7
-        and all(max(p["start_lag"], p["stop_lag"]) < 0.1 for p in parts)
-        and max(start_lag, lag) < 0.1
-        and (idle or len(samples) == args.seconds)
-    )
+    timing = {
+        "lost_claim_budget": loss_ok,
+        "delay_floor": delay_ok,
+        "driver_cpu": max(driver_use) <= 0.7,
+        "driver_boundaries": all(
+            max(p["start_lag"], p["stop_lag"]) < 0.1 for p in parts
+        ),
+        "parent_boundaries": max(start_lag, lag) < 0.1,
+        "sample_count": idle or len(samples) == args.seconds,
+    }
+    valid = all(timing.values())
     resource = "none observed"
     if not loss_ok:
         resource = "lost claims or unfinished recovery"
@@ -731,16 +816,24 @@ async def measure(args, db, options, members, workers, cpu):
             resource = "database " + waits.most_common(1)[0][0]
     if db_use > 0.5 and resource == "none observed":
         resource = "database CPU headroom below target"
-    passed = (
-        final["deadlocks"] == initial["deadlocks"]
-        and valid
-        and (
-            idle
-            or (rate >= args.rate and not growing and not expired and db_use <= 0.5)
-        )
+    pause_result = (
+        recovery(sample, start, end, interruption.result()) if interruption else None
     )
+    criteria = {
+        "no_deadlock": final["deadlocks"] == initial["deadlocks"],
+        **timing,
+        "target_rate": idle or rate >= args.rate,
+        "stable_backlog": idle or not growing,
+        "no_expiry": idle or not expired,
+        "database_cpu": idle or db_use <= 0.5,
+    }
+    if pause_result:
+        criteria["pause_recovery"] = pause_result["within_ten_seconds"]
+        criteria["no_lost_claim"] = not losses
     return {
-        "passed": passed,
+        "passed": all(criteria.values()),
+        "failed_criteria": [name for name, ok in criteria.items() if not ok],
+        "pause": pause_result,
         "valid": valid,
         "delay_valid": delay_ok,
         "empty_claims": misses,
@@ -759,7 +852,7 @@ async def measure(args, db, options, members, workers, cpu):
         "target_cell": not idle
         and args.servers == 16
         and args.rate == 300
-        and args.seconds >= 60
+        and args.seconds >= 120
         and args.delay_ms in (1, 2)
         and args.tenants == "one"
         and not args.unfit,
@@ -770,6 +863,7 @@ async def measure(args, db, options, members, workers, cpu):
         "sql_calls_per_second": sum(len(latencies[k]) for k in CALLS) / args.seconds,
         "target_runs_per_second": 0 if idle else args.rate,
         "target_sql_calls_per_second": 0 if idle else len(STEPS) * args.rate,
+        "claim_connections": 0 if idle else args.processes,
         "prepared_connections": sum(p["connections"] for p in parts),
         "peak_places_per_worker": [peak for p in parts for peak in p["peaks"]],
         "pending_begin": pending0,
@@ -795,6 +889,8 @@ async def measure(args, db, options, members, workers, cpu):
         "sample_overrun_seconds": lag,
         "stats_overrun_seconds": stamp - end,
         "wait_samples": dict(waits),
+        "waits_by_second": by_second,
+        "storage_by_second": storage,
         "first_full_resource_estimate": resource,
         "longest_total_execution": largest if completed else None,
         "database_statements": statements,

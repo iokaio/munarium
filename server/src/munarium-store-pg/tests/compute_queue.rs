@@ -255,9 +255,9 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
     tx.commit().await?;
     let mut tx = db.begin().await?;
     let locked = LockedRun::lock(&mut tx, a, "a").await?;
-    Completion {
+    let mut completion = Completion {
         invocation: "a",
-        tenant: "first",
+        tenant: "second",
         evidence: "e",
         artifact_hash: "a",
         program_sha256: "p",
@@ -271,9 +271,14 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
         outcome: "completed",
         status: 200,
         program: None,
-    }
-    .save(&mut tx)
-    .await?;
+    };
+    // Looking up the global invocation key still requires the right tenant.
+    assert!(matches!(
+        completion.save(&mut tx).await,
+        Err(sqlx::Error::RowNotFound)
+    ));
+    completion.tenant = "first";
+    completion.save(&mut tx).await?;
     locked.finish(&mut tx, false).await?;
     tx.commit().await?;
     assert!(!reap(&db, queue, "a", last.generation).await?);

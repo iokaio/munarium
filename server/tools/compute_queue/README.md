@@ -69,10 +69,11 @@ separately on the joined build.
 ## Scale
 
 ```console
+python run.py rounds
 python run.py idle --seconds 60
-python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 150 --seconds 60 --warmup 10 --delay-ms 1
-python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 300 --seconds 60 --warmup 10 --delay-ms 1
-python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 300 --seconds 60 --warmup 10 --delay-ms 2
+python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 150 --seconds 120 --warmup 10 --delay-ms 1
+python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 300 --seconds 120 --warmup 10 --delay-ms 1
+python run.py scale --servers 16 --workers 32 --processes 4 --places 8 --depth 128 --cpus 4 --rate 300 --seconds 120 --warmup 10 --delay-ms 2
 ```
 
 The driver seeds a waiting queue. It schedules new offers at a fixed
@@ -104,7 +105,11 @@ A place stays occupied from dequeue through confirmed cleanup. Reservations
 for one worker follow ticket order. Other steps can overlap. Each step waits
 the selected delay before borrowing a prepared connection for one call.
 The pool size is the smaller of total places and the larger of 32 and the
-worker count. Idle mode keeps one connection and one empty lookup per worker.
+worker count. Each scale process also has one connection reserved for claims,
+so waiting readies cannot use it. This gives 32 general connections and four
+claim connections in the example. `claim_pool_wait` measures the separate
+wait. This simulates the isolation with one claim connection per process.
+Idle mode keeps one connection and one empty lookup per worker.
 
 A cycle without retries makes eight SQL calls. Targets of 150 and 300 runs/s
 correspond to 1,200 and 2,400 calls/s. The receipt counts confirmed cleanups
@@ -143,7 +148,7 @@ turn to reserve. Occupancy alone cannot establish the cause.
 SQL latencies exclude the injected delay and pool wait. The cycle includes
 scheduling lag and all calls through cleanup. The steady interval excludes warm-up and drain.
 Inspect the per-second samples. Growth means the median pending count
-in the final ten seconds exceeds the first ten seconds by more than one
+in the final 30 seconds exceeds the first 30 seconds by more than one
 cycle. A shorter run uses two disjoint half-windows. The receipt reports
 the measured added delay in milliseconds. Each call waits the full
 requested interval before acquiring a connection. This delay includes
@@ -159,13 +164,33 @@ and boundary lag arrays list the parent first, followed by the drivers in
 process order. The delay arrays cover only the drivers. Use a host with
 sufficient timer precision and CPU.
 A target run requires at least 300 completed cycles per second for at least
-60 seconds after warm-up with 16 owners and one busy tenant, no growing
+120 seconds after warm-up with 16 owners and one busy tenant, no growing
 backlog or expired rows, and at least half the database CPU budget free.
+
+Use `--pause` with a scale run of at least 120 seconds to freeze only the
+private trial database for one second at second 45. The driver timestamps
+the backlog independently of database queries. It compares pending work
+every 10 ms after the resume request with the median of the preceding
+30 one-second observations before the pause. Recovery must take at most
+ten seconds and there must be no lost claims. The receipt includes the
+request and confirmation times of both Docker operations, the largest
+one-second pending sample and every failed criterion. A database pause
+affects all steps together. It does not isolate the cost of flushing WAL.
+
+The `rounds` trial applies 0179 with an old readiness transaction open.
+It checks grants, the search path, a tie ordered by sequence, concurrent
+allocation through both entry points, disconnection before commit and
+the claim order across a gap. It times one readiness statement from
+another connection while one transaction holds 300 and then 500 turns.
 
 The JSON receipt includes the SQL fingerprint, database cgroup CPU time per
 completion, WAL and transaction counts, active wait samples and a first
 resource estimate. CPU includes background work and the sampling command.
-The separate idle run measures that baseline. Statement execution times
+The separate idle run measures that baseline.
+For scale trials, compare the sampled step and wait event counts in
+`waits_by_second` with cumulative checkpoint, autovacuum and WAL counters
+in `storage_by_second`. Database samples can be absent during a stall.
+The independent pending samples still have to cover every second. Statement execution times
 include waits. Treat the resource estimate as a hypothesis to check against
 CPU, waits, scheduling lag and the effect of changing one resource at a time.
 
