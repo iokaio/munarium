@@ -127,6 +127,7 @@ impl AzureConfig {
 /// One adapter over any [`ObjectStore`]; which backend it is shows only in
 /// `backend_id` and the recorded-URI shape.
 pub struct ObjectSourceStore {
+    move_identity: Option<String>,
     store: Arc<dyn ObjectStore>,
     backend_id: &'static str,
     /// Everything before the blob name in a recorded URI, no trailing '/'.
@@ -154,6 +155,11 @@ fn ensure_rustls_provider() {
 }
 
 impl ObjectSourceStore {
+    pub fn with_move_identity(mut self, identity: String) -> Self {
+        self.move_identity = Some(identity);
+        self
+    }
+
     async fn read_blob(&self, key: &SourceKey) -> Result<object_store::GetResult> {
         let path = Self::object_path(key)?;
         match self.store.get(&path).await {
@@ -203,6 +209,7 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "s3",
             uri_prefix: format!("s3://{}", cfg.bucket),
+            move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
         })
@@ -258,6 +265,7 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "az",
             uri_prefix: format!("{}/{}", cfg.endpoint().trim_end_matches('/'), cfg.container),
+            move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: true,
         })
@@ -281,6 +289,7 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "gcs",
             uri_prefix: format!("gs://{}", cfg.bucket),
+            move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
         })
@@ -305,6 +314,7 @@ impl ObjectSourceStore {
             store: Arc::new(store),
             backend_id: "file",
             uri_prefix: format!("file:///{}", normalized.trim_start_matches('/')),
+            move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
         })
@@ -320,6 +330,7 @@ impl ObjectSourceStore {
             store,
             backend_id,
             uri_prefix,
+            move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
         }
@@ -516,6 +527,9 @@ impl SourceStore for ObjectSourceStore {
         }
     }
 
+    fn store_identity(&self) -> &str {
+        self.move_identity.as_deref().unwrap_or(self.backend_id)
+    }
     fn backend_id(&self) -> &'static str {
         self.backend_id
     }

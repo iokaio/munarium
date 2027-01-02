@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Only the isolated operator command scans the installation across tenants.
-//! The serving read path never consults these receipts.
+//! Only the operator commands scan the installation across tenants.
 use sqlx::PgPool;
 use uuid::Uuid;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -15,7 +14,7 @@ pub struct Catalog {
 const DB: &str = "move catalog unavailable or incompatible";
 pub async fn isolated(pool: &PgPool) -> Result<()> {
     let busy: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM server_replica_heartbeats
+        "SELECT EXISTS(SELECT FROM original_switches WHERE closed_at IS NULL) OR EXISTS(SELECT FROM server_replica_heartbeats
         WHERE expires_at>statement_timestamp()-make_interval(secs=>$1::double precision))",
     )
     .bind(crate::fleet::UNCONFIRMED_SECS as f64)
@@ -105,22 +104,28 @@ impl Catalog {
     // including one whose outcome is unknown to this process.
     pub async fn intent(&self, item: &Item) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(|_| DB)?;
+        self.intent_in(&mut tx, item).await?;
+        tx.commit().await.map_err(|_| DB)
+    }
+    pub(crate) async fn intent_in(&self, tx: &mut sqlx::PgConnection, item: &Item) -> Result<()> {
         let n=sqlx::query("INSERT INTO original_move_locations AS m
-            (move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type)
-            SELECT $1,$2,$3,$4,place,$5,$6,$7,$8 FROM (VALUES ('source'),('target')) AS pair(place)
+            (move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type,attempt_id)
+            SELECT $1,$2,$3,$4,place,$5,$6,$7,$8,$9 FROM (VALUES ('source'),('target')) AS pair(place)
             ON CONFLICT (move_id,tenant_id,kind,object_id,location)
             DO UPDATE SET bytes_len=excluded.bytes_len,sha256=excluded.sha256,media_type=excluded.media_type,
-               verified_pass=NULL WHERE m.path=excluded.path AND m.retired_at IS NULL AND m.purge_requested_at IS NULL")
+               verified_pass=NULL,attempt_id=$9 WHERE m.path=excluded.path AND m.retired_at IS NULL AND (m.purge_requested_at IS NULL OR
+                 (m.kind='evidence' AND EXISTS(SELECT FROM evidence_artifacts e WHERE e.tenant_id=$2
+                     AND e.evidence_id=$4 AND e.legal_hold AND e.purged_at IS NULL)))")
             .bind(self.id).bind(&item.tenant).bind(&item.kind).bind(&item.id).bind(&item.path)
-            .bind(item.len).bind(&item.hash).bind(&item.media).execute(&mut *tx).await.map_err(|_|DB)?.rows_affected();
+            .bind(item.len).bind(&item.hash).bind(&item.media).bind(self.pass).execute(tx).await.map_err(|_|DB)?.rows_affected();
         if n != 2 {
             return Err("path changed or cleanup pending");
         }
-        tx.commit().await.map_err(|_| DB)
+        Ok(())
     }
 
     pub async fn receipt(&self, item: &Item) -> Result<()> {
-        let n=sqlx::query("UPDATE original_move_locations SET verified_pass=$1
+        let n=sqlx::query("UPDATE original_move_locations SET verified_pass=$1,attempt_id=NULL
             WHERE move_id=$2 AND tenant_id=$3 AND kind=$4 AND object_id=$5 AND path=$6
             AND bytes_len=$7 AND sha256=$8 AND media_type=$9 AND retired_at IS NULL AND purge_requested_at IS NULL")
             .bind(self.pass).bind(self.id).bind(&item.tenant).bind(&item.kind).bind(&item.id)
@@ -132,18 +137,29 @@ impl Catalog {
         Ok(())
     }
 
-    pub async fn extra(&self, keys: Vec<String>) -> Result<i64> {
-        sqlx::query_scalar("SELECT count(*) FROM unnest($1::text[]) AS listed(key)
-          WHERE NOT EXISTS (SELECT FROM original_move_locations WHERE move_id=$2 AND location='target'
-             AND tenant_id=split_part(key,'/',1) AND path=substr(key,strpos(key,'/')+1)
-             AND strpos(key,'/')>0 AND verified_pass=$3 AND retired_at IS NULL AND purge_requested_at IS NULL)")
+    // A denied original may have reached the target before publication.
+    // Its obligation explains that key but cannot replace a missing verified key.
+    pub async fn extra(&self, keys: Vec<String>) -> Result<(i64, i64)> {
+        sqlx::query_as("SELECT count(*) FILTER(WHERE NOT (x.verified OR x.denied)),
+                count(*) FILTER(WHERE x.verified)
+          FROM unnest($1::text[]) AS listed(key)
+          CROSS JOIN LATERAL (
+            SELECT coalesce(bool_or(l.verified_pass=$3 AND (l.purge_requested_at IS NULL OR $2=$3)),false) verified,
+              coalesce(bool_or($2=$3 AND r.denied),false) denied
+            FROM original_move_locations l
+            LEFT JOIN source_retention r ON l.kind='source' AND r.tenant_id=l.tenant_id AND r.source_id=l.object_id
+            WHERE l.move_id=$2 AND l.location='target' AND l.retired_at IS NULL
+             AND l.tenant_id=split_part(key,'/',1) AND l.path=substr(key,strpos(key,'/')+1)
+             AND strpos(key,'/')>0) x")
             .bind(keys).bind(self.id).bind(self.pass).fetch_one(&self.pool).await.map_err(|_|DB)
     }
 
     pub async fn outstanding(&self) -> Result<(i64, i64, i64)> {
         sqlx::query_as(
             "SELECT count(*),count(*) FILTER (WHERE purge_requested_at IS NOT NULL),
-            count(*) FILTER (WHERE verified_pass IS DISTINCT FROM $2)
+            count(*) FILTER (WHERE verified_pass IS DISTINCT FROM $2 AND
+            ($1<>$2 OR kind<>'source' OR NOT EXISTS(SELECT FROM source_retention r WHERE
+             r.tenant_id=original_move_locations.tenant_id AND r.source_id=original_move_locations.object_id AND r.denied)))
             FROM original_move_locations WHERE move_id=$1 AND retired_at IS NULL",
         )
         .bind(self.id)

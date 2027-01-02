@@ -263,6 +263,16 @@ impl CustomError {
         }
     }
 
+    pub fn evidence_delete_retry() -> Self {
+        Self{
+            slug:"evidence-delete-retry",
+            status:StatusCode::CONFLICT,
+            code:tonic::Code::FailedPrecondition,
+            title:"evidence deletion requires a retry",
+            detail:"The bytes are still present. Repeat DELETE after the operator retires the old copies.".into(),
+        }
+    }
+
     /// 409: the artifact is under legal hold and cannot be deleted.
     ///
     /// The refusal that makes a hold mean something. Distinct from

@@ -278,6 +278,11 @@ pub trait SourceStore: Send + Sync {
     /// `az` | `pg` | `mem` — recorded on the source row so an operator can
     /// tell where a document's bytes went without guessing.
     fn backend_id(&self) -> &'static str;
+
+    /// Credential-free location identifier for fencing writes across a store move.
+    fn store_identity(&self) -> &str {
+        self.backend_id()
+    }
 }
 
 /// Refuse a DOCUMENT path under the reserved evidence keyspace.

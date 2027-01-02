@@ -2875,7 +2875,7 @@
             }
           },
           "409": {
-            "description": "under legal hold",
+            "description": "under legal hold or evidence-delete-retry during a store move",
             "content": {
               "application/json": {
                 "schema": {

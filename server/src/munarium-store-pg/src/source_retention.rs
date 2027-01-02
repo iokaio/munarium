@@ -159,7 +159,8 @@ impl SourceStore for GuardedSources {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
         crate::original_writers::run(Some(&self.pool), async {
             self.check(key).await?;
-            crate::original_writers::before_io(Some(&self.pool), key).await?;
+            crate::original_writers::before_io(Some(&self.pool), key, self.inner.store_identity())
+                .await?;
             let result = self.inner.put(key, media_type, bytes).await?;
             self.check(key).await?;
             Ok(result)
@@ -211,10 +212,14 @@ impl SourceStore for GuardedSources {
     async fn delete(&self, key: &SourceKey) -> Result<()> {
         crate::original_writers::run(Some(&self.pool), async {
             self.check(key).await?;
-            crate::original_writers::before_io(Some(&self.pool), key).await?;
+            crate::original_writers::before_io(Some(&self.pool), key, self.inner.store_identity())
+                .await?;
             self.inner.delete(key).await
         })
         .await
+    }
+    fn store_identity(&self) -> &str {
+        self.inner.store_identity()
     }
     fn backend_id(&self) -> &'static str {
         self.inner.backend_id()

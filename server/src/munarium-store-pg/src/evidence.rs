@@ -41,6 +41,21 @@ pub struct PgEvidenceStore {
 /// Make a second location visible to the operator before any byte deletion.
 /// A pending request is not proof of erasure and does not lift a hold.
 pub async fn move_purge_pending(pool: &sqlx::PgPool, tenant: &str, id: &str) -> Result<bool> {
+    record_move_purge(pool, tenant, id, false).await
+}
+
+pub async fn manual_move_purge_pending(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> {
+    record_move_purge(pool, tenant, id, true).await
+}
+
+async fn record_move_purge(pool: &PgPool, tenant: &str, id: &str, manual: bool) -> Result<bool> {
+    let mut tx = pool.begin().await.map_err(storage_err)?;
+    sqlx::query("SELECT FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2 FOR UPDATE")
+        .bind(tenant)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage_err)?;
     let changed = sqlx::query(
         "UPDATE original_move_locations
         SET purge_requested_at=coalesce(purge_requested_at,now())
@@ -48,9 +63,14 @@ pub async fn move_purge_pending(pool: &sqlx::PgPool, tenant: &str, id: &str) -> 
     )
     .bind(tenant)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(storage_err)?;
+    if manual && changed.rows_affected() > 0 {
+        sqlx::query("INSERT INTO original_delete_retries(tenant_id,evidence_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(tenant).bind(id).execute(&mut *tx).await.map_err(storage_err)?;
+    }
+    tx.commit().await.map_err(storage_err)?;
     Ok(changed.rows_affected() > 0)
 }
 

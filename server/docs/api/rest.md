@@ -910,6 +910,13 @@ author and the stored record including provenance. A full allowance returns
 preserve history. Live sessions and collection vocabularies require PostgreSQL.
 A memory Server has no live catalog and cannot accept a missing target.
 
+During an originals move, `DELETE /v1/evidence/{evidence_id}` can
+return HTTP 409 `evidence-delete-retry`. The bytes remain in storage.
+After the operator retires the old copies, repeat the authorized DELETE.
+`originals status` lists affected tenants and evidence IDs. The gauge
+`munarium_evidence_delete_retries` counts those requests without exposing
+identifiers. It is absent when the database count is unavailable.
+
 ## Evidence row pages
 
 `GET /v1/evidence/{id}/rows` returns JSON objects in sealed CSV record order.

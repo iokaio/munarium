@@ -155,7 +155,12 @@ async fn stage_bytes<'a>(
         SourceWriteError::Digest(digest) => hash_mismatch(manifest, &digest),
         SourceWriteError::Store(error) => ApiError::Mesh(error),
     };
-    munarium_store_pg::original_writers::before_io(state.pg_pool(), key).await?;
+    munarium_store_pg::original_writers::before_io(
+        state.pg_pool(),
+        key,
+        state.source_store().store_identity(),
+    )
+    .await?;
     let mut stage = state
         .source_store()
         .begin_write(
@@ -249,7 +254,12 @@ async fn seal_admitted(
             if let Some(pool) = state.pg_pool() {
                 munarium_store_pg::quota::renew(pool, &tenant, len).await?;
             }
-            munarium_store_pg::original_writers::before_io(state.pg_pool(), &key).await?;
+            munarium_store_pg::original_writers::before_io(
+                state.pg_pool(),
+                &key,
+                state.source_store().store_identity(),
+            )
+            .await?;
             ready.finish().await?;
 
             let SealOutcome {
@@ -408,7 +418,12 @@ async fn put_admitted(
     }
 
     let ticket = munarium_store_pg::quota::current();
-    munarium_store_pg::original_writers::before_io(state.pg_pool(), &key).await?;
+    munarium_store_pg::original_writers::before_io(
+        state.pg_pool(),
+        &key,
+        state.source_store().store_identity(),
+    )
+    .await?;
     ready.finish().await?;
     if let Some(ticket) = ticket {
         state
@@ -789,7 +804,24 @@ async fn purge_due(state: &AppState, due: Vec<EvidenceArtifact>, now: String) ->
                 continue;
             }
         }
-        munarium_store_pg::original_writers::before_io(state.pg_pool(), &key).await?;
+        munarium_store_pg::original_writers::before_io(
+            state.pg_pool(),
+            &key,
+            state.source_store().store_identity(),
+        )
+        .await?;
+        if let Some(pool) = state.pg_pool() {
+            if munarium_store_pg::evidence::move_purge_pending(
+                pool,
+                &artifact.tenant,
+                &artifact.evidence_id,
+            )
+            .await?
+            {
+                continue;
+            }
+        }
+
         if let Err(e) = state.source_store().delete(&key).await {
             tracing::warn!(
                 evidence_id = %artifact.evidence_id,
@@ -864,13 +896,24 @@ async fn purge_admitted(state: &AppState, tenant: &str, evidence_id: &str) -> Ap
     )
     .map_err(ApiError::Mesh)?;
     if let Some(pool) = state.pg_pool() {
-        if munarium_store_pg::evidence::move_purge_pending(pool, tenant, evidence_id).await? {
-            return Err(ApiError::Mesh(KernelError::Storage(
-                "evidence cleanup pending at multiple locations".into(),
-            )));
+        if munarium_store_pg::evidence::manual_move_purge_pending(pool, tenant, evidence_id).await?
+        {
+            return Err(ApiError::Custom(CustomError::evidence_delete_retry()));
         }
     }
-    munarium_store_pg::original_writers::before_io(state.pg_pool(), &key).await?;
+    munarium_store_pg::original_writers::before_io(
+        state.pg_pool(),
+        &key,
+        state.source_store().store_identity(),
+    )
+    .await?;
+    if let Some(pool) = state.pg_pool() {
+        if munarium_store_pg::evidence::manual_move_purge_pending(pool, tenant, evidence_id).await?
+        {
+            return Err(ApiError::Custom(CustomError::evidence_delete_retry()));
+        }
+    }
+
     state.source_store().delete(&key).await?;
     state.evidence_tables.discard(&key);
     Ok(state

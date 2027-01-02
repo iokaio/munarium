@@ -1460,7 +1460,8 @@
         "verified_pass": "uuid",
         "purge_requested_at": "timestamptz",
         "retired_at": "timestamptz",
-        "attempt_id": "uuid"
+        "attempt_id": "uuid",
+        "created_pg": "boolean"
       },
       "content": "Tenant original and evidence paths, digest receipts and outstanding obligations at both stores.",
       "json_content": {},
@@ -1468,7 +1469,8 @@
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0155_original_moves.sql",
-        "src/munarium-store-pg/migrations/0165_original_tracking.sql"
+        "src/munarium-store-pg/migrations/0165_original_tracking.sql",
+        "src/munarium-store-pg/migrations/0166_original_switch.sql"
       ]
     },
     "source_blobs": {
@@ -4789,7 +4791,8 @@
       "columns": {
         "singleton": "boolean",
         "pause_id": "uuid",
-        "tracking_id": "uuid"
+        "tracking_id": "uuid",
+        "active_store": "text"
       },
       "content": "Current operator pause identifier for original and evidence writes.",
       "json_content": {},
@@ -4797,7 +4800,8 @@
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0163_original_writers.sql",
-        "src/munarium-store-pg/migrations/0165_original_tracking.sql"
+        "src/munarium-store-pg/migrations/0165_original_tracking.sql",
+        "src/munarium-store-pg/migrations/0166_original_switch.sql"
       ]
     },
     "original_writers": {
@@ -4828,6 +4832,39 @@
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0165_original_tracking.sql"
+      ]
+    },
+    "original_delete_retries": {
+      "columns": {
+        "tenant_id": "text",
+        "evidence_id": "text",
+        "refused_at": "timestamptz"
+      },
+      "content": "First manual deletion refused during a move. Removed after the artifact is purged.",
+      "json_content": {},
+      "owner": "Evidence administrator.",
+      "policy": "evidence",
+      "origins": [
+        "src/munarium-store-pg/migrations/0166_original_switch.sql"
+      ]
+    },
+    "original_switches": {
+      "columns": {
+        "move_id": "uuid",
+        "source_backend": "text",
+        "target_backend": "text",
+        "phase": "text",
+        "owner_id": "uuid",
+        "owner_until": "timestamptz",
+        "recovery_seconds": "bigint",
+        "closed_at": "timestamptz"
+      },
+      "content": "Operator initiated storage moves, current copy lease and minimum recovery window.",
+      "json_content": {},
+      "owner": "Storage operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0166_original_switch.sql"
       ]
     }
   },

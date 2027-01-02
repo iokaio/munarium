@@ -146,7 +146,7 @@ startup and continues while the process is unready. See the
 
 Use `munarium-server originals copy` and `originals verify` **only on an isolated database copy and
 exclusive test stores**. Restore the source files with the catalog if you
-use a file store. Apply migrations through 0155 to that copy first. Use
+use a file store. Apply migrations through 0166 to that copy first. Use
 data authorized for the rehearsal. Never attach the rehearsal target to
 a serving installation. An upgrade starts no copy.
 
@@ -173,8 +173,8 @@ ambient cloud settings and identities in that process.
 
 | Store | Destination settings |
 |---|---|
-| `s3` | Set `ENDPOINT` and `REGION`. Use path-style addressing. Supply `ACCESS_KEY_ID` and `SECRET_KEY_REF` together or use the ambient chain. |
-| `az` | Set `ACCOUNT` and `ENDPOINT`. Use managed identity with optional `CLIENT_ID`, or set `SAS_REF`. |
+| `s3` | Set `REGION`. Supply `ENDPOINT` for a custom path-style service. Supply `ACCESS_KEY_ID` and `SECRET_KEY_REF` together or use the ambient chain. |
+| `az` | Set `ACCOUNT`. Supply `ENDPOINT` for a custom service. Use managed identity with optional `CLIENT_ID`, or set `SAS_REF`. |
 | `gcs` | Use ambient Google credentials or set `CREDENTIALS_REF`. |
 
 Use one fresh UUID for the move. For example, with two transfers,
@@ -256,6 +256,111 @@ Byte cleanup waits. Denials, holds, reads and unrelated writes continue.
 A pause survives restarts. It neither authorizes live copying nor switches
 stores. Keep the old store through the recovery window and while any open
 denial or location obligation remains.
+
+## Move originals while serving reads
+
+Apply migration 0166 and upgrade all Servers. No move starts on upgrade.
+Fence older binaries and every other process that can change either
+store. Keep both stores exclusive to this catalog. A heartbeat cannot
+detect an old process that can still write files after losing contact.
+Confirm stopped instances, wait for storage requests from failed
+processes to settle and keep the old bytes through the deployer's recovery
+window. Do not point the Server at the destination until preparation
+succeeds. Use a new UUID for each move.
+
+Keep the command's database and source settings fixed throughout,
+even while restarting Servers with new settings. Set the destination
+with the separate `MUNARIUM_MOVE_*` options above. For a fresh, empty
+file directory use `MUNARIUM_MOVE_STORE=file` and add
+`--target-root PATH`. For the same catalog's PostgreSQL blob table
+use `MUNARIUM_MOVE_STORE=pg`. File Servers must see each other's
+markers and the command must see them too. Use the same absolute
+directory name on all machines. A cloud index shares the original
+store's client settings. Move that index to independent storage first.
+This release blocks live moves while a Server reports a cloud index.
+
+A restored catalog still checks the recorded store identity. Preserve
+the absolute directory name or the account, container or bucket, region,
+endpoint and move marker when restoring. A replicated store at a different
+address requires a separate recovery procedure. The Server refuses that
+change even when the bytes match.
+
+The following example allows two concurrent objects, a 512 MiB
+payload budget and 50 MiB per second. Replace the example seven-day
+recovery period with at least your deployment's recovery window.
+
+```sh
+set -- --move "$move_id" --older-writers-fenced yes --recovery-seconds 604800 \
+  --parallelism 2 --memory-bytes 536870912 --bytes-per-second 52428800
+munarium-server originals live copy "$@"
+munarium-server originals pause --move "$move_id" --older-writers-fenced yes
+munarium-server originals status
+munarium-server originals live prepare "$@"
+```
+
+Run each command separately and check its result. Repeat `live copy`
+as needed before pausing. A command lease expires after 60 seconds.
+Tracking and the pause survive a crash. Keep the same move ID, stores
+and recovery period when retrying. The command records cleanup for
+both locations before copying. It checks length and SHA-256 on both
+sides, reuses receipts for unchanged revisions and reads staged uploads
+again. Remaining counts are estimates during writes. Allow for pending
+uploads, which are checked again even if they have no bytes yet.
+
+Wait for zero writers before `live prepare`. The last comparison checks
+the fleet and mount again and compares the target listing against
+the receipts. Missing proofs and unexplained keys block the switch.
+A denial keeps the original at its old location. A denied original on
+hold may be the only copy. Release the hold if authorized or keep the
+old store. The status report separates denied originals, denied originals
+on hold, expired copies, holds and open purge requests.
+
+Set the same `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` on the command and
+Servers. With cleanup enabled the command runs due evidence cleanup
+before the first copy. Held artifacts and those with outstanding location
+obligations remain. With cleanup disabled the command copies and counts
+expired artifacts because expiry alone leaves them readable. Purged
+artifacts are always skipped.
+
+If DELETE was requested after an interrupted copy, preparation reports
+the tenant and evidence ID. It removes only an unfinished target created
+by this move, checks that the target path is empty and releases the two
+provisional records. Existing PostgreSQL rows are protected. Once the
+command reports `destination clear`, run `originals live reopen` with the
+same flags. This opens the original store for writes while tracking stays
+on. Repeat the authorized DELETE or run ordinary expiry cleanup. Pause,
+drain and prepare again. If the request applies to an already verified
+copy, it stays pending until the inactive copy is retired.
+
+A changed or missing revision requires investigation. Keep the
+pause in place while resolving it. At an assumed 2,000 entries per
+second for the comparison, a million entries take 8 minutes 20 seconds.
+Three one-minute restarts bring this to 11 minutes 20 seconds, plus
+drain time, the final transfers and the time for `finish` to update
+source metadata in pages of 256. Measure that update separately on
+the deployment's database. A return to PostgreSQL additionally
+reads all existing destination bytes to count conflicting paths before
+copying. Budget that time separately.
+
+After preparation, restart Servers one at a time on the destination.
+Each Server reads its own store. A denied request or mismatched digest
+never causes a retry on the other store. Once all Servers report the
+destination, run `munarium-server originals live finish "$@"`. This
+updates source locations and reopens writes. Before writes resume you
+can instead restart all Servers on the original store and run
+`munarium-server originals live rollback "$@"`. The ordinary
+`originals resume` command refuses an active move.
+
+**After writes resume, reversal is a new move.** Changed PostgreSQL
+paths block reversal to PostgreSQL until the old rows are retired.
+Only missing or byte-identical rows are eligible. Use a fresh file
+root or object container for conflicting paths. Neither switching nor
+rolling back removes any byte or cancels a cleanup obligation.
+
+Check `originals status` for each `repeat_delete` record. A manual
+evidence DELETE refused with `evidence-delete-retry` leaves the bytes
+in place. Repeat that authorized request after retiring the old copies.
+The gauge `munarium_evidence_delete_retries` counts outstanding retries.
 
 ## Deleting data
 

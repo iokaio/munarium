@@ -262,7 +262,7 @@ pub async fn get_accesses(
 #[utoipa::path(delete, path = "/v1/evidence/{evidence_id}",
     responses((status = 200, body = dto::PurgeEvidenceResponse),
               (status = 403, body = dto::Problem, description = "mgmt role required"),
-              (status = 409, body = dto::Problem, description = "under legal hold")),
+              (status = 409, body = dto::Problem, description = "under legal hold or evidence-delete-retry during a store move")),
     tag = "evidence")]
 pub async fn purge(
     State(state): State<Arc<AppState>>,

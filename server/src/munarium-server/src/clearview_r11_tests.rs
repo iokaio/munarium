@@ -59,6 +59,7 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("evidence-malformed", None),
     ("evidence-grant-invalid", None),
     ("evidence-on-hold", None),
+    ("evidence-delete-retry", None),
     ("result-too-large", None),
     ("mcp-set-not-granted", None),
     ("mcp-set-unavailable", None),

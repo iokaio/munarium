@@ -218,7 +218,16 @@ impl Pin {
             .await
             .map_err(read_error)?;
         if source.content_hash != self.hash
-            || source.storage_backend != state.source_store().backend_id()
+            || (source.storage_backend != state.source_store().backend_id()
+                && !munarium_store_pg::original_switch::paired(
+                    pool,
+                    tenant,
+                    &self.source,
+                    &self.hash,
+                    state.source_store().store_identity(),
+                )
+                .await
+                .map_err(|_| unavailable())?)
         {
             return Err(expired());
         }

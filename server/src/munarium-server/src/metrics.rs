@@ -159,6 +159,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Configured MUNARIUM_REPLICA_COUNT. Compare with the number of live scrape targets.",
     ),
     (
+        "munarium_evidence_delete_retries",
+        "gauge",
+        "Manual evidence deletions refused during an original store move that still need a retry. Absent when the count is unavailable.",
+    ),
+    (
         "munarium_index_build_queue_up",
         "gauge",
         "1 when this scrape read the durable build-job backlog, 0 when the read failed (the backlog series are then absent). Postgres store only.",

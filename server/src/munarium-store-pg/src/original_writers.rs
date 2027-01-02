@@ -15,10 +15,10 @@ fn paused() -> KernelError {
     KernelError::DatastoreUnavailable(PAUSED.into())
 }
 
-#[derive(Clone, Copy)]
 struct Permit {
     id: Uuid,
     tracking: bool,
+    store: Option<String>,
 }
 
 tokio::task_local! {
@@ -29,17 +29,23 @@ tokio::task_local! {
 // only through this statement. There is no connection held during I/O.
 async fn acquire(pool: &PgPool) -> Result<Permit> {
     let id = Uuid::new_v4();
-    let tracking = sqlx::query_scalar(
-        "INSERT INTO original_writers(writer_id,expires_at,tracking_id)
-        SELECT $1,clock_timestamp()+interval '60 seconds',tracking_id FROM original_write_gate
-        WHERE singleton AND pause_id IS NULL FOR SHARE RETURNING tracking_id IS NOT NULL",
+    let (tracking, store) = sqlx::query_as(
+        "WITH gate AS (SELECT tracking_id,active_store FROM original_write_gate
+         WHERE singleton AND pause_id IS NULL FOR SHARE)
+         INSERT INTO original_writers(writer_id,expires_at,tracking_id)
+         SELECT $1,clock_timestamp()+interval '60 seconds',tracking_id FROM gate
+         RETURNING tracking_id IS NOT NULL,(SELECT active_store FROM gate)",
     )
     .bind(id)
     .fetch_optional(pool)
     .await
     .map_err(storage_err)?
     .ok_or_else(paused)?;
-    Ok(Permit { id, tracking })
+    Ok(Permit {
+        id,
+        tracking,
+        store,
+    })
 }
 
 // Use the time before sending, so a delayed response never extends
@@ -108,9 +114,19 @@ where
 pub async fn before_io(
     pool: Option<&PgPool>,
     key: &munarium_core::sources::SourceKey,
+    store: &str,
 ) -> Result<()> {
     let Some(pool) = pool else { return Ok(()) };
-    let Permit { id, tracking } = WRITER.try_with(|p| *p).map_err(|_| paused())?;
+    let (id, tracking) = WRITER
+        .try_with(|p| {
+            p.store
+                .as_deref()
+                .is_none_or(|s| s == store)
+                .then_some((p.id, p.tracking))
+        })
+        .ok()
+        .flatten()
+        .ok_or_else(paused)?;
     // A lease keeps its admission mode. A move waits for earlier leases,
     // so the ordinary path needs only the original read of the deadline.
     let live: bool = if !tracking {
@@ -207,6 +223,10 @@ pub async fn control(pool: &PgPool, action: Action) -> Result<(Option<Uuid>, i64
             .map_err(storage_err)?;
     let requested = match action {
         Action::Pause(id) if current.is_none() || current == Some(id) => {
+            if sqlx::query_scalar::<_,bool>("SELECT tracking_id IS NOT NULL AND tracking_id<>$1 FROM original_write_gate WHERE singleton")
+                .bind(id).fetch_one(&mut *tx).await.map_err(storage_err)?{
+                return Err(KernelError::InvalidInput("another move is tracking original writes".into()))
+            }
             let old: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM server_replica_heartbeats
                WHERE expires_at>statement_timestamp()-make_interval(secs=>$1::double precision)
@@ -224,7 +244,20 @@ pub async fn control(pool: &PgPool, action: Action) -> Result<(Option<Uuid>, i64
             }
             Some(id)
         }
-        Action::Resume(id) if current == Some(id) => None,
+        Action::Resume(id) if current == Some(id) => {
+            if sqlx::query_scalar::<_, bool>(
+                "SELECT tracking_id IS NOT NULL FROM original_write_gate WHERE singleton",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(storage_err)?
+            {
+                return Err(KernelError::InvalidInput(
+                    "finish or roll back the live move before resuming".into(),
+                ));
+            }
+            None
+        }
         Action::Status => current,
         _ => {
             return Err(KernelError::InvalidInput(

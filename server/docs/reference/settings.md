@@ -310,7 +310,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
-| `MUNARIUM_MOVE_STORE` | choice | unset | no | yes | Destination store for the originals command. Choose s3, az or gcs. |
+| `MUNARIUM_MOVE_STORE` | choice | unset | no | yes | Destination for originals. Choose s3, az or gcs. Live moves also allow file or pg. |
 | `MUNARIUM_MOVE_BUCKET` | text | unset | no | yes | Destination bucket or Azure container. |
 | `MUNARIUM_MOVE_ENDPOINT` | URL | unset | no | yes | Destination S3 or Azure service endpoint. |
 | `MUNARIUM_MOVE_REGION` | text | unset | no | yes | Destination S3 region. |

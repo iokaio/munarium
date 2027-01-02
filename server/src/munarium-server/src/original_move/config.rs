@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use munarium_store_objects::{move_target::MARKER, AzureAuth, AzureConfig, GcsConfig, S3Config};
+use munarium_store_objects::move_target::MARKER;
 
 pub(super) struct Request {
     pub copy: bool,
@@ -72,60 +72,37 @@ pub(super) async fn source(pool: &PgPool) -> Result<(Arc<dyn SourceStore>, Strin
 
 pub(super) fn target() -> Result<(ObjectSourceStore, String)> {
     let bucket = required(crate::settings::MOVE_BUCKET.name)?;
-    let endpoint = || required(crate::settings::MOVE_ENDPOINT.name);
-    let (store, identity) = match required(crate::settings::MOVE_STORE.name)?.as_str() {
-        "s3" => {
-            let endpoint = endpoint()?;
-            let region = required(crate::settings::MOVE_REGION.name)?;
-            let identity = format!("s3\0{endpoint}\0{region}\0{bucket}");
-            let access_key_id = std::env::var(crate::settings::MOVE_ACCESS_KEY_ID.name).ok();
-            let secret_access_key = secret(crate::settings::MOVE_SECRET_KEY_REF.name)?;
-            (
-                ObjectSourceStore::s3(S3Config {
-                    bucket,
-                    endpoint: Some(endpoint),
-                    region,
-                    force_path_style: true,
-                    access_key_id,
-                    secret_access_key,
-                }),
-                identity,
-            )
-        }
-        "az" => {
-            let endpoint = endpoint()?;
-            let account = required(crate::settings::MOVE_ACCOUNT.name)?;
-            let identity = format!("az\0{endpoint}\0{account}\0{bucket}");
-            let auth = match secret(crate::settings::MOVE_SAS_REF.name)? {
-                Some(token) => AzureAuth::Sas { token },
-                None => AzureAuth::ManagedIdentity {
+    use crate::config::{BlobAuthConfig, SourceStoreConfig as Store};
+    let name = crate::settings::MOVE_ENDPOINT.name;
+    let endpoint = std::env::var_os(name).map(|_| required(name)).transpose()?;
+    let cfg = match required(crate::settings::MOVE_STORE.name)?.as_str() {
+        "s3" => Store::S3 {
+            bucket,
+            region: required(crate::settings::MOVE_REGION.name)?,
+            force_path_style: endpoint.is_some(),
+            endpoint,
+            access_key_id: std::env::var(crate::settings::MOVE_ACCESS_KEY_ID.name).ok(),
+            secret_access_key: secret(crate::settings::MOVE_SECRET_KEY_REF.name)?,
+        },
+        "az" => Store::Azure {
+            account: required(crate::settings::MOVE_ACCOUNT.name)?,
+            container: bucket,
+            endpoint,
+            auth: match secret(crate::settings::MOVE_SAS_REF.name)? {
+                Some(token) => BlobAuthConfig::Sas { token },
+                None => BlobAuthConfig::ManagedIdentity {
                     client_id: std::env::var(crate::settings::MOVE_CLIENT_ID.name).ok(),
                 },
-            };
-            (
-                ObjectSourceStore::azure(AzureConfig {
-                    account,
-                    container: bucket,
-                    auth,
-                    endpoint: Some(endpoint),
-                }),
-                identity,
-            )
-        }
-        "gcs" => {
-            let identity = format!("gcs\0{bucket}");
-            (
-                ObjectSourceStore::gcs(GcsConfig {
-                    bucket,
-                    service_account_json: secret(crate::settings::MOVE_CREDENTIALS_REF.name)?,
-                }),
-                identity,
-            )
-        }
+            },
+        },
+        "gcs" => Store::Gcs {
+            bucket,
+            service_account_json: secret(crate::settings::MOVE_CREDENTIALS_REF.name)?,
+        },
         _ => return Err("expected s3, az or gcs target"),
     };
     Ok((
-        store.map_err(|_| "cannot open destination")?,
-        format!("{:x}", Sha256::digest(identity)),
+        crate::state::build_object_store(&cfg).map_err(|_| "cannot open destination")?,
+        switch::identity(&cfg),
     ))
 }

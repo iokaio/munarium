@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Offline rehearsal and operator-controlled write drain. No serving switch.
+//! Operator-controlled rehearsal, drain and live store switch.
 use munarium_store_pg::original_moves::{self as catalog, Catalog, Item};
 mod config;
+pub(crate) mod switch;
 use config::Request;
 use munarium_core::sources::{SourceKey, SourceStore};
 use munarium_store_objects::ObjectSourceStore;
@@ -14,6 +15,15 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(crate) async fn run(args: &[String]) -> i32 {
+    if args.first().is_some_and(|s| s == "live") {
+        return match switch::execute(&args[1..]).await {
+            Ok(()) => 0,
+            Err(reason) => {
+                eprintln!("originals: {reason}");
+                1
+            }
+        };
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("pause" | "status" | "resume")
@@ -42,7 +52,8 @@ pub(crate) async fn run(args: &[String]) -> i32 {
 struct Pass {
     db: Catalog,
     source: Arc<dyn SourceStore>,
-    target: ObjectSourceStore,
+    target: switch::Destination,
+    live: bool,
 }
 
 async fn gate(args: &[String]) -> Result<i32> {
@@ -74,6 +85,21 @@ async fn gate(args: &[String]) -> Result<i32> {
         }
         _ => "cannot check the write gate or migration 0163 is missing",
     })?;
+    if matches!(action, Action::Status) {
+        switch::status(&pool).await?;
+        let mut after = (String::new(), String::new());
+        loop {
+            let page = munarium_store_pg::original_switch::retries(&pool, &after).await?;
+            let Some(last) = page.last() else { break };
+            after = last.clone();
+            for (tenant, evidence_id) in page {
+                println!(
+                    "{}",
+                    serde_json::json!({"repeat_delete":true,"tenant":tenant,"evidence_id":evidence_id})
+                );
+            }
+        }
+    }
     match paused {
         None => {
             println!("open writers={n}");
@@ -105,13 +131,17 @@ async fn connect(connections: u32) -> Result<PgPool> {
         .map_err(|_| "database unavailable")
 }
 
-async fn execute(req: Request) -> Result<()> {
+fn connections(jobs: usize) -> Result<u32> {
     // Leave room for the catalog lock and the page reader beside all jobs.
-    let connections = u32::try_from(req.jobs)
+    u32::try_from(jobs)
         .ok()
         .and_then(|n| n.checked_add(2))
         .filter(|n| *n as usize <= tokio::sync::Semaphore::MAX_PERMITS)
-        .ok_or("parallelism exceeds pool capacity")?;
+        .ok_or("parallelism exceeds pool capacity")
+}
+
+async fn execute(req: Request) -> Result<()> {
+    let connections = connections(req.jobs)?;
     let pool = connect(connections).await?;
     let (source, from) = config::source(&pool).await?;
     let (target, to) = config::target()?;
@@ -136,7 +166,8 @@ async fn rehearse(
             pool,
         },
         source,
-        target,
+        target: switch::Destination::Objects(target),
+        live: false,
     });
     let work = compare(&pass, &req, from, to);
     tokio::pin!(work);
@@ -159,34 +190,11 @@ async fn rehearse(
 
 async fn compare(pass: &Arc<Pass>, req: &Request, from: String, to: String) -> Result<bool> {
     let (marker, initialize) = pass.db.initialize(from, to).await?;
-    pass.target
-        .check_move_target(&marker, initialize)
-        .await
-        .map_err(|_| "destination must be empty on creation or carry this move's marker")?;
+    pass.target.marker(&marker, initialize).await?;
     pass.db.initialized().await?;
     let mut totals = pass.walk(req).await?;
-    let extras = std::sync::atomic::AtomicI64::new(0);
-    pass.target
-        .visit_move_keys(|batch| {
-            let sum = &extras;
-            let p = &pass;
-            async move {
-                match p.db.extra(batch).await {
-                    Ok(n) => {
-                        sum.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-                        true
-                    }
-                    Err(_) => false,
-                }
-            }
-        })
-        .await
-        .map_err(|_| "destination listing failed")?;
-    let extras = extras.into_inner();
-    pass.target
-        .check_move_target(&marker, false)
-        .await
-        .map_err(|_| "marker changed")?;
+    let extras = pass.target.extras(&pass.db).await?;
+    pass.target.marker(&marker, false).await?;
     catalog::isolated(&pass.db.pool).await?;
     let (open, purge, unverified) = pass.db.outstanding().await?;
     let (denied, expired) = catalog::blockers(&pass.db.pool).await?;
@@ -249,6 +257,9 @@ impl Pass {
             }
             return Ok("unstaged");
         }
+        if self.live {
+            munarium_store_pg::original_switch::begin_item(&self.db, item).await?;
+        }
         let bytes = self
             .source
             .get_bounded(&key, cap)
@@ -278,12 +289,14 @@ impl Pass {
             false
         };
         if self.db.copy {
-            self.db.intent(item).await?;
+            if !self.live {
+                self.db.intent(item).await?;
+            }
             if !same {
-                self.target
-                    .put(&key, &item.media, &bytes)
-                    .await
-                    .map_err(|_| "write uncertain")?;
+                if self.live {
+                    munarium_store_pg::original_switch::renew(&self.db).await?;
+                }
+                self.target.write(&self.db, item, &key, &bytes).await?;
                 drop(bytes);
                 let check = self
                     .target
@@ -297,7 +310,11 @@ impl Pass {
         } else if !same {
             return Err("missing or inconsistent destination");
         }
-        self.db.receipt(item).await?;
+        if self.live {
+            munarium_store_pg::original_switch::publish(&self.db, item).await?;
+        } else {
+            self.db.receipt(item).await?;
+        }
         Ok(if same { "matched" } else { "copied" })
     }
 
@@ -312,6 +329,11 @@ impl Pass {
                 let page = self.db.page(kind, &after, self.source.backend_id()).await?;
                 let Some(last) = page.last() else { break };
                 after = (last.tenant.clone(), last.id.clone());
+                let receipts = if self.live {
+                    munarium_store_pg::original_switch::reusable(&self.db, &page).await?
+                } else {
+                    Default::default()
+                };
                 for item in page {
                     totals.held += u64::from(item.held);
                     if item.purged {
@@ -320,10 +342,22 @@ impl Pass {
                     }
                     if item.denied {
                         totals.denied += 1;
+                        if self.live {
+                            munarium_store_pg::original_switch::retain_denied(&self.db, &item)
+                                .await?;
+                        }
                         continue;
                     }
-                    if item.expired && !item.held {
+                    if !self.live && item.expired && !item.held {
                         totals.expired += 1;
+                        continue;
+                    }
+                    if !item.pending
+                        && item.backend == self.source.backend_id()
+                        && receipts.contains(&(item.tenant.clone(), item.id.clone()))
+                    {
+                        totals.matched += 1;
+                        totals.bytes += item.len as u128;
                         continue;
                     }
                     let len = item.len as u64;
@@ -426,7 +460,9 @@ mod tests {
         let pool = db.pool();
         let id = Uuid::new_v4();
         let key = SourceKey::new("demo", "x", &"a".repeat(64)).unwrap();
-        run(Some(pool), before_io(Some(pool), &key)).await.unwrap();
+        run(Some(pool), before_io(Some(pool), &key, "file"))
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,'file','dest')")
             .bind(id).execute(pool).await.unwrap();
         sqlx::query("UPDATE original_write_gate SET tracking_id=$1 WHERE singleton")
@@ -441,7 +477,7 @@ mod tests {
             .bind(id).execute(pool).await.unwrap();
         let (entered, started) = tokio::sync::oneshot::channel();
         let cancelled = run(Some(pool), async {
-            before_io(Some(pool), &key).await?;
+            before_io(Some(pool), &key, "file").await?;
             entered.send(()).unwrap();
             std::future::pending::<munarium_core::Result<()>>().await
         });

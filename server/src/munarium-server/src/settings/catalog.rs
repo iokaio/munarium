@@ -273,7 +273,7 @@ settings! {
         TRACE_TRUST_INBOUND: Boolean, "false", Value, "Follow an inbound W3C trace parent only behind a trusted ingress.";
     }
     "Originals command" [false] => {
-        MOVE_STORE: Choice, UNSET, Value, "Destination store for the originals command. Choose s3, az or gcs.";
+        MOVE_STORE: Choice, UNSET, Value, "Destination for originals. Choose s3, az or gcs. Live moves also allow file or pg.";
         MOVE_BUCKET: Text, UNSET, Value, "Destination bucket or Azure container.";
         MOVE_ENDPOINT: Url, UNSET, Url, "Destination S3 or Azure service endpoint.";
         MOVE_REGION: Text, UNSET, Value, "Destination S3 region.";

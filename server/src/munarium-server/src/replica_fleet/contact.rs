@@ -143,6 +143,11 @@ async fn check(state: &AppState, pool: &sqlx::PgPool, limit: Duration) -> Result
             .await
             .map_err(|e| KernelError::Storage(e.to_string()))?;
         fleet::lock_for_check(&mut tx, &state.fleet.environment()).await?;
+        munarium_store_pg::original_switch::check_store(
+            &mut tx,
+            state.source_store().store_identity(),
+        )
+        .await?;
         let quota = munarium_store_pg::quota::outside(&mut tx, &state.quotas.tenants()).await?;
         let sign_in = crate::sign_in_settings::missing(state, &mut *tx).await?;
         Ok::<_, KernelError>((quota, sign_in))
@@ -162,6 +167,7 @@ pub async fn join(state: &AppState) -> Result<()> {
     let (Some(upkeep), Some(pool)) = (state.upkeep_pool(), state.pg_pool()) else {
         return Ok(());
     };
+    crate::original_move::switch::verify_start(state, pool).await?;
     state.fleet.contact().joined = true;
     mount::prepare(state).await;
     if let Err(e) = write(state, upkeep).await {

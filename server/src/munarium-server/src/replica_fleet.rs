@@ -178,6 +178,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::TRACKING.to_owned(),
     ];
+    crate::original_move::switch::advertise(state, &mut caps);
     mount::advertise(state, &mut caps);
     caps.extend(state.quotas.capability());
     caps.extend(state.console.sign_in.capability());
@@ -1147,7 +1148,9 @@ mod pg_tests {
                 CAP_VOCABULARY_FINGERPRINT,
                 crate::document_adoption::CAPABILITY,
                 munarium_store_pg::original_writers::CAPABILITY,
-                munarium_store_pg::original_writers::TRACKING
+                munarium_store_pg::original_writers::TRACKING,
+                "original-switch-v1",
+                "original-store-pg"
             ]
         );
         let reported: (i64, i64, bool, bool, String, String) = sqlx::query_as(

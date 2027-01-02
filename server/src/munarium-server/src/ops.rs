@@ -46,7 +46,21 @@ async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         Some(pool) => Some(crate::scale_diagnostics::read_build_queue(pool, None).await),
         None => None,
     };
-    let extra = crate::scale_diagnostics::queue_exposition(queue.as_ref());
+    let mut extra = crate::scale_diagnostics::queue_exposition(queue.as_ref());
+    if let Some(pool) = state.pg_pool() {
+        if let Ok(Ok(n)) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            munarium_store_pg::original_switch::retry_count(pool),
+        )
+        .await
+        {
+            extra.push((
+                "munarium_evidence_delete_retries",
+                String::new(),
+                n.to_string(),
+            ));
+        }
+    }
     (
         [(
             axum::http::header::CONTENT_TYPE,

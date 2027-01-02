@@ -871,6 +871,26 @@ enum StoreRegistry {
 /// memory-ledger mode where there is no pool to write blobs into.
 fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn SourceStore>> {
     match &config.source_store {
+        SourceStoreConfig::Pg => match stores {
+            StoreRegistry::Pg(base) => Ok(Arc::new(munarium_store_pg::PgSourceStore::new(
+                base.pool().clone(),
+            ))),
+            StoreRegistry::Mem(_) => Err(KernelError::InvalidInput(
+                "MUNARIUM_SOURCE_STORE=pg requires MUNARIUM_STORE=postgres".into(),
+            )),
+        },
+        SourceStoreConfig::Mem => Ok(Arc::new(munarium_store_mem::MemSourceStore::new())),
+        config => Ok(Arc::new(
+            build_object_store(config)?
+                .with_move_identity(crate::original_move::switch::identity(config)),
+        )),
+    }
+}
+
+pub(crate) fn build_object_store(
+    source: &SourceStoreConfig,
+) -> Result<munarium_store_objects::ObjectSourceStore> {
+    match source {
         SourceStoreConfig::Azure {
             account,
             container,
@@ -887,14 +907,12 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
                     token: token.clone(),
                 },
             };
-            Ok(Arc::new(munarium_store_objects::ObjectSourceStore::azure(
-                munarium_store_objects::AzureConfig {
-                    account: account.clone(),
-                    container: container.clone(),
-                    auth,
-                    endpoint: endpoint.clone(),
-                },
-            )?))
+            munarium_store_objects::ObjectSourceStore::azure(munarium_store_objects::AzureConfig {
+                account: account.clone(),
+                container: container.clone(),
+                auth,
+                endpoint: endpoint.clone(),
+            })
         }
         SourceStoreConfig::S3 {
             bucket,
@@ -903,37 +921,23 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
             force_path_style,
             access_key_id,
             secret_access_key,
-        } => Ok(Arc::new(munarium_store_objects::ObjectSourceStore::s3(
-            munarium_store_objects::S3Config {
-                bucket: bucket.clone(),
-                region: region.clone(),
-                endpoint: endpoint.clone(),
-                force_path_style: *force_path_style,
-                access_key_id: access_key_id.clone(),
-                secret_access_key: secret_access_key.clone(),
-            },
-        )?)),
+        } => munarium_store_objects::ObjectSourceStore::s3(munarium_store_objects::S3Config {
+            bucket: bucket.clone(),
+            region: region.clone(),
+            endpoint: endpoint.clone(),
+            force_path_style: *force_path_style,
+            access_key_id: access_key_id.clone(),
+            secret_access_key: secret_access_key.clone(),
+        }),
         SourceStoreConfig::Gcs {
             bucket,
             service_account_json,
-        } => Ok(Arc::new(munarium_store_objects::ObjectSourceStore::gcs(
-            munarium_store_objects::GcsConfig {
-                bucket: bucket.clone(),
-                service_account_json: service_account_json.clone(),
-            },
-        )?)),
-        SourceStoreConfig::File { root } => Ok(Arc::new(
-            munarium_store_objects::ObjectSourceStore::local(root)?,
-        )),
-        SourceStoreConfig::Pg => match stores {
-            StoreRegistry::Pg(base) => Ok(Arc::new(munarium_store_pg::PgSourceStore::new(
-                base.pool().clone(),
-            ))),
-            StoreRegistry::Mem(_) => Err(KernelError::InvalidInput(
-                "MUNARIUM_SOURCE_STORE=pg requires MUNARIUM_STORE=postgres".into(),
-            )),
-        },
-        SourceStoreConfig::Mem => Ok(Arc::new(munarium_store_mem::MemSourceStore::new())),
+        } => munarium_store_objects::ObjectSourceStore::gcs(munarium_store_objects::GcsConfig {
+            bucket: bucket.clone(),
+            service_account_json: service_account_json.clone(),
+        }),
+        SourceStoreConfig::File { root } => munarium_store_objects::ObjectSourceStore::local(root),
+        _ => Err(KernelError::InvalidInput("object store required".into())),
     }
 }
 
