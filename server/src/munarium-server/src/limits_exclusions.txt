@@ -4,6 +4,7 @@ core/platform_authority.rs MAX_INTEGER
 extract/isolated/mod.rs NOTE_CAP
 extract/isolated/mod.rs STDERR_CAP
 extract/workbook.rs CONTINUE_LIMIT
+retrieval-pg/changed_rows.rs MAX_CHANGED_PERCENT
 retrieval-pg/direct.rs MAX_NOTE_BYTES
 server/applications/policy.rs MAX_WORKLOAD_AGE
 server/audit_export/wire.rs MAX_BYTES

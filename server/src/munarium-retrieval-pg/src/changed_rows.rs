@@ -39,7 +39,11 @@ use std::collections::HashSet;
 /// operator sets another number.
 pub const DEFAULT_CHANGED_ROWS_FROM: u64 = 500_000;
 
-/// More changes than this share make the next version a complete one.
+/// More changes than this share make the next version a complete one. 30 is an
+/// estimate and not measured: a search also finds the replaced passages of the
+/// base and drops them, so a base costs more the less of it still counts. The
+/// share limits nobody, because both forms give the same answers.
+/// `MUNARIUM_INDEX_CHANGED_ROWS_FROM` decides whether versions have a base.
 const MAX_CHANGED_PERCENT: i64 = 30;
 
 /// Read `MUNARIUM_INDEX_CHANGED_ROWS_FROM`. Unset gives the default and `off`
