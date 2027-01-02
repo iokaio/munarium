@@ -74,7 +74,7 @@ pub(crate) async fn run(args: &[String]) -> i32 {
         }
         Ok(status) if request.prepare => {
             println!(
-                "Prepared for {} migrations. None is applied.",
+                "The database is prepared. {} migrations are pending.",
                 status.pending.len()
             );
             0

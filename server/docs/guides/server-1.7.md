@@ -6,6 +6,9 @@ you start, preserve a [tested backup](../ops/backup-restore.md) of the 1.6
 database and the matching source and artifact stores. Keep the 1.6 image
 and configuration. Rehearse on a restored copy with your data and storage.
 
+[Update the data, by level](update-1.6-to-1.7.md) has the order of the steps, the times and
+the locks for a small to an extra large installation.
+
 ## Shared file storage
 
 No new setting is required for a shared `MUNARIUM_FILE_ROOT`. Keep the

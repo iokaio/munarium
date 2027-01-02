@@ -9,6 +9,17 @@ use tokio::time::{sleep, timeout};
 
 const RELEASED: i64 = 103;
 
+/// The tables that Server 1.6 reads with `SELECT *`. It keeps these statements
+/// prepared, and PostgreSQL refuses them when a column is added, removed or changed.
+const READ_WHOLE: [&str; 6] = [
+    "anchors",
+    "claims",
+    "digests",
+    "promises",
+    "source_retention",
+    "token_budget_reservations",
+];
+
 #[tokio::test]
 async fn an_update_lets_requests_pass_and_only_the_command_or_a_server_starts_it() {
     with_database(check).await;
@@ -193,6 +204,14 @@ async fn check(url: String) {
     assert!(refusal.contains("munarium-server migrate"), "{refusal}");
     assert_eq!(migrate::status(&mut conn).await.unwrap(), before);
 
+    let mut old_server = pool.acquire().await.unwrap();
+    for table in READ_WHOLE {
+        sqlx::query(&format!("SELECT * FROM {table}"))
+            .execute(&mut *old_server)
+            .await
+            .unwrap();
+    }
+
     // A report reads the table that the first migration changes.
     let mut report = pool.begin().await.unwrap();
     sqlx::query("SELECT FROM mcp_invocations")
@@ -239,6 +258,12 @@ async fn check(url: String) {
 
     assert!(migrate::complete(&mut conn).await.unwrap());
     PgStore::connect_current(&url, "lake").await.unwrap();
+    for table in READ_WHOLE {
+        sqlx::query(&format!("SELECT * FROM {table}"))
+            .execute(&mut *old_server)
+            .await
+            .unwrap_or_else(|e| panic!("a running 1.6 Server cannot read {table}: {e}"));
+    }
     for table in before.tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(table.table)
