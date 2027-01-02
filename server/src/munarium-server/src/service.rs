@@ -323,8 +323,8 @@ pub async fn slice_facts(
     statuses: Vec<ClaimStatus>,
     limit: Option<usize>,
 ) -> Result<dto::FactsResponse> {
-    let facts = store
-        .slice_facts(
+    let (facts, head_seq) = store
+        .facts_and_head(
             version_id,
             &FactQuery {
                 scope_prefix,
@@ -334,7 +334,6 @@ pub async fn slice_facts(
             },
         )
         .await?;
-    let head_seq = store.head(version_id).await?;
     Ok(dto::FactsResponse {
         facts: facts.into_iter().map(convert).collect(),
         as_of_seq: as_of_seq.unwrap_or(0),

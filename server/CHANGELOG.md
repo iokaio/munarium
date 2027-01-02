@@ -146,6 +146,9 @@ for registry availability, digests and public signing instructions. The detailed
   embedding endpoint the collections are read again.
 - The lists of collections and runbooks read their collections in one statement,
   however many there are. Before, each collection cost two or three statements.
+- A read of facts, of a context or of a head walks the chain of its version once.
+  The parts of a context now come from one point in time, and the head that a
+  fact read returns is never below the facts beside it.
 - Any number of turns can now run at the same time in one session. Each gets its
   number from the session in one statement. Before, a turn could end with a
   storage error after its answer was made, when several took the same number.

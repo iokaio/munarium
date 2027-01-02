@@ -608,7 +608,18 @@ async fn a_search_and_a_turn_send_few_commands() {
             over.push((path, fewest, most));
         }
     }
+    let store = state.store_for(&tenant).await.unwrap();
+    let version = store.create_version(None, None).await.unwrap();
+    for value in ["Oslo", "Rome"] {
+        let claim = munarium_core::storage::NewClaim::fact("hero", "home", value);
+        store.append_claim(&version, claim, None).await.unwrap();
+    }
     for (path, most) in [
+        (format!("/v1/versions/{version}/head"), 3),
+        (format!("/v1/versions/{version}/facts?limit=1"), 4),
+        (format!("/v1/versions/{version}/facts?as_of_seq=1"), 4),
+        (format!("/v1/versions/{version}/context"), 10),
+        (format!("/v1/versions/{version}/context?as_of_seq=1"), 9),
         ("/v1/collections".to_owned(), 3),
         ("/v1/collections/open".to_owned(), 3),
         ("/v1/runbooks".to_owned(), 4),

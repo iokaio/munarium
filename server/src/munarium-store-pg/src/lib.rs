@@ -39,7 +39,6 @@
 use async_trait::async_trait;
 use claim_values::{known, CLAIM_TYPES, PROVENANCES, STATUSES};
 use munarium_core::ledger::{resolve_slice, FactQuery};
-use munarium_core::promises::status_as_of;
 use munarium_core::storage::{NewClaim, StorageBackend};
 use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
@@ -108,6 +107,7 @@ pub mod run_leases;
 pub mod runbooks;
 pub mod session;
 pub mod session_turns;
+mod snapshot;
 pub mod source_retention;
 pub mod sources;
 pub mod turn_decisions;
@@ -1093,10 +1093,7 @@ impl StorageBackend for PgStore {
     }
 
     async fn head(&self, version_id: &str) -> Result<Seq> {
-        let chain = self.lineage(version_id).await?;
-        let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        let head = Self::chain_head_tx(&mut tx, &self.tenant_id, &chain).await?;
-        tx.commit().await.map_err(storage_err)?;
+        let (_, head) = snapshot::chain_and_head(&self.pool, &self.tenant_id, version_id).await?;
         Ok(head)
     }
 
@@ -1161,6 +1158,20 @@ impl StorageBackend for PgStore {
         need: &munarium_core::gates::GateNeed,
     ) -> Result<Option<munarium_core::storage::GateView>> {
         gate_reads::gate_view(self, version_id, pin, need).await
+    }
+
+    async fn facts_and_head(&self, version_id: &str, q: &FactQuery) -> Result<(Vec<Claim>, Seq)> {
+        snapshot::facts_and_head(self, version_id, q).await
+    }
+
+    async fn snapshot(
+        &self,
+        version_id: &str,
+        scope_prefix: Option<&str>,
+        fact_limit: Option<usize>,
+        as_of_seq: Option<Seq>,
+    ) -> Result<MeshSnapshot> {
+        snapshot::read(self, version_id, scope_prefix, fact_limit, as_of_seq).await
     }
 
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>> {
@@ -1306,51 +1317,7 @@ impl StorageBackend for PgStore {
 
     async fn promises(&self, version_id: &str, as_of_seq: Option<Seq>) -> Result<Vec<Promise>> {
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
-            "SELECT * FROM promises WHERE tenant_id = $1 AND version_id = ANY($2)
-              ORDER BY seq, key",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        let mut out = Vec::new();
-        for r in rows {
-            let seq = unsigned_bigint(r.get("seq"), "seq")?;
-            if let Some(pin) = as_of_seq {
-                if seq > pin {
-                    continue; // post-pin registration hidden
-                }
-            }
-            let status = match r.get::<String, _>("status").as_str() {
-                "fulfilled" => PromiseStatus::Fulfilled,
-                "expired" => PromiseStatus::Expired,
-                "violated" => PromiseStatus::Violated,
-                _ => PromiseStatus::Open,
-            };
-            let mut p = Promise {
-                id: r.get("id"),
-                version_id: r.get("version_id"),
-                key: r.get("key"),
-                kind: r.get("kind"),
-                description: r.get("description"),
-                origin_scope: r.get("origin_scope"),
-                due_scope: r.get("due_scope"),
-                status,
-                seq,
-                fulfilled_seq: r
-                    .get::<Option<i64>, _>("fulfilled_seq")
-                    .map(|s| unsigned_bigint(s, "fulfilled_seq"))
-                    .transpose()?,
-            };
-            p.status = status_as_of(&p, as_of_seq); // post-pin fulfillment reads open
-            if p.status == PromiseStatus::Open {
-                p.fulfilled_seq = None;
-            }
-            out.push(p);
-        }
-        Ok(out)
+        snapshot::promises(&self.pool, &self.tenant_id, &chain, as_of_seq).await
     }
 
     async fn fulfill_promise(&self, version_id: &str, key: &str) -> Result<bool> {
@@ -1423,31 +1390,7 @@ impl StorageBackend for PgStore {
         as_of_seq: Option<Seq>,
     ) -> Result<Vec<CounterTotal>> {
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
-            "SELECT key, SUM(count)::BIGINT AS total, MAX(budget) AS budget
-               FROM mesh_counters
-              WHERE tenant_id = $1 AND version_id = ANY($2)
-                AND ($3::bigint IS NULL OR seq <= $3)
-              GROUP BY key ORDER BY key",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .bind(pg_pin(as_of_seq))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(CounterTotal {
-                    key: r.get("key"),
-                    total: unsigned_bigint(r.get("total"), "total")?,
-                    budget: r
-                        .get::<Option<i64>, _>("budget")
-                        .map(|b| unsigned_bigint(b, "budget"))
-                        .transpose()?,
-                })
-            })
-            .collect()
+        snapshot::counter_totals(&self.pool, &self.tenant_id, &chain, as_of_seq).await
     }
 
     async fn upsert_digest(&self, digest: &Digest) -> Result<()> {
@@ -1476,27 +1419,7 @@ impl StorageBackend for PgStore {
 
     async fn digests(&self, version_id: &str) -> Result<Vec<Digest>> {
         let chain = self.lineage(version_id).await?;
-        let rows = sqlx::query(
-            "SELECT * FROM digests WHERE tenant_id = $1 AND version_id = ANY($2)
-              ORDER BY version_id, tier, scope_path",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(Digest {
-                    version_id: r.get("version_id"),
-                    tier: r.get::<i16, _>("tier") as u8,
-                    scope_path: r.get("scope_path"),
-                    content: r.get("content"),
-                    content_hash: r.get("content_hash"),
-                    built_from_seq: unsigned_bigint(r.get("built_from_seq"), "built_from_seq")?,
-                })
-            })
-            .collect()
+        snapshot::digests(&self.pool, &self.tenant_id, &chain).await
     }
 
     async fn version_metadata(&self, version_id: &str) -> Result<Option<serde_json::Value>> {

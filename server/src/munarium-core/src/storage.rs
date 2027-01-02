@@ -163,6 +163,12 @@ pub trait StorageBackend: Send + Sync {
         Ok(None)
     }
 
+    /// [`Self::slice_facts`] and a head that is at or above each of them.
+    async fn facts_and_head(&self, version_id: &str, q: &FactQuery) -> Result<(Vec<Claim>, Seq)> {
+        let facts = self.slice_facts(version_id, q).await?;
+        Ok((facts, self.head(version_id).await?))
+    }
+
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>>;
 
     /// Whether any visible claim supersedes this id (and which one).
@@ -231,6 +237,62 @@ pub trait StorageBackend: Send + Sync {
     /// Stored rungs for a lineage. Callers must NOT use these under a pin.
     async fn digests(&self, version_id: &str) -> Result<Vec<Digest>>;
 
+    /// The view that [`load_snapshot`] returns. This default reads its parts
+    /// one after the other.
+    async fn snapshot(
+        &self,
+        version_id: &str,
+        scope_prefix: Option<&str>,
+        fact_limit: Option<usize>,
+        as_of_seq: Option<Seq>,
+    ) -> Result<MeshSnapshot> {
+        let facts = self
+            .slice_facts(
+                version_id,
+                &FactQuery {
+                    scope_prefix: scope_prefix.map(String::from),
+                    as_of_seq,
+                    statuses: vec![],
+                    limit: fact_limit,
+                },
+            )
+            .await?;
+
+        let digests = if as_of_seq.is_some() {
+            // Rebuild from the FULL pinned fact view (not the scope-filtered one).
+            let all_pinned = self
+                .slice_facts(
+                    version_id,
+                    &FactQuery {
+                        as_of_seq,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            crate::digests::build_ladder(version_id, &all_pinned)
+        } else {
+            let stored = self.digests(version_id).await?;
+            if stored.is_empty() {
+                let all = self.slice_facts(version_id, &FactQuery::default()).await?;
+                crate::digests::build_ladder(version_id, &all)
+            } else {
+                stored
+            }
+        };
+
+        Ok(MeshSnapshot {
+            version_id: version_id.to_string(),
+            facts,
+            anchors: self.anchors(version_id, as_of_seq).await?,
+            digests,
+            promises: self.promises(version_id, as_of_seq).await?,
+            counters: self.counter_totals(version_id, as_of_seq).await?,
+            entities: Vec::new(),
+            as_of_seq,
+            as_of_date: None,
+        })
+    }
+
     /// The metadata the version was created with (None when absent). Added
     /// 2026-08-17 for the chronology arming surface — a version arms the
     /// sixth gate by naming a rules asset under `chronology_rules`. Default:
@@ -279,49 +341,7 @@ pub async fn load_snapshot(
     fact_limit: Option<usize>,
     as_of_seq: Option<Seq>,
 ) -> Result<MeshSnapshot> {
-    let facts = store
-        .slice_facts(
-            version_id,
-            &FactQuery {
-                scope_prefix: scope_prefix.map(String::from),
-                as_of_seq,
-                statuses: vec![],
-                limit: fact_limit,
-            },
-        )
-        .await?;
-
-    let digests = if as_of_seq.is_some() {
-        // Rebuild from the FULL pinned fact view (not the scope-filtered one).
-        let all_pinned = store
-            .slice_facts(
-                version_id,
-                &FactQuery {
-                    as_of_seq,
-                    ..Default::default()
-                },
-            )
-            .await?;
-        crate::digests::build_ladder(version_id, &all_pinned)
-    } else {
-        let stored = store.digests(version_id).await?;
-        if stored.is_empty() {
-            let all = store.slice_facts(version_id, &FactQuery::default()).await?;
-            crate::digests::build_ladder(version_id, &all)
-        } else {
-            stored
-        }
-    };
-
-    Ok(MeshSnapshot {
-        version_id: version_id.to_string(),
-        facts,
-        anchors: store.anchors(version_id, as_of_seq).await?,
-        digests,
-        promises: store.promises(version_id, as_of_seq).await?,
-        counters: store.counter_totals(version_id, as_of_seq).await?,
-        entities: Vec::new(),
-        as_of_seq,
-        as_of_date: None,
-    })
+    store
+        .snapshot(version_id, scope_prefix, fact_limit, as_of_seq)
+        .await
 }

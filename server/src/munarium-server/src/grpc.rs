@@ -543,9 +543,9 @@ impl pb::query_service_server::QueryService for QuerySvc {
         } else {
             None
         };
-        let facts = ctx
+        let (facts, head) = ctx
             .store
-            .slice_facts(
+            .facts_and_head(
                 &inner.version_id,
                 &munarium_core::ledger::FactQuery {
                     scope_prefix: none_if_empty(&inner.scope_prefix),
@@ -558,11 +558,6 @@ impl pb::query_service_server::QueryService for QuerySvc {
                     },
                 },
             )
-            .await
-            .map_err(|e| to_status(&e))?;
-        let head = ctx
-            .store
-            .head(&inner.version_id)
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::SliceFactsResponse {
