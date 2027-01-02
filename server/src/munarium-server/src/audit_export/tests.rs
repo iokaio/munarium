@@ -552,7 +552,7 @@ async fn lifecycle_unacknowledged_export_survives_stop_and_cleanup() {
     assert!(prepare(pool, &slot, &slot.definition).await.unwrap());
     let frozen = pending(pool).await;
     let mut guard = pool.begin().await.unwrap();
-    sqlx::query(store::PREPARE_LOCK)
+    sqlx::query(munarium_store_pg::audit_export::PREPARE_LOCK)
         .execute(&mut *guard)
         .await
         .unwrap();
@@ -978,7 +978,7 @@ async fn off_boundary_and_expiry_respect_filters_pending_and_active_pages() {
     assert!(prepare(&pool, other, &other.definition).await.unwrap());
     assert!(!other.update(|s| s.pending));
     let mut guard = pool.begin().await.unwrap();
-    sqlx::query(store::PREPARE_LOCK)
+    sqlx::query(munarium_store_pg::audit_export::PREPARE_LOCK)
         .execute(&mut *guard)
         .await
         .unwrap();

@@ -65,6 +65,8 @@ pub mod application_workloads;
 pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
+pub mod audit_export;
+pub mod audit_reads;
 pub mod audit_refusals;
 pub mod authoring_drafts;
 pub mod budget;

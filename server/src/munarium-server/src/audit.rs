@@ -17,12 +17,15 @@ use axum::{
 use chrono::{DateTime, Utc};
 use munarium_access::{AccessCtx, SCOPE_AUDIT_READ};
 use munarium_core::KernelError;
+use munarium_store_pg::{
+    audit_reads::{self, List},
+    collections,
+};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, ApiError>;
-fn storage(_: sqlx::Error) -> ApiError {
+fn storage(_: KernelError) -> ApiError {
     KernelError::Storage("audit records unavailable".into()).into()
 }
 fn unavailable() -> ApiError {
@@ -66,18 +69,13 @@ pub async fn trace_answer(
         return Err(KernelError::InvalidInput("invalid turn identifier".into()).into());
     }
     let db = state.pg_pool().ok_or_else(unavailable)?;
-    sqlx::query(
-        "INSERT INTO audit_trace_reads (tenant_id,uid,token_jti,session_id,ordinal)
-         VALUES ($1,$2,$3,$4,$5)",
-    )
-    .bind(&access.tenant_id)
-    .bind(&access.uid)
-    .bind((!access.jti.is_empty()).then_some(&access.jti))
-    .bind(&session)
-    .bind(ordinal)
-    .execute(db)
-    .await
-    .map_err(|_| unavailable())?;
+    let reader = audit_reads::Reader {
+        uid: &access.uid,
+        token_jti: (!access.jti.is_empty()).then_some(access.jti.as_str()),
+    };
+    audit_reads::record(db, &access.tenant_id, reader, &session, ordinal)
+        .await
+        .map_err(|_| unavailable())?;
     let mut response = Json(trace(&state, &access, &session, ordinal).await?).into_response();
     response
         .extensions_mut()
@@ -133,44 +131,19 @@ fn comparison(value: &Value) -> Value {
 async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32) -> Result<Value> {
     let tenant = &access.tenant_id;
     let db = pool(state)?;
-    // An operation key can be pruned. New turns keep the admitting id. A
-    // historical link requires an exact match, never proximity in time.
-    let row = sqlx::query(
-        "SELECT t.uid, t.created_at, t.query, t.collections_searched, t.hits,
-                t.envelope, t.completion, t.hierarchy, s.runbook_ref,
-                i.invocation_id, i.tool_set, i.tool_set_version, i.protocol_version,
-                i.outcome, i.client_name, a.application_id, coalesce(a.grant_subject,a.application_id) AS grant_subject,
-                a.grant_kind, a.grant_purpose, a.grant_revision
-           FROM session_turns t
-           LEFT JOIN access_tokens a ON a.tenant_id=t.tenant_id AND a.jti=t.application_jti AND a.uid=t.uid
-           JOIN sessions s ON s.tenant_id=t.tenant_id AND s.id=t.session_id AND s.uid=t.uid
-           LEFT JOIN mcp_invocations i ON i.tenant_id=t.tenant_id AND i.uid=t.uid
-                AND i.tool='ask' AND i.form='execute'
-                AND i.invocation_id=COALESCE(t.mcp_invocation_id,
-                    (SELECT min(o.invocation_id) FROM mcp_operations o
-                      WHERE o.tenant_id=t.tenant_id AND o.session_id=t.session_id
-                        AND o.uid=t.uid AND o.turn_ordinal=t.ordinal AND o.tool='ask'
-                     HAVING count(*)=1))
-          WHERE t.tenant_id=$1 AND t.session_id=$2 AND t.ordinal=$3",
-    )
-    .bind(tenant)
-    .bind(session)
-    .bind(ordinal)
-    .fetch_optional(db)
-    .await
-    .map_err(storage)?
-    .ok_or_else(|| KernelError::NotFound {
-        kind: "turn",
-        id: "requested".into(),
-    })?;
-    let runbook: String = row.get("runbook_ref");
-    let names: Vec<String> = row.get("collections_searched");
-    let hits: Value = row.get("hits");
-    let envelopes: Value = row.get("envelope");
-    let completion = row
-        .get::<Option<Value>, _>("completion")
-        .unwrap_or_default();
-    let hierarchy = row.get::<Option<Value>, _>("hierarchy").unwrap_or_default();
+    let row = audit_reads::turn(db, tenant, session, ordinal)
+        .await
+        .map_err(storage)?
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "turn",
+            id: "requested".into(),
+        })?;
+    let runbook = row.runbook_ref;
+    let names = row.collections_searched;
+    let hits = row.hits;
+    let envelopes = row.envelope;
+    let completion = row.completion.unwrap_or_default();
+    let hierarchy = row.hierarchy.unwrap_or_default();
     let mut clear = !names.is_empty()
         && envelopes.as_array().is_some_and(|items| {
             names.iter().all(|name| {
@@ -183,15 +156,9 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
         && hits.is_array();
     // Current data is used solely for authorization and retention. A missing
     // or inactive collection can never restore permission to historical text.
-    let rows: Vec<(String, String, i32, Vec<String>)> = sqlx::query_as(
-        "SELECT id,name,access_level,compartments FROM collections
-         WHERE tenant_id=$1 AND name=ANY($2) AND status='active'",
-    )
-    .bind(tenant)
-    .bind(&names)
-    .fetch_all(db)
-    .await
-    .map_err(storage)?;
+    let rows = collections::named(db, tenant, &names)
+        .await
+        .map_err(storage)?;
     // Traces return collection names even when their text is withheld.
     // Treat a mixed or unresolvable trace like an absent turn before
     // projecting any historical fields. Native audit has no MCP view.
@@ -293,17 +260,9 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
         // manifest to fill gaps in the stored layer. The tenant/id primary
         // key guarantees one row per distinct reference at most.
         let ids: Vec<_> = ids.into_iter().collect();
-        let classes: Vec<(i32, Vec<String>)> = sqlx::query_as(
-            "SELECT access_level, compartments FROM evidence_artifacts
-              WHERE tenant_id=$1 AND evidence_id=ANY($2)
-                AND state='committed' AND purged_at IS NULL
-                AND (expires_at IS NULL OR expires_at>now())",
-        )
-        .bind(tenant)
-        .bind(&ids)
-        .fetch_all(db)
-        .await
-        .map_err(storage)?;
+        let classes = audit_reads::evidence_access(db, tenant, &ids)
+            .await
+            .map_err(storage)?;
         clear = classes.len() == ids.len()
             && classes
                 .iter()
@@ -333,12 +292,7 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
             .unwrap_or_else(|_| missing());
     let filter = &completion["filter"];
     let checks = &completion["verification"];
-    let invocation = row.get::<Option<String>, _>("invocation_id");
-    let recorded = |key: &str| {
-        row.get::<Option<String>, _>(key)
-            .map(Value::String)
-            .unwrap_or_else(missing)
-    };
+    let recorded = |value: Option<String>| value.map(Value::String).unwrap_or_else(missing);
     let verification = checks["violations"]
         .as_array()
         .map(|v| json!(if v.is_empty() { "passed" } else { "failed" }))
@@ -346,29 +300,29 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
     Ok(json!({
         "session_id": session,
         "ordinal": ordinal,
-        "uid": row.get::<String,_>("uid"),
-        "created_at": row.get::<DateTime<Utc>,_>("created_at"),
+        "uid": row.uid,
+        "created_at": row.created_at,
         "runbook_ref": runbook,
         "collections": names,
         "indexes": if envelopes.is_array() { json!(indexes) } else { missing() },
-        "question": text(&Value::String(row.get("query")), clear),
+        "question": text(&Value::String(row.query), clear),
         "answer": text(&completion["text"], clear && (!refused || completion["text"] == "")),
         "filter": if filter.is_null() || clear { field(filter) } else { withheld() },
         "statement_support": receipt,
         "multi_collection": comparison(&completion["multi_collection"]),
         "citations": if hits.is_array() { json!(citations) } else { missing() },
         "evidence": if hierarchy.is_null() { missing() } else { json!(evidence) },
-        "client": recorded("client_name"),
-        "application_id": recorded("application_id"),
-        "subject": recorded("grant_subject"),
-        "principal_type": recorded("grant_kind"),
-        "purpose": recorded("grant_purpose"),
-        "policy_revision": field(&json!(row.get::<Option<i64>,_>("grant_revision"))),
-        "invocation_id": invocation.map(Value::String).unwrap_or_else(missing),
-        "tool_set": recorded("tool_set"),
-        "tool_set_version": field(&json!(row.get::<Option<i64>,_>("tool_set_version"))),
-        "protocol_version": recorded("protocol_version"),
-        "invocation_outcome": recorded("outcome"),
+        "client": recorded(row.client_name),
+        "application_id": recorded(row.application_id),
+        "subject": recorded(row.grant_subject),
+        "principal_type": recorded(row.grant_kind),
+        "purpose": recorded(row.grant_purpose),
+        "policy_revision": field(&json!(row.grant_revision)),
+        "invocation_id": recorded(row.invocation_id),
+        "tool_set": recorded(row.tool_set),
+        "tool_set_version": field(&json!(row.tool_set_version)),
+        "protocol_version": recorded(row.protocol_version),
+        "invocation_outcome": recorded(row.outcome),
         "model": field(&completion["model"]),
         "provider": field(&completion["provider"]),
         "input_tokens": field(&completion["input_tokens"]),
@@ -457,57 +411,25 @@ pub(crate) async fn read(
             (end < rows.len()).then(|| encode_cursor(&fp, &(end.to_string(), String::new())));
         return Ok(json!({"items":&rows[start.min(end)..end],"next_cursor":next}));
     }
-    // Select only the public metadata. Neither interaction bodies nor the
-    // literal request path, operation arguments or token material are read.
-    let (table, when, id, columns) = match name {
-        "audit_search" => (
-            "interactions",
-            "created_at",
-            "id",
-            "id, uid, application_id, grant_subject, session_id, request_id, plane, route_template, runbook_ref,
-             status, latency_ms, created_at",
-        ),
-        "mcp_activity" => (
-            "mcp_invocations",
-            "admitted_at",
-            "invocation_id",
-            "invocation_id, uid, request_id, client_name, tool, tool_set, tool_set_version,
-             tool_set_source, form, protocol_version, original_invocation_id, admitted_at,
-             outcome, outcome_status",
-        ),
-        "list_tokens" => (
-            "access_tokens",
-            "issued_at",
-            "jti",
-            "jti, uid, scopes, mcp_sets, issued_at, expires_at, revoked_at",
-        ),
+    let list = match name {
+        "audit_search" => List::Interactions,
+        "mcp_activity" => List::McpCalls,
+        "list_tokens" => List::Tokens,
         _ => return Err(KernelError::InvalidInput("unknown audit tool".into()).into()),
     };
-    let status = if name == "audit_search" {
-        "status"
-    } else {
-        "NULL::integer"
+    let after = match &after {
+        Some((time, id)) => timestamp(Some(time))?.map(|time| (time, id.as_str())),
+        None => None,
     };
-    let sql = format!(
-        "SELECT page.{when},page.{id},to_jsonb(page) FROM
-     (SELECT {columns} FROM {table}
-       WHERE tenant_id=$1 AND ($2::text IS NULL OR uid=$2)
-       AND ($3::timestamptz IS NULL OR {when}>=$3)
-       AND ($4::timestamptz IS NULL OR {when}<$4)
-       AND ($5::integer IS NULL OR {status}=$5)
-       AND ($6::timestamptz IS NULL OR ({when},{id})<($6,$7))
-       ORDER BY {when} DESC,{id} DESC LIMIT $8) page ORDER BY page.{when} DESC,page.{id} DESC"
-    );
-    let mut rows: Vec<(DateTime<Utc>, String, Value)> = sqlx::query_as(&sql)
-        .bind(tenant)
-        .bind(get("uid"))
-        .bind(from)
-        .bind(to)
-        .bind(args.get("status").and_then(Value::as_i64).map(|v| v as i32))
-        .bind(timestamp(after.as_ref().map(|p| p.0.as_str()))?)
-        .bind(after.as_ref().map(|p| &p.1))
-        .bind(limit as i64 + 1)
-        .fetch_all(pool(state)?)
+    let filter = audit_reads::Filter {
+        uid: get("uid"),
+        from,
+        to,
+        status: args.get("status").and_then(Value::as_i64).map(|v| v as i32),
+        after,
+        limit: limit as i64 + 1,
+    };
+    let mut rows = audit_reads::list(pool(state)?, tenant, list, filter)
         .await
         .map_err(storage)?;
     let next = if rows.len() > limit {

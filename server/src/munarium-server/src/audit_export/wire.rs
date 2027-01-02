@@ -5,17 +5,6 @@ use std::{collections::HashSet, sync::LazyLock};
 
 pub(super) const MAX_BYTES: usize = 262_144;
 
-#[derive(sqlx::FromRow)]
-pub(super) struct Event {
-    pub writer: i64,
-    pub serial: i64,
-    pub source: String,
-    pub tenant_id: Option<String>,
-    pub recorded_at: DateTime<Utc>,
-    pub metadata: Option<Value>,
-    pub destination: Option<String>,
-}
-
 fn known_route(route: &str) -> bool {
     static PATHS: LazyLock<HashSet<String>> =
         LazyLock::new(|| crate::openapi::doc().paths.paths.into_keys().collect());
@@ -117,8 +106,13 @@ pub(crate) fn known_action(action: &str) -> bool {
     )
 }
 
-impl Event {
-    pub fn record(&self) -> Value {
+/// What a destination gets of an event.
+pub(super) trait Record {
+    fn record(&self) -> Value;
+}
+
+impl Record for Event {
+    fn record(&self) -> Value {
         let mut result = json!({"version":1,"source":self.source,"event":self.serial.to_string(),
             "at":self.recorded_at});
         if let Some(t) = &self.tenant_id {

@@ -1,10 +1,4 @@
 # file function table count: reason. See tenant_inventory.rs.
-munarium-server/src/audit_export/store.rs PAGE audit_export_events 1: the export sends the audit records of all tenants to the operator
-munarium-server/src/audit_export/store.rs PAGE interactions 1: the audit record being sent names the tenant and the row
-munarium-server/src/audit_export/store.rs flush audit_export_events 1: a record of lost events belongs to no tenant
-munarium-server/src/audit_export/store.rs prepare audit_export_events 1: the export sends the audit records of all tenants to the operator
-munarium-server/src/audit_export/store.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
-munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
@@ -13,6 +7,12 @@ munarium-store-pg/src/artifact_damage.rs verifying_attempts artifact_integrity_i
 munarium-store-pg/src/artifact_damage.rs verifying_attempts artifact_repair_attempts 1: a replica verifies for every tenant it serves
 munarium-store-pg/src/attempts.rs retire_orphaned_direct_stage index_build_attempts 2: the attempt ID of a local directory finds its tenant, an ID that is not unique is refused
 munarium-store-pg/src/attempts.rs tenants_with_sealed_attempts index_build_attempts 1: lists the tenants with unfinished work on this node
+munarium-store-pg/src/audit_export.rs PAGE audit_export_events 1: the export sends the audit records of all tenants to the operator
+munarium-store-pg/src/audit_export.rs PAGE interactions 1: the audit record being sent names the tenant and the row
+munarium-store-pg/src/audit_export.rs add_loss audit_export_events 1: a record of lost events belongs to no tenant
+munarium-store-pg/src/audit_export.rs oldest_after audit_export_events 1: the export sends the audit records of all tenants to the operator
+munarium-store-pg/src/audit_export.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
+munarium-store-pg/src/audit_export.rs sweep audit_export_events 2: removes sent records of all tenants by age
 munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
 munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
 munarium-store-pg/src/cleanup.rs remove sessions 1: closes idle sessions of all tenants by age

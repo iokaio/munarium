@@ -82,3 +82,21 @@ pub async fn access(
     .await
     .map_err(storage_err)
 }
+
+/// ID, name, access level and compartments of each active collection with one
+/// of these names.
+pub async fn named(
+    pool: &PgPool,
+    tenant: &str,
+    names: &[String],
+) -> Result<Vec<(String, String, i32, Vec<String>)>> {
+    sqlx::query_as(
+        "SELECT id,name,access_level,compartments FROM collections
+         WHERE tenant_id=$1 AND name=ANY($2) AND status='active'",
+    )
+    .bind(tenant)
+    .bind(names)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)
+}
