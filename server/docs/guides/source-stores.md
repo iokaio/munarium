@@ -120,6 +120,24 @@ Do not copy marker files between private directories. The check runs at
 startup and continues while the process is unready. See the
 [upgrade guide](server-1.7.md#shared-file-storage) for mixed versions.
 
+### Parts of unfinished uploads
+
+Server sends an evidence artifact above 8 MiB to an object store in parts.
+On S3 and GCS, it removes them when an upload fails or the client disconnects.
+After a crash, or when the store cannot be reached, parts can remain. No read
+returns them and a listing of objects does not show them, but S3 and GCS
+charge for them.
+
+- **S3:** add a lifecycle rule with `AbortIncompleteMultipartUpload` after one
+  day. Server's identity needs `s3:AbortMultipartUpload` beside `s3:PutObject`.
+- **GCS:** add a lifecycle rule with the action `AbortIncompleteMultipartUpload`.
+  A role of your own needs `storage.multipartUploads.create` and
+  `storage.multipartUploads.abort`. The role Storage Object User has both.
+- **Azure Blob:** no rule is needed. Server cannot remove the parts of an upload
+  that failed, and Azure removes them after a week.
+
+Without the permission to remove parts, uploads still work and the rule cleans up.
+
 ## Azure specifics
 
 - **Managed identity is the default and there is no storage secret.** The

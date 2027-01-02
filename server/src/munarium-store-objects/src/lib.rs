@@ -141,9 +141,8 @@ pub struct ObjectSourceStore {
     /// compatibility — rows must stay byte-identical). Other backends record
     /// the raw logical path, like `mem://` and `pg://` always have.
     percent_encode_uri_path: bool,
-    /// Write a large original in pieces. The local filesystem keeps them in
-    /// the same sibling file that a PUT uses.
-    in_pieces: bool,
+    /// Originals above this size are written in pieces of it.
+    piece: usize,
 }
 
 /// reqwest 0.13's `rustls-no-provider` build path (chosen to keep aws-lc-rs
@@ -216,7 +215,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
-            in_pieces: false,
+            piece: parts::CLOUD_PIECE,
         })
     }
 
@@ -273,7 +272,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: true,
-            in_pieces: false,
+            piece: parts::CLOUD_PIECE,
         })
     }
 
@@ -298,7 +297,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
-            in_pieces: false,
+            piece: parts::CLOUD_PIECE,
         })
     }
 
@@ -324,7 +323,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
-            in_pieces: true,
+            piece: parts::FILE_PIECE,
         })
     }
 
@@ -341,8 +340,16 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
-            in_pieces: false,
+            piece: parts::CLOUD_PIECE,
         }
+    }
+
+    fn attributes(&self, media_type: &str) -> Attributes {
+        let mut attributes = Attributes::new();
+        if self.attach_content_type && !media_type.is_empty() {
+            attributes.insert(Attribute::ContentType, media_type.to_string().into());
+        }
+        attributes
     }
 
     fn object_path(key: &SourceKey) -> Result<ObjectPath> {
@@ -403,12 +410,10 @@ pub fn encode_blob_path(path: &str) -> String {
 impl SourceStore for ObjectSourceStore {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
         let path = Self::object_path(key)?;
-        let mut opts = PutOptions::default();
-        if self.attach_content_type && !media_type.is_empty() {
-            let mut attributes = Attributes::new();
-            attributes.insert(Attribute::ContentType, media_type.to_string().into());
-            opts.attributes = attributes;
-        }
+        let opts = PutOptions {
+            attributes: self.attributes(media_type),
+            ..Default::default()
+        };
         self.store
             .put_opts(&path, PutPayload::from(bytes.to_vec()), opts)
             .await
@@ -426,15 +431,11 @@ impl SourceStore for ObjectSourceStore {
         if self.write_piece(expected) == expected {
             return buffered(self, key, media_type, expected, limit);
         }
-        parts::begin(self, key, expected, limit).await
+        parts::begin(self, key, media_type, expected, limit).await
     }
 
     fn write_piece(&self, len: usize) -> usize {
-        if self.in_pieces {
-            len.min(parts::PIECE)
-        } else {
-            len
-        }
+        len.min(self.piece)
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {

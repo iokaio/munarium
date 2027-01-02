@@ -330,7 +330,13 @@ What happens next depends on where originals are kept:
   that arrive at the same time. If Server stops during the copy, a file with
   the name `<destination>#<number>` can remain. It is never read, and you can
   delete it when no Server is writing.
-- **PostgreSQL, Azure Blob, S3 and GCS.** Server reserves memory to read back
+- **Azure Blob, S3 and GCS.** Server sends the verified content in parts of
+  8 MiB and reserves memory for one part. The object appears only when all
+  parts are complete. On S3 and GCS, Server removes the parts of an upload
+  that fails or is interrupted; Azure removes them after a week. If Server
+  itself stops, S3 and GCS keep the parts and charge for them, so
+  [set a rule that removes them](../guides/source-stores.md#parts-of-unfinished-uploads).
+- **PostgreSQL.** Server reserves memory to read back
   the whole artifact, and the file closes after that. Allow for the artifact
   and a storage copy in memory, up to 512 MiB for a 256 MiB upload.
 

@@ -56,11 +56,13 @@ for registry availability, digests and public signing instructions. The detailed
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.
 
-- With the file store, an evidence upload no longer needs memory for the whole
-  artifact when Server stores it. Server copies it in pieces of 1 MiB. A failure
+- With the file store, Azure Blob, S3 or GCS, an evidence upload no longer needs
+  memory for the whole artifact when Server stores it. Server copies it in pieces
+  of 1 MiB to the file store and in parts of 8 MiB to an object store. A failure
   before the copy is complete also no longer uses up the upload grant. The limit
-  of 256 MiB and the other stores are unchanged. See
-  [raw evidence uploads](docs/ops/admission.md#raw-evidence-uploads).
+  of 256 MiB and the PostgreSQL store are unchanged. See
+  [raw evidence uploads](docs/ops/admission.md#raw-evidence-uploads). For S3 and
+  GCS, add a [rule for parts of unfinished uploads](docs/guides/source-stores.md#parts-of-unfinished-uploads).
 
 - You can now limit how long Server keeps expired access tokens, receipts of
   application operations and the application audit history. Set
