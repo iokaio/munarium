@@ -477,13 +477,18 @@ async fn acquire_attempt(
                 if let Some(fence) = ctx.job_fence.as_ref().filter(|_| !alone) {
                     bind_staged_fenced(ctx, index_version_id, &existing.artifact_id, fence).await?;
                     record_disposition(ctx, fence, index_version_id, "reused").await;
-                } else if !alone {
+                } else if !alone
+                    && ctx.catalog.is_given_up(index_version_id).await?
+                    && ctx
+                        .attempts
+                        .sealed_for_plan(index_version_id, plan_hash)
+                        .await?
+                        .is_none()
+                {
                     // A version that was given up can still have its artifact,
-                    // as a part of a newer index.
-                    let serving = ctx.catalog.binding(index_version_id, BindingSlot::Serving);
-                    if serving.await?.is_none() {
-                        bind_staged_if_empty(ctx, index_version_id, &existing.artifact_id).await?;
-                    }
+                    // as a part of a newer index. While an attempt holds the
+                    // plan, as when the version is built again, its owner binds.
+                    bind_staged_if_empty(ctx, index_version_id, &existing.artifact_id).await?;
                 }
                 return Ok(Acquired::Finished(MirrorOutcome::AlreadyBuilt {
                     artifact_id: existing.artifact_id,
