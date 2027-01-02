@@ -61,13 +61,25 @@ impl Pins {
             let wanted = e.chunk_ids.into_iter().collect::<BTreeSet<_>>();
             let missing = wanted.difference(&chunks).cloned().collect::<Vec<_>>();
             if !missing.is_empty() {
-                let extra=sqlx::query_as::<_,Passage>("SELECT k.collection_id,k.index_version_id AS index_version,k.source_id,
+                let extra = sqlx::query_as::<_, Passage>(
+                    "SELECT k.collection_id,$3::text AS index_version,k.source_id,
                     s.filename AS source_path,k.source_hash,k.chunk_id,k.text AS body
                     FROM collection_chunks k JOIN sources s USING(tenant_id,source_id)
-                    WHERE k.tenant_id=$1 AND k.collection_id=$2 AND k.index_version_id=$3 AND k.chunk_id=ANY($4)
-                    ORDER BY k.chunk_id")
-                    .persistent(munarium_store_pg::session::named()).bind(tenant).bind(collection).bind(&e.index_version).bind(&missing)
-                    .fetch_all(&mut **tx).await.map_err(database)?;
+                    WHERE k.tenant_id=$1 AND k.collection_id=$2 AND k.chunk_id=ANY($4)
+                      AND k.index_version_id=ANY(ARRAY[$3,(SELECT passage_base($1,$3))])
+                      AND (k.index_version_id=$3 OR NOT EXISTS (
+                          SELECT FROM index_version_replaced r
+                           WHERE r.tenant_id=$1 AND r.index_version_id=$3 AND r.source_id=k.source_id))
+                    ORDER BY k.chunk_id",
+                )
+                .persistent(munarium_store_pg::session::named())
+                .bind(tenant)
+                .bind(collection)
+                .bind(&e.index_version)
+                .bind(&missing)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(database)?;
                 for p in extra {
                     chunks.insert(p.chunk_id.clone());
                     sources.insert(p.source_id.clone());

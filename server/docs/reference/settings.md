@@ -204,6 +204,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
+| `MUNARIUM_INDEX_CHANGED_ROWS_FROM` | count or off | 500000 | no | yes | Passages of an index from which a new version stores only its changed documents in PostgreSQL and reads the others from an older version. Off stores every version completely. |
 | `MUNARIUM_INDEX_RECIPE` | choice | legacy | no | yes | Selects the index recipe and explicit extraction-reuse version. |
 | `MUNARIUM_RETRIEVAL_MODE` | choice | postgres | no | yes | Selects PostgreSQL, mirror, shadow or Datastore retrieval. |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL` | choice | off | no | yes | Enables a bounded staging spool for direct Datastore builds. |

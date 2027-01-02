@@ -187,8 +187,11 @@ impl Pin {
         let indexed: bool = sqlx::query_scalar(
           "SELECT EXISTS(SELECT 1 FROM index_versions i WHERE i.tenant_id=$1 AND i.collection_id=$2
            AND i.id=$3 AND i.activated_at IS NOT NULL AND (
-              EXISTS(SELECT 1 FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2
-                 AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)
+              EXISTS(SELECT 1 FROM collection_chunks c WHERE c.tenant_id=$1 AND c.collection_id=$2
+                 AND c.index_version_id=ANY(ARRAY[$3,(SELECT passage_base($1,$3))])
+                 AND c.source_id=$4 AND c.source_hash=$5
+                 AND (c.index_version_id=$3 OR NOT EXISTS(SELECT 1 FROM index_version_replaced r
+                    WHERE r.tenant_id=$1 AND r.index_version_id=$3 AND r.source_id=$4)))
               OR EXISTS(SELECT 1 FROM index_source_outcomes WHERE tenant_id=$1
                  AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)))")
         .persistent(munarium_store_pg::session::named()).bind(tenant)

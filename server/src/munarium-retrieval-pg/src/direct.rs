@@ -24,6 +24,7 @@
 //! The same prepared chunks then feed the datastore sink, which is the other
 //! half of §7.2: one extraction/embedding pass, two indexes.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -1371,6 +1372,7 @@ impl PgRetrieval {
         if inserted == 0 {
             self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
                 .await?;
+            self.complete_rows(&mut tx, collection_id, index_id).await?;
             // A replay can have attached metadata to a pre-upgrade version.
             tx.commit().await.map_err(storage_err)?;
             timer.converged();
@@ -1391,17 +1393,22 @@ impl PgRetrieval {
             .map_err(storage_err)?;
         }
 
+        let unchanged = self
+            .adopt_base(&mut tx, collection_id, index_id, &manifest)
+            .await?;
         if let Some(spooled) = spooled {
-            self.insert_spooled_rows(&mut tx, index_id, spooled).await?;
+            self.insert_spooled_rows(&mut tx, index_id, spooled, &unchanged)
+                .await?;
         } else {
-            self.insert_prepared_rows(&mut tx, collection_id, index_id, build)
+            self.insert_prepared_rows(&mut tx, collection_id, index_id, build, &unchanged)
                 .await?;
         }
         self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
             .await?;
 
         if fence.is_some() {
-            self.record_direct_lexeme_frequency(&mut tx, collection_id, index_id)
+            // This must use the connection that holds the claim lock.
+            self.record_lexeme_frequency_in(&mut tx, collection_id, index_id)
                 .await?;
         }
         if let Some(spooled) = spooled {
@@ -1432,6 +1439,7 @@ impl PgRetrieval {
         collection_id: &str,
         index_id: &str,
         build: &PreparedBuild,
+        unchanged: &HashSet<String>,
     ) -> Result<()> {
         if build.outcomes.len() != build.sources.len() {
             return Err(KernelError::Storage(
@@ -1476,6 +1484,9 @@ impl PgRetrieval {
                 )
                 .await?;
             }
+            if unchanged.contains(&source.source_id) {
+                continue;
+            }
             self.record_chunk_provenance(
                 tx,
                 index_id,
@@ -1496,6 +1507,9 @@ impl PgRetrieval {
 
         let mut batch = ChunkBatch::default();
         for c in &build.chunks {
+            if unchanged.contains(&c.source_id) {
+                continue;
+            }
             batch.push(
                 c.chunk_id.clone(),
                 &c.source_id,
@@ -1522,6 +1536,7 @@ impl PgRetrieval {
         tx: &mut Transaction<'_, Postgres>,
         index_id: &str,
         build: &SpooledBuild,
+        unchanged: &HashSet<String>,
     ) -> Result<()> {
         let mut audits = std::collections::HashMap::new();
         for (source, outcome) in build.summary.sources.iter().zip(&build.summary.outcomes) {
@@ -1573,6 +1588,9 @@ impl PgRetrieval {
                     KernelError::Storage("prepared chunks include an unknown source".into())
                 })?;
                 audit_prepared_chunk(audit, source, &c)?;
+            }
+            if unchanged.contains(&c.source_id) {
+                continue;
             }
             if batch_bytes + bytes > build.spool.limits.slot_bytes()
                 || batch.len() >= CHUNK_INSERT_BATCH
@@ -1645,50 +1663,6 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id).bind(index_id).bind(serde_json::Value::Array(std::mem::take(provenance)))
         .execute(&mut **tx).await.map_err(storage_err)?;
-        Ok(())
-    }
-
-    async fn record_direct_lexeme_frequency(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        collection_id: &str,
-        index_id: &str,
-    ) -> Result<()> {
-        // Same threshold and sentinel as the ordinary build. This variant
-        // must use the connection holding the claim lock.
-        let literal = |value: &str| value.replace('\'', "''");
-        let inner = format!(
-            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
-             AND index_version_id = '{}'",
-            literal(&self.tenant_id),
-            literal(collection_id),
-            literal(index_id),
-        );
-        sqlx::query(
-            "WITH total AS (
-                    SELECT count(*)::int AS n FROM collection_chunks
-                     WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
-                 ), inserted AS (
-                    INSERT INTO index_lexeme_frequency
-                        (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                    SELECT $1, $2, $3, s.word, s.ndoc, total.n
-                      FROM ts_stat($4::text) AS s, total
-                     WHERE s.ndoc >= GREATEST(2, total.n / 100)
-                    ON CONFLICT DO NOTHING
-                 )
-                 INSERT INTO index_lexeme_frequency
-                     (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                 SELECT $1, $2, $3, '', 0, total.n FROM total
-                 ON CONFLICT DO NOTHING",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(inner)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage_err)?;
         Ok(())
     }
 

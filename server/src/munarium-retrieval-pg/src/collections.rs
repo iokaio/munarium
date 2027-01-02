@@ -16,6 +16,7 @@
 //! each execution anew (`plan_cache_mode`).
 //! Inserts route each row directly. The inner ts_stat query uses a literal.
 
+use crate::decisions::SearchedVersion;
 use crate::EMBED_DIMS;
 use crate::{local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
 use munarium_core::retrieval::{
@@ -1132,12 +1133,24 @@ impl PgRetrieval {
         if exists {
             self.assert_build_retention(&mut tx, collection_id, &exclusions)
                 .await?;
+            self.complete_rows(&mut tx, collection_id, &index_id)
+                .await?;
             tx.commit().await.map_err(storage_err)?;
             timer.reuse_sources();
         } else {
+            let unchanged = self
+                .adopt_base(&mut tx, collection_id, &index_id, &manifest)
+                .await?;
+            if !unchanged.is_empty() {
+                self.keep_source_outcomes(&mut tx, &index_id).await?;
+            }
             let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
             let mut batch = ChunkBatch::default();
             for row in &sources {
+                if unchanged.contains(row.get::<&str, _>("source_id")) {
+                    timer.keep_source();
+                    continue;
+                }
                 timer.begin_source();
                 let source = crate::direct::PreparedSource {
                     source_id: row.get("source_id"),
@@ -1324,9 +1337,16 @@ impl PgRetrieval {
     pub async fn verify_collection_index(&self, index_id: &str) -> Result<serde_json::Value> {
         let (collection, coverage) = self.coverage_with_collection(index_id).await?;
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
+            "SELECT COUNT(*) FROM collection_chunks c
+              WHERE c.tenant_id = $1 AND c.collection_id = $3
+                AND c.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id
+                       AND c.index_version_id <> $2)",
         )
-        .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id)
+        .persistent(munarium_store_pg::session::named())
+        .bind(&self.tenant_id)
         .bind(index_id)
         .bind(&collection)
         .fetch_one(&self.pool)
@@ -1347,9 +1367,20 @@ impl PgRetrieval {
             )));
         }
         let first: String = sqlx::query_scalar(
-            "SELECT text FROM collection_chunks
-              WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3
-              ORDER BY chunk_id LIMIT 1",
+            "(SELECT c.text, c.chunk_id FROM collection_chunks c
+               WHERE c.tenant_id = $1 AND c.index_version_id = $2 AND c.collection_id = $3
+               ORDER BY c.chunk_id LIMIT 1)
+             UNION ALL
+             (SELECT c.text, c.chunk_id FROM collection_chunks c
+               WHERE c.tenant_id = $1 AND c.collection_id = $3
+                 AND c.index_version_id = (
+                     SELECT b.base_index_version_id FROM index_version_bases b
+                      WHERE b.tenant_id = $1 AND b.index_version_id = $2)
+                 AND NOT EXISTS (
+                     SELECT FROM index_version_replaced r
+                      WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id)
+               ORDER BY c.chunk_id LIMIT 1)
+             ORDER BY chunk_id LIMIT 1",
         )
         .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
@@ -1364,9 +1395,14 @@ impl PgRetrieval {
             .collect::<Vec<_>>()
             .join(" ");
         let hits: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks
-              WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $4
-                AND ts @@ plainto_tsquery('english', $3)",
+            "SELECT COUNT(*) FROM collection_chunks c
+              WHERE c.tenant_id = $1 AND c.collection_id = $4
+                AND c.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id
+                       AND c.index_version_id <> $2)
+                AND c.ts @@ plainto_tsquery('english', $3)",
         )
         .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
@@ -1407,118 +1443,80 @@ impl PgRetrieval {
         collection_id: &str,
         keep: u32,
     ) -> Result<u64> {
-        // The retiring versions' number-form rows go with their chunks.
-        sqlx::query(
-            r#"
-            DELETE FROM index_number_lexemes
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+        // A build that reads from one of these versions holds its row until it
+        // commits. Such a version waits for the next clean-up.
+        let old: Vec<String> = sqlx::query_scalar(
+            "SELECT v.id FROM index_versions v
+              WHERE v.tenant_id = $1 AND v.collection_id = $2 AND NOT v.active
+                AND v.id IN (
+                    SELECT id FROM index_versions
+                     WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                       AND id NOT IN (
+                           -- ClearView IR-4: the enrolled semantic index and the
+                           -- prior approved index rollback restores are kept.
+                           SELECT p FROM collection_inference_bindings b,
+                                  unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                            WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
+                     ORDER BY built_at DESC OFFSET $3)
+              ORDER BY v.id
+                FOR UPDATE SKIP LOCKED",
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(storage_err)?;
-        // The retiring versions' lexeme statistics go with their chunks.
-        sqlx::query(
-            r#"
-            DELETE FROM index_lexeme_frequency
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+        // A base stays while a version that is not retired reads from it.
+        let retiring: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM unnest($2::text[]) AS id
+              WHERE NOT EXISTS (
+                  SELECT FROM index_version_bases b
+                   WHERE b.tenant_id = $1 AND b.base_index_version_id = id
+                     AND b.index_version_id <> ALL($2))",
         )
         .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(keep as i64)
-        .execute(&mut *tx)
+        .bind(&old)
+        .fetch_all(&mut *tx)
         .await
         .map_err(storage_err)?;
-        // A retired semantic index's companion vectors go with its chunks.
         sqlx::query(
-            r#"
-            DELETE FROM semantic_chunk_vectors
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+            "DELETE FROM index_version_bases
+              WHERE tenant_id = $1 AND index_version_id = ANY($2)",
         )
         .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(keep as i64)
+        .bind(&retiring)
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
-        // Other semantic dimensions use the companion table from migration 0091.
-        sqlx::query(
-            r#"
-            DELETE FROM semantic_chunk_vectors_any
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(keep as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
+        // Word statistics, number forms and semantic vectors go with the
+        // passages that they come from.
+        for table in [
+            "index_number_lexemes",
+            "index_lexeme_frequency",
+            "semantic_chunk_vectors",
+            "semantic_chunk_vectors_any",
+        ] {
+            sqlx::query(&format!(
+                "DELETE FROM {table}
+                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = ANY($3)"
+            ))
+            .persistent(munarium_store_pg::session::named())
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(&retiring)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
         let retired = sqlx::query(
-            r#"
-            DELETE FROM collection_chunks
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
-                SELECT id FROM index_versions
-                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
-                   AND id NOT IN (
-                       -- ClearView IR-4: the enrolled semantic index and the
-                       -- prior approved index rollback restores are kept.
-                       SELECT p FROM collection_inference_bindings b,
-                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
-                 ORDER BY built_at DESC OFFSET $3
-             )
-            "#,
+            "DELETE FROM collection_chunks
+              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = ANY($3)",
         )
         .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
-        .bind(keep as i64)
+        .bind(&retiring)
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
@@ -1604,7 +1602,7 @@ impl PgRetrieval {
     ) -> Result<(String, i64)> {
         self.resolve_collection_index(collection_id, index_version)
             .await
-            .map(|(id, watermark, _)| (id, watermark))
+            .map(|version| (version.id, version.watermark))
     }
 
     /// Also resolves whether a hash read must replay an immutable version.
@@ -1612,40 +1610,34 @@ impl PgRetrieval {
         &self,
         collection_id: &str,
         index_version: Option<&str>,
-    ) -> Result<(String, i64, bool)> {
-        let resolved: Option<(String, i64, bool)> = match index_version {
-            Some(id) => {
-                let row = sqlx::query(
-                    "SELECT id, watermark_seq FROM index_versions
-                      WHERE tenant_id = $1 AND id = $2 AND collection_id = $3",
-                )
-                .bind(&self.tenant_id)
-                .bind(id)
-                .bind(collection_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?;
-                row.map(|r| (r.get("id"), r.get("watermark_seq"), true))
-            }
-            None => {
-                let row = sqlx::query(
-                    "SELECT v.id, v.watermark_seq, EXISTS (
-                                SELECT 1 FROM collection_inference_bindings b
-                                 WHERE b.tenant_id = v.tenant_id AND b.collection_id = v.collection_id
-                                   AND b.state = 'rolled_back' AND b.prior_index_id = v.id
-                            ) AS restored
-                       FROM index_versions v
-                      WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
-                )
-                .bind(&self.tenant_id)
-                .bind(collection_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?;
-                row.map(|r| (r.get("id"), r.get("watermark_seq"), r.get("restored")))
-            }
-        };
-        let Some(resolved) = resolved else {
+    ) -> Result<SearchedVersion> {
+        let row = match index_version {
+            Some(id) => sqlx::query(
+                "SELECT id AS version_id, watermark_seq, true AS exact_hash,
+                        passage_base(tenant_id, id) AS base_id
+                   FROM index_versions
+                  WHERE tenant_id = $1 AND id = $2 AND collection_id = $3",
+            )
+            .bind(&self.tenant_id)
+            .bind(id)
+            .bind(collection_id),
+            None => sqlx::query(
+                "SELECT v.id AS version_id, v.watermark_seq, EXISTS (
+                            SELECT 1 FROM collection_inference_bindings b
+                             WHERE b.tenant_id = v.tenant_id AND b.collection_id = v.collection_id
+                               AND b.state = 'rolled_back' AND b.prior_index_id = v.id
+                        ) AS exact_hash,
+                        passage_base(v.tenant_id, v.id) AS base_id
+                   FROM index_versions v
+                  WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
+            )
+            .bind(&self.tenant_id)
+            .bind(collection_id),
+        }
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        let Some(resolved) = row.as_ref().and_then(SearchedVersion::from_row) else {
             if index_version.is_none() {
                 self.assert_scope_readable("collection", collection_id)
                     .await?;
@@ -1655,7 +1647,7 @@ impl PgRetrieval {
                 id: collection_id.to_string(),
             });
         };
-        self.assert_collection_version_readable(collection_id, &resolved.0)
+        self.assert_collection_version_readable(collection_id, &resolved.id)
             .await?;
         Ok(resolved)
     }
@@ -1748,16 +1740,20 @@ impl PgRetrieval {
             }
         };
         let query: &str = plan.original.as_str();
-        let (index_id, watermark, exact_hash) = match decided {
-            Some(decided) => {
-                let (id, watermark, exact_hash) = decided.resolve()?;
-                (id.to_owned(), watermark, exact_hash)
-            }
+        let version = match decided {
+            Some(decided) => decided.version()?.clone(),
             None => {
                 self.resolve_collection_index(collection_id, index_version)
                     .await?
             }
         };
+        let versions = version.with_passages();
+        let SearchedVersion {
+            id: index_id,
+            watermark,
+            exact_hash,
+            ..
+        } = version;
 
         let expanded_query: &str = plan.expanded.as_str();
         let expansion_weight = plan.expansion_weight;
@@ -1840,7 +1836,12 @@ impl PgRetrieval {
                                 OR (rules.marker IS NOT NULL AND strpos(lower(c.text), rules.marker) > 0)
                         ), 1.0::double precision))::real AS rank
                    FROM collection_chunks c, q
-                  WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+                  WHERE c.tenant_id = $1 AND c.collection_id = $2
+                    AND c.index_version_id = ANY($11)
+                    AND NOT EXISTS (
+                        SELECT FROM index_version_replaced r
+                         WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                           AND c.index_version_id <> $3)
                     AND ($10::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$10)))
                     AND c.ts @@ q.candidates
                   ORDER BY rank DESC, c.chunk_id LIMIT $7",
@@ -1855,6 +1856,7 @@ impl PgRetrieval {
         .bind(&demotions_json)
         .bind(&candidates)
         .bind(sources.map(|filter| &filter.0))
+        .bind(&versions)
         };
         let candidate = match (&self.replicas, decided.and_then(|d| d.position.as_ref())) {
             (Some(reads), Some(position))
@@ -1921,12 +1923,12 @@ impl PgRetrieval {
                     // graph. Break ties before LIMIT so replay selects the same
                     // candidate set even when adjacent versions change.
                     let tx = self.pool.begin().await.map_err(storage_err)?;
-                    (tx, "(embedding <=> $4) + 0, chunk_id")
+                    (tx, "(c.embedding <=> $4) + 0, c.chunk_id")
                 } else {
                     let tx = self
                         .graph_search(prepared.vector_candidates, ITERATIVE_SCAN)
                         .await?;
-                    (tx, "embedding <=> $4")
+                    (tx, "c.embedding <=> $4")
                 };
                 // Apply runbook content penalties to the selected pool.
                 let sql = format!(
@@ -1947,12 +1949,16 @@ impl PgRetrieval {
                                         AND strpos(lower(candidates.text), rules.marker) > 0)
                             ), 0.0::double precision) AS distance
                        FROM (
-                            SELECT chunk_id, source_id, source_hash, text, ts,
-                                   (embedding <=> $4) AS raw_distance
-                              FROM collection_chunks
-                             WHERE tenant_id = $1 AND collection_id = $2
-                               AND index_version_id = $3
-                               AND ($7::jsonb IS NULL OR source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
+                            SELECT c.chunk_id, c.source_id, c.source_hash, c.text, c.ts,
+                                   (c.embedding <=> $4) AS raw_distance
+                              FROM collection_chunks c
+                             WHERE c.tenant_id = $1 AND c.collection_id = $2
+                               AND c.index_version_id = ANY($8)
+                               AND NOT EXISTS (
+                                   SELECT FROM index_version_replaced r
+                                    WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                                      AND c.index_version_id <> $3)
+                               AND ($7::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
                              ORDER BY {order}
                              LIMIT $5
                        ) AS candidates
@@ -1967,6 +1973,7 @@ impl PgRetrieval {
                     .bind(prepared.vector_candidates)
                     .bind(&demotions_json)
                     .bind(sources.map(|filter| &filter.0))
+                    .bind(&versions)
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage_err)?;
@@ -2156,11 +2163,16 @@ impl PgRetrieval {
     pub async fn record_number_lexemes(&self, collection_id: &str, index_id: &str) -> Result<()> {
         let literal = |value: &str| value.replace('\'', "''");
         let inner = format!(
-            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
-             AND index_version_id = '{}'",
-            literal(&self.tenant_id),
+            "SELECT c.ts FROM collection_chunks c
+              WHERE c.tenant_id = '{tenant}' AND c.collection_id = '{}'
+                AND c.index_version_id = ANY(ARRAY['{version}', (SELECT passage_base('{tenant}', '{version}'))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = '{tenant}' AND r.index_version_id = '{version}' AND r.source_id = c.source_id
+                       AND c.index_version_id <> '{version}')",
             literal(collection_id),
-            literal(index_id)
+            tenant = literal(&self.tenant_id),
+            version = literal(index_id),
         );
         sqlx::query(
             "WITH inserted AS (
@@ -2186,47 +2198,11 @@ impl PgRetrieval {
         Ok(())
     }
 
-    /// Capture an index version's lexeme document frequencies with
-    /// `ts_stat` (every lexeme in at least max(2, 1%) of its chunks, plus the
-    /// '' sentinel carrying the chunk count). Idempotent: existing rows are
-    /// kept. `ts_stat` takes its inner query as text, so the three ids are
-    /// embedded as escaped literals — they are internal identifiers, never
-    /// caller input, and the literal is a bound parameter, not spliced SQL.
+    /// Capture an index version's lexeme document frequencies. Idempotent.
     pub async fn record_lexeme_frequency(&self, collection_id: &str, index_id: &str) -> Result<()> {
-        let literal = |value: &str| value.replace('\'', "''");
-        let inner = format!(
-            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
-             AND index_version_id = '{}'",
-            literal(&self.tenant_id),
-            literal(collection_id),
-            literal(index_id)
-        );
-        sqlx::query(
-            "WITH total AS (
-                    SELECT count(*)::int AS n FROM collection_chunks
-                     WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
-                 ), inserted AS (
-                    INSERT INTO index_lexeme_frequency
-                        (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                    SELECT $1, $2, $3, s.word, s.ndoc, total.n
-                      FROM ts_stat($4::text) AS s, total
-                     WHERE s.ndoc >= GREATEST(2, total.n / 100)
-                    ON CONFLICT DO NOTHING
-                 )
-                 INSERT INTO index_lexeme_frequency
-                     (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
-                 SELECT $1, $2, $3, '', 0, total.n FROM total
-                 ON CONFLICT DO NOTHING",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(&inner)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        Ok(())
+        let mut db = self.pool.acquire().await.map_err(storage_err)?;
+        self.record_lexeme_frequency_in(&mut db, collection_id, index_id)
+            .await
     }
 
     /// Multi-collection search: each collection is searched on its own index

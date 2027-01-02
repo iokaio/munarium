@@ -632,7 +632,7 @@ async fn execute(
                             sync_collection_sources(state, tenant, &retrieval, &info.id, col).await?;
                         }
                         let (retrieval, max_chars) = build_recipe(&col.shape);
-                        retrieval.build_collection_index(&info.id, max_chars, watermark, false)
+                        state.storing_changes(retrieval).await?.build_collection_index(&info.id, max_chars, watermark, false)
                             .await
                             .map(|iv| serde_json::json!({ "index_version": iv.id, "watermark": iv.event_watermark }))
                     }.await,

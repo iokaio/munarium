@@ -2,7 +2,9 @@
 
 **Policy:** no munarium-server API can delete index data — anywhere, under any
 role. Runbook removal is soft (visibility only); `retireOld` reclaims only
-*inactive* index versions' chunks and keeps manifests. This document is the
+*inactive* index versions' chunks that no other version
+[still reads](../guides/datastore.md#changed-passages-in-postgresql), and keeps
+manifests. This document is the
 sanctioned procedure to physically remove a collection's PostgreSQL index
 partition, and it is
 a manual PostgreSQL-administrator operation gated by your change-control

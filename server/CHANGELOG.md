@@ -85,6 +85,14 @@ for registry availability, digests and public signing instructions. The detailed
   a second one on the same directory no longer starts in Datastore mode.
   In the embedded library, `L1Cache::reconcile_startup` keeps complete
   artifacts and takes the directory for one process.
+- A new version of a collection with 500,000 passages or more now stores only
+  the passages of changed documents in PostgreSQL and reads the others from an
+  older version. Such a build no longer reads unchanged documents again.
+  `MUNARIUM_INDEX_CHANGED_ROWS_FROM` sets another size or `off`. Builds store
+  complete versions while an older Server is live. Read
+  [Changed passages in PostgreSQL](docs/guides/datastore.md#changed-passages-in-postgresql)
+  before you return to an older release. Migration 0154 adds the two tables
+  that name the older version and the replaced documents.
 
 - Open datastore indexes now use much less memory. Text and full
   vectors stay in the local files, and a short copy of the vectors in memory

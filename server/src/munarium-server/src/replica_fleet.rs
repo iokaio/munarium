@@ -68,6 +68,8 @@ pub const CAP_CONSOLE_SESSIONS: &str = "console-sessions";
 const CAP_VOCABULARY: &str = "indexed-vocabulary";
 /// This build searches an index that consists of several artifacts.
 const CAP_INDEX_PARTS: &str = "index-parts";
+/// This build reads versions that hold only the passages of changed documents.
+const CAP_CHANGED_ROWS: &str = "index-changed-rows";
 /// Reported when a tenant has a quota and this replica runs without the
 /// setting that names its operator.
 pub(crate) const QUOTA_SETTING_MISSING: &str = "quota-setting-missing";
@@ -167,6 +169,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
     let mut caps = vec![
         CAP_VOCABULARY.to_owned(),
         CAP_INDEX_PARTS.to_owned(),
+        CAP_CHANGED_ROWS.to_owned(),
         crate::document_adoption::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::TRACKING.to_owned(),
@@ -332,6 +335,12 @@ pub(crate) async fn vocabulary_obstacle<'e>(
 pub(crate) async fn index_parts_obstacle(state: &AppState) -> Result<Option<String>> {
     let known = known(state).await?;
     Ok(known.obstacle(&state.fleet.replica_id, CAP_INDEX_PARTS))
+}
+
+/// Why every version must hold all its passages, or `None`.
+pub(crate) async fn changed_rows_obstacle(state: &AppState) -> Result<Option<String>> {
+    let known = known(state).await?;
+    Ok(known.obstacle(&state.fleet.replica_id, CAP_CHANGED_ROWS))
 }
 
 /// The replicas sharing this replica's database and environment. The
@@ -1105,6 +1114,7 @@ mod pg_tests {
             [
                 CAP_VOCABULARY,
                 CAP_INDEX_PARTS,
+                CAP_CHANGED_ROWS,
                 crate::document_adoption::CAPABILITY,
                 munarium_store_pg::original_writers::CAPABILITY,
                 munarium_store_pg::original_writers::TRACKING

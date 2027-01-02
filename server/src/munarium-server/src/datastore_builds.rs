@@ -247,6 +247,32 @@ impl AppState {
         }
         Ok(ctx)
     }
+
+    /// `retrieval` for a build of a collection index. The new version stores
+    /// only the passages of changed documents while every Server that may
+    /// serve requests can read such a version. An older one would answer from
+    /// the changed documents alone.
+    pub(crate) async fn storing_changes(
+        &self,
+        retrieval: munarium_retrieval::Retrieval,
+    ) -> Result<munarium_retrieval::Retrieval> {
+        let mut from = munarium_retrieval::changed_rows_from(
+            std::env::var("MUNARIUM_INDEX_CHANGED_ROWS_FROM")
+                .ok()
+                .as_deref(),
+        )?;
+        if from.is_some() {
+            let obstacle = match crate::replica_fleet::changed_rows_obstacle(self).await {
+                Ok(obstacle) => obstacle,
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(reason) = obstacle {
+                tracing::info!(%reason, "this build stores every passage of the version");
+                from = None;
+            }
+        }
+        Ok(retrieval.with_changed_rows_from(from))
+    }
 }
 
 fn mirror_context(

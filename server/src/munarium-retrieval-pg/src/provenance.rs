@@ -406,21 +406,27 @@ impl PgRetrieval {
         self.assert_sources_readable(&source_ids).await?;
 
         // Table names are constants chosen by the registered version's scope.
-        let table = if collection.is_some() {
-            "collection_chunks"
+        // A document of a collection has all its rows in one version: in its
+        // own, or in the base if it did not change.
+        let (table, version, collection_filter) = if collection.is_some() {
+            (
+                "collection_chunks",
+                "(SELECT CASE WHEN b.base_index_version_id IS NULL OR EXISTS (
+                             SELECT FROM index_version_replaced r
+                              WHERE r.tenant_id=$1 AND r.index_version_id=$2 AND r.source_id=$3)
+                         THEN $2 ELSE b.base_index_version_id END
+                    FROM (SELECT) one LEFT JOIN index_version_bases b
+                      ON b.tenant_id=$1 AND b.index_version_id=$2)",
+                "AND c.collection_id=$5",
+            )
         } else {
-            "index_chunks"
-        };
-        let collection_filter = if collection.is_some() {
-            "AND c.collection_id=$5"
-        } else {
-            ""
+            ("index_chunks", "$2", "")
         };
         let query = format!(
             "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
              FROM {table} c
              LEFT JOIN chunk_provenance p USING (tenant_id, index_version_id, chunk_id)
-             WHERE c.tenant_id=$1 AND c.index_version_id=$2 AND c.source_id=$3 AND c.ordinal>$4
+             WHERE c.tenant_id=$1 AND c.index_version_id={version} AND c.source_id=$3 AND c.ordinal>$4
              {collection_filter} ORDER BY c.ordinal LIMIT 256"
         );
         let mut extraction_gaps = 0;
@@ -478,11 +484,15 @@ impl PgRetrieval {
             }
         }
         let total_query = format!(
-            "SELECT count(*) FROM {table} WHERE tenant_id=$1 AND index_version_id=$2{}",
+            "SELECT count(*) FROM {table} c WHERE c.tenant_id=$1 AND {}",
             if collection.is_some() {
-                " AND collection_id=$3"
+                "c.collection_id=$3 AND c.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
+                 AND NOT EXISTS (
+                     SELECT FROM index_version_replaced r
+                      WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id
+                        AND c.index_version_id <> $2)"
             } else {
-                ""
+                "c.index_version_id=$2"
             }
         );
         let mut total = sqlx::query_scalar(&total_query)
@@ -534,13 +544,21 @@ impl PgRetrieval {
 
     pub async fn enrich_chunk_provenance(&self, index: &str, hits: &mut [SearchHit]) -> Result<()> {
         let ids: Vec<&str> = hits.iter().map(|h| h.chunk_id.as_str()).collect();
+        let sources: Vec<&str> = hits.iter().map(|h| h.source_id.as_str()).collect();
         let rows = sqlx::query(
-            "SELECT chunk_id, source_path, metadata FROM chunk_provenance
-            WHERE tenant_id = $1 AND index_version_id = $2 AND chunk_id = ANY($3)",
+            "SELECT p.chunk_id, p.source_path, p.metadata
+               FROM unnest($3::text[], $4::text[]) AS h(chunk_id, source_id)
+               JOIN chunk_provenance p
+                 ON p.tenant_id = $1 AND p.chunk_id = h.chunk_id
+                AND p.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
+              WHERE p.index_version_id = $2 OR NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = h.source_id)",
         )
         .bind(&self.tenant_id)
         .bind(index)
         .bind(ids)
+        .bind(sources)
         .fetch_all(self.pool())
         .await
         .map_err(storage_err)?;
@@ -573,7 +591,13 @@ impl PgRetrieval {
         ids: &[String],
     ) -> Result<HashMap<String, String>> {
         let rows: Vec<(String, String)> = if let Some(collection) = collection {
-            sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id=$3 AND source_id=ANY($4)")
+            sqlx::query_as("SELECT DISTINCT c.source_id, c.source_hash FROM collection_chunks c
+                WHERE c.tenant_id=$1 AND c.collection_id=$2 AND c.source_id=ANY($4)
+                  AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
+                  AND NOT EXISTS (
+                      SELECT FROM index_version_replaced r
+                       WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                         AND c.index_version_id <> $3)")
                 .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
         } else {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM index_chunks WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=ANY($3)")

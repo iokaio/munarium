@@ -50,6 +50,7 @@
 
 pub mod backfill;
 pub mod build_metrics;
+pub use munarium_retrieval_pg::changed_rows::changed_rows_from;
 /// The decisions of a request, read in one statement.
 pub use munarium_retrieval_pg::decisions;
 pub use munarium_retrieval_pg::ListedCollection;
@@ -363,6 +364,12 @@ impl Retrieval {
     /// serving and activation policy.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
         self.pg = self.pg.with_exact_spans(max_chars);
+        self
+    }
+
+    /// As [`munarium_retrieval_pg::PgRetrieval::with_changed_rows_from`].
+    pub fn with_changed_rows_from(mut self, passages: Option<u64>) -> Self {
+        self.pg = self.pg.with_changed_rows_from(passages);
         self
     }
 

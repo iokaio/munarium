@@ -808,8 +808,13 @@ async fn collection_action_plan(
             ));
         }
         let documents: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT source_id) FROM collection_chunks
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
+            "SELECT count(DISTINCT c.source_id) FROM collection_chunks c
+              WHERE c.tenant_id = $1 AND c.collection_id = $2
+                AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                       AND c.index_version_id <> $3)",
         )
         .persistent(munarium_store_pg::session::named())
         .bind(tenant)

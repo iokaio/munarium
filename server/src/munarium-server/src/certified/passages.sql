@@ -16,7 +16,10 @@ JOIN collection_sources b ON b.tenant_id=$1 AND b.collection_id=p.collection_id 
 JOIN sources s ON s.tenant_id=$1 AND s.source_id=p.source_id
     AND s.filename=p.source_path AND s.content_hash=p.source_hash
 JOIN collection_chunks k ON k.tenant_id=$1 AND k.collection_id=p.collection_id
-    AND k.index_version_id=p.index_version AND k.chunk_id=p.chunk_id
+    AND k.index_version_id=ANY(ARRAY[p.index_version,(SELECT passage_base($1,p.index_version))]) AND k.chunk_id=p.chunk_id
+    AND (k.index_version_id=p.index_version OR NOT EXISTS (
+        SELECT FROM index_version_replaced x
+         WHERE x.tenant_id=$1 AND x.index_version_id=p.index_version AND x.source_id=p.source_id))
     AND k.source_id=p.source_id AND k.source_hash=p.source_hash AND k.text=p.body
 LEFT JOIN source_retention r ON r.tenant_id=$1 AND r.source_id=p.source_id
 WHERE k.collection_id = ANY($3::text[])

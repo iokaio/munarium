@@ -179,6 +179,7 @@ settings! {
         PDF_EXTRACTION_DEFERRED: Choice, "skip", Value, "Action when isolated extraction defers a PDF.";
     }
     "Indexing and datastore" => {
+        INDEX_CHANGED_ROWS_FROM: CountOrOff, "500000", Value, "Passages of an index from which a new version stores only its changed documents in PostgreSQL and reads the others from an older version. Off stores every version completely.";
         INDEX_RECIPE: Choice, "legacy", Value, "Selects the index recipe and explicit extraction-reuse version.";
         RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
         DATASTORE_DIRECT_SPOOL: Choice, "off", Value, "Enables a bounded staging spool for direct Datastore builds.";

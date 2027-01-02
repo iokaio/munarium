@@ -66,8 +66,39 @@ pub struct IndexDecision {
     scope_denied: bool,
     /// The decision for the version this search reads.
     version_denied: bool,
-    /// Identifier, watermark and whether a hash read must be exact.
-    version: Option<(String, i64, bool)>,
+    version: Option<SearchedVersion>,
+}
+
+/// The index version that a search reads.
+#[derive(Clone)]
+pub(crate) struct SearchedVersion {
+    pub id: String,
+    /// The older version whose passages it reads beside its own.
+    base: Option<String>,
+    pub watermark: i64,
+    /// Whether a hash read must be exact.
+    pub exact_hash: bool,
+}
+
+impl SearchedVersion {
+    /// From `version_id`, `base_id`, `watermark_seq` and `exact_hash`.
+    pub fn from_row(row: &sqlx::postgres::PgRow) -> Option<Self> {
+        Some(Self {
+            id: row.get::<Option<String>, _>("version_id")?,
+            base: row.get("base_id"),
+            watermark: row.get("watermark_seq"),
+            exact_hash: row.get("exact_hash"),
+        })
+    }
+
+    /// Every version whose rows the search reads. Bind this list: the planner
+    /// then knows how many rows each version has. See [`crate::changed_rows`].
+    pub fn with_passages(&self) -> Vec<String> {
+        std::iter::once(&self.id)
+            .chain(&self.base)
+            .cloned()
+            .collect()
+    }
 }
 
 impl IndexDecision {
@@ -85,14 +116,16 @@ impl IndexDecision {
     /// The version, its watermark and whether a hash read must be exact, with
     /// the refusals of a separate read of the version.
     pub fn resolve(&self) -> Result<(&str, i64, bool)> {
+        self.version()
+            .map(|version| (version.id.as_str(), version.watermark, version.exact_hash))
+    }
+
+    pub(crate) fn version(&self) -> Result<&SearchedVersion> {
         self.assert_readable()?;
-        match &self.version {
-            Some((id, watermark, exact)) => Ok((id, *watermark, *exact)),
-            None => Err(KernelError::NotFound {
-                kind: "index",
-                id: self.collection_id.clone(),
-            }),
-        }
+        self.version.as_ref().ok_or_else(|| KernelError::NotFound {
+            kind: "index",
+            id: self.collection_id.clone(),
+        })
     }
 }
 
@@ -121,6 +154,8 @@ impl PgRetrieval {
                          ELSE pinned.watermark_seq END AS watermark_seq,
                     $4::text IS NOT NULL OR COALESCE(b.state = 'rolled_back'
                         AND b.prior_index_id = active.id, false) AS exact_hash,
+                    passage_base($1, CASE WHEN $4::text IS NULL THEN active.id
+                                          ELSE pinned.id END) AS base_id,
                     pinned.id IS NOT NULL AND collection_retention_denied(
                         $1, c.id, pinned.manifest->'retention_exclusions') AS pinned_denied,
                     COALESCE(v.revision, 0) AS vocabulary_revision,
@@ -198,7 +233,6 @@ impl PgRetrieval {
             }
             let info = row_to_info(row);
             let scope_denied = row.get("scope_denied");
-            let version: Option<String> = row.get("version_id");
             decisions.collections[row.get::<i64, _>("position") as usize - 1].push(
                 CollectionDecision {
                     index: IndexDecision {
@@ -210,8 +244,7 @@ impl PgRetrieval {
                             Some(_) => row.get("pinned_denied"),
                             None => scope_denied,
                         },
-                        version: version
-                            .map(|id| (id, row.get("watermark_seq"), row.get("exact_hash"))),
+                        version: SearchedVersion::from_row(row),
                     },
                     info,
                     vocabulary: VocabularyState {

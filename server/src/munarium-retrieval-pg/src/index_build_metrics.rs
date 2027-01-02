@@ -228,6 +228,13 @@ impl<'a> IndexBuildTimer<'a> {
         }
     }
 
+    /// A source whose passages the version reads from its base.
+    pub(crate) fn keep_source(&mut self) {
+        if let Some(m) = &mut self.0 {
+            m.sources.reused += 1;
+        }
+    }
+
     pub(crate) fn begin_source(&mut self) {
         self.phase(IndexBuildPhase::Fetch);
         if let Some(m) = &mut self.0 {
@@ -296,7 +303,8 @@ impl<'a> IndexBuildTimer<'a> {
                 Ok(_) if m.sources.deferred > 0 => Deferred,
                 Ok(_)
                     if m.sources.intended > 0
-                        && m.sources.indexed + m.sources.cache_hit == m.sources.intended =>
+                        && m.sources.indexed + m.sources.cache_hit + m.sources.reused
+                            == m.sources.intended =>
                 {
                     Completed
                 }

@@ -192,7 +192,9 @@ async fn execute_direct_job(
     spool: Option<(DirectSpoolLimits, Arc<DirectAttempt>)>,
 ) -> Result<serde_json::Value> {
     let watermark = job.params["watermark_seq"].as_u64().unwrap_or(0);
-    let retrieval = state.retrieval_for(&job.tenant_id)?;
+    let retrieval = state
+        .storing_changes(state.retrieval_for(&job.tenant_id)?)
+        .await?;
     let (retrieval, max_chars, exact) = job_build_recipe(retrieval, job)?;
     let (retrieval, spool) = match spool {
         Some((limits, guard)) => (retrieval.with_direct_guard(guard), Some(limits)),

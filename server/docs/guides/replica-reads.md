@@ -63,7 +63,8 @@ GRANT USAGE ON SCHEMA replica_ops TO replica_reader;
 GRANT EXECUTE ON FUNCTION replica_ops.receiver() TO replica_reader;
 RESET ROLE;
 GRANT USAGE ON SCHEMA public TO replica_reader;
-GRANT SELECT ON public.collection_chunks, public.replica_history TO replica_reader;
+GRANT SELECT ON public.collection_chunks, public.index_version_replaced,
+    public.replica_history TO replica_reader;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO app_primary;
 ALTER ROLE replica_reader SET default_transaction_read_only = on;
 COMMIT;
@@ -133,7 +134,8 @@ REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system(),
     pg_catalog.pg_control_checkpoint() FROM replica_observer;
 REVOKE pg_read_all_stats FROM replica_observer;
 DROP ROLE replica_observer;
-REVOKE SELECT ON public.collection_chunks, public.replica_history FROM replica_reader;
+REVOKE SELECT ON public.collection_chunks, public.index_version_replaced,
+    public.replica_history FROM replica_reader;
 REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM app_primary;
 COMMIT;
 ```

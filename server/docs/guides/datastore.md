@@ -1354,6 +1354,44 @@ Consequences for operation:
 - **Bounded sealing** (`MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES`) always makes one
   complete artifact.
 
+### Changed passages in PostgreSQL
+
+PostgreSQL holds the passages of each index version, also in Datastore mode.
+From 500,000 passages on, a new version of a collection stores only the
+passages of new and changed documents. It reads all others from an older
+version that has all its passages, its base. Searches, verification, exports
+and certified answers read both, so a version answers as if it were complete.
+A build in PostgreSQL also skips reading the unchanged documents again. A
+direct build still reads them.
+
+`MUNARIUM_INDEX_CHANGED_ROWS_FROM` sets another number of passages, and `off`
+stores every version completely. A build stores a complete version by itself
+when more than 30 % of the documents or passages changed, when the base holds a
+document that was denied since, when the base was read with other settings, and
+for semantic indexes.
+
+- **Retiring.** The `retireOld` step keeps the passages of a base while a
+  version that is not retired reads them. They go with a later run, after a
+  complete version is active.
+- **Updates.** Builds store changes only while every live Server of the
+  deployment reports that it can read them. During a rolling update from 1.6.0
+  each version is therefore complete, and the log says why.
+- **Going back to an older release.** An older Server would find only the
+  changed documents of such a version. Before you return, set
+  `MUNARIUM_INDEX_CHANGED_ROWS_FROM=off` and build each affected collection
+  again. If its documents did not change, this copies the missing passages into
+  the active version. This query names the affected collections:
+
+  ```sql
+  SELECT v.tenant_id, v.collection_id, v.id
+    FROM index_version_bases b
+    JOIN index_versions v ON v.tenant_id = b.tenant_id AND v.id = b.index_version_id
+   WHERE v.active;
+  ```
+
+  The database refuses to delete the passages of a base that is in use, also
+  for a Server of an older release.
+
 ### Mixed-version builders: drain before switching
 
 A v1.4 builder does not take the job-row lock and does not record attempt links

@@ -112,12 +112,17 @@ impl PgRetrieval {
         index_version_id: &str,
     ) -> Result<Vec<DocumentSpan>> {
         sqlx::query_as(
-            "SELECT source_id, count(*) AS passages, min(chunk_id) AS first,
-                    max(max(chunk_id)) OVER (ORDER BY min(chunk_id)) AS last
-               FROM collection_chunks
-              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
-              GROUP BY source_id
-              ORDER BY min(chunk_id)",
+            "SELECT c.source_id, count(*) AS passages, min(c.chunk_id) AS first,
+                    max(max(c.chunk_id)) OVER (ORDER BY min(c.chunk_id)) AS last
+               FROM collection_chunks c
+              WHERE c.tenant_id = $1 AND c.collection_id = $2
+                AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                       AND c.index_version_id <> $3)
+              GROUP BY c.source_id
+              ORDER BY min(c.chunk_id)",
         )
         .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
@@ -164,8 +169,10 @@ impl PgRetrieval {
                 ),
             ),
         };
-        let page = format!(
-            "SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
+        // The rows of the version and of its base are two ordered index scans.
+        let rows = |stored: &str| {
+            format!(
+            "(SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
                     {embedding} AS embedding,
                     COALESCE(p.source_path, s.filename, c.source_id) AS source_path, p.metadata
                FROM collection_chunks c
@@ -174,11 +181,24 @@ impl PgRetrieval {
                  ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
                {vectors}
               WHERE c.tenant_id = $1 AND c.collection_id = $2
-                AND c.index_version_id = $3 AND c.chunk_id > $4
+                AND {stored} AND c.chunk_id > $4
                 AND ($6::text[] IS NULL
                      OR (c.chunk_id >= $7 AND c.chunk_id <= $8 AND c.source_id = ANY($6)))
               ORDER BY c.chunk_id
-              LIMIT $5"
+              LIMIT $5)"
+        )
+        };
+        let page = format!(
+            "{} UNION ALL {} ORDER BY chunk_id LIMIT $5",
+            rows("c.index_version_id = $3"),
+            rows(
+                "c.index_version_id = (
+                     SELECT b.base_index_version_id FROM index_version_bases b
+                      WHERE b.tenant_id = $1 AND b.index_version_id = $3)
+                 AND NOT EXISTS (
+                     SELECT FROM index_version_replaced r
+                      WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id)"
+            ),
         );
         let mut after = String::new();
         let mut stats = ExportStats {
@@ -291,6 +311,30 @@ impl PgRetrieval {
         // `from` may hold a document that was denied since. Only ids leave here.
         self.assert_collection_version_readable(collection_id, to)
             .await?;
+        // Two versions with the same base, or a version and its base, differ
+        // only in documents that one of them replaced.
+        let one_base: bool = sqlx::query_scalar(
+            "SELECT count(DISTINCT COALESCE(b.base_index_version_id, v.id)) = 1
+                    AND count(b.base_index_version_id) > 0
+               FROM index_versions v
+               LEFT JOIN index_version_bases b
+                 ON b.tenant_id = $1 AND b.index_version_id = v.id
+              WHERE v.tenant_id = $1 AND v.id IN ($2, $3)",
+        )
+        .bind(&self.tenant_id)
+        .bind(from)
+        .bind(to)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        let only = if one_base {
+            "
+                    AND c.source_id IN (
+                        SELECT r.source_id FROM index_version_replaced r
+                         WHERE r.tenant_id = $1 AND r.index_version_id IN ($3, $4))"
+        } else {
+            ""
+        };
         let passages = |version: &str| {
             format!(
                 "SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
@@ -300,7 +344,11 @@ impl PgRetrieval {
                      ON p.tenant_id = c.tenant_id AND p.index_version_id = c.index_version_id
                     AND p.chunk_id = c.chunk_id
                   WHERE c.tenant_id = $1 AND c.collection_id = $2
-                    AND c.index_version_id = {version}"
+                    AND c.index_version_id = ANY(ARRAY[{version}, (SELECT passage_base($1, {version}))])
+                    AND NOT EXISTS (
+                        SELECT FROM index_version_replaced r
+                         WHERE r.tenant_id = $1 AND r.index_version_id = {version} AND r.source_id = c.source_id
+                           AND c.index_version_id <> {version}){only}"
             )
         };
         let facts = |version: &str| {
@@ -477,7 +525,12 @@ impl PgRetrieval {
                FROM collection_chunks c
                LEFT JOIN sources s
                  ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
-              WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+              WHERE c.tenant_id = $1 AND c.collection_id = $2
+                AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
+                AND NOT EXISTS (
+                    SELECT FROM index_version_replaced r
+                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                       AND c.index_version_id <> $3)
               ORDER BY c.source_id",
         )
         .persistent(munarium_store_pg::session::named())
@@ -615,8 +668,13 @@ impl PgRetrieval {
 
         let (chunks, embedded): (i64, bool) = match &collection_id {
             Some(cid) => sqlx::query_as(
-                "SELECT count(*), count(embedding) > 0 FROM collection_chunks
-                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
+                "SELECT count(*), count(c.embedding) > 0 FROM collection_chunks c
+                  WHERE c.tenant_id = $1 AND c.collection_id = $2
+                    AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
+                    AND NOT EXISTS (
+                        SELECT FROM index_version_replaced r
+                         WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
+                           AND c.index_version_id <> $3)",
             )
             .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)

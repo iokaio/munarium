@@ -2632,6 +2632,34 @@
         "src/munarium-store-pg/migrations/0147_index_artifact_members.sql"
       ]
     },
+    "index_version_bases": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "base_index_version_id": "text"
+      },
+      "content": "Identifiers of an index version and of the older version whose passages it also reads; no chunk text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0154_index_version_bases.sql"
+      ]
+    },
+    "index_version_replaced": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "source_id": "text"
+      },
+      "content": "Identifiers of the documents whose passages an index version does not read from its base; no path or chunk text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0154_index_version_bases.sql"
+      ]
+    },
     "index_build_jobs": {
       "columns": {
         "tenant_id": "text",

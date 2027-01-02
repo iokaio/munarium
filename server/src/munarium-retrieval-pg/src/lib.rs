@@ -58,6 +58,7 @@ enum AfterBuild {
 /// Borrowed by the facade when activation is part of a larger decision.
 pub type ActivationTransaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
+pub mod changed_rows;
 mod collection_retention;
 mod collections;
 pub mod decisions;
@@ -390,6 +391,8 @@ pub struct PgRetrieval {
     extraction_reuse: bool,
     cache_defaults: Option<bool>,
     worker_defaults: Option<bool>,
+    /// Passages from which a new version stores only its changes.
+    changed_rows_from: Option<u64>,
 }
 
 impl PgRetrieval {
@@ -419,6 +422,7 @@ impl PgRetrieval {
             extraction_reuse: false,
             cache_defaults: None,
             worker_defaults: None,
+            changed_rows_from: None,
         }
     }
 
