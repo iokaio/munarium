@@ -9,7 +9,7 @@
 //! question, and putting a tenant on it would invite one tenant's operator to
 //! reason about another's capacity.
 
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
 use munarium_core::{KernelError, Result};
 
@@ -38,6 +38,63 @@ pub struct RolloutChange<'a> {
     pub prewarm_staged: bool,
     pub changed_by: &'a str,
     pub reason: Option<&'a str>,
+}
+
+/// Refuse to activate a version that has its passages only in the parts of its
+/// index, unless the collection is searched there and the parts can serve. The
+/// selector then stays as it is until the transaction ends.
+pub async fn hold_for_passages(
+    db: &mut PgConnection,
+    tenant: &str,
+    collection: &str,
+    version: &str,
+) -> Result<()> {
+    let in_parts: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM index_passage_places
+                         WHERE tenant_id = $1 AND index_version_id = $2)",
+    )
+    .bind(tenant)
+    .bind(version)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(storage_err)?;
+    if !in_parts {
+        return Ok(());
+    }
+    let serving: Option<String> = sqlx::query_scalar(
+        "SELECT serving FROM retrieval_rollout
+          WHERE tenant_id = $1 AND scope_kind = 'collection' AND scope_id = $2 FOR SHARE",
+    )
+    .bind(tenant)
+    .bind(collection)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(storage_err)?;
+    if serving.as_deref() != Some("datastore") {
+        return Err(KernelError::InvalidInput(format!(
+            "the passages of index {version} are only in the parts of its index, and collection \
+             {collection} is searched in PostgreSQL. Set the selector of the collection to \
+             datastore first"
+        )));
+    }
+    let usable: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM index_artifact_bindings b
+                          JOIN index_artifacts a USING (tenant_id, index_version_id, artifact_id)
+                         WHERE b.tenant_id = $1 AND b.index_version_id = $2
+                           AND b.slot = 'serving' AND a.state = 'verified')",
+    )
+    .bind(tenant)
+    .bind(version)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(storage_err)?;
+    match usable {
+        true => Ok(()),
+        false => Err(KernelError::InvalidInput(format!(
+            "the passages of index {version} are only in the parts of its index, and no verified \
+             artifact serves it. Build and promote its artifact first"
+        ))),
+    }
 }
 
 /// Tenant-scoped access to the rollout selector.
@@ -142,6 +199,7 @@ impl RolloutSelector {
         expected_generation: i64,
     ) -> Result<Option<RolloutEntry>> {
         validate_serving(change.serving)?;
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
         let updated = sqlx::query(
             "UPDATE retrieval_rollout
                 SET serving = $4, prewarm_staged = $5, generation = generation + 1,
@@ -158,14 +216,42 @@ impl RolloutSelector {
         .bind(change.changed_by)
         .bind(change.reason)
         .bind(expected_generation)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(storage_err)?;
 
         if updated.is_none() {
             return Ok(None);
         }
+        if scope_kind == "collection" && change.serving == "postgres" {
+            self.refuse_without_passages(&mut tx, scope_id).await?;
+        }
+        tx.commit().await.map_err(storage_err)?;
         self.get(scope_kind, scope_id).await
+    }
+
+    /// PostgreSQL cannot search a version whose passages it does not hold. The
+    /// caller has changed the selector, so that [`hold_for_passages`] waits.
+    async fn refuse_without_passages(&self, db: &mut PgConnection, collection: &str) -> Result<()> {
+        let version: Option<String> = sqlx::query_scalar(
+            "SELECT v.id FROM index_versions v
+               JOIN index_passage_places p
+                 ON p.tenant_id = v.tenant_id AND p.index_version_id = v.id
+              WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection)
+        .fetch_optional(db)
+        .await
+        .map_err(storage_err)?;
+        match version {
+            None => Ok(()),
+            Some(version) => Err(KernelError::InvalidInput(format!(
+                "PostgreSQL does not hold the passages of the active index {version}. Set \
+                 MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM=off, build collection {collection} again \
+                 with a new watermark_seq and activate that version first"
+            ))),
+        }
     }
 
     /// Every scope this tenant has routed to the datastore.

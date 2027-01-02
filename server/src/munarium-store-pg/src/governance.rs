@@ -41,7 +41,13 @@ pub async fn is_indexed(
               AND i.activated_at IS NOT NULL
               AND (c.index_version_id = $2 OR NOT EXISTS(
                       SELECT 1 FROM index_version_replaced r
-                       WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = $4)))",
+                       WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = $4)))
+             OR EXISTS(SELECT 1 FROM index_passage_places p
+                  JOIN index_versions i ON i.tenant_id = $1 AND i.id = $2
+                  JOIN index_filter_sources f ON f.tenant_id = $1 AND f.index_version_id = $2
+                 WHERE p.tenant_id = $1 AND p.index_version_id = $2 AND i.collection_id = $3
+                   AND i.activated_at IS NOT NULL AND f.source_id = $4 AND f.source_hash = $5
+                   AND f.passages > 0)",
     )
     // Plan with the collection ID, so that only its partition is locked.
     .persistent(crate::session::named())

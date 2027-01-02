@@ -406,6 +406,12 @@ impl PgRetrieval {
             .collect();
         self.assert_sources_readable(&source_ids).await?;
 
+        // The documents of a version in parts carry the numbers that its build
+        // counted from the same passages.
+        let counted = match self.in_parts(index).await? {
+            true => Some(self.counted_documents(index).await?),
+            false => None,
+        };
         let mut extraction_gaps = 0;
         let mut extraction_gap_reasons = BTreeMap::new();
         let mut invalid_sources = 0;
@@ -419,7 +425,7 @@ impl PgRetrieval {
             let mut audit = SpanAudit::default();
             let mut valid = true;
             let mut after = -1i32;
-            loop {
+            while counted.is_none() {
                 let page = match &collection {
                     Some(collection) => {
                         self.passages(collection, index)
@@ -440,8 +446,16 @@ impl PgRetrieval {
                     break;
                 }
             }
-            valid &= audit.chunks == row.get::<i64, _>("chunk_count")
-                && audit.hash() == expected_span_hash;
+            if let Some(counted) = &counted {
+                audit.chunks = row.get("chunk_count");
+                valid = counted.get(source).is_some_and(|d| {
+                    (d.source_hash.as_str(), d.source_path.as_str(), d.passages)
+                        == (hash, path, Some(audit.chunks))
+                });
+            } else {
+                valid &= audit.chunks == row.get::<i64, _>("chunk_count")
+                    && audit.hash() == expected_span_hash;
+            }
             invalid_sources += u64::from(!valid);
             extraction_gaps += u64::from(
                 row.get::<&str, _>("extraction_status") != "ok" || row.get::<bool, _>("partial"),

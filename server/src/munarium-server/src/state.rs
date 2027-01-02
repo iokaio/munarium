@@ -1372,6 +1372,7 @@ impl AppState {
         // A wrong number stops the start and not a later build.
         let set = |name: &str| std::env::var(name).ok();
         munarium_retrieval::changed_rows_from(set("MUNARIUM_INDEX_CHANGED_ROWS_FROM").as_deref())?;
+        crate::datastore_builds::passages_in_parts_from()?;
         munarium_retrieval::parts::part_passages(
             set("MUNARIUM_DATASTORE_PART_PASSAGES").as_deref(),
         )?;

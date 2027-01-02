@@ -196,7 +196,7 @@ pub(crate) async fn existing_plan(
 
 /// The verified artifact that answers for a version, or that will. Every part
 /// of it must be usable too. `in_parts` passes over a complete artifact.
-async fn usable(
+pub(crate) async fn usable(
     ctx: &MirrorContext,
     index_version_id: &str,
     in_parts: bool,

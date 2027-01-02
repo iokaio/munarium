@@ -29,6 +29,12 @@ for registry availability, digests and public signing instructions. The detailed
   in the background while requests go on. It begins when no older Server is left.
   `MUNARIUM_SESSION_TURN_RANGE` sets the width of a range.
 
+- The passages of very large collections can be only in the parts of their index,
+  and no longer in PostgreSQL. `MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM` sets the
+  size from which a queued build does this. It is off by default and needs
+  `MUNARIUM_RECOVERY_WINDOW_DAYS` and an object store for the parts. See
+  [Passages only in the parts of an index](docs/guides/datastore.md#passages-only-in-the-parts-of-an-index).
+
 - Separate Servers can now hold the search indexes. Set
   `MUNARIUM_SERVER_ROLE=search` on them and `serving` on the Servers that answer
   requests. Rights are decided and checked only by the serving Servers, and the

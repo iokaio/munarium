@@ -57,4 +57,33 @@ mod tests {
         }
         assert!(refused.unwrap_err().contains(SETTING.name));
     }
+
+    #[test]
+    fn passages_only_in_parts_need_a_window() {
+        let _lock = crate::config::env_test_lock();
+        let names = ["MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM", SETTING.name];
+        let before = names.map(|name| std::env::var(name).ok());
+        let set = |name: &str, value: Option<&str>| match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        };
+        let read = |values: [Option<&str>; 2]| {
+            names
+                .iter()
+                .zip(values)
+                .for_each(|(name, value)| set(name, value));
+            crate::datastore_builds::passages_in_parts_from()
+        };
+        let (off, refused, set_both) = (
+            read([None, None]),
+            read([Some("5"), None]),
+            read([Some("5"), Some("35")]),
+        );
+        for (name, value) in names.iter().zip(&before) {
+            set(name, value.as_deref());
+        }
+        assert_eq!(off.unwrap(), None);
+        assert!(refused.unwrap_err().to_string().contains(SETTING.name));
+        assert_eq!(set_both.unwrap(), Some(5));
+    }
 }

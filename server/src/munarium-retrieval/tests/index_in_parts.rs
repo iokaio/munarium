@@ -7,6 +7,7 @@ use munarium_datastore::{
 };
 use munarium_retrieval::{
     backfill::backfill_one,
+    direct::{DirectBuildOutcome, DirectSpoolLimits},
     executor::{open_index, ArtifactExecutor, ArtifactSource, L0Cache},
     mirror::{
         BuildPhase, LocalStoreFactory, MirrorContext, MirrorOutcome, MirrorTarget, VectorPolicy,
@@ -18,6 +19,10 @@ use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::{
     artifacts::{ArtifactCatalog, ArtifactRow, BindingSlot},
     attempts::BuildAttempts,
+    collections::indexed_documents,
+    governance,
+    jobs::JobFence,
+    original_reads,
     rollout::{RolloutChange, RolloutSelector},
     source_retention, PgStore,
 };
@@ -51,6 +56,76 @@ impl Fixture {
             .await
             .unwrap()
             .id
+    }
+
+    /// A queued direct build. From `in_parts` passages on, these are only in
+    /// the parts of the index.
+    async fn queued(&self, watermark: u64, in_parts: Option<u64>) -> DirectBuildOutcome {
+        self.queued_within(watermark, in_parts, None).await.unwrap()
+    }
+
+    /// The same with a byte budget of the seal, or `None`.
+    async fn queued_within(
+        &self,
+        watermark: u64,
+        in_parts: Option<u64>,
+        seal_bytes: Option<u64>,
+    ) -> munarium_core::Result<DirectBuildOutcome> {
+        let tenant = self.ctx.catalog.tenant_id();
+        let job = format!("parts-{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO index_build_jobs
+             (tenant_id,job_id,kind,scope_kind,scope_id,state,claimed_by,claimed_at,attempts,requested_by)
+             VALUES ($1,$2,'direct','collection',$3,'running',$4,'infinity',1,'test')",
+        )
+        .bind(tenant)
+        .bind(&job)
+        .bind(&self.collection)
+        .bind(&self.ctx.node_id)
+        .execute(self.pg.pool())
+        .await
+        .unwrap();
+        let mut ctx = self.ctx.clone();
+        ctx.job_fence = Some(JobFence {
+            tenant_id: tenant.into(),
+            job_id: job.clone(),
+            node_id: ctx.node_id.clone(),
+            generation: 1,
+        });
+        let mut limits = DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
+        if let Some(bytes) = seal_bytes {
+            limits = limits.with_seal_bytes(bytes).unwrap();
+        }
+        let built = Retrieval::new(self.pg.clone(), RetrievalMode::Postgres)
+            .with_exact_spans(400)
+            .with_passages_in_parts_from(in_parts)
+            .build_collection_direct_with_limits(
+                &ctx,
+                &self.collection,
+                400,
+                watermark,
+                Some(limits),
+            )
+            .await;
+        // Only one build of a collection may be open.
+        sqlx::query("DELETE FROM index_build_jobs WHERE tenant_id = $1 AND job_id = $2")
+            .bind(tenant)
+            .bind(&job)
+            .execute(self.pg.pool())
+            .await
+            .unwrap();
+        built
+    }
+
+    async fn rows(&self, version: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM collection_chunks WHERE index_version_id = $1)
+                  + (SELECT count(*) FROM chunk_provenance WHERE index_version_id = $1)",
+        )
+        .bind(version)
+        .fetch_one(self.pg.pool())
+        .await
+        .unwrap()
     }
 
     async fn copy(&self, version: &str) -> MirrorOutcome {
@@ -363,4 +438,320 @@ async fn a_large_version_is_sealed_in_several_parts() {
         matches!(again, MirrorOutcome::AlreadyBuilt { .. }),
         "{again:?}"
     );
+}
+
+/// A large version leaves no passage in PostgreSQL and answers as before.
+#[tokio::test]
+async fn a_version_has_its_passages_only_in_parts() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("PostgreSQL URL unset, skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let mut f = fixture(&url, dir.path()).await;
+    f.ctx.part_passages = Some(5);
+    let mut ids = Vec::new();
+    for i in 0..12 {
+        let body = format!("orchid {}number{i}", "nebula travel ".repeat(i % 4));
+        ids.push(f.put(&format!("n{i}"), &body).await);
+    }
+    // One document with more than ten passages, whose IDs PostgreSQL does not
+    // sort by their number.
+    let long: Vec<_> = (0..14)
+        .map(|i| format!("lantern{i} {}", "harbor ".repeat(50)))
+        .collect();
+    f.put("long", &long.join("\n\n")).await;
+
+    // Below the size, the version has rows.
+    let rows = f.queued(1, Some(1_000)).await.index_version_id;
+    assert!(f.rows(&rows).await > 0 && !f.pg.in_parts(&rows).await.unwrap());
+    f.promote(&rows).await;
+    f.activate(&rows).await;
+    let queries = ["orchid nebula travel", "number7", "lantern11 harbor"];
+    let mut before = Vec::new();
+    for words in queries {
+        before.push(format!("{:?}", f.search(&rows, words).await.unwrap()));
+    }
+
+    // The digests from rows and from the prepared passages are equal, so the
+    // version keeps the parts of the one before.
+    let same = f.queued(2, Some(1)).await.index_version_id;
+    assert_ne!(same, rows);
+    assert!(f.rows(&same).await == 0 && f.pg.in_parts(&same).await.unwrap());
+    let changed = f.pg.changed_documents(&f.collection, &rows, &same).await;
+    assert!(changed.unwrap().is_empty());
+    let head = f.promote(&same).await;
+    let parts = f.ctx.catalog.parts(&same, &head.artifact_id).await.unwrap();
+    assert!(parts.iter().any(|p| p.index_version_id == rows));
+    f.activate(&same).await;
+    for (words, before) in queries.into_iter().zip(&before) {
+        let found = f.search(&same, words).await.unwrap();
+        assert_eq!(&format!("{found:?}"), before, "{words}");
+    }
+
+    f.put("n3", "orchid nebula replacement").await;
+    let third = f.queued(3, Some(1)).await.index_version_id;
+    f.promote(&third).await;
+    f.activate(&third).await;
+    let changed = f.pg.changed_documents(&f.collection, &same, &third).await;
+    assert_eq!(changed.unwrap(), [ids[3].clone()].into());
+    let found = f.search(&third, "number3 replacement").await.unwrap();
+    assert!(holds(&found, "replacement") && !holds(&found, "number3"));
+    let report = f.pg.verify_collection_index(&third).await.unwrap();
+    assert_eq!(report["chunks"], 26, "{report}");
+    assert_eq!(report["location_coverage"]["invalid_sources"], 0);
+    assert_eq!(report["location_coverage"]["located_chunks"], 26);
+
+    // The same build again finds its parts.
+    let again = f.queued(3, Some(1)).await;
+    assert!(!again.committed && matches!(again.artifact, MirrorOutcome::AlreadyBuilt { .. }));
+    assert!(matches!(
+        f.copy(&third).await,
+        MirrorOutcome::AlreadyBuilt { .. }
+    ));
+
+    // What only PostgreSQL could answer is refused and never empty.
+    let tenant = f.ctx.catalog.tenant_id();
+    let search =
+        f.pg.search_collection(&f.collection, "orchid", Default::default(), None);
+    let refused = search.await.unwrap_err().to_string();
+    assert!(refused.contains("only in the parts"), "{refused}");
+    let selector = RolloutSelector::new(f.pg.pool().clone(), tenant);
+    let change = RolloutChange {
+        serving: "postgres",
+        prewarm_staged: false,
+        changed_by: "fixture",
+        reason: None,
+    };
+    let refused = selector.update("collection", &f.collection, change, 1);
+    assert!(refused.await.unwrap_err().to_string().contains(&third));
+    for (hash, holds) in [(None, true), (Some("other"), false)] {
+        let hash = match hash {
+            Some(hash) => hash.to_owned(),
+            None => {
+                let known = f.pg.source_provenance(&ids[4..5]).await.unwrap();
+                known[&ids[4]].1.clone()
+            }
+        };
+        let found =
+            governance::is_indexed(f.pg.pool(), tenant, &third, &f.collection, &ids[4], &hash);
+        assert_eq!(found.await.unwrap(), holds);
+    }
+
+    // The way back: the same documents with a new number have rows again, and
+    // PostgreSQL may search them.
+    let same_number = f.queued(3, None).await;
+    assert!(!same_number.committed && same_number.index_version_id == third);
+    let back = f.queued(4, None).await.index_version_id;
+    assert!(f.rows(&back).await > 0 && !f.pg.in_parts(&back).await.unwrap());
+    let changed = f.pg.changed_documents(&f.collection, &third, &back).await;
+    assert!(changed.unwrap().is_empty());
+    f.promote(&back).await;
+    f.activate(&back).await;
+    let change = RolloutChange {
+        serving: "postgres",
+        prewarm_staged: false,
+        changed_by: "fixture",
+        reason: None,
+    };
+    let selected = selector.update("collection", &f.collection, change, 1);
+    assert_eq!(selected.await.unwrap().unwrap().serving, "postgres");
+    let found =
+        f.pg.search_collection(&f.collection, "orchid", Default::default(), None);
+    assert!(!found.await.unwrap().hits.is_empty());
+
+    // No version reads passages from one without rows, in either order.
+    let base = |version, base| {
+        sqlx::query("INSERT INTO index_version_bases VALUES ($1, $2, $3)")
+            .bind(tenant)
+            .bind(version)
+            .bind(base)
+            .execute(f.pg.pool())
+    };
+    base(&rows, &third).await.unwrap_err();
+    let later = f.version().await;
+    base(&later, &rows).await.unwrap();
+    let place = sqlx::query("INSERT INTO index_passage_places VALUES ($1, $2)")
+        .bind(tenant)
+        .bind(&rows)
+        .execute(f.pg.pool());
+    place.await.unwrap_err();
+}
+
+/// A version without rows serves only where its parts can answer, and every
+/// kind of build can finish its parts.
+#[tokio::test]
+async fn a_version_without_rows_is_guarded() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("PostgreSQL URL unset, skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let mut f = fixture(&url, dir.path()).await;
+    f.ctx.part_passages = Some(3);
+    let mut ids = Vec::new();
+    for i in 0..7 {
+        let body = format!("orchid number{i} see US443609{i}, not US1234");
+        ids.push(f.put(&format!("n{i}"), &body).await);
+    }
+    f.put("blank", "  ").await;
+    let tenant = f.ctx.catalog.tenant_id().to_owned();
+    let pool = f.pg.pool().clone();
+
+    // A seal with a byte budget makes one artifact, so the rows stay.
+    let bounded = f.queued_within(1, Some(1), Some(64 * 1024 * 1024));
+    let rows = bounded.await.unwrap().index_version_id;
+    assert!(f.rows(&rows).await > 0 && !f.pg.in_parts(&rows).await.unwrap());
+    f.promote(&rows).await;
+    f.activate(&rows).await;
+
+    // The build stops after the commit. Its version cannot serve.
+    f.put("n3", "orchid replacement see US4436093").await;
+    let after_commit = |phase| match phase {
+        BuildPhase::AfterLogicalCommit => Err(munarium_core::KernelError::Storage("stop".into())),
+        _ => Ok(()),
+    };
+    f.ctx.faults = Some(Arc::new(after_commit));
+    f.queued_within(2, Some(1), None).await.unwrap_err();
+    f.ctx.faults = None;
+    let version: String = sqlx::query_scalar(
+        "SELECT index_version_id FROM index_passage_places WHERE tenant_id = $1",
+    )
+    .bind(&tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let activate = || f.pg.activate_collection_index(&f.collection, &version);
+    let refused = activate().await.unwrap_err().to_string();
+    assert!(refused.contains("no verified artifact"), "{refused}");
+
+    // A build in memory has the passages too and makes the parts.
+    let memory = Retrieval::new(f.pg.clone(), RetrievalMode::Postgres)
+        .with_exact_spans(400)
+        .build_collection_direct_with_limits(&f.ctx, &f.collection, 400, 2, None)
+        .await
+        .unwrap();
+    assert_eq!(memory.index_version_id, version);
+    assert!(!memory.committed && matches!(memory.artifact, MirrorOutcome::Published { .. }));
+    let head = f.promote(&version).await;
+    assert!(head.in_parts);
+
+    // The selector and the active version cannot pass each other.
+    let selector = RolloutSelector::new(pool.clone(), &tenant);
+    let to = |serving, generation| {
+        let change = RolloutChange {
+            serving,
+            prewarm_staged: false,
+            changed_by: "fixture",
+            reason: None,
+        };
+        selector.update("collection", &f.collection, change, generation)
+    };
+    to("postgres", 1).await.unwrap().unwrap();
+    let refused = activate().await.unwrap_err().to_string();
+    assert!(refused.contains("searched in PostgreSQL"), "{refused}");
+    to("datastore", 2).await.unwrap().unwrap();
+    activate().await.unwrap();
+    to("postgres", 3).await.unwrap_err();
+    assert!(to("postgres", 2).await.unwrap().is_none());
+    let entry = selector.get("collection", &f.collection).await.unwrap();
+    assert_eq!(entry.unwrap().serving, "datastore");
+
+    // Numbers are found, and nothing records that there are none.
+    let info = f.pg.collection_by_name("letters").await.unwrap();
+    let digits = ["4436095".to_owned(), "1234".to_owned()];
+    let forms =
+        f.pg.number_form_lexemes(std::slice::from_ref(&info), &digits);
+    assert_eq!(forms.await.unwrap(), ["us4436095"]);
+    f.pg.record_number_lexemes(&info.id, &version)
+        .await
+        .unwrap();
+    f.pg.record_lexeme_frequency(&info.id, &version)
+        .await
+        .unwrap();
+    let words: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM index_lexeme_frequency WHERE index_version_id = $1)
+              + (SELECT count(*) FROM index_number_lexemes WHERE index_version_id = $1)",
+    )
+    .bind(&version)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(words, 8, "seven numbers and the mark of the search");
+    let refused = f.pg.digest_rows(&f.collection, &version).await.unwrap_err();
+    assert!(refused.to_string().contains("only in the parts"));
+
+    // A document without passages is not counted, and no other collection
+    // sees this version.
+    for (collection, expected) in [(f.collection.as_str(), 7), ("other", 0)] {
+        let documents = indexed_documents(&pool, &tenant, collection, &version).await;
+        assert_eq!(documents.unwrap(), expected);
+        let sources = f.pg.exported_sources(collection, &version).await.unwrap();
+        assert_eq!(sources.len() as i64, expected);
+    }
+    let known = f.pg.source_provenance(&ids[5..6]).await.unwrap();
+    for (source_hash, expected) in [(known[&ids[5]].1.as_str(), true), ("other", false)] {
+        let cited = original_reads::Cited {
+            index_version: &version,
+            source_id: &ids[5],
+            source_hash,
+        };
+        let found = original_reads::is_indexed(&pool, &tenant, &f.collection, cited);
+        assert_eq!(found.await.unwrap(), expected);
+    }
+
+    // A version of an old release recorded no documents. All its documents
+    // count as changed, also one that the new version does not hold.
+    let run = |sql: &'static str, a: String, b: String| {
+        sqlx::query(sql)
+            .bind(&tenant)
+            .bind(a)
+            .bind(b)
+            .execute(&pool)
+    };
+    let changed = f.pg.changed_documents(&f.collection, &rows, &version).await;
+    assert_eq!(changed.unwrap(), [ids[3].clone()].into());
+    run(
+        "DELETE FROM index_filter_sources WHERE tenant_id = $1 AND index_version_id = $2
+            AND source_id <> $3",
+        rows.clone(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    run(
+        "UPDATE collection_chunks SET source_id = 'gone'
+          WHERE tenant_id = $1 AND index_version_id = $2 AND source_id = $3",
+        rows.clone(),
+        ids[0].clone(),
+    )
+    .await
+    .unwrap();
+    let changed = f.pg.changed_documents(&f.collection, &rows, &version).await;
+    let changed = changed.unwrap();
+    assert!(changed.contains("gone") && ids.iter().all(|id| changed.contains(id)));
+
+    // The rules of the tables hold for changes too.
+    let later = f.version().await;
+    run(
+        "INSERT INTO index_version_bases VALUES ($1, $2, $3)",
+        later.clone(),
+        rows.clone(),
+    )
+    .await
+    .unwrap();
+    for sql in [
+        "UPDATE index_version_bases SET base_index_version_id = $3
+          WHERE tenant_id = $1 AND index_version_id = $2",
+        "UPDATE index_passage_places SET index_version_id = $2
+          WHERE tenant_id = $1 AND index_version_id = $3",
+        "UPDATE index_filter_sources SET passages = -1
+          WHERE tenant_id = $1 AND $2 <> '' AND index_version_id = $3",
+        "UPDATE index_filter_sources SET passages_sha256 = NULL
+          WHERE tenant_id = $1 AND $2 <> '' AND index_version_id = $3",
+    ] {
+        run(sql, later.clone(), version.clone()).await.unwrap_err();
+    }
 }

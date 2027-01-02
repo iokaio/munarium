@@ -193,6 +193,18 @@ pub async fn backfill_one(
     index_version_id: &str,
 ) -> Result<MirrorOutcome> {
     let facts = pg.version_facts(index_version_id).await?;
+    if pg.in_parts(index_version_id).await? {
+        // There are no rows to build it from.
+        return match crate::parts::usable(ctx, index_version_id, false).await? {
+            Some(head) => Ok(MirrorOutcome::AlreadyBuilt {
+                artifact_id: head.artifact_id,
+            }),
+            None => Err(KernelError::InvalidInput(format!(
+                "the passages of index {index_version_id} are only in the parts of its index, \
+                 and these cannot be used. Build the collection again"
+            ))),
+        };
+    }
     match target {
         MirrorTarget::Collection { collection_id } => {
             pg.assert_collection_version_readable(collection_id, index_version_id)

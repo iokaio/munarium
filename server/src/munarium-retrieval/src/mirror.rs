@@ -46,7 +46,7 @@ use munarium_datastore::model::*;
 use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
 use munarium_datastore::store::{ArtifactStore, LocalFileStore};
 use munarium_datastore::PreparedChunk;
-use munarium_retrieval_pg::direct::SpooledChunks;
+use munarium_retrieval_pg::direct::{BuiltChunk, SpooledChunks};
 use munarium_retrieval_pg::export::ExportedSource;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{
@@ -570,6 +570,24 @@ pub enum ChunkFeed<'a> {
         count: u64,
         byte_limit: u64,
     },
+    /// Passages of this build, read on from where the part before this one
+    /// stopped. For a version whose passages are nowhere else.
+    InOrder(Arc<tokio::sync::Mutex<PreparedPassages<'a>>>),
+}
+
+/// The passages of a build in the order of its documents.
+pub enum PreparedPassages<'a> {
+    Memory(std::vec::IntoIter<BuiltChunk>),
+    Spool(SpooledChunks<'a>),
+}
+
+impl PreparedPassages<'_> {
+    async fn next(&mut self) -> Result<Option<BuiltChunk>> {
+        match self {
+            Self::Memory(chunks) => Ok(chunks.next()),
+            Self::Spool(reader) => reader.next_chunk().await,
+        }
+    }
 }
 
 const BOUNDED_STAGE_MARKER: &str = ".bounded-seal";
@@ -1050,6 +1068,32 @@ async fn mirror_body(
                 writer
                     .add(c)
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
+            }
+            (SealWriter::Memory(Box::new(writer)), count, None)
+        }
+        ChunkFeed::InOrder(passages) => {
+            let mut writer = memory_writer(documents)?;
+            let own: Option<std::collections::HashSet<&str>> =
+                own.map(|own| own.iter().map(|d| d.source_id.as_str()).collect());
+            let expected = division.map(|division| division.own_passages);
+            let mut passages = passages.lock().await;
+            let mut count = 0;
+            // Documents of parts that exist already are passed over.
+            while expected.is_none_or(|expected| count < expected) {
+                ctx.stop_if_signalled()?;
+                let Some(chunk) = passages.next().await? else {
+                    break;
+                };
+                if own
+                    .as_ref()
+                    .is_some_and(|own| !own.contains(&*chunk.source_id))
+                {
+                    continue;
+                }
+                writer
+                    .add(crate::direct::artifact_chunk(chunk))
+                    .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
+                count += 1;
             }
             (SealWriter::Memory(Box::new(writer)), count, None)
         }

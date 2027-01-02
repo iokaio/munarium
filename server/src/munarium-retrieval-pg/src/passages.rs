@@ -4,7 +4,8 @@
 //! A version can leave the passages of unchanged documents in its base
 //! version, see [`crate::changed_rows`]. The readers of this module return the
 //! passages of the whole version, so their callers do not need to know where
-//! these are stored.
+//! these are stored. For a version in parts, see [`crate::in_parts`], they
+//! answer from its document rows. What needs the text is refused here.
 
 use serde_json::Value;
 use sha2::Digest as _;
@@ -61,8 +62,42 @@ impl PgRetrieval {
 }
 
 impl Passages<'_> {
+    async fn in_parts(&self) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM index_passage_places p
+                              JOIN index_versions v
+                                ON v.tenant_id = p.tenant_id AND v.id = p.index_version_id
+                             WHERE p.tenant_id = $1 AND p.index_version_id = $2
+                               AND v.collection_id = $3)",
+        )
+        .bind(&self.pg.tenant_id)
+        .bind(self.version)
+        .bind(self.collection)
+        .fetch_one(self.pg.pool())
+        .await
+        .map_err(storage_err)
+    }
+
+    async fn need_rows(&self) -> Result<()> {
+        match self.in_parts().await? {
+            true => Err(crate::in_parts::only_in_parts(self.version)),
+            false => Ok(()),
+        }
+    }
+
     /// The number of passages.
     pub async fn count(&self) -> Result<i64> {
+        if self.in_parts().await? {
+            return sqlx::query_scalar(
+                "SELECT COALESCE(sum(passages), 0)::bigint FROM index_filter_sources
+                  WHERE tenant_id = $1 AND index_version_id = $2",
+            )
+            .bind(&self.pg.tenant_id)
+            .bind(self.version)
+            .fetch_one(self.pg.pool())
+            .await
+            .map_err(storage_err);
+        }
         sqlx::query_scalar(concat!(
             "SELECT count(*) FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2",
@@ -80,6 +115,10 @@ impl Passages<'_> {
 
     /// The number of passages, and whether they have vectors.
     pub async fn count_and_vectors(&self) -> Result<(i64, bool)> {
+        if self.in_parts().await? {
+            // Every part is built with vectors.
+            return self.count().await.map(|passages| (passages, passages > 0));
+        }
         sqlx::query_as(concat!(
             "SELECT count(*), count(c.embedding) > 0 FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2",
@@ -96,6 +135,19 @@ impl Passages<'_> {
 
     /// The documents that have passages, in the order of their chunks.
     pub async fn documents(&self) -> Result<Vec<DocumentSpan>> {
+        if self.in_parts().await? {
+            // In the order in which a build reads its documents.
+            return sqlx::query_as(
+                "SELECT source_id, passages, '' AS first, '' AS last FROM index_filter_sources
+                  WHERE tenant_id = $1 AND index_version_id = $2 AND passages > 0
+                  ORDER BY source_id",
+            )
+            .bind(&self.pg.tenant_id)
+            .bind(self.version)
+            .fetch_all(self.pg.pool())
+            .await
+            .map_err(storage_err);
+        }
         sqlx::query_as(concat!(
             "SELECT c.source_id, count(*) AS passages, min(c.chunk_id) AS first,
                     max(max(c.chunk_id)) OVER (ORDER BY min(c.chunk_id)) AS last
@@ -115,6 +167,21 @@ impl Passages<'_> {
 
     /// The documents as the version holds them, with their present names.
     pub async fn sources(&self) -> Result<Vec<ExportedSource>> {
+        if self.in_parts().await? {
+            return sqlx::query_as(
+                "SELECT f.source_id, COALESCE(s.filename, f.source_id) AS logical_path,
+                        f.source_hash AS content_sha256, s.media_type
+                   FROM index_filter_sources f
+                   LEFT JOIN sources s ON s.tenant_id = f.tenant_id AND s.source_id = f.source_id
+                  WHERE f.tenant_id = $1 AND f.index_version_id = $2 AND f.passages > 0
+                  ORDER BY f.source_id",
+            )
+            .bind(&self.pg.tenant_id)
+            .bind(self.version)
+            .fetch_all(self.pg.pool())
+            .await
+            .map_err(storage_err);
+        }
         let rows = sqlx::query(concat!(
             "SELECT DISTINCT c.source_id, c.source_hash,
                     COALESCE(s.filename, c.source_id) AS logical_path, s.media_type
@@ -144,6 +211,19 @@ impl Passages<'_> {
 
     /// Document and hash of each of `ids` that has passages here.
     pub async fn source_hashes(&self, ids: &[String]) -> Result<Vec<(String, String)>> {
+        if self.in_parts().await? {
+            return sqlx::query_as(
+                "SELECT source_id, source_hash FROM index_filter_sources
+                  WHERE tenant_id = $1 AND index_version_id = $2 AND passages > 0
+                    AND source_id = ANY($3)",
+            )
+            .bind(&self.pg.tenant_id)
+            .bind(self.version)
+            .bind(ids)
+            .fetch_all(self.pg.pool())
+            .await
+            .map_err(storage_err);
+        }
         sqlx::query_as(concat!(
             "SELECT DISTINCT c.source_id, c.source_hash FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2",
@@ -162,6 +242,7 @@ impl Passages<'_> {
 
     /// The text of the first passage.
     pub async fn first_text(&self) -> Result<String> {
+        self.need_rows().await?;
         sqlx::query_scalar(
             "(SELECT c.text, c.chunk_id FROM collection_chunks c
                WHERE c.tenant_id = $1 AND c.index_version_id = $3 AND c.collection_id = $2
@@ -189,6 +270,7 @@ impl Passages<'_> {
 
     /// How many passages the word index finds for `words`.
     pub async fn found_by_words(&self, words: &str) -> Result<i64> {
+        self.need_rows().await?;
         sqlx::query_scalar(concat!(
             "SELECT count(*) FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2",
@@ -210,6 +292,9 @@ impl Passages<'_> {
     /// All rows of a document are in one version: in its own, or in the base
     /// if the document did not change.
     pub async fn of_document(&self, source: &str, after: i32) -> Result<Vec<Placed>> {
+        if after < 0 {
+            self.need_rows().await?;
+        }
         let rows = sqlx::query(
             "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
                FROM collection_chunks c
@@ -299,6 +384,7 @@ impl Passages<'_> {
     /// Whole passages, page by page in the order of their chunks. `only` limits
     /// the walk to these documents, in the order of [`Self::documents`].
     pub async fn walk(&self, only: Option<&[DocumentSpan]>) -> Result<Walk<'_>> {
+        self.need_rows().await?;
         Ok(Walk {
             passages: self,
             statement: self.page_statement().await?,

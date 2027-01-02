@@ -67,6 +67,7 @@ pub mod export;
 mod extraction_cache;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
+pub mod in_parts;
 mod passages;
 mod search_waits;
 mod shape_activation;
@@ -396,6 +397,7 @@ pub struct PgRetrieval {
     worker_defaults: Option<bool>,
     /// Passages from which a new version stores only its changes.
     changed_rows_from: Option<u64>,
+    passages_in_parts_from: Option<u64>,
 }
 
 impl PgRetrieval {
@@ -426,6 +428,7 @@ impl PgRetrieval {
             cache_defaults: None,
             worker_defaults: None,
             changed_rows_from: None,
+            passages_in_parts_from: None,
         }
     }
 

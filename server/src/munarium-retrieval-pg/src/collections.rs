@@ -1354,6 +1354,13 @@ impl PgRetrieval {
                 "index {index_id} has zero chunks"
             )));
         }
+        if self.in_parts(index_id).await? {
+            // The build verified the parts before they could serve.
+            return Ok(
+                serde_json::json!({ "chunks": count, "self_probe_hits": null,
+                "location_coverage": coverage }),
+            );
+        }
         let first = passages.first_text().await?;
         let probe: String = first
             .split_whitespace()
@@ -1566,7 +1573,9 @@ impl PgRetrieval {
         let row = match index_version {
             Some(id) => sqlx::query(
                 "SELECT id AS version_id, watermark_seq, true AS exact_hash,
-                        passage_base(tenant_id, id) AS base_id
+                        passage_base(tenant_id, id) AS base_id,
+                        EXISTS (SELECT FROM index_passage_places p
+                                 WHERE p.tenant_id = $1 AND p.index_version_id = id) AS in_parts
                    FROM index_versions
                   WHERE tenant_id = $1 AND id = $2 AND collection_id = $3",
             )
@@ -1579,7 +1588,9 @@ impl PgRetrieval {
                              WHERE b.tenant_id = v.tenant_id AND b.collection_id = v.collection_id
                                AND b.state = 'rolled_back' AND b.prior_index_id = v.id
                         ) AS exact_hash,
-                        passage_base(v.tenant_id, v.id) AS base_id
+                        passage_base(v.tenant_id, v.id) AS base_id,
+                        EXISTS (SELECT FROM index_passage_places p
+                                 WHERE p.tenant_id = $1 AND p.index_version_id = v.id) AS in_parts
                    FROM index_versions v
                   WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
             )
@@ -1699,7 +1710,7 @@ impl PgRetrieval {
                     .await?
             }
         };
-        let versions = version.with_passages();
+        let versions = version.with_passages()?;
         let SearchedVersion {
             id: index_id,
             watermark,
@@ -2111,8 +2122,12 @@ impl PgRetrieval {
     /// `ts_stat` — every one, singletons included, which is what the
     /// frequency table's `ndoc` floor exists to exclude and this table
     /// exists to keep. Idempotent (the sentinel marks completion; conflicts
-    /// are no-ops), so builds and lazy callers can race freely.
+    /// are no-ops), so builds and lazy callers can race freely. A version
+    /// without rows got its lexemes from its build.
     pub async fn record_number_lexemes(&self, collection_id: &str, index_id: &str) -> Result<()> {
+        if self.in_parts(index_id).await? {
+            return Ok(());
+        }
         let literal = |value: &str| value.replace('\'', "''");
         let inner = format!(
             "SELECT c.ts FROM collection_chunks c
@@ -2151,7 +2166,11 @@ impl PgRetrieval {
     }
 
     /// Capture an index version's lexeme document frequencies. Idempotent.
+    /// A version without rows has none, and no search asks for them.
     pub async fn record_lexeme_frequency(&self, collection_id: &str, index_id: &str) -> Result<()> {
+        if self.in_parts(index_id).await? {
+            return Ok(());
+        }
         let mut db = self.pool.acquire().await.map_err(storage_err)?;
         self.record_lexeme_frequency_in(&mut db, collection_id, index_id)
             .await

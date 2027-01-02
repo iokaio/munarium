@@ -1366,7 +1366,8 @@ Consequences for operation:
 
 ### Changed passages in PostgreSQL
 
-PostgreSQL holds the passages of each index version, also in Datastore mode.
+PostgreSQL holds the passages of each index version, also in Datastore mode,
+unless they are [only in the parts of the index](#passages-only-in-the-parts-of-an-index).
 From 500,000 passages on, a new version of a collection stores only the
 passages of new and changed documents. It reads all others from an older
 version that has all its passages, its base. Searches, verification, exports
@@ -1401,6 +1402,69 @@ for semantic indexes.
 
   The database refuses to delete the passages of a base that is in use, also
   for a Server of an older release.
+
+### Passages only in the parts of an index
+
+For a very large collection, PostgreSQL can stop holding passages. Set
+`MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM` to a number of passages. A queued direct
+build of that size or above then writes them only to the parts of the index in
+the artifact store. PostgreSQL keeps one row for each document, with the number
+of its passages and a digest over them. Smaller collections do not change. The
+setting is `off` by default.
+
+A build does this only if all of these are true. Otherwise it stores the
+passages in PostgreSQL as before, and the log says why:
+
+- The build prepares its passages in the spool
+  (`MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled`), and the builder does not set
+  `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES`.
+- The parts are in an object store: `MUNARIUM_DATASTORE_ARTIFACT_STORE` is `az`,
+  `s3` or `gcs`.
+- The selector of the collection says `datastore`.
+- Every live Server, also one that only builds, has
+  `MUNARIUM_RETRIEVAL_MODE=datastore` and is of release 1.7.3 or later.
+
+Server does not start with this setting unless `MUNARIUM_RECOVERY_WINDOW_DAYS`
+is set.
+
+A present collection moves with its next queued build. If no document changed,
+give the build a `watermark_seq` that no version of the collection has, for
+example the newest sequence number of the ledger. With the number of an older
+build, Server finds that version and changes nothing:
+
+```sh
+mmctl datastore jobs enqueue direct <collection-id> --watermark <number>
+```
+
+The build reads the documents again. It keeps the parts of unchanged documents.
+Questions read the old version until you activate the new one. The passages of
+the old version leave PostgreSQL when it is retired.
+
+- **Backup.** The artifact store then holds the only copy of these passages that
+  Server uses. Protect it like the database. Without a part, the collection has
+  to be built again from its originals, as a new version.
+- **Search.** Only the parts can answer. A search that would read PostgreSQL gets
+  `datastore-unavailable` and never an empty answer. Server activates such a
+  version only if the selector says `datastore` and a verified artifact has the
+  `serving` binding. It refuses to change the selector back to `postgres` while
+  such a version is active.
+- **Certified answers.** An answer from such a version gets no certificate, so
+  the same question is answered again each time.
+- **Going back.** Set the variable to `off`, build the collection again with a
+  new `watermark_seq` and activate the new version. PostgreSQL then holds its
+  passages. Do this also before you return to an older release.
+  This query names the affected collections:
+
+  ```sql
+  SELECT v.tenant_id, v.collection_id, v.id
+    FROM index_passage_places p
+    JOIN index_versions v ON v.tenant_id = p.tenant_id AND v.id = p.index_version_id
+   WHERE v.active;
+  ```
+
+Semantic indexes still store their passages and vectors in PostgreSQL. This form
+was tested with small collections. Its use with many millions of passages was not
+measured.
 
 ### Mixed-version builders: drain before switching
 

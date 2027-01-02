@@ -75,17 +75,20 @@ pub(crate) struct SearchedVersion {
     pub id: String,
     /// The older version whose passages it reads beside its own.
     base: Option<String>,
+    in_parts: bool,
     pub watermark: i64,
     /// Whether a hash read must be exact.
     pub exact_hash: bool,
 }
 
 impl SearchedVersion {
-    /// From `version_id`, `base_id`, `watermark_seq` and `exact_hash`.
+    /// From `version_id`, `base_id`, `in_parts`, `watermark_seq` and
+    /// `exact_hash`.
     pub fn from_row(row: &sqlx::postgres::PgRow) -> Option<Self> {
         Some(Self {
             id: row.get::<Option<String>, _>("version_id")?,
             base: row.get("base_id"),
+            in_parts: row.get("in_parts"),
             watermark: row.get("watermark_seq"),
             exact_hash: row.get("exact_hash"),
         })
@@ -93,11 +96,15 @@ impl SearchedVersion {
 
     /// Every version whose rows the search reads. Bind this list: the planner
     /// then knows how many rows each version has. See [`crate::changed_rows`].
-    pub fn with_passages(&self) -> Vec<String> {
-        std::iter::once(&self.id)
+    /// A version without rows is refused. An empty answer would be wrong.
+    pub fn with_passages(&self) -> Result<Vec<String>> {
+        if self.in_parts {
+            return Err(crate::in_parts::only_in_parts(&self.id));
+        }
+        Ok(std::iter::once(&self.id)
             .chain(&self.base)
             .cloned()
-            .collect()
+            .collect())
     }
 }
 
@@ -156,6 +163,10 @@ impl PgRetrieval {
                         AND b.prior_index_id = active.id, false) AS exact_hash,
                     passage_base($1, CASE WHEN $4::text IS NULL THEN active.id
                                           ELSE pinned.id END) AS base_id,
+                    EXISTS (SELECT FROM index_passage_places p
+                             WHERE p.tenant_id = $1
+                               AND p.index_version_id = CASE WHEN $4::text IS NULL
+                                       THEN active.id ELSE pinned.id END) AS in_parts,
                     pinned.id IS NOT NULL AND collection_retention_denied(
                         $1, c.id, pinned.manifest->'retention_exclusions') AS pinned_denied,
                     COALESCE(v.revision, 0) AS vocabulary_revision,

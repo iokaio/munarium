@@ -4566,15 +4566,18 @@
         "source_path": "text",
         "media_type": "text",
         "source_hash": "text",
-        "document_date": "date"
+        "document_date": "date",
+        "passages": "bigint",
+        "passages_sha256": "bytea"
       },
-      "content": "Source identity, path, media type, digest and stated document date fixed for the selected index version. The rows follow the version and cascade on its deletion. They contain no original document bytes.",
+      "content": "Source identity, path, media type, digest and stated document date fixed for the selected index version, with the number of its passages and a digest over them. The rows follow the version and cascade on its deletion. They contain no original document bytes.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "catalog",
       "origins": [
         "src/munarium-store-pg/migrations/0110_index_filter_sources.sql",
-        "src/munarium-store-pg/migrations/0132_document_dates.sql"
+        "src/munarium-store-pg/migrations/0132_document_dates.sql",
+        "src/munarium-store-pg/migrations/0174_passages_in_index_parts.sql"
       ]
     },
     "application_registrations": {
@@ -5228,6 +5231,20 @@
       "policy": "evaluations",
       "origins": [
         "src/munarium-store-pg/migrations/0170_evaluations.sql"
+      ]
+    },
+    "index_passage_places": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "changed_at": "timestamptz"
+      },
+      "content": "Identifiers of the index versions whose passages are only in the parts of their index; no path or chunk text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0174_passages_in_index_parts.sql"
       ]
     }
   },

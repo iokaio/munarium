@@ -195,6 +195,14 @@ async fn execute_direct_job(
     let retrieval = state
         .storing_changes(state.retrieval_for(&job.tenant_id)?)
         .await?;
+    let retrieval = state
+        .keeping_passages_in_parts(
+            retrieval,
+            &job.tenant_id,
+            collection,
+            spool.as_ref().map(|(limits, _)| *limits),
+        )
+        .await?;
     let (retrieval, max_chars, exact) = job_build_recipe(retrieval, job)?;
     let (retrieval, spool) = match spool {
         Some((limits, guard)) => (retrieval.with_direct_guard(guard), Some(limits)),

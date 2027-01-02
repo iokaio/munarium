@@ -172,6 +172,10 @@ pub(crate) fn local_artifact_root() -> Result<String> {
         })
 }
 
+fn artifact_store_kind() -> String {
+    std::env::var("MUNARIUM_DATASTORE_ARTIFACT_STORE").unwrap_or_else(|_| "file".to_string())
+}
+
 /// Where L2 artifacts live for this deployment.
 ///
 /// Built per call rather than cached on the state: it is used by builds and
@@ -181,9 +185,7 @@ pub(crate) fn local_artifact_root() -> Result<String> {
 pub(crate) fn artifact_store_factory(
     source: &crate::config::SourceStoreConfig,
 ) -> Result<Arc<dyn ArtifactStoreFactory>> {
-    let kind =
-        std::env::var("MUNARIUM_DATASTORE_ARTIFACT_STORE").unwrap_or_else(|_| "file".to_string());
-    match kind.as_str() {
+    match artifact_store_kind().as_str() {
         "file" => {
             // A directory of its own, NOT the L1 cache root. L1 holds
             // hydrated copies that eviction may delete at any moment; L2 is
@@ -272,6 +274,80 @@ impl AppState {
         }
         Ok(retrieval.with_changed_rows_from(from))
     }
+
+    /// `retrieval` for a queued build of `collection`. A large version keeps
+    /// its passages only in the parts of its index if the operator set a size
+    /// for that, the collection is searched there, and every Server that may
+    /// serve requests does so.
+    pub(crate) async fn keeping_passages_in_parts(
+        &self,
+        retrieval: munarium_retrieval::Retrieval,
+        tenant: &str,
+        collection: &str,
+        spool: Option<munarium_retrieval::direct::DirectSpoolLimits>,
+    ) -> Result<munarium_retrieval::Retrieval> {
+        let mut from = passages_in_parts_from()?;
+        if from.is_some() {
+            let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
+            let served = munarium_store_pg::rollout::RolloutSelector::new(pool.clone(), tenant)
+                .get("collection", collection)
+                .await?
+                .is_some_and(|entry| entry.serving == "datastore");
+            let obstacle = match rows_needed(spool, &artifact_store_kind(), served) {
+                Some(reason) => Some(reason.to_owned()),
+                None => match crate::replica_fleet::passages_in_parts_obstacle(self).await {
+                    Ok(obstacle) => obstacle,
+                    Err(e) => Some(e.to_string()),
+                },
+            };
+            if let Some(reason) = obstacle {
+                tracing::info!(%reason, collection, "this build stores its passages in PostgreSQL");
+                from = None;
+            }
+        }
+        Ok(retrieval.with_passages_in_parts_from(from))
+    }
+}
+
+/// Why a build of a collection stores its passages in PostgreSQL, apart from
+/// the other Servers.
+fn rows_needed(
+    spool: Option<munarium_retrieval::direct::DirectSpoolLimits>,
+    artifact_store: &str,
+    served_from_parts: bool,
+) -> Option<&'static str> {
+    match spool {
+        None => Some("MUNARIUM_DATASTORE_DIRECT_SPOOL is not enabled"),
+        Some(limits) if limits.seals_one_artifact() => {
+            Some("MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES makes one artifact of the whole index")
+        }
+        // Nobody can make a lost part again from PostgreSQL.
+        Some(_) if artifact_store == "file" => {
+            Some("MUNARIUM_DATASTORE_ARTIFACT_STORE=file is not an object store")
+        }
+        Some(_) if !served_from_parts => Some("the collection is searched in PostgreSQL"),
+        Some(_) => None,
+    }
+}
+
+/// The size from which the passages of a version are only in the parts of its
+/// index. Nobody can make such a part again from PostgreSQL. A restore of the
+/// database must therefore still find it, and that needs a recovery window.
+pub(crate) fn passages_in_parts_from() -> Result<Option<u64>> {
+    let from = munarium_retrieval::passages_in_parts_from(
+        std::env::var("MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM")
+            .ok()
+            .as_deref(),
+    )?;
+    let window = crate::recovery_window::seconds().map_err(KernelError::InvalidInput)?;
+    if from.is_some() && window.is_none() {
+        return Err(KernelError::InvalidInput(
+            "MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM needs MUNARIUM_RECOVERY_WINDOW_DAYS, so that \
+             a restored database still finds the parts that hold its passages"
+                .into(),
+        ));
+    }
+    Ok(from)
 }
 
 fn mirror_context(
@@ -848,6 +924,27 @@ mod tests {
         assert!(!h.contains("acme"));
         assert_eq!(h, tenant_path_hash("acme-corp"), "and it is stable");
         assert_ne!(h, tenant_path_hash("acme-corp2"));
+    }
+
+    /// Passages leave PostgreSQL only if an object store holds the parts and
+    /// the build makes parts.
+    #[test]
+    fn rows_stay_until_parts_can_replace_them() {
+        let limits = munarium_retrieval::direct::DirectSpoolLimits::new(1, 1 << 20, 1 << 20);
+        let limits = limits.unwrap();
+        for store in ["az", "s3", "gcs"] {
+            assert_eq!(rows_needed(Some(limits), store, true), None);
+        }
+        let bounded = limits.with_seal_bytes(1 << 20).unwrap();
+        for (spool, store, served, setting) in [
+            (None, "s3", true, "DIRECT_SPOOL"),
+            (Some(bounded), "s3", true, "SEAL_BYTES"),
+            (Some(limits), "file", true, "ARTIFACT_STORE"),
+            (Some(limits), "s3", false, "searched in PostgreSQL"),
+        ] {
+            let reason = rows_needed(spool, store, served).unwrap();
+            assert!(reason.contains(setting), "{reason}");
+        }
     }
 
     /// A `pg` or `mem` source store has no cloud credential path to borrow.

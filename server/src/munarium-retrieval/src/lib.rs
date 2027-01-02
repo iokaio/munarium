@@ -53,6 +53,7 @@ pub mod build_metrics;
 pub use munarium_retrieval_pg::changed_rows::changed_rows_from;
 /// The decisions of a request, read in one statement.
 pub use munarium_retrieval_pg::decisions;
+pub use munarium_retrieval_pg::in_parts::passages_in_parts_from;
 pub use munarium_retrieval_pg::ListedCollection;
 pub use munarium_retrieval_pg::REUSE_RECIPE_VERSION;
 pub mod capabilities;
@@ -404,6 +405,12 @@ impl Retrieval {
     /// serving and activation policy.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
         self.pg = self.pg.with_exact_spans(max_chars);
+        self
+    }
+
+    /// As [`munarium_retrieval_pg::PgRetrieval::with_passages_in_parts_from`].
+    pub fn with_passages_in_parts_from(mut self, passages: Option<u64>) -> Self {
+        self.pg = self.pg.with_passages_in_parts_from(passages);
         self
     }
 

@@ -157,6 +157,8 @@ impl PgRetrieval {
     ) -> Result<()> {
         source_retention::assert_collection_version(&mut **tx, &self.tenant_id, collection, index)
             .await?;
+        munarium_store_pg::rollout::hold_for_passages(&mut *tx, &self.tenant_id, collection, index)
+            .await?;
         sqlx::query(
             "UPDATE collection_vocabularies
                 SET vocabulary = vocabulary || '{\"groups\":[],\"sampled_sources\":[],\"corpus_fingerprint\":\"\",\"origin\":\"none\",\"status\":\"pending\"}',

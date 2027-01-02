@@ -40,7 +40,8 @@ pub async fn index_versions(
     .map_err(storage_err)
 }
 
-/// How many documents have chunks in an index version.
+/// How many documents have passages in an index version, in PostgreSQL or only
+/// in the parts of its index.
 pub async fn indexed_documents(
     pool: &PgPool,
     tenant: &str,
@@ -48,13 +49,18 @@ pub async fn indexed_documents(
     version: &str,
 ) -> Result<i64> {
     sqlx::query_scalar(
-        "SELECT count(DISTINCT c.source_id) FROM collection_chunks c
+        "SELECT CASE WHEN EXISTS (SELECT FROM index_passage_places p
+                                WHERE p.tenant_id = $1 AND p.index_version_id = $3)
+         THEN (SELECT count(*) FROM index_versions i
+                 JOIN index_filter_sources f ON f.tenant_id = $1 AND f.index_version_id = $3
+                WHERE i.tenant_id = $1 AND i.id = $3 AND i.collection_id = $2 AND f.passages > 0)
+         ELSE (SELECT count(DISTINCT c.source_id) FROM collection_chunks c
           WHERE c.tenant_id = $1 AND c.collection_id = $2
             AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
             AND NOT EXISTS (
                 SELECT FROM index_version_replaced r
                  WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
-                   AND c.index_version_id <> $3)",
+                   AND c.index_version_id <> $3)) END",
     )
     .persistent(crate::session::named())
     .bind(tenant)

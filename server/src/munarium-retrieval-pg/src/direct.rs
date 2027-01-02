@@ -24,7 +24,7 @@
 //! The same prepared chunks then feed the datastore sink, which is the other
 //! half of §7.2: one extraction/embedding pass, two indexes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,7 @@ use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
 pub use crate::collection_retention::RetentionExclusions;
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
+use crate::in_parts::{may_hold_number_form, OnlyInParts, WholePassage};
 use crate::index_build_metrics::{
     IndexBuildPhase, IndexBuildTimer, NoopSourceReadMetrics, SourceReadMetrics, SpoolWorker,
 };
@@ -227,6 +228,49 @@ impl SpooledBuild {
         }
         Ok(())
     }
+
+    fn audits(&self) -> SpoolAudits<'_> {
+        let located = self.summary.outcomes.iter();
+        SpoolAudits {
+            exact: self.summary.exact,
+            sources: located
+                .filter_map(|outcome| outcome.located_outcome.as_ref())
+                .map(|(pinned, receipt)| {
+                    let audit = SpanAudit::default();
+                    (pinned.source_id.as_str(), (pinned, receipt, audit))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Compares the passages of a spool with the receipts of their documents.
+struct SpoolAudits<'a> {
+    exact: bool,
+    sources: HashMap<&'a str, (&'a PreparedSource, &'a SourceOutcome, SpanAudit)>,
+}
+
+impl SpoolAudits<'_> {
+    fn add(&mut self, chunk: &BuiltChunk) -> Result<()> {
+        if !self.exact {
+            return Ok(());
+        }
+        let source = self.sources.get_mut(chunk.source_id.as_str());
+        let (source, _, audit) = source.ok_or_else(|| {
+            KernelError::Storage("prepared chunks include an unknown source".into())
+        })?;
+        audit_prepared_chunk(audit, source, chunk)
+    }
+
+    fn finish(self) -> Result<()> {
+        let mut sources = self.sources.values();
+        if sources.any(|(_, receipt, audit)| !receipt.matches(audit)) {
+            return Err(KernelError::Storage(
+                "prepared chunks differ from their source outcome".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 mod space;
@@ -364,6 +408,7 @@ struct DirectSpool {
     dir: PathBuf,
     owner: Option<File>,
     bytes: u64,
+    passages: u64,
     limits: DirectSpoolLimits,
 }
 
@@ -388,6 +433,7 @@ impl DirectSpool {
             dir,
             owner: None,
             bytes: 0,
+            passages: 0,
             limits,
         };
         let owner = OpenOptions::new()
@@ -468,6 +514,7 @@ impl DirectSpool {
             metrics.foreground(IndexBuildPhase::Stage);
         }
         writer.flush().map_err(spool_io)?;
+        self.passages += ordinal as u64;
         Ok((outcome, ordinal))
     }
 
@@ -1328,6 +1375,10 @@ impl PgRetrieval {
                 KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
             })?;
         }
+        let only_in_parts = match spooled {
+            Some(spooled) => self.passages_only_in_parts(spooled).await?,
+            None => None,
+        };
         let mut tx = self.pool().begin().await.map_err(storage_err)?;
         if let Some(running) = self.worker_defaults {
             munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
@@ -1418,20 +1469,27 @@ impl PgRetrieval {
             .map_err(storage_err)?;
         }
 
-        let unchanged = self
-            .adopt_base(&mut tx, collection_id, index_id, &manifest)
-            .await?;
-        if let Some(spooled) = spooled {
-            self.insert_spooled_rows(&mut tx, index_id, spooled, &unchanged)
+        if let (Some(spooled), Some(passages)) = (spooled, &only_in_parts) {
+            self.record_spooled_outcomes(&mut tx, index_id, spooled)
+                .await?;
+            self.keep_in_parts(&mut tx, collection_id, index_id, passages)
                 .await?;
         } else {
-            self.insert_prepared_rows(&mut tx, collection_id, index_id, build, &unchanged)
+            let unchanged = self
+                .adopt_base(&mut tx, collection_id, index_id, &manifest)
                 .await?;
+            if let Some(spooled) = spooled {
+                self.insert_spooled_rows(&mut tx, index_id, spooled, &unchanged)
+                    .await?;
+            } else {
+                self.insert_prepared_rows(&mut tx, collection_id, index_id, build, &unchanged)
+                    .await?;
+            }
         }
         self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
             .await?;
 
-        if fence.is_some() {
+        if fence.is_some() && only_in_parts.is_none() {
             // This must use the connection that holds the claim lock.
             self.record_lexeme_frequency_in(&mut tx, collection_id, index_id)
                 .await?;
@@ -1443,6 +1501,9 @@ impl PgRetrieval {
         tx.commit().await.map_err(storage_err)?;
         timer.committed();
         timer.phase(IndexBuildPhase::Maintenance);
+        if only_in_parts.is_some() {
+            return Ok(true);
+        }
 
         if fence.is_none() {
             self.record_lexeme_frequency(collection_id, index_id)
@@ -1471,7 +1532,7 @@ impl PgRetrieval {
                 "prepared build omits source outcomes".into(),
             ));
         }
-        let mut chunks_by_source = std::collections::HashMap::<&str, Vec<&BuiltChunk>>::new();
+        let mut chunks_by_source = HashMap::<&str, Vec<&BuiltChunk>>::new();
         for chunk in &build.chunks {
             chunks_by_source
                 .entry(&chunk.source_id)
@@ -1556,14 +1617,65 @@ impl PgRetrieval {
             .await
     }
 
-    async fn insert_spooled_rows(
+    /// What to record of a build that keeps its passages only in the parts of
+    /// the index, or `None` if they go to PostgreSQL.
+    async fn passages_only_in_parts(&self, build: &SpooledBuild) -> Result<Option<OnlyInParts>> {
+        let limits = &build.spool.limits;
+        // A seal with a byte budget makes one artifact of any size.
+        let Some(_) = self
+            .passages_in_parts_from
+            .filter(|from| build.spool.passages >= *from && limits.seal_bytes == 0)
+        else {
+            return Ok(None);
+        };
+        let mut audits = build.audits();
+        let mut found = OnlyInParts::default();
+        let (mut numbered, mut numbered_bytes) = (Vec::new(), 0);
+        let mut reader = build.spool.reader().await?;
+        while let Some((c, _)) = reader.next_chunk().await? {
+            build.check_stop()?;
+            audits.add(&c)?;
+            i32::try_from(c.ordinal).map_err(|_| {
+                KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
+            })?;
+            let passage = WholePassage {
+                chunk_id: &c.chunk_id,
+                ordinal: c.ordinal,
+                text_sha256: Sha256::digest(c.text.as_bytes()).into(),
+                source_hash: &c.source_content_hash,
+                source_path: &c.source_path,
+                metadata: &c.metadata,
+                embedding: Some(&c.embedding),
+            }
+            .sha256();
+            found.documents.entry(c.source_id).or_default().add(passage);
+            if may_hold_number_form(&c.text) {
+                if numbered.len() >= CHUNK_INSERT_BATCH
+                    || numbered_bytes + c.text.len() > limits.slot_bytes()
+                {
+                    self.find_number_forms(&numbered, &mut found.number_forms)
+                        .await?;
+                    numbered.clear();
+                    numbered_bytes = 0;
+                }
+                numbered_bytes += c.text.len();
+                numbered.push(c.text);
+            }
+        }
+        audits.finish()?;
+        self.find_number_forms(&numbered, &mut found.number_forms)
+            .await?;
+        Ok(Some(found))
+    }
+
+    /// What the build found in each document. The document must still be the
+    /// one that was read.
+    async fn record_spooled_outcomes(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         index_id: &str,
         build: &SpooledBuild,
-        unchanged: &HashSet<String>,
     ) -> Result<()> {
-        let mut audits = std::collections::HashMap::new();
         for (source, outcome) in build.summary.sources.iter().zip(&build.summary.outcomes) {
             build.check_stop()?;
             // The committed chunks represent the frozen snapshot. Never
@@ -1585,11 +1697,7 @@ impl PgRetrieval {
             }
             self.record_extraction(&mut **tx, &source.source_id, &outcome.raw)
                 .await?;
-            if let Some((pinned, receipt)) = &outcome.located_outcome {
-                audits.insert(
-                    pinned.source_id.as_str(),
-                    (pinned, receipt, SpanAudit::default()),
-                );
+            if let Some((_, receipt)) = &outcome.located_outcome {
                 self.record_source_outcome(
                     tx,
                     index_id,
@@ -1601,19 +1709,25 @@ impl PgRetrieval {
                 .await?;
             }
         }
+        Ok(())
+    }
 
+    async fn insert_spooled_rows(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        index_id: &str,
+        build: &SpooledBuild,
+        unchanged: &HashSet<String>,
+    ) -> Result<()> {
+        self.record_spooled_outcomes(tx, index_id, build).await?;
+        let mut audits = build.audits();
         let mut reader = build.spool.reader().await?;
         let mut batch = ChunkBatch::default();
         let mut provenance = Vec::new();
         let mut batch_bytes = 0;
         while let Some((c, bytes)) = reader.next_chunk().await? {
             build.check_stop()?;
-            if build.summary.exact {
-                let (source, _, audit) = audits.get_mut(c.source_id.as_str()).ok_or_else(|| {
-                    KernelError::Storage("prepared chunks include an unknown source".into())
-                })?;
-                audit_prepared_chunk(audit, source, &c)?;
-            }
+            audits.add(&c)?;
             if unchanged.contains(&c.source_id) {
                 continue;
             }
@@ -1648,14 +1762,7 @@ impl PgRetrieval {
             );
             batch_bytes += bytes;
         }
-        if audits
-            .values()
-            .any(|(_, outcome, audit)| !outcome.matches(audit))
-        {
-            return Err(KernelError::Storage(
-                "prepared chunks differ from their source outcome".into(),
-            ));
-        }
+        audits.finish()?;
         self.flush_spooled_batch(
             tx,
             &build.collection_id,

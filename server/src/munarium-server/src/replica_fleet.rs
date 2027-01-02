@@ -71,6 +71,9 @@ const CAP_VOCABULARY: &str = "indexed-vocabulary";
 const CAP_INDEX_PARTS: &str = "index-parts";
 /// This build reads versions that hold only the passages of changed documents.
 const CAP_CHANGED_ROWS: &str = "index-changed-rows";
+/// This Server finds the passages of a version that has them only in the parts
+/// of its index. That needs the mode datastore.
+const CAP_PASSAGES_IN_PARTS: &str = "passages-in-index-parts";
 /// This build understands both forms of a corpus fingerprint, see
 /// `munarium_store_pg::vocabulary_corpus`.
 const CAP_VOCABULARY_FINGERPRINT: &str = "vocabulary-fingerprint-2";
@@ -187,6 +190,10 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::TRACKING.to_owned(),
     ];
+    if state.datastore_capabilities().effective_mode == munarium_retrieval::RetrievalMode::Datastore
+    {
+        caps.push(CAP_PASSAGES_IN_PARTS.to_owned());
+    }
     crate::original_move::switch::advertise(state, &mut caps);
     mount::advertise(state, &mut caps);
     caps.extend(state.quotas.capability());
@@ -368,6 +375,12 @@ pub(crate) async fn index_parts_obstacle(state: &AppState) -> Result<Option<Stri
 pub(crate) async fn changed_rows_obstacle(state: &AppState) -> Result<Option<String>> {
     let known = known(state).await?;
     Ok(known.obstacle(&state.fleet.replica_id, CAP_CHANGED_ROWS))
+}
+
+/// Why PostgreSQL must hold passages of every version, or `None`.
+pub(crate) async fn passages_in_parts_obstacle(state: &AppState) -> Result<Option<String>> {
+    let known = known(state).await?;
+    Ok(known.obstacle(&state.fleet.replica_id, CAP_PASSAGES_IN_PARTS))
 }
 
 /// Whether a corpus fingerprint may have its newer form. Each change of the

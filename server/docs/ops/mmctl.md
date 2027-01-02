@@ -169,7 +169,7 @@ the active index differed from the expectation.
 The generations `bind` and `promote` expect are the ones `status` printed:
 every change is a compare-and-swap against what you read. `rollout set
 … datastore` is gated on the scope's serving-required completeness;
-`… postgres` — the rollback — never is. A whole corpus moves by running `rollout set … datastore` (or `… postgres`
+`… postgres` — the rollback — is refused only while the active version has its passages only in the parts of its index. A whole corpus moves by running `rollout set … datastore` (or `… postgres`
 to roll back) over each of its scopes — a loop worth scripting in your own
 deployment tooling, driving these same routes. The per-call token budgets (`/v1/max-tokens`,
 [../tokenbudgets.md](../tokenbudgets.md)) have no `mmctl` verb yet; use the

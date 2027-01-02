@@ -199,6 +199,11 @@ impl PgRetrieval {
         // `from` may hold a document that was denied since. Only ids leave here.
         self.assert_collection_version_readable(collection_id, to)
             .await?;
+        if self.in_parts(from).await? || self.in_parts(to).await? {
+            return self
+                .documents_with_other_digest(collection_id, from, to)
+                .await;
+        }
         // Two versions with the same base, or a version and its base, differ
         // only in documents that one of them replaced.
         let one_base: bool = sqlx::query_scalar(
@@ -380,7 +385,7 @@ impl PgRetrieval {
 }
 
 /// One source as the index version recorded it, for a reconstructed `BuildSpec`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ExportedSource {
     pub source_id: String,
     pub logical_path: String,

@@ -213,6 +213,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
 | `MUNARIUM_INDEX_CHANGED_ROWS_FROM` | count or off | 500000 | no | yes | Passages of an index from which a new version stores only its changed documents in PostgreSQL and reads the others from an older version. Off stores every version completely. |
+| `MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM` | count or off | off | no | yes | Passages of an index from which a queued build keeps them only in the parts of the index and not in PostgreSQL. Needs Datastore mode on every Server, an object store for the parts and MUNARIUM_RECOVERY_WINDOW_DAYS. Off keeps the passages of every version in PostgreSQL. |
 | `MUNARIUM_INDEX_RECIPE` | choice | legacy | no | yes | Selects the index recipe and explicit extraction-reuse version. |
 | `MUNARIUM_RETRIEVAL_MODE` | choice | postgres | no | yes | Selects PostgreSQL, mirror, shadow or Datastore retrieval. |
 | `MUNARIUM_SERVER_ROLE` | choice | combined | no | yes | What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them. |

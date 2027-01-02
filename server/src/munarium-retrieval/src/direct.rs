@@ -25,6 +25,8 @@
 //! through the guarded coordinator path, which refuses to activate a version
 //! whose `serving` binding does not exist (§7.3 logical activation step 3).
 
+use std::sync::Arc;
+
 use munarium_core::retrieval::IndexVersion;
 use munarium_core::{KernelError, Result};
 use munarium_datastore::model::{
@@ -42,6 +44,7 @@ use munarium_store_pg::jobs::{JobFence, ProgressPhase};
 use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
 use crate::mirror::{
     direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome, MirrorTarget,
+    PreparedPassages,
 };
 use crate::parts::{divide, existing_plan, sealed_part, Division};
 
@@ -94,6 +97,11 @@ impl DirectSpoolLimits {
         }
         self.seal_bytes = Some(bytes);
         Ok(self)
+    }
+
+    /// Whether the seal has a byte budget and makes one artifact of any size.
+    pub fn seals_one_artifact(self) -> bool {
+        self.seal_bytes.is_some()
     }
 }
 
@@ -351,12 +359,31 @@ async fn build_direct_inner(
         }
         (Preparation::Memory(build), _) => {
             let count = build.chunks.len() as u64;
-            let feed = match in_several_parts(ctx, count) {
-                true => ChunkFeed::Export(target),
-                false => {
-                    ChunkFeed::Prepared(build.chunks.into_iter().map(artifact_chunk).collect())
-                }
+            let feed = if pg.in_parts(&index_version_id).await? {
+                in_order(PreparedPassages::Memory(build.chunks.into_iter()))
+            } else if in_several_parts(ctx, count) {
+                ChunkFeed::Export(target)
+            } else {
+                ChunkFeed::Prepared(build.chunks.into_iter().map(artifact_chunk).collect())
             };
+            seal_collection(
+                ctx,
+                pg,
+                target,
+                &index_version_id,
+                &spec,
+                count,
+                feed,
+                timer,
+            )
+            .await?
+        }
+        // Also with a seal budget, if a build without one committed the version.
+        (Preparation::Spool(build, fence), _) if pg.in_parts(&index_version_id).await? => {
+            let spans = pg.document_spans(collection_id, &index_version_id).await?;
+            let count = spans.iter().map(|d| d.passages as u64).sum();
+            let reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
+            let feed = in_order(PreparedPassages::Spool(reader));
             seal_collection(
                 ctx,
                 pg,
@@ -441,17 +468,22 @@ fn in_several_parts(ctx: &MirrorContext, passages: u64) -> bool {
     ctx.part_passages.is_some_and(|size| passages > size)
 }
 
+fn in_order(passages: PreparedPassages<'_>) -> ChunkFeed<'_> {
+    ChunkFeed::InOrder(Arc::new(tokio::sync::Mutex::new(passages)))
+}
+
 /// Seal a collection version in one artifact, or in the parts that it needs.
-/// `feed` gives the passages of the last artifact, or of all.
+/// `feed` gives the passages of the last artifact, or of all. The other parts
+/// come from PostgreSQL, unless the version has no rows there.
 #[allow(clippy::too_many_arguments)]
-async fn seal_collection(
+async fn seal_collection<'a>(
     ctx: &MirrorContext,
     pg: &PgRetrieval,
-    target: MirrorTarget<'_>,
+    target: MirrorTarget<'a>,
     version: &str,
     spec: &BuildSpec,
     passages: u64,
-    feed: ChunkFeed<'_>,
+    feed: ChunkFeed<'a>,
     timer: &mut IndexBuildTimer<'_>,
 ) -> Result<MirrorOutcome> {
     let existing = existing_plan(ctx, version).await?;
@@ -466,7 +498,11 @@ async fn seal_collection(
     };
     if let Some(whole) = &mut division {
         while let Some(part) = whole.next_part() {
-            let (plan, from) = (plan_of(&part)?, ChunkFeed::Export(target));
+            let plan = plan_of(&part)?;
+            let from = match &feed {
+                ChunkFeed::InOrder(passages) => ChunkFeed::InOrder(Arc::clone(passages)),
+                _ => ChunkFeed::Export(target),
+            };
             let built = direct_index_with_feed(
                 ctx,
                 pg,

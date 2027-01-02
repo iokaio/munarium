@@ -188,6 +188,7 @@ settings! {
     }
     "Indexing and datastore" => {
         INDEX_CHANGED_ROWS_FROM: CountOrOff, "500000", Value, "Passages of an index from which a new version stores only its changed documents in PostgreSQL and reads the others from an older version. Off stores every version completely.";
+        INDEX_PASSAGES_IN_PARTS_FROM: CountOrOff, "off", Value, "Passages of an index from which a queued build keeps them only in the parts of the index and not in PostgreSQL. Needs Datastore mode on every Server, an object store for the parts and MUNARIUM_RECOVERY_WINDOW_DAYS. Off keeps the passages of every version in PostgreSQL.";
         INDEX_RECIPE: Choice, "legacy", Value, "Selects the index recipe and explicit extraction-reuse version.";
         RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
         SERVER_ROLE: Choice, "combined", Value, "What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them.";
