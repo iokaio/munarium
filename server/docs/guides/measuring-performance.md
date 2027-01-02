@@ -1245,6 +1245,42 @@ more only, so searches with fewer hits are counted under
 collection, the scores as applied or as not applicable where too few of its
 passages were among the first of the turn.
 
+Where a collection with learned vectors of the case holds 500,000 passages or
+more, as at extra large, the stand-in gives every vector of the run structure:
+the text picks one of 1,024 topics, and three of every four values are the
+topic's. The graph of an approximate index finds little among random
+directions, which no embedding of text is. Otherwise the directions are random.
+The receipt names the kind under `vectors.kind`, and a fixture is used again
+only with the kind that built it. The runner takes 500,000 from the Server's
+default of `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` and does not read the
+setting: under a lower one, a graph can be built over random directions.
+
+An installation that serves from [sealed index files](datastore.md) is run with
+`--parts N`. It needs `MUNARIUM_RETRIEVAL_MODE=datastore` on every Server and a
+Server that builds. After the fixture the runner builds the index of every
+collection, prewarms it, puts it into the serving place and switches the
+collection to it, with up to N build jobs under way at once; each builder runs
+one job at a time. Where search Servers, or an expectation of the operator,
+still have to open an index, the runner asks again for up to 15 minutes. With
+learned vectors, `--parts` is for an installation without separate
+[search Servers](../ops/search-servers.md): these open a new version only for an
+activation that waits, and the build in the sustained window promotes first. The
+runner refuses such an installation before it ingests anything. An expectation
+that a staged index is open before its promotion stops that build the same way,
+and the runner does not check for one. A
+collection that is switched already is left as it is, so a later run on the
+same fixture builds nothing. Before the windows every public collection is
+asked once, and from then on every search asks for the `execution` object of
+its reply: a search that PostgreSQL answered fails the run as `parts`. The
+receipt gives the builds under `parts` and, for each window,
+`searches_answered_by`. The build in the sustained window makes the index files
+of the new version before it puts it into use. A turn's reply does not say
+which engine answered its searches. The receipt does not say whether a version
+is one complete artifact or a head with
+[kept parts](datastore.md#indexes-in-parts): that follows
+`MUNARIUM_DATASTORE_PART_PASSAGES` and what changed since the version before,
+so record the setting with the results.
+
 `--stand-in-port N` fixes the loopback port of the stand-in. The Server
 counts the address of a source into the identity of its vectors, so a
 fixture with learned vectors is used again only by a run whose stand-in

@@ -69,6 +69,9 @@ class StandIn(ThreadingHTTPServer):
         added_fact="",
         same_version=0,
         unfit_probe=False,
+        postgres_answer=0,
+        not_open=0,
+        search_servers=0,
         missing_vector=0,
         earlier_index=0,
         few_passages=0,
@@ -109,6 +112,9 @@ class StandIn(ThreadingHTTPServer):
             "added": added_fact,
             "version": same_version,
             "probe": unfit_probe,
+            "postgres": postgres_answer,
+            "not_open": not_open,
+            "search_servers": search_servers,
             "vector": missing_vector,
             "earlier": earlier_index,
             "few": few_passages,
@@ -143,6 +149,13 @@ class StandIn(ThreadingHTTPServer):
         self.sources = {}
         self.bindings = {}
         self.jobs = {}
+        # Of an installation that serves from index parts: the selector of
+        # each collection, the places of each version's parts with their
+        # generation, and what was asked of both, in order.
+        self.rollouts = {}
+        self.parts = {}
+        self.switched = []
+        self.disclosed = 0
         # Uploads that arrived, and the bytes of the documents that each
         # credential has stored.
         self.uploads = 0
@@ -215,8 +228,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def problem(self, status, slug, *, record=True):
-        body = {"type": PROBLEM + slug, "status": status}
+    def problem(self, status, slug, *, record=True, detail=""):
+        body = {"type": PROBLEM + slug, "status": status, "detail": detail}
         self.reply(status, body, record=record, content="application/problem+json")
 
     def tool(self, content, *, number=1, record=True, noted=None):
@@ -324,9 +337,31 @@ class Handler(BaseHTTPRequestHandler):
     def bearer(self):
         return self.headers["Authorization"].removeprefix("Bearer ")
 
+    def versions(self, col):
+        """The index versions of a collection that may still be asked for."""
+        held = self.server.bindings.get(col, {})
+        return sorted({"one", *held.get("known", ())})
+
+    def built(self, index):
+        """A build leaves new parts of a version in the staged place."""
+        with self.server.lock:
+            places = self.server.parts.setdefault(index, {})
+            if "serving" not in places:
+                places["staged"] = 1
+
     def do_GET(self):
         server = self.server
         path, _, query = self.path.partition("?")
+        if path == "/v1/collections":
+            rows = [{"name": col, "id": "id-" + col} for col in server.documents]
+            return self.reply(200, {"collections": rows})
+        if path.startswith("/v1/retrieval-rollout/collection/"):
+            row = server.rollouts.get(path.rsplit("/", 1)[1])
+            return self.reply(200, row) if row else self.problem(404, "not-found")
+        if path.startswith("/v1/index-artifacts/"):
+            places = server.parts.get(path.rsplit("/", 1)[1], {})
+            rows = [{"slot": k, "generation": v} for k, v in places.items()]
+            return self.reply(200, {"bindings": rows})
         if path == "/metrics":
             with server.lock:
                 server.scraped += 1
@@ -365,8 +400,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, page)
         elif path.startswith("/v1.2/collections/"):
             # An original is served only as cited: collection, source, digest
-            # and the index version of the citation.
-            _, _, _, col, _, source, digest = path.split("/")
+            # and the index version of the citation. The address takes the
+            # collection's ID; the Server knows no name there.
+            _, _, _, ident, _, source, digest = path.split("/")
+            if not ident.startswith("id-"):
+                return self.problem(404, "not-found")
+            col = ident.removeprefix("id-")
             n = server.number("original")
             with server.lock:
                 found = [r for r in server.documents.get(col, []) if r[1] == source]
@@ -421,16 +460,44 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"limits": limits})
         elif path == "/v1/reports/scale":
             scale = {"db_pool": {"max_connections": 4}, "replica_count": 1}
+            if server.faults["search_servers"]:
+                scale["search_servers"] = {"listed": 2}
             self.reply(200, dict(scale, admission=[]))
         elif path.split("/")[3:] and path.split("/")[3] in server.sessions:
             self.reply(200, server.sessions[path.split("/")[3]])
         else:
             self.problem(404, "not-found")
 
+    def unopened(self):
+        """Whether a search Server has yet to open the index that is asked for."""
+        with self.server.lock:
+            left = self.server.faults["not_open"]
+            self.server.faults["not_open"] = max(0, left - 1)
+        return left > 0
+
     def do_PUT(self):
-        """The source of the learned vectors of a collection is named."""
+        """The source of the learned vectors of a collection is named, or the
+        engine of a collection is chosen."""
         server = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/retrieval-rollout":
+            col = body["scope_id"].removeprefix("id-")
+            held = server.rollouts.get(body["scope_id"], {}).get("generation")
+            if body.get("expected_generation") != held:
+                return self.problem(409, "stale")
+            lack = [
+                f"{v}: no serving binding"
+                for v in self.versions(col)
+                if "serving" not in server.parts.get(v, {})
+            ]
+            if lack and body["serving"] == "datastore":
+                return self.problem(400, "invalid-input", detail="; ".join(lack))
+            row = {"serving": body["serving"], "generation": (held or 0) + 1}
+            server.rollouts[body["scope_id"]] = row
+            prewarmed = body["serving"] != "datastore" and body["prewarm_staged"]
+            step = "prewarmed" if prewarmed else "switched"
+            server.switched.append((step, col))
+            return self.reply(200, row)
         col = self.path.split("/")[3]
         if (
             not self.path.endswith("/inference")
@@ -460,6 +527,34 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/inference-probe"):
             fit = not server.faults["probe"]
             self.reply(200, {"passed": fit, "embed_dimensions": cap.DIMENSIONS})
+        elif path.endswith("/promote"):
+            index = path.split("/")[3]
+            places = server.parts.get(index, {})
+            if body["expected_staged_generation"] != places.get("staged"):
+                return self.problem(400, "invalid-input")
+            if self.unopened():
+                said = "observed 0. Prewarm first (prewarm_staged=true), then promote"
+                return self.problem(400, "invalid-input", detail=said)
+            places["serving"] = places.pop("staged")
+            server.switched.append(("promoted", index))
+            self.reply(200, {})
+        elif path == "/v1/index-build-jobs" and body["kind"] != "semantic":
+            # Queued, and done when it is next asked for.
+            if body["kind"] == "backfill":
+                col = body["collection_id"].removeprefix("id-")
+                for version in self.versions(col):
+                    self.built(version)
+            else:
+                self.built(body["index_version_id"])
+            with server.lock:
+                name = f"parts-{len(server.jobs)}"
+                done = {
+                    "job_id": name,
+                    "state": "succeeded",
+                    "result": {"complete": True},
+                }
+                server.jobs[name] = done
+            self.reply(200, {"job_id": name, "state": "pending"})
         elif path == "/v1/index-build-jobs":
             # A build beside the index in use, done when the call returns.
             col = body["collection_id"].removeprefix("id-")
@@ -490,6 +585,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith(("/inference/enroll", "/inference/rollback")):
             col, step = path.split("/")[3], path.split("/")[5]
             held = server.bindings[col]
+            made = held["semantic_index_id"]
+            if (
+                step == "enroll"
+                and "id-" + col in server.rollouts
+                and "serving" not in server.parts.get(made, {})
+            ):
+                return self.problem(400, "invalid-input")
+            if step == "enroll" and "id-" + col in server.rollouts and self.unopened():
+                said = "0 of 1 live search Servers have it; try again in a minute"
+                return self.problem(400, "invalid-input", detail=said)
+            if step == "enroll":
+                server.switched.append(("enrolled", made))
             with server.lock:
                 # Into use only from the index without learned vectors, and
                 # back only from the one with them.
@@ -568,7 +675,17 @@ class Handler(BaseHTTPRequestHandler):
             if enrolled and not server.faults["one_hit"]:
                 hits.append(dict(hit, chunk_id=hit["chunk_id"] + "-b"))
                 envelope["chunk_ids"].append(hits[1]["chunk_id"])
-            self.reply(200, {"hits": hits, "envelope": envelope})
+            answer = {"hits": hits, "envelope": envelope}
+            if body.get("disclose_execution"):
+                engine = "postgresql"
+                serving = server.rollouts.get("id-" + col, {}).get("serving")
+                with server.lock:
+                    server.disclosed += 1
+                    nth = server.disclosed
+                if nth != server.faults["postgres"]:
+                    engine = serving or engine
+                answer["execution"] = {"version": 1, "engine": engine}
+            self.reply(200, answer)
         elif path == "/v1/access-tokens":
             with server.lock:
                 n = len(server.log)
@@ -925,7 +1042,7 @@ class Run:
                 tenants.append(tenant)
             data["fixture"] = {"largest_collection": 10}
             if any(t.learned for t in tenants):
-                data["fixture"]["vectors"] = cap.teach(client, tenants, fixture)
+                data["fixture"]["vectors"] = cap.teach(case, client, tenants, fixture)
             data.update(prefix="orchard", verified_chunks=case["chunks"])
             if self.settings is not None:
                 data["settings"] = self.settings
@@ -1016,6 +1133,136 @@ def sketch(case):
         "started_utc": "2027-01-01T00:00:00Z",
     }
     return level, data
+
+
+class Topics(unittest.TestCase):
+    def test_only_a_collection_that_gets_the_graph_has_vectors_of_topics(self):
+        kinds = {name: cap.topics_of(cap.load_level(name)) for name in cap.LEVELS}
+        self.assertEqual(
+            kinds,
+            {
+                "level-small": 0,
+                "level-medium": 0,
+                "level-large": 0,
+                "level-xl": cap.TOPICS,
+            },
+        )
+
+        def vector(text, topics):
+            values = json.loads(cap.learned_vector(text, topics))
+            size = sum(v * v for v in values) ** 0.5
+            return [v / size for v in values]
+
+        # Two topics: a pair of one topic is near, another pair is not.
+        held = [vector(f"passage {i}", 2) for i in range(8)]
+        cosines = [
+            sum(x * y for x, y in zip(a, b))
+            for i, a in enumerate(held)
+            for b in held[i + 1 :]
+        ]
+        near = [c for c in cosines if c > 0.5]
+        self.assertTrue(near and len(near) < len(cosines))
+        self.assertTrue(all(c > 0.65 for c in near))
+        self.assertTrue(all(abs(c) < 0.2 for c in cosines if c not in near))
+
+
+class Parts(unittest.TestCase):
+    """An installation that serves from index parts: the fixture switches
+    every collection to them, and only they may answer."""
+
+    def test_every_collection_is_switched_and_the_new_index_gets_parts_first(self):
+        case = dict(small(4, 2), parts=2)
+        with serving() as server, tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "fixture.json"
+            first = Run(case, server=server, fixture=file)
+            receipt = first.receipt
+            self.assertEqual((first.exit, receipt["state"]), (0, "complete"))
+            said = receipt["parts"]
+            collections = len(server.documents)
+            self.assertEqual(
+                (
+                    said["builds_at_once"],
+                    said["collections"],
+                    said["built_in_this_run"],
+                    said["checked_collections"],
+                ),
+                (2, collections, collections, collections - 1),
+            )
+            self.assertEqual(
+                {row["serving"] for row in server.rollouts.values()}, {"datastore"}
+            )
+            self.assertEqual(len(server.rollouts), collections)
+            # The build in the window: the new index has parts in the serving
+            # place before it is put into use.
+            new = server.bindings["t0c1"]["active_index_id"]
+            self.assertLess(
+                server.switched.index(("promoted", new)),
+                server.switched.index(("enrolled", new)),
+            )
+            self.assertGreaterEqual(receipt["vectors"]["renewed"]["parts_ms"], 0)
+            for phase in ("sustained", "peak"):
+                self.assertEqual(
+                    receipt["phases"][phase]["searches_answered_by"],
+                    {"datastore": len(first.rows(kind="search", phase=phase))},
+                )
+            # A later run on the same fixture finds them switched.
+            second = Run(case, server=server, fixture=file)
+            self.assertEqual((second.exit, second.receipt["state"]), (0, "complete"))
+            self.assertEqual(second.receipt["parts"]["built_in_this_run"], 0)
+
+    def test_a_collection_that_parts_do_not_answer_ends_the_run(self):
+        run = Run(dict(small(4, 2), parts=1), postgres_answer=1)
+        self.assertEqual(
+            (run.receipt["state"], run.receipt["failure"]), ("failed", "parts")
+        )
+        # Before the windows: nothing of the mix was sent.
+        self.assertEqual(run.receipt["raw"], [])
+
+    def test_learned_vectors_in_parts_are_refused_beside_search_servers(self):
+        run = Run(dict(small(4, 2), parts=1), search_servers=1)
+        self.assertEqual(run.receipt["failure"], cap.SEARCH_SERVERS)
+        # Nothing was ingested, and so nothing built.
+        self.assertFalse(any(run.server.documents.values()))
+        self.assertEqual((run.server.bindings, run.server.rollouts), ({}, {}))
+
+    def test_an_index_that_is_not_open_yet_is_asked_for_again(self):
+        case = dict(small(4, 2), parts=2)
+        with (
+            patch.object(cap.Tenant, "recheck", 0),
+            serving(not_open=3) as server,
+        ):
+            run = Run(case, server=server)
+            self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+            self.assertEqual(server.faults["not_open"], 0)
+            # Each collection is prewarmed before it is switched.
+            for col in server.documents:
+                steps = [what for what, name in server.switched if name == col]
+                self.assertEqual(steps[:2], ["prewarmed", "switched"])
+
+    def test_the_build_in_the_window_leaves_the_audit_records_to_the_mix(self):
+        threads, real = [], cap.Client.drain
+
+        def drain(client, *args, **kwargs):
+            threads.append(type(threading.current_thread()))
+            return real(client, *args, **kwargs)
+
+        with patch.object(cap.Client, "drain", drain):
+            run = Run(dict(small(4, 2), parts=1))
+        self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+        self.assertIn("parts_ms", run.receipt["vectors"]["renewed"])
+        self.assertNotIn(cap.Renewal, threads)
+
+    def test_a_fixture_keeps_to_the_vectors_that_built_it(self):
+        case = small(4, 2)
+        with serving() as server, tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "fixture.json"
+            first = Run(case, server=server, fixture=file)
+            self.assertEqual(first.exit, 0)
+            saved = json.loads(file.read_bytes())
+            self.assertEqual(saved["vectors"]["kind"], "random directions")
+            with patch.object(cap, "GRAPH_FROM", 1):
+                second = Run(case, server=server, fixture=file)
+            self.assertEqual(second.receipt["failure"], cap.OTHER_VECTORS)
 
 
 class Reuse(unittest.TestCase):
@@ -2674,6 +2921,7 @@ class Vectors(unittest.TestCase):
             {k: v for k, v in receipt["fixture"]["vectors"].items() if k != "build_ms"},
             {
                 "source": cap.STAND_IN,
+                "kind": "random directions",
                 "endpoint": run.endpoint,
                 "dimensions": 768,
                 "collections": 1,

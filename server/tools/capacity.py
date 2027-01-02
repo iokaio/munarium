@@ -228,6 +228,7 @@ OLDER = "fixture of an older layout"
 # Learned vectors belong to the address of their source, so another address
 # would leave the built ones unfit.
 MOVED = "fixture with learned vectors from another address of the stand-in"
+OTHER_VECTORS = "fixture with learned vectors of another kind of stand-in"
 # What a run on a fixture of an earlier run does not see.
 REUSE_LIMIT = (
     "facts of earlier runs below the newest 50 of each lineage are not read again"
@@ -1155,8 +1156,9 @@ def documents_read_back(level, result):
                 envelope = t.call(actor, SEARCH, body)["envelope"]
                 versions[i, col] = actor, envelope["index_version"]
             actor, version = versions[i, col]
-            url = f"/v1.2/collections/{col}/originals/{source}/{digest}?" + urlencode(
-                {"index_version": version}
+            url = (
+                f"/v1.2/collections/{t.ident(col)}/originals/{source}/{digest}?"
+                + urlencode({"index_version": version})
             )
             status, blob, stated = t.call(actor, url, raw=True)
         except UNREAD as e:
@@ -1293,6 +1295,14 @@ def loss_verdict(case, data, missing):
 
 SEARCH = "/v1.2/search"
 QUERY = "orchard cedar harvest"
+# The reason that the Server records with a promotion or a switch of the runner.
+PARTS_REASON = "capacity level served from index parts"
+# What the Server says when search Servers, or an expectation of the
+# operator, still have to open an index. It is asked again.
+NOT_OPEN = ("try again in a minute", "Prewarm first", "Promotion waits")
+# Search Servers open a version that was never in use only for an activation
+# that waits, so the build in the window could not be put into use there.
+SEARCH_SERVERS = "parts with learned vectors on an installation with search Servers"
 # The words of one search or turn of a level, by how many passages hold them:
 # a document's folio and route are in at most its ten passages, the number of a
 # passage is in a tenth of all, and "folio" is in every one. `every` is QUERY,
@@ -1387,6 +1397,7 @@ class Tenant:
         self.readers = readers
         self.seed = seed
         self.sources = {}
+        self.idents = {}
         self.counts = Counter()
         # Citations of hits in the collections every user may read, one for
         # each document, in the order in which the run first got them.
@@ -1423,6 +1434,10 @@ class Tenant:
         # of their base64 form, and bytes of the documents that the Server
         # accepted. A refused upload counts in the first two only.
         self.sent = [0, 0, 0]
+        # Of an installation that serves from index parts, once its
+        # collections are switched: the engines that answered the searches
+        # of this tenant, as their replies said.
+        self.engines = None
 
     def split(self, size):
         """One runbook for every `size` collections that all users may read.
@@ -1623,9 +1638,16 @@ class Tenant:
         body = {"collection": col, "query": query, "top_k": 4}
         if pin:
             body["index_version"] = pin
+        if self.engines is not None:
+            body["disclose_execution"] = True
         start = clock()
         result = self.call(actor, SEARCH, body)
         elapsed = (clock() - start) * 1000
+        if self.engines is not None:
+            engine = result.get("execution", {}).get("engine")
+            with self.guard:
+                self.engines[str(engine)] += 1
+            require(engine == "datastore", "parts")
         env = result.get("envelope", {})
         hits = result.get("hits", [])
         # A citation is kept only when the whole answer has passed.
@@ -1782,6 +1804,121 @@ class Tenant:
         )
         return name
 
+    def identities(self):
+        """The ID of each collection of the tenant by its name."""
+        listed = self.call(self.rw, "/v1/collections")["collections"]
+        return {row["name"]: row["id"] for row in listed}
+
+    def ident(self, col):
+        """The ID of a collection, asked for once. The address of an original
+        takes the ID and not the name."""
+        if col not in self.idents:
+            self.idents.update(self.identities())
+        return self.idents[col]
+
+    def rollout(self, ident):
+        """What the selector says of a collection, or None where nothing was
+        chosen for it, which leaves it on PostgreSQL."""
+        try:
+            return self.call(self.rw, "/v1/retrieval-rollout/collection/" + ident)
+        except Problem as e:
+            if e.status != 404:
+                raise
+            return None
+
+    def build_job(self, body):
+        """Queue one build of index parts, for a builder of the installation."""
+        return self.call(self.rw, "/v1/index-build-jobs", body)
+
+    def job_state(self, job):
+        """The job as it is now."""
+        if job["state"] not in ("pending", "running"):
+            return job
+        return self.call(self.rw, "/v1/index-build-jobs/" + job["job_id"])
+
+    # Seconds between two times of asking, and for how long.
+    recheck, patience_open = 5, 900
+
+    def once_open(self, ask):
+        """Do `ask` again while the Server says that an index it needs is not
+        open yet."""
+        limit = clock() + self.patience_open
+        while True:
+            try:
+                return ask()
+            except Problem as e:
+                said = str(e.detail)
+                if e.status != 400 or not any(w in said for w in NOT_OPEN):
+                    raise
+                if clock() >= limit:
+                    raise
+            time.sleep(self.recheck)
+
+    def promoted(self, index):
+        """Put the built parts of one index version into the serving place,
+        where a build has left them in the staged one."""
+        path = "/v1/index-artifacts/" + index
+        bound = {b["slot"]: b for b in self.call(self.rw, path).get("bindings", [])}
+        if "staged" not in bound:
+            require("serving" in bound, "parts")
+            return
+        request = {
+            "expected_staged_generation": bound["staged"]["generation"],
+            "expected_serving_generation": bound.get("serving", {}).get(
+                "generation", 0
+            ),
+            "reason": PARTS_REASON,
+        }
+        self.once_open(lambda: self.call(self.rw, path + "/promote", request))
+
+    def switch_to_parts(self, col, ident, current):
+        """Serve one collection whose parts are built from them. Every version
+        that may still be asked for needs its parts in the serving place; a
+        refusal names those that lack them."""
+        body = {"collection": col, "query": QUERY, "top_k": 1}
+        request = {
+            "scope_kind": "collection",
+            "scope_id": ident,
+            "serving": "postgres",
+            "prewarm_staged": True,
+            "reason": PARTS_REASON,
+        }
+        if current:
+            request["expected_generation"] = current["generation"]
+        # Search Servers open a staged index only of a collection that is
+        # prewarmed or served from parts.
+        current = self.call(self.rw, "/v1/retrieval-rollout", request, method="PUT")
+        self.promoted(self.call(self.rw, SEARCH, body)["envelope"]["index_version"])
+        request.update(
+            serving="datastore",
+            prewarm_staged=False,
+            expected_generation=current["generation"],
+        )
+        promoted = set()
+        while True:
+            try:
+                self.call(self.rw, "/v1/retrieval-rollout", request, method="PUT")
+                return
+            except Problem as e:
+                lack = re.findall(r"(idx-[0-9a-f]+): no serving binding", str(e.detail))
+                if e.status != 400 or not set(lack) - promoted:
+                    raise
+            for index in set(lack) - promoted:
+                self.promoted(index)
+                promoted.add(index)
+
+    def built_in_parts(self, index):
+        """Build the parts of one index version that is not in use yet, and put
+        them into the serving place, so that it can be put into use."""
+        job = self.build_job({"kind": "rebuild", "index_version_id": index})
+        limit = clock() + 3600
+        while job["state"] in ("pending", "running"):
+            require(clock() < limit, "parts")
+            time.sleep(2)
+            job = self.job_state(job)
+        require(job["state"] == "succeeded", "parts")
+        self.promoted(index)
+
     def bound(self, col):
         """What the Server says of the learned vectors of a collection."""
         return self.call(self.manager, f"/v1/collections/{col}/inference")
@@ -1828,14 +1965,12 @@ class Tenant:
         if held["state"] == "enrolled":
             # The Server puts a newer index into use only from the earlier
             # one without learned vectors.
-            held = self.call(
-                self.manager,
-                path + "/rollback",
-                {"expected_revision": held["revision"]},
+            back = {"expected_revision": held["revision"]}
+            held = self.once_open(
+                lambda: self.call(self.manager, path + "/rollback", back)
             )
-        held = self.call(
-            self.manager, path + "/enroll", {"expected_revision": held["revision"]}
-        )
+        use = {"expected_revision": held["revision"]}
+        held = self.once_open(lambda: self.call(self.manager, path + "/enroll", use))
         self.taught(col, held, index, least)
 
     def taught(self, col, held, index=None, least=None):
@@ -2078,12 +2213,56 @@ def units():
     return [f"{(n - 32768) / 32768:.6f}" for n in range(65536)]
 
 
-def learned_vector(text):
+# From this many passages of a collection with learned vectors, a Server built
+# with its defaults gives it the approximate index (the default of
+# MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD).
+GRAPH_FROM = 500_000
+# The topics of the stand-in's vectors for such collections.
+TOPICS = 1024
+
+
+def topics_of(case):
+    """How many topics the stand-in's vectors have for a case: none, which
+    makes random directions, unless a collection with learned vectors gets
+    the approximate index. That index finds little among random directions,
+    which no embedding of text is."""
+    passages = case.get("vector_documents", 0) * 10
+    if case.get("vectors_in_largest"):
+        passages = max(passages, case.get("largest_collection", 0))
+    return TOPICS if passages >= GRAPH_FROM else 0
+
+
+def vector_kind(case):
+    """What the stand-in's vectors of a run are, in every collection of it."""
+    topics = topics_of(case)
+    return f"{topics} topics" if topics else "random directions"
+
+
+def values_of(raw):
+    """The values of a digest of two bytes for each, as JSON text."""
+    return map(units().__getitem__, memoryview(raw).cast("H"))
+
+
+@functools.cache
+def centre(topic):
+    """The direction of one topic."""
+    raw = hashlib.shake_256(b"topic %d" % topic).digest(2 * DIMENSIONS)
+    return tuple(values_of(raw))
+
+
+def learned_vector(text, topics=0):
     """The stand-in's vector of a text, as JSON text: the same for the same
     text, with the number of values of a real one. It says nothing about
-    the meaning of the text."""
+    the meaning of the text. With topics, the digest of the text picks one,
+    and the vector is the direction of that topic with every fourth value
+    the text's own: passages of a topic lie near each other."""
     raw = hashlib.shake_256(text.encode()).digest(2 * DIMENSIONS)
-    return "[" + ",".join(map(units().__getitem__, memoryview(raw).cast("H"))) + "]"
+    values = values_of(raw)
+    if topics:
+        near = list(centre(int.from_bytes(raw[-4:], "big") % topics))
+        near[3::4] = list(values)[3::4]
+        values = near
+    return "[" + ",".join(values) + "]"
 
 
 def relevance(query, text):
@@ -2097,7 +2276,7 @@ def tokens(texts):
 
 
 @contextlib.contextmanager
-def stand_in(address=("127.0.0.1", 0)):
+def stand_in(address=("127.0.0.1", 0), topics=0):
     """The stand-in for the models of a run, at one address.
 
     It answers the completions of the turns, and for the collections with
@@ -2172,7 +2351,8 @@ def stand_in(address=("127.0.0.1", 0)):
             if request["model"] != EMBED or not all(isinstance(t, str) for t in texts):
                 raise ValueError
             rows = ",".join(
-                f'{{"object":"embedding","index":{i},"embedding":{learned_vector(text)}}}'
+                f'{{"object":"embedding","index":{i},'
+                f'"embedding":{learned_vector(text, topics)}}}'
                 for i, text in enumerate(texts)
             )
             used = tokens(texts)
@@ -2672,6 +2852,20 @@ class Level:
                 named = t.path(col, number)
                 require(any(h.get("source_path") == named for h in hits), "answer")
             self.client.drain(t.manager)
+
+    def all_from_parts(self):
+        """Before the windows of an installation that serves from index parts,
+        ask every public collection once: each reply must say that the parts
+        answered it. Returns the number of collections asked."""
+        asked = 0
+        for i, t in enumerate(self.tenants):
+            actor = t.reader(t.readers[0][1], 3600)
+            for col in t.cols[:-1]:
+                number = self.held[i][col][0]
+                t.search(actor, col, query=words(t.seed, number))
+                asked += 1
+            self.client.drain(t.manager)
+        return asked
 
     def words_of(self, kind, i, n, cols):
         """The words of the nth request of a kind of tenant `i`, which searches
@@ -3228,8 +3422,9 @@ class Level:
         success.
         """
         col, version, _, source, digest = t.cites[n % len(t.cites)]
-        path = f"/v1.2/collections/{col}/originals/{source}/{digest}?" + urlencode(
-            {"index_version": version}
+        path = (
+            f"/v1.2/collections/{t.ident(col)}/originals/{source}/{digest}?"
+            + urlencode({"index_version": version})
         )
         status, blob, stated = t.call(t.readers[n % len(t.readers)], path, raw=True)
         require(status == 200 and stated == digest and sha(blob) == digest, "original")
@@ -3438,6 +3633,13 @@ class Renewal(threading.Thread):
             # that a later run may get from it.
             if self.store:
                 self.store.keep_added(self.level.tenants)
+            parts = clock()
+            if t.engines is not None:
+                # Served from parts: the new index needs its own before it
+                # can be put into use.
+                # The records of the polls are compared after the windows:
+                # the queue of records is that of the mix meanwhile.
+                t.built_in_parts(built["index"])
             switch = clock()
             t.switching(col, built["index"])
             t.enroll(col, built["index"], least=before + 10)
@@ -3453,6 +3655,8 @@ class Renewal(threading.Thread):
                 "switch_ms": (end - switch) * 1000,
                 "ended_s": end - self.began,
             }
+            if t.engines is not None:
+                self.result["parts_ms"] = (switch - parts) * 1000
         except (
             Broken,
             Problem,
@@ -3474,6 +3678,15 @@ class Renewal(threading.Thread):
         return self.result
 
 
+def engines(tenants):
+    """How many searches each engine has answered, where the replies say it."""
+    total = Counter()
+    for t in tenants:
+        with t.guard:
+            total.update(t.engines or {})
+    return total
+
+
 def level_scenarios(
     case, tenants, foreign, fixture, data, client, store=None, servers=(), loss=None
 ):
@@ -3490,6 +3703,14 @@ def level_scenarios(
         if not reused:
             store.save(case, data, level)
         data["fixture"].update(store.reserve(case, level), reused=reused)
+    if case.get("parts"):
+        # The fixture is on the file by now: a later run takes it up here.
+        data["stage"] = "parts"
+        data["parts"] = serve_from_parts(client, tenants, case["parts"])
+    # The address of an original takes the collection's ID. Read now, so that
+    # no timed request reads them.
+    for t in tenants:
+        t.idents = t.identities()
     level.open()
     # Of the two windows alone: what left as documents, what the Server
     # accepted of it, the originals that were read and had their digest, and
@@ -3501,6 +3722,8 @@ def level_scenarios(
         windows["stored_before"] = [stored(client, t) for t in tenants]
         level.hold()
         level.find_named()
+        if case.get("parts"):
+            data["parts"]["checked_collections"] = level.all_from_parts()
         states = [append_state(origin) for origin in servers]
         if loss:
             level.wrote = {"appends": {}, "documents": []}
@@ -3515,6 +3738,7 @@ def level_scenarios(
                 # 30 seconds, and the load must not stop with it.
                 workers = min(2048, max(workers, 31 * math.ceil(rate)))
             renewal = None
+            answered = engines(tenants)
             began = clock()
             started = time.time()
             data["phases"][phase] = {"started_utc": utc(started)}
@@ -3559,6 +3783,10 @@ def level_scenarios(
                 "load_delay_max_ms": delays[-1] if delays else None,
                 "every_10_s": intervals(rows, phase, seconds),
             }
+            if case.get("parts"):
+                data["phases"][phase]["searches_answered_by"] = dict(
+                    engines(tenants) - answered
+                )
         if loss:
             # Everything is compared after the repair has ended, or when no
             # record of it came in time.
@@ -3577,6 +3805,7 @@ def level_scenarios(
             # of the fixture included, and the time that its answers took.
             data.setdefault("vectors", {}).update(
                 source=STAND_IN,
+                kind=vector_kind(case),
                 stand_in={
                     "vector_requests": len(fixture.embedded),
                     "vectors": sum(fixture.embedded),
@@ -4062,6 +4291,9 @@ def installed(case, client, tenant):
         limits and scale["db_pool"] and scale["replica_count"] == servers(case),
         "settings",
     )
+    # Said before anything of the run is ingested or built.
+    beside = case.get("parts") and tenant.learned and scale.get("search_servers")
+    require(not beside, SEARCH_SERVERS)
     return {
         "limits": {r["name"]: r["value"] for r in limits},
         "max_connections": scale["db_pool"]["max_connections"],
@@ -4522,7 +4754,8 @@ class Built:
             (learned is None) == (not plan.learned)
             and (
                 learned is None
-                or set(learned) == set(VECTORS)
+                # A file from before the kind was written has no "kind".
+                or set(learned) - {"kind"} == set(VECTORS)
                 and isinstance(learned["endpoint"], str)
                 and learned["dimensions"] == DIMENSIONS
                 and learned["collections"] == len(plan.learned)
@@ -4766,6 +4999,9 @@ def reuse(case, credentials, client, fixture, data, store):
     learned = saved["vectors"]
     if learned and learned["endpoint"] != endpoint(fixture):
         raise Broken(MOVED)
+    # A file from before the kind was written holds random directions.
+    if learned and learned.get("kind", "random directions") != vector_kind(case):
+        raise Broken(OTHER_VECTORS)
     data.update(
         prefix=prefix, settings=[], loaded=0, verified_chunks=built["verified_chunks"]
     )
@@ -4840,7 +5076,58 @@ def endpoint(fixture):
     return f"http://{host}:{port}"
 
 
-def teach(client, tenants, fixture):
+def serve_from_parts(client, tenants, width):
+    """Every collection of the fixture is served from index parts: its parts
+    are built, put into the serving place and the collection is switched to
+    them. A collection that is switched already is left as it is. Up to `width`
+    build jobs are under way at once, the largest collections first; each
+    builder of the installation runs one job at a time."""
+    start = clock()
+    waiting, total = [], 0
+    for t in tenants:
+        idents = t.identities()
+        for col in t.cols:
+            total += 1
+            current = t.rollout(idents[col])
+            if not current or current["serving"] != "datastore":
+                waiting.append((t, col, idents[col], current))
+    waiting.sort(key=lambda row: -row[0].counts[row[1]])
+    built = len(waiting)
+    limit = start + 3600 + sum(t.counts[col] for t, col, *_ in waiting) // 50
+    running = []
+    while waiting or running:
+        while waiting and len(running) < width:
+            t, col, ident, current = waiting.pop(0)
+            job = t.build_job({"kind": "backfill", "collection_id": ident})
+            running.append((t, col, ident, current, job))
+        still = []
+        for t, col, ident, current, job in running:
+            job = t.job_state(job)
+            if job["state"] in ("pending", "running"):
+                still.append((t, col, ident, current, job))
+                continue
+            done = job["state"] == "succeeded"
+            require(done and (job.get("result") or {}).get("complete") is True, "parts")
+            t.switch_to_parts(col, ident, current)
+        running = still
+        if running:
+            require(clock() < limit, "parts")
+            time.sleep(2)
+        for t in tenants:
+            if len(client.pending[t.rw[2]]) >= 500:
+                client.drain(t.manager)
+    for t in tenants:
+        client.drain(t.manager)
+        t.engines = Counter()
+    return {
+        "builds_at_once": width,
+        "collections": total,
+        "built_in_this_run": built,
+        "build_ms": (clock() - start) * 1000,
+    }
+
+
+def teach(case, client, tenants, fixture):
     """Learned vectors for the collections that the level gives them, one
     collection after the other, and what the fixture then says of them. The
     vectors come from the stand-in, and the stand-in has counted a request
@@ -4866,6 +5153,7 @@ def teach(client, tenants, fixture):
     require(sum(fixture.embedded) - before >= passages, "vectors")
     return {
         "source": STAND_IN,
+        "kind": vector_kind(case),
         "endpoint": endpoint(fixture),
         "dimensions": DIMENSIONS,
         "collections": sum(len(t.learned) for t in tenants),
@@ -4957,7 +5245,9 @@ def setup(case, credentials, client, fixture, data):
         data["build_ms"] = (clock() - start) * 1000
         require(data["verified_chunks"] == case["chunks"], "chunks")
         if any(t.learned for t in tenants):
-            data.setdefault("fixture", {})["vectors"] = teach(client, tenants, fixture)
+            data.setdefault("fixture", {})["vectors"] = teach(
+                case, client, tenants, fixture
+            )
     except BaseException:
         # What was sent is said also when the build of the fixture fails.
         if case.get("largest_collection"):
@@ -5134,7 +5424,8 @@ def execute(
     )
     port = getattr(args, "stand_in_port", None) or 0
     host = getattr(args, "stand_in_host", None) or "127.0.0.1"
-    with contextlib.closing(client), stand_in((host, port)) as fixture:
+    topics = topics_of(case)
+    with contextlib.closing(client), stand_in((host, port), topics) as fixture:
         tenants = (prepare or setup)(case, creds, client, fixture, data)
         foreign = (creds[1]["rw"], data["prefix"] + "-other", 1)
         if scenario:
@@ -5253,6 +5544,13 @@ def main():
         "words of every passage, the worst case, which shows no level",
     )
     parser.add_argument(
+        "--parts",
+        type=int,
+        help="level cases: the installation serves from index parts. The fixture "
+        "builds them and switches every collection, with this many build jobs "
+        "under way at once; every search must then be answered from parts",
+    )
+    parser.add_argument(
         "--stand-in-port",
         type=int,
         help="level cases: the loopback port of the stand-in. Learned vectors "
@@ -5317,10 +5615,12 @@ def main():
     shape += (args.tenant_prefix, args.fixture)
     shape += (args.document_kb, args.turn_collections, args.stand_in_port)
     shape += (args.stand_in_host, args.servers, args.progress, args.loss_record)
-    shape += (args.queries,)
+    shape += (args.queries, args.parts)
     if args.stand_in_port is not None and not 0 < args.stand_in_port < 65536:
         parser.error("invalid port")
-    if args.name in NAMES and (shape != (1, *[None] * 13) or args.generators != 1):
+    if args.parts is not None and not 1 <= args.parts <= 64:
+        parser.error("invalid number of builds")
+    if args.name in NAMES and (shape != (1, *[None] * 14) or args.generators != 1):
         parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:
@@ -5344,6 +5644,8 @@ def main():
                 case["loss"] = True
             if args.queries == "common":
                 case["queries"] = "common"
+            if args.parts:
+                case["parts"] = args.parts
             return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)
     except (ValueError, OSError):
