@@ -116,6 +116,7 @@ With PostgreSQL, every entry reports `stored`. Without it:
 | `inference` | `refused` | Inference endpoints of a collection, their checks and their report. |
 | `runbooks` | `refused` | Stored runbooks and their runs. Checking a runbook works on both stores. |
 | `sessions` | `refused` | Question sessions and their turns. |
+| `evaluations` | `refused` | Evaluation runs from the console and their results. |
 | `authoring` | `refused` | Drafts of runbook sets. The pattern catalog works on both stores. |
 | `usage_reports` | `refused` | Reports of usage, cost, audit, evidence, sessions, runbooks and Matrix. |
 | `monetary_budgets` | `refused` | Price lists, recorded costs and their report. |

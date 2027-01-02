@@ -46,9 +46,7 @@ const BUSY: Duration = Duration::from_secs(30);
 const REPLY: usize = 16 * 1024 * 1024;
 
 pub(crate) fn pool(state: &AppState) -> Result<&PgPool> {
-    state
-        .pg_pool()
-        .ok_or_else(|| KernelError::InvalidInput("evaluations need the PostgreSQL store".into()))
+    crate::postgres_only::EVALUATIONS.pool(state)
 }
 
 fn invalid(message: impl Into<String>) -> KernelError {

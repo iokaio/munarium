@@ -598,7 +598,8 @@ mod tests {
     /// Add a new one to [`Sizing::resolve`] before it is added here. The
     /// store opens the pool for requests, and `beside` the other pools. The
     /// two detached connections are closed at once. `capacity` is this
-    /// module's read at startup. `operator` and the store's `object_check` are
+    /// module's read at startup. `operator`, the command `audit-bodies` in
+    /// `interactions/bodies/settings` and the store's `object_check` are
     /// commands of their own process, which no serving process runs, so they
     /// are not part of its plan.
     #[test]
@@ -613,6 +614,7 @@ mod tests {
             [
                 "munarium-server/audit_export.rs session::beside",
                 "munarium-server/evidence_reads.rs detach",
+                "munarium-server/interactions/bodies/settings.rs PgPool::connect",
                 "munarium-server/mcp_compute/registry.rs session::beside",
                 "munarium-server/replica_fleet/operator.rs PgPoolOptions::new",
                 "munarium-server/runbooks_api/runs.rs session::beside",

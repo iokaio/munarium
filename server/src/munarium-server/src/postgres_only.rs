@@ -147,6 +147,13 @@ pub(crate) const INDEX_PROMOTION: Feature = refused(
     &["POST /v1/index-artifacts/{index_version_id}/promote"],
 );
 
+pub(crate) const EVALUATIONS: Feature = refused(
+    "evaluations",
+    "Evaluation runs from the console and their results.",
+    "evaluations need the PostgreSQL store",
+    &["GET /v1/evaluations", "GET /v1/evaluations/{id}"],
+);
+
 pub(crate) const BUILD_JOBS: Feature = refused(
     "index_build_jobs",
     "The queue of index builds.",
@@ -292,6 +299,7 @@ const FEATURES: &[&Feature] = &[
             "POST /v1/sessions/{id}/turns/stream",
         ],
     ),
+    &EVALUATIONS,
     &refused(
         "authoring",
         "Drafts of runbook sets. The pattern catalog works on both stores.",

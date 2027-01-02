@@ -538,17 +538,21 @@ mod tests {
         Ok(())
     }
 
+    /// `MUNARIUM_TEST_POOLER_URL` is a PgBouncer in transaction mode in front
+    /// of `MUNARIUM_TEST_DATABASE_URL`, a disposable database.
     #[tokio::test]
-    #[ignore = "requires a disposable database and transaction pooler"]
     async fn claim_through_a_busy_transaction_pooler() -> sqlx::Result<()> {
-        let store = munarium_store_pg::PgStore::connect_through_pooler(
-            &std::env::var("MUNARIUM_TEST_POOLER_URL").unwrap(),
-            &std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap(),
-            "claim-test",
-            2,
-        )
-        .await
-        .unwrap();
+        let read = |name| std::env::var(name).ok();
+        let Some((pooler, direct)) =
+            read("MUNARIUM_TEST_POOLER_URL").zip(read("MUNARIUM_TEST_DATABASE_URL"))
+        else {
+            eprintln!("UNAVAILABLE: requires MUNARIUM_TEST_POOLER_URL and its database");
+            return Ok(());
+        };
+        let store =
+            munarium_store_pg::PgStore::connect_through_pooler(&pooler, &direct, "claim-test", 2)
+                .await
+                .unwrap();
         claim_with_busy_pool(store.pool(), false).await?;
         store.pool().close().await;
         Ok(())
