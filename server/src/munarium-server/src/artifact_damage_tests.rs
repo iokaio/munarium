@@ -1525,7 +1525,7 @@ async fn warmer_promotion_requires_a_current_report_from_the_same_process() {
         state: "open",
         bytes: Some(1),
     }];
-    let promote = || check_promotion(&f.state, &f.tenant, &f.version);
+    let promote = || check_promotion(&f.state, &f.tenant, &f.version, None);
     heartbeat.publish(&pool, Some(&open)).await.unwrap();
     promote().await.unwrap();
     heartbeat.boot = uuid::Uuid::new_v4();

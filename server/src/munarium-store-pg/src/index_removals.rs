@@ -45,6 +45,27 @@ pub async fn is_bound(
         .map_err(storage_err)
 }
 
+/// The same for a staged or a serving binding, which is enough to open the
+/// artifact of `version`.
+pub async fn can_be_opened(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    version: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM index_artifact_bindings b
+               JOIN index_artifacts a USING (tenant_id, index_version_id, artifact_id)
+              WHERE b.tenant_id = $1 AND b.index_version_id = $2
+                AND b.slot IN ('staged','serving') AND a.state = 'verified')",
+    )
+    .bind(tenant)
+    .bind(version)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage_err)
+}
+
 pub(crate) const BOUND: &str = "EXISTS (
     SELECT FROM index_artifact_bindings b
       JOIN index_artifacts a USING (tenant_id, index_version_id, artifact_id)

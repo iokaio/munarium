@@ -799,14 +799,15 @@ async fn decide(
     }
     // The fleet preflight needs pool connections. Recheck the generations
     // under lock below, without holding a connection during the preflight.
+    let mut refused = None;
     if decision == "approval.approve" {
         if let Command::Promote {
             index_version_id, ..
         } = &proposal.command
         {
-            crate::datastore_builds::check_promotion(&state, tenant, index_version_id)
-                .await
-                .map_err(failure)?;
+            let checked =
+                crate::datastore_builds::check_promotion(&state, tenant, index_version_id, None);
+            refused = checked.await.err();
         }
     }
     let mut tx = pool.begin().await.map_err(|_| UNAVAILABLE)?;
@@ -860,6 +861,28 @@ async fn decide(
             .await
     {
         return Err(DENIED);
+    }
+    // The caller is now known to be one who may promote. The check is made
+    // again for them, which has an artifact that is not open opened.
+    if let Some(refusal) = refused {
+        drop(tx);
+        if let Command::Promote {
+            index_version_id,
+            expected_staged_generation,
+            expected_serving_generation,
+        } = &proposal.command
+        {
+            let expected = (*expected_staged_generation, *expected_serving_generation);
+            crate::datastore_builds::check_promotion(
+                &state,
+                tenant,
+                index_version_id,
+                Some(expected),
+            )
+            .await
+            .map_err(failure)?;
+        }
+        return Err(failure(refusal));
     }
     let (receipt, secret) = if decision == "approval.approve" {
         // Application operation IDs are scoped to the principal. Keep

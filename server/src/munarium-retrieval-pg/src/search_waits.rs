@@ -4,7 +4,7 @@
 use crate::{storage_err, PgRetrieval};
 use munarium_core::{KernelError, Result};
 use munarium_store_pg::{
-    index_removals::{is_bound, lock_version},
+    index_removals::{can_be_opened, is_bound, lock_version},
     run_leases::RunLease,
     search_servers::{Gate, Holders},
 };
@@ -96,6 +96,32 @@ impl PgRetrieval {
         tx.commit().await.map_err(storage_err)
     }
 
+    /// Has a version that is not in use opened, so that it can be promoted.
+    /// Nothing else opens one that was never in use. A version in use is open
+    /// already, and a wait for this version stays as it is.
+    pub async fn open_before_promotion(&self, gate: &Gate, version: &str) -> Result<()> {
+        let found: Option<(Option<String>, String)> = sqlx::query_as(
+            "SELECT v.collection_id, v.shape_ref FROM index_versions v
+              WHERE v.tenant_id=$1 AND v.id=$2 AND NOT v.active AND NOT EXISTS (
+                    SELECT FROM index_version_waits w
+                     WHERE w.tenant_id=v.tenant_id AND w.index_version_id=v.id
+                       AND w.ended_because IS NULL)",
+        )
+        .bind(&self.tenant_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        let Some((collection, shape)) = found else {
+            return Ok(());
+        };
+        let scope = match &collection {
+            Some(id) => Scope::Collection(id),
+            None => Scope::Shape(&shape),
+        };
+        self.open_on_search_servers(gate, scope, version).await
+    }
+
     pub async fn holders(&self, gate: &Gate, version: &str, artifact: &str) -> Result<Holders> {
         gate.holders(&self.pool, &self.tenant_id, version, artifact)
             .await
@@ -141,7 +167,12 @@ impl PgRetrieval {
         // Between the look at its binding and this lock the version can have
         // been retired.
         lock_version(tx, &self.tenant_id, index).await?;
-        let bound = is_bound(tx, &self.tenant_id, index).await?;
+        // To be opened only, a staged artifact is enough: its promotion needs
+        // it open.
+        let bound = match activate {
+            true => is_bound(tx, &self.tenant_id, index).await?,
+            false => can_be_opened(tx, &self.tenant_id, index).await?,
+        };
         let found: Option<bool> = sqlx::query_scalar(
             "WITH version AS (
                  SELECT FROM index_versions v WHERE v.tenant_id=$1 AND v.id=$5

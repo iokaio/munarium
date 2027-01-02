@@ -324,6 +324,10 @@ curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
   https://server.example/v1/collections/handbook/inference/enroll -d '{"expected_revision": 2}'
 ```
 
+A collection served from sealed index files needs the semantic index promoted
+first. [Search Servers](../ops/search-servers.md#new-versions-of-an-index)
+describes the calls.
+
 Enrollment refuses (`inference-not-qualified`, 409) unless: inference is
 enabled, the configuration has a current passing probe, the semantic index
 matches the binding's current space and every chunk has a vector, and the

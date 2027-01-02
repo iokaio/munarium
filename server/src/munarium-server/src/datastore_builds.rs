@@ -29,7 +29,7 @@ use munarium_retrieval::mirror::{
     ArtifactStoreFactory, LocalStoreFactory, MirrorContext, MirrorOutcome,
 };
 use munarium_retrieval::{Activation, RequiredVersionsPolicy};
-use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
+use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::attempts::BuildAttempts;
 use munarium_store_pg::jobs::{JobFence, JobSignal};
 use munarium_store_pg::storage_report::{self, Fleet};
@@ -698,7 +698,11 @@ pub async fn op_promote_artifact(
     req: &dto::IndexArtifactPromoteRequest,
     actor: &str,
 ) -> Result<dto::IndexArtifactBindingDto> {
-    check_promotion(state, tenant_id, index_version_id).await?;
+    let expected = (
+        req.expected_staged_generation,
+        req.expected_serving_generation,
+    );
+    check_promotion(state, tenant_id, index_version_id, Some(expected)).await?;
     let bound = state
         .artifact_catalog(tenant_id)?
         .promote_staged(
@@ -725,10 +729,14 @@ fn fleet<'a>(environment: &'a str, expected: &'a storage_report::Expectation) ->
     }
 }
 
+/// `open_for` names the generations of the staged and the serving binding of
+/// a caller who may promote. A promotion that is refused only because the
+/// artifact is not open then has it opened.
 pub(crate) async fn check_promotion(
     state: &AppState,
     tenant_id: &str,
     index_version_id: &str,
+    open_for: Option<(i64, i64)>,
 ) -> Result<()> {
     let pool = crate::postgres_only::INDEX_PROMOTION.pool(state)?;
 
@@ -759,6 +767,37 @@ pub(crate) async fn check_promotion(
                 "no staged binding for {index_version_id}; there is nothing to promote"
             ))
         })?;
+    let gate = state.server_role().gate(env.clone());
+    // Nothing opens a version that was never in use until it is asked for.
+    let open_it = || async {
+        let Some((staged_generation, serving_generation)) = open_for else {
+            return Ok(());
+        };
+        let serving = catalog
+            .binding(index_version_id, BindingSlot::Serving)
+            .await?
+            .map_or(0, |b| b.generation);
+        if (staged.generation, serving) != (staged_generation, serving_generation) {
+            return Err(KernelError::InvalidInput(format!(
+                "staged is at generation {} and serving at {serving}, not {staged_generation} and {serving_generation}; re-read the bindings and decide again",
+                staged.generation
+            )));
+        }
+        let artifact = catalog
+            .artifact(index_version_id, &staged.artifact_id)
+            .await?;
+        if !artifact.is_some_and(|a| a.state == ArtifactState::Verified) {
+            return Err(KernelError::InvalidInput(format!(
+                "staged artifact {} is not verified; a promotion asserts servability",
+                staged.artifact_id
+            )));
+        }
+        let retrieval = state.retrieval_for(tenant_id)?;
+        retrieval
+            .reference()
+            .open_before_promotion(&gate, index_version_id)
+            .await
+    };
     for exp in &expectations {
         let (plane, revision) = (&exp.plane, &exp.deployment_revision);
         let minimum_open = exp.minimum_open_nodes;
@@ -769,18 +808,20 @@ pub(crate) async fn check_promotion(
             .with_open(pool, tenant_id, index_version_id, &staged.artifact_id)
             .await?;
         if open < minimum_open as i64 {
+            open_it().await?;
             return Err(KernelError::InvalidInput(format!(
                 "plane {plane}@{revision} expects the staged candidate open on {minimum_open} \
-                 node(s); observed {open}. Prewarm first (prewarm_staged=true), then promote"
+                 node(s); observed {open}. If the collection is not served from the datastore, \
+                 set prewarm_staged=true; try again in a minute"
             )));
         }
     }
 
-    let gate = state.server_role().gate(env);
     let holders = gate
         .holders(pool, tenant_id, index_version_id, &staged.artifact_id)
         .await?;
     if !gate.admits(holders) {
+        open_it().await?;
         return Err(KernelError::InvalidInput(format!(
             "{} of {} live search Servers have the staged artifact open. Promotion waits until all have; try again in a minute",
             holders.open, holders.live

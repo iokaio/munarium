@@ -7,6 +7,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A new version of an index could not come into use on a collection served from
+  the datastore beside search Servers: a promotion waited until every search
+  Server had the version open, and they open only a version that is or was in
+  use or that waits to become active. A promotion that is refused for this now
+  has them open it, so send it again after a minute. The same applies where an
+  expectation wants the staged artifact open before the promotion.
+
 - On HTTP/1, a REST reply given before Server read the whole request body, such
   as a refused search, now carries `Connection: close`. Server could already
   close the connection after such a reply without saying so, and a client that

@@ -769,6 +769,218 @@ async fn the_warmer_tries_what_failed_after_all_others() {
     assert!(readiness.admits(), "{:?}", readiness.blocking());
 }
 
+/// A new version of the collection `c`, served from the datastore beside
+/// another version in use: verified and staged, never in use itself. With it,
+/// the local files of the one process that warms.
+async fn new_version(url: String) -> (Fleet, Arc<DatastoreParts>, tempfile::TempDir) {
+    let fleet = Fleet::new(url, "new-version").await;
+    for sql in [
+        "INSERT INTO collections(tenant_id,id,name,shape_ref) VALUES($1,'c','c','notes@1')",
+        "INSERT INTO retrieval_rollout(tenant_id,scope_kind,scope_id,serving,changed_by)
+         VALUES($1,'collection','c','datastore','test')",
+        "INSERT INTO index_versions(tenant_id,id,shape_ref,manifest,active,collection_id,activated_at)
+         VALUES($1,'first','notes@1','{}',true,'c',now())",
+        "INSERT INTO index_versions(tenant_id,id,shape_ref,manifest,active,collection_id)
+         VALUES($1,$2,'notes@1','{}',false,'c')",
+        "UPDATE index_artifact_bindings SET slot='staged'
+          WHERE tenant_id=$1 AND index_version_id=$2",
+    ] {
+        let query = sqlx::query(sql).bind(&fleet.tenant);
+        let query = match sql.contains("$2") {
+            true => query.bind(&fleet.version),
+            false => query,
+        };
+        query.execute(&fleet.pool()).await.unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let budget = CacheBudget::new(64 << 20, 32 << 20).unwrap();
+    let parts = DatastoreParts::from_parts(
+        Arc::new(L1Cache::new(dir.path(), budget).unwrap()),
+        Arc::new(LocalStoreFactory::new(fleet.l2_root.path())),
+        L0Cache::new(4),
+        Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+        None,
+        None,
+    );
+    (fleet, parts, dir)
+}
+
+async fn waits_to_open(fleet: &Fleet) -> Vec<bool> {
+    sqlx::query_scalar("SELECT activate FROM index_version_waits WHERE tenant_id=$1")
+        .bind(&fleet.tenant)
+        .fetch_all(&fleet.pool())
+        .await
+        .unwrap()
+}
+
+/// No search Server opens a new version by itself, so the promotion that is
+/// refused for it has them open it. A caller without generations and one with
+/// old ones change nothing.
+#[tokio::test]
+async fn a_refused_promotion_has_the_search_servers_open_a_new_version() {
+    use crate::datastore_builds::{check_promotion, op_promote_artifact};
+    use crate::datastore_serving::{warm_once, Warmer};
+    use munarium_retrieval::{Activation, Retrieval, RetrievalMode};
+    use munarium_store_pg::{search_servers as store, warmer};
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let (fleet, parts, _dir) = new_version(url).await;
+    let (pool, tenant, version) = (fleet.pool(), &fleet.tenant, &fleet.version);
+    let environment = fleet.state.deployment_environment_id();
+    let report = |observations: Vec<warmer::Observation>| {
+        let (pool, environment) = (pool.clone(), environment.clone());
+        async move {
+            warmer::Heartbeat {
+                environment: &environment,
+                node: "search",
+                role: "search",
+                zone: None,
+                plane: "search".into(),
+                revision: "test".into(),
+                mode: "datastore",
+                engines: vec!["tantivy".into()],
+                admission: "ready",
+                blocking: vec![],
+                used: 1,
+                largest: Some(1),
+                free: Some(9),
+                group: None,
+                lists: vec![],
+                boot: uuid::Uuid::new_v4(),
+                stale_after: 60.0,
+            }
+            .publish(&pool, Some(&observations))
+            .await
+            .unwrap();
+        }
+    };
+    report(vec![]).await;
+    let state = &fleet.state;
+    let refused = |open_for| async move {
+        let checked = check_promotion(state, tenant, version, open_for).await;
+        checked.unwrap_err().to_string()
+    };
+    assert!(refused(None).await.contains("0 of 1 live search Servers"));
+    assert!(refused(Some((7, 0))).await.contains("re-read"));
+    assert_eq!(waits_to_open(&fleet).await, Vec::<bool>::new());
+    assert!(refused(Some((1, 0)))
+        .await
+        .contains("try again in a minute"));
+    assert_eq!(waits_to_open(&fleet).await, [false]);
+
+    // A search Server takes it up with its warmer and reports it.
+    let key = ArtifactCacheKey::new(
+        crate::datastore_builds::tenant_path_hash(tenant),
+        version.clone(),
+        fleet.artifact.clone(),
+    );
+    warm_once(&fleet.state, &parts, &mut Warmer::default())
+        .await
+        .unwrap();
+    assert!(parts.cache.resident(&key).is_some());
+    report(vec![warmer::Observation {
+        tenant: tenant.clone(),
+        version: version.clone(),
+        artifact: fleet.artifact.clone(),
+        engine: "tantivy".into(),
+        state: "open",
+        bytes: Some(1),
+    }])
+    .await;
+    let request = munarium_api_types::IndexArtifactPromoteRequest {
+        expected_staged_generation: 1,
+        expected_serving_generation: 0,
+        reason: None,
+    };
+    op_promote_artifact(&fleet.state, tenant, version, &request, "test")
+        .await
+        .unwrap();
+    let gate = store::Gate {
+        environment: environment.clone(),
+        stale_after: 60.0,
+        listed: 1,
+        whole: false,
+        lists: vec![],
+    };
+    let pg = fleet.state.retrieval_for(tenant).unwrap();
+    let retrieval = Retrieval::new(pg.reference().clone(), RetrievalMode::Datastore)
+        .with_serving(parts.serving_plane(&pool, tenant))
+        .with_search_gate(Arc::new(gate));
+    let activated = retrieval
+        .activate_collection_index_cas("c", version, Some("first"))
+        .await
+        .unwrap();
+    assert_eq!(activated, Activation::Active);
+    assert_eq!(waits_to_open(&fleet).await, Vec::<bool>::new());
+}
+
+/// The same without search Servers, where an expectation wants the artifact
+/// open before its promotion: the warmer of a combined Server takes it up.
+#[tokio::test]
+async fn a_promotion_that_expects_an_open_artifact_has_it_opened() {
+    use crate::datastore_builds::check_promotion;
+    use crate::datastore_serving::{warm_once, Warmer};
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let (fleet, parts, _dir) = new_version(url).await;
+    let (pool, tenant, version) = (fleet.pool(), &fleet.tenant, &fleet.version);
+    let mut warmer = Warmer::default();
+    warm_once(&fleet.state, &parts, &mut warmer).await.unwrap();
+    // The expectation is about the plane that this process reports. The fresh
+    // ready node that it also asks for is another one of that plane.
+    let (environment, plane, revision, mode): (String, String, String, String) = sqlx::query_as(
+        "SELECT environment_id,plane,deployment_revision,retrieval_mode
+           FROM retrieval_node_snapshots",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    munarium_store_pg::warmer::Heartbeat {
+        environment: &environment,
+        node: "other",
+        role: "combined",
+        zone: None,
+        plane: plane.clone(),
+        revision: revision.clone(),
+        mode: &mode,
+        engines: vec!["tantivy".into()],
+        admission: "ready",
+        blocking: vec![],
+        used: 1,
+        largest: None,
+        free: None,
+        group: None,
+        lists: vec![],
+        boot: uuid::Uuid::new_v4(),
+        stale_after: 60.0,
+    }
+    .publish(&pool, Some(&[]))
+    .await
+    .unwrap();
+    let expected = sqlx::query(
+        "INSERT INTO retrieval_plane_expectations(environment_id,plane,deployment_revision,
+             minimum_fresh_nodes,minimum_open_nodes,required_mode,actor)
+         VALUES($1,$2,$3,1,1,$4,'test')",
+    )
+    .bind(&environment)
+    .bind(&plane)
+    .bind(&revision)
+    .bind(&mode)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(expected.rows_affected(), 1);
+    let promote = || check_promotion(&fleet.state, tenant, version, Some((1, 0)));
+    let refused = promote().await.unwrap_err().to_string();
+    assert!(refused.contains("staged candidate open"), "{refused}");
+    assert!(refused.contains("try again in a minute"), "{refused}");
+    assert_eq!(waits_to_open(&fleet).await, [false]);
+    warm_once(&fleet.state, &parts, &mut warmer).await.unwrap();
+    promote().await.unwrap();
+}
+
 /// A search Server fetches its own parts, and reports an index as open when it
 /// has them.
 #[tokio::test]

@@ -242,9 +242,32 @@ combined to separate Servers one by one.
   version in use keeps answering. Correct the cause and activate it again.
 - A version that waits is fetched before all other indexes, also on a search
   Server that is still fetching its first ones.
-- The promotion of a rebuilt index, the enrollment of semantic search and its
-  rollback do not wait in the background. They are refused until the search
-  Servers have the index open, and the message says when to try again.
+- A promotion, the enrollment of semantic search and its rollback do not wait
+  in the background. The first call is refused and has the search Servers open
+  the index. Send it again after a minute, and again until it is accepted.
+
+To bring a new version of a collection into use that is served from the
+datastore:
+
+1. Build it: `POST /v1/index-build-jobs` with `"kind": "direct"`, or
+   `"kind": "semantic"` for a collection with learned vectors. Wait until the
+   job has `succeeded`. Nothing opens the new version yet.
+2. Promote it with `POST /v1/index-artifacts/{index_version_id}/promote` until
+   it is accepted. A console approval that is refused for this stays open; the
+   second operator approves it again after a minute.
+3. Without learned vectors, call
+   `POST /v1/collections/{id}/activate-index`. With learned vectors, call
+   `POST /v1/collections/{id}/inference/rollback` if the collection is
+   enrolled, then `.../inference/enroll`, each until it is accepted. Between
+   the two, the earlier version without learned vectors answers.
+
+A runbook step `cutover` fails for a version that has not been promoted.
+Promote it and then activate it.
+
+A version whose promotion was asked for stays open on the search Servers and
+is listed with the versions that wait, until it becomes active. If you give it
+up, it stays until another version of the collection is promoted or becomes
+active.
 
 `GET /v1/reports/scale` and the Health page of the console list the search
 Servers, their groups and zones, and the versions that wait.

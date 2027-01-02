@@ -1191,8 +1191,11 @@ each corpus scope; there is no single whole-corpus selector.
 
 Promotion and logical activation differ. This walkthrough keeps the previously
 active logical index, so no activation call is needed. For a **new** logical
-version in a Datastore-routed collection, build, verify and promote it first,
-then `POST /v1/collections/{id}/activate-index` with `index_version_id` and
+version in a Datastore-routed collection, build, verify and promote it first.
+Where an expectation wants the staged artifact open, or
+[search Servers](../ops/search-servers.md#new-versions-of-an-index) answer, the
+first promotion is refused and has the artifact opened: send it again after a
+minute. Then call `POST /v1/collections/{id}/activate-index` with `index_version_id` and
 `expected_active`. The latter is the active logical version you read before the
 change, or null for no active version. Check `activated: true`; a mismatch can
 return HTTP success with `activated: false` and leave the pointer unchanged.
@@ -1253,7 +1256,9 @@ readers need permission to hydrate and open artifacts.
 
 Promotion consults the environment's `retrieval_plane_expectations`: plane,
 deployment revision, required mode, minimum fresh ready nodes and minimum nodes
-with the staged artifact open. The gate uses node and residency snapshots;
+with the staged artifact open. A promotion that is refused because the artifact
+is not open has it opened, so a later one can pass. This needs a collection
+served from the datastore or with `prewarm_staged`. The gate uses node and residency snapshots;
 nodes older than 120 seconds are stale in this implementation. Set accurate
 `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, `MUNARIUM_DEPLOYMENT_PLANE` and
 `MUNARIUM_DEPLOYMENT_REVISION` on the serving fleet.
