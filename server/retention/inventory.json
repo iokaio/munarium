@@ -1791,6 +1791,36 @@
         "src/munarium-store-pg/migrations/0142_interaction_ranges.sql"
       ]
     },
+    "interaction_archive_policy": {
+      "columns": {
+        "singleton": "boolean",
+        "destination": "text"
+      },
+      "content": "One destination fingerprint per deployment. Retained indefinitely to require verified archives on all replicas, including after worker shutdown.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0143_interaction_archive.sql"
+      ]
+    },
+    "interaction_archives": {
+      "columns": {
+        "relation_name": "name",
+        "ticket": "uuid",
+        "lease_until": "timestamptz",
+        "manifest": "text",
+        "verified_at": "timestamptz",
+        "retired_at": "timestamptz"
+      },
+      "content": "One current archive attempt per range. A late write invalidates an unretired attempt. Verified manifest paths and retirement times are kept indefinitely. The dedicated object store holds full audit records and has a separate operator lifecycle.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0143_interaction_archive.sql"
+      ]
+    },
     "interaction_admissions": {
       "columns": {
         "tenant_id": "text",

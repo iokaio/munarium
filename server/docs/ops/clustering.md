@@ -307,6 +307,32 @@ have not been measured.
 Retention is independent of monitoring delivery and does not expire writer
 generations or refusal totals.
 
+## Optional archive before audit expiry
+
+With PostgreSQL, a retention period and an Azure Blob, S3 or GCS source
+store, set `MUNARIUM_INTERACTION_ARCHIVE` to a dedicated container or bucket
+on the same service. Use a new destination with restricted access. It holds
+records for all tenants, including captured bodies. Grant the Server write
+and read access there. Configure all replicas before enabling expiry.
+Archiving is off by default and runs independently of monitoring.
+
+The first configured Server records the destination fingerprint in
+`interaction_archive_policy`. Once registered, the database requires
+verification before removal even if a replica starts without this setting.
+Removing the setting everywhere stops new archives and leaves unverified
+ranges in the database. Changing destinations requires an operator migration.
+Set a separate lifecycle policy on the objects. The database sweep never
+deletes them.
+
+The worker writes numbered newline-delimited JSON parts under
+`interactions/<range>/<ticket>/`, starting at `000000000000.ndjson`. The
+manifest contains the row and part counts and the SHA-256 of the concatenated
+parts. Each object and the manifest must read back byte for byte. Check
+`interaction_archives` for the verified manifest path and retirement time.
+Discard partial attempts only after checking the active lease and verified
+manifest. A write to the range during export invalidates the attempt. A
+hold or an outstanding admission still prevents retirement after verification.
+
 ## Replica, pool and queue diagnostics
 
 ClearView SCALE-3. Three views read the same snapshot:

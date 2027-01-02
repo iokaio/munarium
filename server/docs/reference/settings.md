@@ -122,6 +122,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_CURATION_MAX_RECORD_BYTES` | bytes | 32768 | no | yes | Maximum encoded bytes per submission and per stored record, including provenance. |
 | `MUNARIUM_AUDIT_EXPORT_FILE` | file path | unset | no | yes | Versioned destination file for PostgreSQL audit export. Unset disables delivery. |
 | `MUNARIUM_REPORT_AUDIT_BYTES` | bytes | 8388608 | no | yes | Target JSON byte limit per audit page with bodies. A single larger row is sent whole. Follow next_cursor even on short pages. |
+| `MUNARIUM_INTERACTION_ARCHIVE` | text | unset | no | yes | Separate Azure container, S3 bucket or GCS bucket for verified PostgreSQL audit exports before range expiry. Unset disables the worker. |
 | `MUNARIUM_INTERACTION_RETENTION_DAYS` | unsigned integer | unset | no | yes | Keep audit history indefinitely when unset. A positive number expires whole PostgreSQL ranges after this many days unless held or unfinished. |
 | `MUNARIUM_INTERACTION_BODY_MAX` | bytes | 32768 | no | yes | Maximum interaction body stored verbatim before Server stores a summary. |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | seconds | 86400 | no | yes | Retention period for idempotency records. Zero keeps them indefinitely. |

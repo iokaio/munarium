@@ -115,6 +115,7 @@ settings! {
         CURATION_MAX_RECORD_BYTES: Bytes, munarium_limits::Limit::CurationRecord.default_text(), Value, "Maximum encoded bytes per submission and per stored record, including provenance.";
         AUDIT_EXPORT_FILE: File, UNSET, File, "Versioned destination file for PostgreSQL audit export. Unset disables delivery.";
         REPORT_AUDIT_BYTES: Bytes, munarium_limits::Limit::AuditBytes.default_text(), Value, "Target JSON byte limit per audit page with bodies. A single larger row is sent whole. Follow next_cursor even on short pages.";
+        INTERACTION_ARCHIVE: Text, UNSET, Value, "Separate Azure container, S3 bucket or GCS bucket for verified PostgreSQL audit exports before range expiry. Unset disables the worker.";
         INTERACTION_RETENTION_DAYS: UnsignedInteger, UNSET, Value, "Keep audit history indefinitely when unset. A positive number expires whole PostgreSQL ranges after this many days unless held or unfinished.";
         INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
         IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";

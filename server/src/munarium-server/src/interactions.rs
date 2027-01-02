@@ -6,6 +6,7 @@
 //! Other callers still use best-effort enqueue until their adapters migrate.
 //! The memory store logs and discards records.
 
+pub(crate) mod archive;
 pub(crate) mod client;
 mod durable;
 #[cfg(test)]

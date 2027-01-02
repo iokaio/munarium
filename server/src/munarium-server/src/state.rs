@@ -833,6 +833,79 @@ enum StoreRegistry {
     Pg(PgStore),
 }
 
+/// Reuse the object backend and its authentication, never the originals
+/// container. The persisted policy also protects rows on older replicas.
+async fn start_audit_archive(
+    config: &Config,
+    stores: &StoreRegistry,
+    workers: &crate::lifecycle::Workers,
+    retention: Option<u32>,
+) -> Result<()> {
+    let name = crate::settings::INTERACTION_ARCHIVE.name;
+    let target = match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        Ok(t) if t.trim().is_empty() => return Ok(()),
+        Ok(t) => t.trim().to_owned(),
+        Err(_) => return Err(KernelError::InvalidInput(format!("invalid {name}"))),
+    };
+    let (StoreRegistry::Pg(base), Some(days)) = (stores, retention) else {
+        return Err(KernelError::InvalidInput(format!(
+            "{name} requires PostgreSQL and MUNARIUM_INTERACTION_RETENTION_DAYS"
+        )));
+    };
+    let mut archive = config.clone();
+    let invalid = || {
+        KernelError::InvalidInput(format!("{name} requires a separate container or bucket on the configured Azure, S3 or GCS store"))
+    };
+    if !target
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
+        || target == "."
+        || target == ".."
+    {
+        return Err(invalid());
+    }
+    let identity = match &mut archive.source_store {
+        SourceStoreConfig::Azure {
+            container,
+            account,
+            endpoint,
+            ..
+        } if !container.eq_ignore_ascii_case(&target) => {
+            *container = target.clone();
+            format!(
+                "azure:{account}:{}:{target}",
+                endpoint.as_deref().unwrap_or_default()
+            )
+        }
+        SourceStoreConfig::S3 {
+            bucket,
+            endpoint,
+            region,
+            ..
+        } if !bucket.eq_ignore_ascii_case(&target) => {
+            *bucket = target.clone();
+            format!(
+                "s3:{region}:{}:{target}",
+                endpoint.as_deref().unwrap_or_default()
+            )
+        }
+        SourceStoreConfig::Gcs { bucket, .. } if !bucket.eq_ignore_ascii_case(&target) => {
+            *bucket = target.clone();
+            format!("gcs:{target}")
+        }
+        _ => return Err(invalid()),
+    };
+    let store = build_source_store(&archive, stores)?;
+    munarium_store_pg::interaction_archive::register(
+        base.pool(),
+        &request_hash(identity.as_bytes()),
+    )
+    .await?;
+    crate::interactions::archive::start(workers, base.pool().clone(), days, store);
+    Ok(())
+}
+
 /// Build the configured bytes store. The cloud and filesystem backends all
 /// ride the object_store adapter (munarium-store-objects); Postgres keeps
 /// compose and tests running with no cloud account; memory is for the
@@ -1203,6 +1276,7 @@ impl AppState {
             Some(pool) => crate::interactions::ranges::startup(pool, &metrics).await?,
             None => None,
         };
+        start_audit_archive(&config, stores, &workers, retention).await?;
         ledger.start(&workers, cleanup, metrics.clone(), retention);
         let documents = Documents::initialize(&config, stores, &workers)?;
         let run_leases = Arc::new(crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool()));
