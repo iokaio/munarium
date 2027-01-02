@@ -483,13 +483,43 @@ async fn failed_admission_creates_no_orphan_and_unwritable_completion_never_rele
     let fake = worker();
     let f = example(&url, &fake, |_| {}).await;
     f.app.mcp.faults.fail_before_commit.store(true, SeqCst);
-    assert_eq!(problem_slug(&f.run().await), "mcp-audit-unavailable");
+    let refused = f.run().await;
+    assert_eq!(problem_slug(&refused), "mcp-audit-unavailable");
+    assert_eq!(refused["structuredContent"]["executed"], false);
     assert_eq!(fake.table_bytes(), 0);
     let counts = || async {
         sqlx::query_as::<_,(i64,i64)>("SELECT (SELECT count(*) FROM mcp_invocations), (SELECT count(*) FROM mcp_compute_completions)")
             .fetch_one(f.pool()).await.unwrap()
     };
     assert_eq!(counts().await, (0, 0));
+    // The interaction ticket precedes MCP admission. A refused attempt keeps
+    // its own 503, even though its invocation transaction rolled back.
+    let interactions = || async {
+        sqlx::query_as::<_, (String, Value, Value, i32, Option<String>)>(
+            "SELECT a.request->>'invocation_id', a.request, a.response, a.status, i.invocation_id
+             FROM interactions a LEFT JOIN mcp_invocations i ON i.tenant_id=a.tenant_id
+               AND i.invocation_id=a.request->>'invocation_id' AND i.request_id=a.request_id
+               AND i.tool='compute_evidence' AND i.form='compute_run'
+             WHERE a.plane='mcp' AND a.method='tools/call compute_evidence'
+             ORDER BY i.invocation_id NULLS FIRST",
+        )
+        .fetch_all(f.pool())
+        .await
+        .unwrap()
+    };
+    let expected = |id: &str, admitted: bool| {
+        assert!(id.starts_with("mci-"));
+        (
+            id.to_owned(),
+            json!({"tool":"compute_evidence","action":"compute_run","invocation_id":id}),
+            json!({"status":503}),
+            503,
+            admitted.then(|| id.to_owned()),
+        )
+    };
+    let first = interactions().await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0], expected(&first[0].0, false));
     f.app.mcp.faults.fail_before_commit.store(false, SeqCst);
     sqlx::query("ALTER TABLE mcp_compute_completions ADD CONSTRAINT unavailable CHECK(false)")
         .execute(f.pool())
@@ -499,17 +529,13 @@ async fn failed_admission_creates_no_orphan_and_unwritable_completion_never_rele
     assert_eq!(problem_slug(&r), "mcp-audit-unavailable");
     assert!(r["structuredContent"].get("result").is_none());
     assert_eq!(counts().await, (1, 0));
+    // flush closes the writer, so use it only after the last call.
     f.app.interactions_tx.flush().await;
-    let rows: (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(i.invocation_id)
-        FROM interactions a LEFT JOIN mcp_invocations i ON i.tenant_id=a.tenant_id
-          AND i.invocation_id=a.request->>'invocation_id'
-        WHERE a.plane='mcp' AND a.method='tools/call compute_evidence'",
-    )
-    .fetch_one(f.pool())
-    .await
-    .unwrap();
-    assert_eq!(rows, (1, 1));
+    let second = interactions().await;
+    assert_eq!(second.len(), 2);
+    assert_eq!(second[0], first[0]);
+    assert_ne!(second[1].0, first[0].0);
+    assert_eq!(second[1], expected(&second[1].0, true));
 }
 
 async fn completion_before_reply(fault: &str) {

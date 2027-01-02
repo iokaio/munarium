@@ -108,7 +108,7 @@ struct QueueProbe {
     ticket: Arc<AtomicUsize>,
 }
 type HelloGate = (Vec<u8>, tokio::sync::oneshot::Sender<()>);
-type OutSender = probe_channel::Sender<Out<v2::ControlReply>>;
+type OutSender = probe_channel::Sender<(Vec<u8>, Out<v2::ControlReply>)>;
 
 #[tonic::async_trait]
 impl v2::queue_server::Queue for QueueProbe {
@@ -138,7 +138,7 @@ impl v2::queue_server::Queue for QueueProbe {
             R::Welcome(v2::Welcome {
                 connection_age_seconds: 600,
                 protocol_version: 2,
-                nonce: h.nonce,
+                nonce: h.nonce.clone(),
                 worker: worker.clone(),
                 worker_sha256: vec![4; 32],
                 profiles: vec![munarium_compute_wire::queue::profile(
@@ -161,7 +161,7 @@ impl v2::queue_server::Queue for QueueProbe {
             tx.send(frame(r)).await.unwrap();
         }
         self.controls
-            .send(tx.clone())
+            .send((h.nonce, tx.clone()))
             .await
             .map_err(|_| tonic::Status::unavailable("done"))?;
         let ticket = self.ticket.clone();
@@ -250,7 +250,7 @@ async fn idle_control_can_end_before_replacement_welcome() {
     .await;
     tokio::time::timeout(std::time::Duration::from_secs(7), async {
         hello.recv().await.unwrap().1.send(()).unwrap();
-        let first = streams.recv().await.unwrap();
+        let (_, first) = streams.recv().await.unwrap();
         let (nonce, welcome) = hello.recv().await.unwrap();
         first
             .send(Err(tonic::Status::unavailable("retired")))
@@ -276,6 +276,12 @@ async fn idle_control_can_end_before_replacement_welcome() {
 
 #[tokio::test]
 async fn removed_worker_root_retires_a_live_queue_connection() {
+    for token_limit in [1, 2] {
+        retire_with_outstanding_cleanup(token_limit).await;
+    }
+}
+
+async fn retire_with_outstanding_cleanup(token_limit: i32) {
     let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
         return;
     };
@@ -297,13 +303,13 @@ async fn removed_worker_root_retires_a_live_queue_connection() {
     )
     .await;
     endpoint.connection.queue.wait_ms = 1500;
-    endpoint.connection.queue.token = 2;
+    endpoint.connection.queue.token = token_limit;
     let f = example_pool(&url, &fake, 4, |s| {
         s.compute = Some(endpoint.connection.clone())
     })
     .await;
     tokio::time::timeout(std::time::Duration::from_secs(13), async {
-        let tx = streams.recv().await.unwrap();
+        let (_, tx) = streams.recv().await.unwrap();
         let (_, first) = tokio::join!(f.run(), async {
             let (b, mut rx, tx) = requests.recv().await.unwrap();
             tx.send(Ok(ready(&b))).await.unwrap();
@@ -336,8 +342,34 @@ async fn removed_worker_root_retires_a_live_queue_connection() {
         .await
         .unwrap();
         pong.notified().await;
+        let held = || async {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT token_place FROM cq_run WHERE state='cleanup' AND ticket=$1 AND gen=$2",
+            )
+            .bind(first.ticket as i64)
+            .bind(first.generation as i64)
+            .fetch_optional(f.pool())
+            .await
+            .unwrap()
+        };
+        let place = held()
+            .await
+            .expect("the retired run still holds its token place");
         let reply = f.run().await;
-        assert_eq!(problem_slug(&reply), "overloaded", "{reply}");
+        if token_limit == 1 {
+            assert_eq!(problem_slug(&reply), "overloaded", "{reply}");
+            assert!(reply["structuredContent"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("token run limit reached"));
+        } else {
+            // With a spare place the call waits, but no authenticated
+            // worker remains when that wait expires.
+            assert_eq!(problem_slug(&reply), "compute-unavailable", "{reply}");
+            assert_eq!(reply["structuredContent"]["retryable"], false);
+            assert_eq!(reply["structuredContent"]["retry_action"], "retry_later");
+        }
+        assert_eq!(held().await, Some(place));
         assert!(requests.try_recv().is_err());
         assert!(fake.opened().is_empty());
         tx.send(Ok(v2::ControlReply {
@@ -351,6 +383,9 @@ async fn removed_worker_root_retires_a_live_queue_connection() {
         tokio::time::timeout(std::time::Duration::from_secs(2), tx.closed())
             .await
             .unwrap();
+        while held().await.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     })
     .await
     .unwrap();
@@ -394,7 +429,7 @@ async fn worker_capacity_is_visible_only_while_linked() {
         ..Default::default()
     };
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        let tx = streams.recv().await.unwrap();
+        let (_, tx) = streams.recv().await.unwrap();
         streams.close();
         loop {
             tx.send(Ok(v2::ControlReply {
@@ -450,13 +485,14 @@ async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
     };
     let (controls, mut streams) = probe_channel::channel(8);
     let (binds, mut requests) = probe_channel::channel(8);
+    let pong = Arc::new(tokio::sync::Notify::new());
     let fake = worker();
     let mut endpoint = Listener::with_queue(
         fake.clone(),
         0,
         false,
         Some(QueueProbe {
-            pong: Default::default(),
+            pong: pong.clone(),
             before_welcome: None,
             controls,
             binds,
@@ -474,9 +510,12 @@ async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
     })
     .await;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let original = streams.recv().await.unwrap();
-        let (_, first) = tokio::join!(f.run(), async {
-            let (b, mut rx, tx) = requests.recv().await.unwrap();
+        let mut call = std::pin::pin!(f.run());
+        let (b, mut rx, tx) = tokio::select! {
+            binding = requests.recv() => binding.unwrap(),
+            reply = &mut call => panic!("first call ended before Bind: {reply}"),
+        };
+        let (_, first) = tokio::join!(call, async move {
             tx.send(Ok(ready(&b))).await.unwrap();
             assert!(matches!(
                 rx.message().await.unwrap().unwrap().frame,
@@ -485,7 +524,27 @@ async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
             // Break after Open. Its token place must survive until Cleanup.
             b
         });
-        let _next = streams.recv().await.unwrap();
+        // Setup can outlast a rotation. Only the stream that issued this
+        // Bind can confirm its Cleanup, even if earlier Hellos succeeded.
+        let original = loop {
+            let (nonce, stream) = streams.recv().await.unwrap();
+            if nonce == first.nonce {
+                break stream;
+            }
+        };
+        // Sending Welcome does not mean the Server has installed the link.
+        let (_, next) = streams.recv().await.unwrap();
+        // The unbound successor can itself retire before the first
+        // call returns. Its closure also ends the wait for its Pong.
+        let ping = Ok(v2::ControlReply {
+            frame: Some(v2::control_reply::Frame::Ping(2)),
+        });
+        if next.send(ping).await.is_ok() {
+            tokio::select! {
+                _ = pong.notified() => {}
+                _ = next.closed() => {}
+            }
+        }
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cq_run WHERE state='cleanup'")
                 .fetch_one(f.pool())
@@ -493,8 +552,13 @@ async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
                 .unwrap(),
             1
         );
-        let (reply, ()) = tokio::join!(f.run(), async {
-            let (b, mut rx, tx) = requests.recv().await.unwrap();
+        let mut call = std::pin::pin!(f.run());
+        let (b, mut rx, tx) = tokio::select! {
+            binding = requests.recv() => binding.unwrap(),
+            reply = &mut call => panic!("second call ended before Bind: {reply}"),
+        };
+        let (reply, ()) = tokio::join!(call, async {
+            assert_ne!(b.nonce, first.nonce);
             assert!(b.ticket > first.ticket);
             original
                 .send(Ok(v2::ControlReply {
