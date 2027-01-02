@@ -6,8 +6,9 @@
 //! heartbeats and keeps it until it commits. A Server commits its heartbeat
 //! first and then takes the lock shared to read what is required of it. So
 //! either the change sees the Server or the Server sees the change.
+use chrono::{DateTime, Utc};
 use munarium_core::Result;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 /// A Server that stopped reporting and did not sign off may still serve for
 /// this long. Every change that it must support waits for it.
@@ -198,4 +199,136 @@ pub async fn confirm_stopped(
     .map_err(crate::storage_err)?;
     tx.commit().await.map_err(crate::storage_err)?;
     Ok(Confirmation::Recorded)
+}
+
+/// A Server whose heartbeat is live or expired a short time ago.
+#[derive(sqlx::FromRow)]
+pub struct KnownReplica {
+    pub replica_id: String,
+    pub instance_id: String,
+    pub version: String,
+    pub plane: String,
+    pub replica_count: i32,
+    pub capabilities: Vec<String>,
+    pub seconds_since_heartbeat: f64,
+    pub mcp_generation_policy_sha256: Option<String>,
+    pub mcp_tool_sets_file_sha256: Option<String>,
+    pub mcp_set_policy_sha256: Option<String>,
+    pub live: bool,
+}
+
+/// The Servers that count as present. Inside a transaction each call sees the
+/// present time, not the time of its start. The caller sets the time limit of
+/// this and of the following calls.
+pub async fn known(
+    exec: impl PgExecutor<'_>,
+    environment: &str,
+) -> sqlx::Result<Vec<KnownReplica>> {
+    sqlx::query_as(
+        "SELECT replica_id, instance_id, version, plane, replica_count, capabilities,
+                GREATEST(EXTRACT(EPOCH FROM statement_timestamp() - last_seen_at), 0)::float8
+                    AS seconds_since_heartbeat,
+                mcp_generation_policy_sha256, mcp_tool_sets_file_sha256, mcp_set_policy_sha256,
+                expires_at > statement_timestamp() AS live
+           FROM server_replica_heartbeats
+          WHERE environment_id = $1
+            AND expires_at > statement_timestamp() - make_interval(secs => $2::double precision)
+          ORDER BY instance_id, replica_id",
+    )
+    .bind(environment)
+    .bind(UNCONFIRMED_SECS as f64)
+    .fetch_all(exec)
+    .await
+}
+
+/// Whether this replica is live and every live replica has loaded the MCP
+/// generation policy with this digest.
+pub async fn agree_on_generation_policy(
+    pool: &PgPool,
+    environment: &str,
+    replica_id: &str,
+    digest: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(bool_or(replica_id = $2) AND
+                 bool_and(mcp_generation_policy_sha256 IS NOT DISTINCT FROM $3), false)
+           FROM server_replica_heartbeats
+          WHERE environment_id = $1 AND expires_at > now()",
+    )
+    .bind(environment)
+    .bind(replica_id)
+    .bind(digest)
+    .fetch_one(pool)
+    .await
+}
+
+/// The stored console login mode. No row means the v1.4 login at epoch 0.
+#[derive(sqlx::FromRow)]
+pub struct ConsoleMode {
+    /// `legacy` or `enabled`, by a constraint of the table.
+    pub mode: String,
+    pub epoch: i64,
+    pub changed_at: DateTime<Utc>,
+    pub changed_by: String,
+}
+
+pub async fn console_mode(
+    exec: impl PgExecutor<'_>,
+    environment: &str,
+) -> sqlx::Result<Option<ConsoleMode>> {
+    sqlx::query_as(
+        "SELECT mode, epoch, changed_at, changed_by
+           FROM console_fleet_mode WHERE environment_id = $1",
+    )
+    .bind(environment)
+    .fetch_optional(exec)
+    .await
+}
+
+/// Serialize the changes to one environment's mode until the transaction ends.
+pub async fn lock_console_mode(tx: &mut PgConnection, environment: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('munarium-console-fleet:' || $1))")
+        .bind(environment)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// Record `enabled`. Only a first record takes the epoch.
+pub async fn enable_console_sessions(
+    tx: &mut PgConnection,
+    environment: &str,
+    epoch: i64,
+    actor: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO console_fleet_mode (environment_id, mode, epoch, changed_at, changed_by)
+         VALUES ($1, 'enabled', $2, now(), $3)
+         ON CONFLICT (environment_id) DO UPDATE SET
+             mode = 'enabled', changed_at = now(), changed_by = EXCLUDED.changed_by",
+    )
+    .bind(environment)
+    .bind(epoch)
+    .bind(actor)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// Record `legacy` at the next epoch, which ends every session so far.
+pub async fn disable_console_sessions(
+    tx: &mut PgConnection,
+    environment: &str,
+    actor: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE console_fleet_mode
+            SET mode = 'legacy', epoch = epoch + 1, changed_at = now(), changed_by = $2
+          WHERE environment_id = $1",
+    )
+    .bind(environment)
+    .bind(actor)
+    .execute(tx)
+    .await?;
+    Ok(())
 }

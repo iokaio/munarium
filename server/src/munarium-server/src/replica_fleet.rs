@@ -41,6 +41,7 @@
 use crate::state::AppState;
 use contact::Contact;
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::fleet as store;
 pub use munarium_store_pg::fleet::UNCONFIRMED_SECS;
 use serde::Serialize;
 use std::sync::Arc;
@@ -226,20 +227,6 @@ async fn bounded<T>(
         .map_err(|e| KernelError::Storage(e.to_string()))
 }
 
-type HeartbeatRow = (
-    String,
-    String,
-    String,
-    String,
-    i32,
-    Vec<String>,
-    f64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    bool,
-);
-
 /// The Servers that may be serving requests, by the clock of the database.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnownReplicas {
@@ -295,41 +282,25 @@ pub async fn known_replicas<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     environment: &str,
 ) -> Result<KnownReplicas> {
-    let rows: Vec<HeartbeatRow> = bounded(
-        "replica heartbeat read",
-        sqlx::query_as(
-            "SELECT replica_id, instance_id, version, plane, replica_count, capabilities,
-                    GREATEST(EXTRACT(EPOCH FROM statement_timestamp() - last_seen_at), 0)::float8,
-                    mcp_generation_policy_sha256, mcp_tool_sets_file_sha256, mcp_set_policy_sha256,
-                    expires_at > statement_timestamp()
-               FROM server_replica_heartbeats
-              WHERE environment_id = $1
-                AND expires_at > statement_timestamp() - make_interval(secs => $2::double precision)
-              ORDER BY instance_id, replica_id",
-        )
-        .bind(environment)
-        .bind(UNCONFIRMED_SECS as f64)
-        .fetch_all(exec),
-    )
-    .await?;
+    let rows = bounded("replica heartbeat read", store::known(exec, environment)).await?;
     let mut known = KnownReplicas::default();
     for r in rows {
-        let list = if r.10 {
+        let list = if r.live {
             &mut known.live
         } else {
             &mut known.unconfirmed
         };
         list.push(LiveReplica {
-            replica_id: r.0,
-            instance_id: r.1,
-            version: r.2,
-            plane: r.3,
-            replica_count: u32::try_from(r.4).unwrap_or(0),
-            capabilities: r.5,
-            seconds_since_heartbeat: r.6,
-            mcp_generation_policy_sha256: r.7,
-            mcp_tool_sets_file_sha256: r.8,
-            mcp_set_policy_sha256: r.9,
+            replica_id: r.replica_id,
+            instance_id: r.instance_id,
+            version: r.version,
+            plane: r.plane,
+            replica_count: u32::try_from(r.replica_count).unwrap_or(0),
+            capabilities: r.capabilities,
+            seconds_since_heartbeat: r.seconds_since_heartbeat,
+            mcp_generation_policy_sha256: r.mcp_generation_policy_sha256,
+            mcp_tool_sets_file_sha256: r.mcp_tool_sets_file_sha256,
+            mcp_set_policy_sha256: r.mcp_set_policy_sha256,
         });
     }
     Ok(known)
@@ -407,16 +378,7 @@ impl McpPolicyIdentity {
         };
         bounded(
             "MCP generation policy check",
-            sqlx::query_scalar(
-                "SELECT COALESCE(bool_or(replica_id = $2) AND
-                         bool_and(mcp_generation_policy_sha256 IS NOT DISTINCT FROM $3), false)
-                   FROM server_replica_heartbeats
-                  WHERE environment_id = $1 AND expires_at > now()",
-            )
-            .bind(&self.environment)
-            .bind(&self.replica_id)
-            .bind(digest)
-            .fetch_one(pool),
+            store::agree_on_generation_policy(pool, &self.environment, &self.replica_id, digest),
         )
         .await
     }
@@ -466,23 +428,18 @@ impl ConsoleFleet {
     }
 }
 
-type FleetRow = (String, i64, chrono::DateTime<chrono::Utc>, String);
-
-fn fleet_from(row: Option<FleetRow>) -> ConsoleFleet {
-    match row {
-        None => ConsoleFleet::default_legacy(),
-        Some((mode, epoch, at, by)) => ConsoleFleet {
-            // The column's CHECK admits only these two values.
-            mode: if mode == "enabled" {
-                FleetMode::Enabled
-            } else {
-                FleetMode::Legacy
-            },
-            epoch,
-            changed_at: Some(at),
-            changed_by: Some(by),
+fn fleet_from(row: Option<store::ConsoleMode>) -> ConsoleFleet {
+    row.map_or_else(ConsoleFleet::default_legacy, |row| ConsoleFleet {
+        // The column's CHECK admits only these two values.
+        mode: if row.mode == "enabled" {
+            FleetMode::Enabled
+        } else {
+            FleetMode::Legacy
         },
-    }
+        epoch: row.epoch,
+        changed_at: Some(row.changed_at),
+        changed_by: Some(row.changed_by),
+    })
 }
 
 /// Reads an environment's fleet mode.
@@ -490,17 +447,12 @@ pub async fn read_console_fleet<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     environment: &str,
 ) -> Result<ConsoleFleet> {
-    let row: Option<FleetRow> = bounded(
+    bounded(
         "console fleet mode read",
-        sqlx::query_as(
-            "SELECT mode, epoch, changed_at, changed_by
-               FROM console_fleet_mode WHERE environment_id = $1",
-        )
-        .bind(environment)
-        .fetch_optional(exec),
+        store::console_mode(exec, environment),
     )
-    .await?;
-    Ok(fleet_from(row))
+    .await
+    .map(fleet_from)
 }
 
 /// The fleet mode of this replica's environment, or `None` on the memory
@@ -623,12 +575,9 @@ pub enum Change {
 async fn lock_environment(tx: &mut sqlx::PgConnection, environment: &str) -> Result<()> {
     bounded(
         "console fleet lock",
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('munarium-console-fleet:' || $1))")
-            .bind(environment)
-            .execute(tx),
+        store::lock_console_mode(tx, environment),
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// `console-fleet enable`: runs the preflight and, if it passes, records
@@ -667,16 +616,7 @@ pub async fn enable(
     }
     bounded(
         "console fleet write",
-        sqlx::query(
-            "INSERT INTO console_fleet_mode (environment_id, mode, epoch, changed_at, changed_by)
-             VALUES ($1, 'enabled', $2, now(), $3)
-             ON CONFLICT (environment_id) DO UPDATE SET
-                 mode = 'enabled', changed_at = now(), changed_by = EXCLUDED.changed_by",
-        )
-        .bind(environment)
-        .bind(current.epoch)
-        .bind(actor)
-        .execute(&mut *tx),
+        store::enable_console_sessions(&mut tx, environment, current.epoch, actor),
     )
     .await?;
     let after = read_console_fleet(&mut *tx, environment).await?;
@@ -700,14 +640,7 @@ pub async fn disable(pool: &sqlx::PgPool, environment: &str, actor: &str) -> Res
     }
     bounded(
         "console fleet write",
-        sqlx::query(
-            "UPDATE console_fleet_mode
-                SET mode = 'legacy', epoch = epoch + 1, changed_at = now(), changed_by = $2
-              WHERE environment_id = $1",
-        )
-        .bind(environment)
-        .bind(actor)
-        .execute(&mut *tx),
+        store::disable_console_sessions(&mut tx, environment, actor),
     )
     .await?;
     let after = read_console_fleet(&mut *tx, environment).await?;
