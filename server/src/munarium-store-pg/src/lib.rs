@@ -85,6 +85,7 @@ pub mod max_tokens;
 pub mod money;
 pub mod object_check;
 pub mod original_moves;
+pub mod original_retirement;
 pub mod original_switch;
 pub mod original_writers;
 pub mod partitions;

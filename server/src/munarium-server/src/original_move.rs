@@ -2,6 +2,7 @@
 //! Operator-controlled rehearsal, drain and live store switch.
 use munarium_store_pg::original_moves::{self as catalog, Catalog, Item};
 mod config;
+mod retire;
 pub(crate) mod switch;
 use config::Request;
 use munarium_core::sources::{SourceKey, SourceStore};
@@ -15,8 +16,13 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(crate) async fn run(args: &[String]) -> i32 {
-    if args.first().is_some_and(|s| s == "live") {
-        return match switch::execute(&args[1..]).await {
+    if let Some(mode @ ("live" | "retire")) = args.first().map(String::as_str) {
+        let result = if mode == "retire" {
+            retire::execute(&args[1..]).await
+        } else {
+            switch::execute(&args[1..]).await
+        };
+        return match result {
             Ok(()) => 0,
             Err(reason) => {
                 eprintln!("originals: {reason}");

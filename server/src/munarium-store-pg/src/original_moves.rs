@@ -113,7 +113,7 @@ impl Catalog {
             SELECT $1,$2,$3,$4,place,$5,$6,$7,$8,$9 FROM (VALUES ('source'),('target')) AS pair(place)
             ON CONFLICT (move_id,tenant_id,kind,object_id,location)
             DO UPDATE SET bytes_len=excluded.bytes_len,sha256=excluded.sha256,media_type=excluded.media_type,
-               verified_pass=NULL,attempt_id=$9 WHERE m.path=excluded.path AND m.retired_at IS NULL AND (m.purge_requested_at IS NULL OR
+               verified_pass=NULL,attempt_id=$9 WHERE m.path=excluded.path AND m.retired_at IS NULL AND m.ordinary_cleanup_at IS NULL AND (m.purge_requested_at IS NULL OR
                  (m.kind='evidence' AND EXISTS(SELECT FROM evidence_artifacts e WHERE e.tenant_id=$2
                      AND e.evidence_id=$4 AND e.legal_hold AND e.purged_at IS NULL)))")
             .bind(self.id).bind(&item.tenant).bind(&item.kind).bind(&item.id).bind(&item.path)
@@ -127,7 +127,7 @@ impl Catalog {
     pub async fn receipt(&self, item: &Item) -> Result<()> {
         let n=sqlx::query("UPDATE original_move_locations SET verified_pass=$1,attempt_id=NULL
             WHERE move_id=$2 AND tenant_id=$3 AND kind=$4 AND object_id=$5 AND path=$6
-            AND bytes_len=$7 AND sha256=$8 AND media_type=$9 AND retired_at IS NULL AND purge_requested_at IS NULL")
+            AND bytes_len=$7 AND sha256=$8 AND media_type=$9 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL AND purge_requested_at IS NULL")
             .bind(self.pass).bind(self.id).bind(&item.tenant).bind(&item.kind).bind(&item.id)
             .bind(&item.path).bind(item.len).bind(&item.hash).bind(&item.media)
             .execute(&self.pool).await.map_err(|_|DB)?.rows_affected();
@@ -148,7 +148,7 @@ impl Catalog {
               coalesce(bool_or($2=$3 AND r.denied),false) denied
             FROM original_move_locations l
             LEFT JOIN source_retention r ON l.kind='source' AND r.tenant_id=l.tenant_id AND r.source_id=l.object_id
-            WHERE l.move_id=$2 AND l.location='target' AND l.retired_at IS NULL
+            WHERE l.move_id=$2 AND l.location='target' AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL
              AND l.tenant_id=split_part(key,'/',1) AND l.path=substr(key,strpos(key,'/')+1)
              AND strpos(key,'/')>0) x")
             .bind(keys).bind(self.id).bind(self.pass).fetch_one(&self.pool).await.map_err(|_|DB)
@@ -160,7 +160,7 @@ impl Catalog {
             count(*) FILTER (WHERE verified_pass IS DISTINCT FROM $2 AND
             ($1<>$2 OR kind<>'source' OR NOT EXISTS(SELECT FROM source_retention r WHERE
              r.tenant_id=original_move_locations.tenant_id AND r.source_id=original_move_locations.object_id AND r.denied)))
-            FROM original_move_locations WHERE move_id=$1 AND retired_at IS NULL",
+            FROM original_move_locations WHERE move_id=$1 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL",
         )
         .bind(self.id)
         .bind(self.pass)

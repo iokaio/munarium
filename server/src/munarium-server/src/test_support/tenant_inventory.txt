@@ -66,6 +66,10 @@ munarium-store-pg/src/original_moves.rs page evidence_artifacts 1: operator comp
 munarium-store-pg/src/original_moves.rs page evidence_grants 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs page source_retention 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs page sources 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_retirement.rs page original_move_locations 1: operator retirement pages through all tenants for one location of one move
+munarium-store-pg/src/original_retirement.rs pending original_move_locations 1: match outstanding obligations to each tenant and source in operator status
+munarium-store-pg/src/original_retirement.rs pending source_retention 1: operator status counts denied sources across the catalog
+munarium-store-pg/src/original_retirement.rs pg_rows_remain source_blobs 1: refuse whole store completion if any tenant still has PostgreSQL original bytes
 munarium-store-pg/src/original_switch.rs pg_conflicts evidence_artifacts 1: preflight compares each destination row against evidence of the same tenant and path
 munarium-store-pg/src/original_switch.rs pg_conflicts original_move_locations 2: compare owned copies and verified receipts against the same tenant and path
 munarium-store-pg/src/original_switch.rs pg_conflicts source_blobs 2: preflight checks all tenants and final comparison checks missing PostgreSQL destination rows

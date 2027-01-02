@@ -307,7 +307,7 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
     .map_err(storage_err)?;
     let pending = sqlx::query(
         "UPDATE original_move_locations SET purge_requested_at=coalesce(purge_requested_at,now())
-         WHERE tenant_id=$1 AND kind='source' AND object_id=$2 AND retired_at IS NULL",
+         WHERE tenant_id=$1 AND kind='source' AND object_id=$2 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL",
     )
     .bind(tenant)
     .bind(id)

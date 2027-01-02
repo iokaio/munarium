@@ -1461,16 +1461,20 @@
         "purge_requested_at": "timestamptz",
         "retired_at": "timestamptz",
         "attempt_id": "uuid",
-        "created_pg": "boolean"
+        "created_pg": "boolean",
+        "ordinary_cleanup_at": "timestamptz",
+        "declared_by": "text",
+        "retirement_proof": "text"
       },
-      "content": "Tenant original and evidence paths, digest receipts and outstanding obligations at both stores.",
+      "content": "Tenant original and evidence paths, digest receipts and outstanding obligations at both stores, operator declarations, retirement proof and return to ordinary cleanup.",
       "json_content": {},
       "owner": "Storage operator and tenant retention owner.",
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0155_original_moves.sql",
         "src/munarium-store-pg/migrations/0165_original_tracking.sql",
-        "src/munarium-store-pg/migrations/0166_original_switch.sql"
+        "src/munarium-store-pg/migrations/0166_original_switch.sql",
+        "src/munarium-store-pg/migrations/0167_original_retirement.sql"
       ]
     },
     "source_blobs": {
@@ -4857,14 +4861,16 @@
         "owner_id": "uuid",
         "owner_until": "timestamptz",
         "recovery_seconds": "bigint",
-        "closed_at": "timestamptz"
+        "closed_at": "timestamptz",
+        "release_observed_at": "timestamptz"
       },
       "content": "Operator initiated storage moves, current copy lease and minimum recovery window.",
       "json_content": {},
       "owner": "Storage operator.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0166_original_switch.sql"
+        "src/munarium-store-pg/migrations/0166_original_switch.sql",
+        "src/munarium-store-pg/migrations/0167_original_retirement.sql"
       ]
     }
   },

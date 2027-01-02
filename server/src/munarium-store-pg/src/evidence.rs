@@ -59,7 +59,7 @@ async fn record_move_purge(pool: &PgPool, tenant: &str, id: &str, manual: bool) 
     let changed = sqlx::query(
         "UPDATE original_move_locations
         SET purge_requested_at=coalesce(purge_requested_at,now())
-        WHERE tenant_id=$1 AND kind='evidence' AND object_id=$2 AND retired_at IS NULL",
+        WHERE tenant_id=$1 AND kind='evidence' AND object_id=$2 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL",
     )
     .bind(tenant)
     .bind(id)
@@ -463,7 +463,7 @@ impl EvidenceStore for PgEvidenceStore {
                 AND expires_at <= $1::timestamptz
                 AND NOT EXISTS (SELECT FROM original_move_locations m
                     WHERE m.tenant_id=evidence_artifacts.tenant_id AND m.kind='evidence'
-                      AND m.object_id=evidence_artifacts.evidence_id AND m.retired_at IS NULL
+                      AND m.object_id=evidence_artifacts.evidence_id AND m.retired_at IS NULL AND m.ordinary_cleanup_at IS NULL
                       AND m.purge_requested_at IS NOT NULL)
               ORDER BY expires_at
               LIMIT $2"

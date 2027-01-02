@@ -45,6 +45,15 @@ async fn gate(db: &mut PgConnection) -> Result<(Option<Uuid>, Option<Uuid>, Opti
 // The gate lock keeps registrations behind the decision. Expired rows that
 // have not yet been confirmed stopped remain a barrier to switching.
 async fn fleet(db: &mut PgConnection, store: &str, require_live: bool) -> Result<()> {
+    check_fleet(db, store, require_live, true).await
+}
+
+pub(crate) async fn check_fleet(
+    db: &mut PgConnection,
+    store: &str,
+    require_live: bool,
+    switching: bool,
+) -> Result<()> {
     let (wrong, live, cloud): (bool, bool, bool) = sqlx::query_as(
         "SELECT coalesce(bool_or(NOT ('original-tracking-v1'=ANY(capabilities)
           AND 'original-switch-v1'=ANY(capabilities) AND $1=ANY(capabilities))),false),
@@ -58,7 +67,7 @@ async fn fleet(db: &mut PgConnection, store: &str, require_live: bool) -> Result
     .fetch_one(db)
     .await
     .map_err(|_| DB)?;
-    if cloud {
+    if switching && cloud {
         return Err("cloud index shares original store settings. Keep its account and endpoint unchanged and move the index to independent storage first");
     }
     if wrong || require_live && !live {
@@ -186,7 +195,7 @@ pub async fn reusable(
            q(tenant_id,object_id,path,sha,len,media)
          JOIN original_move_locations l ON l.tenant_id=q.tenant_id AND l.object_id=q.object_id
             AND l.path=q.path AND l.sha256=q.sha AND l.bytes_len=q.len AND l.media_type=q.media
-         WHERE l.move_id=$1 AND l.kind=$8 AND l.retired_at IS NULL
+         WHERE l.move_id=$1 AND l.kind=$8 AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL
            AND l.verified_pass=$1
          GROUP BY q.tenant_id,q.object_id HAVING count(*)=2")
         .bind(c.id).bind(items.iter().map(|i|&i.tenant).collect::<Vec<_>>())
@@ -254,7 +263,7 @@ pub async fn begin_item(c: &Catalog, i: &Item) -> Result<()> {
           WHERE e.tenant_id=$1 AND e.evidence_id=$2 AND NOT e.legal_hold AND e.purged_at IS NULL AND (
             EXISTS(SELECT FROM original_delete_retries WHERE tenant_id=$1 AND evidence_id=$2)
             OR EXISTS(SELECT FROM original_move_locations l WHERE l.tenant_id=$1 AND l.object_id=$2
-              AND l.kind='evidence' AND l.retired_at IS NULL AND l.purge_requested_at IS NOT NULL)))",
+              AND l.kind='evidence' AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL AND l.purge_requested_at IS NOT NULL)))",
         )
         .bind(&i.tenant)
         .bind(&i.id)
@@ -289,7 +298,7 @@ pub async fn publish(c: &Catalog, i: &Item) -> Result<()> {
     let n = sqlx::query(
         "UPDATE original_move_locations SET verified_pass=$1,attempt_id=NULL
         WHERE move_id=$1 AND tenant_id=$2 AND kind=$3 AND object_id=$4
-          AND attempt_id=$5 AND retired_at IS NULL",
+          AND attempt_id=$5 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL",
     )
     .bind(c.id)
     .bind(&i.tenant)
@@ -370,7 +379,7 @@ pub async fn pg_conflicts(c: &Catalog, before_copy: bool) -> Result<i64> {
                 AND NOT EXISTS(SELECT FROM source_blobs b WHERE b.tenant_id=l.tenant_id
                    AND b.blob_name=l.tenant_id||'/'||l.path) LIMIT 1")
                 .bind(c.id).fetch_optional(&c.pool).await.map_err(|_|DB)?.is_some(){
-                return Err("verified PostgreSQL destination row missing")
+                return Err("verified PostgreSQL destination row missing, run live rollback before starting a new move")
             }
             return Ok(conflicts);
         }
@@ -424,7 +433,10 @@ pub async fn resume(c: &Catalog, store: &str, rollback: bool) -> Result<()> {
     }
     sqlx::query("UPDATE original_write_gate SET active_store=$1,pause_id=NULL,tracking_id=NULL WHERE singleton")
         .bind(store).execute(&mut *tx).await.map_err(|_|DB)?;
-    tx.commit().await.map_err(|_| DB)
+    tx.commit().await.map_err(|_| DB)?;
+    crate::original_retirement::observe(&c.pool)
+        .await
+        .map_err(|_| "switch closed, release time will be observed by the next retirement command")
 }
 
 pub async fn paired(
@@ -442,7 +454,7 @@ pub async fn paired(
           WHERE g.pause_id=m.move_id AND s.phase IN ('prepared','forward','rollback')
             AND l.tenant_id=$1 AND l.kind='source' AND l.object_id=$2 AND l.sha256=$3
             AND l.path=o.filename AND l.bytes_len=o.bytes_len AND l.sha256=o.content_hash
-            AND l.verified_pass=m.move_id AND l.retired_at IS NULL
+            AND l.verified_pass=m.move_id AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL
             AND ((l.location='target' AND (CASE WHEN s.target_backend='pg' THEN 'pg' ELSE m.target_identity END)=$4) OR (l.location='source' AND m.source_identity=$4)))")
         .bind(tenant).bind(id).bind(hash).bind(store).fetch_one(pool).await.map_err(|_|DB)
 }
@@ -459,7 +471,7 @@ pub async fn reconcile(c: &Catalog, page: &[(&Item, String)], backend: &str) -> 
         FROM unnest($3::text[],$4::text[],$5::text[],$6::text[],$7::text[]) q(tenant,id,path,hash,uri)
         JOIN original_move_locations l ON l.tenant_id=q.tenant AND l.object_id=q.id
            AND l.path=q.path AND l.sha256=q.hash AND l.kind='source' AND l.location='target'
-           AND l.move_id=$1 AND l.verified_pass=$1 AND l.retired_at IS NULL
+           AND l.move_id=$1 AND l.verified_pass=$1 AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL
         WHERE s.tenant_id=q.tenant AND s.source_id=q.id AND s.content_hash=q.hash AND s.filename=q.path
           AND s.bytes_len=l.bytes_len AND s.media_type=l.media_type
           AND NOT EXISTS(SELECT FROM source_retention r WHERE r.tenant_id=q.tenant AND r.source_id=q.id AND r.denied)")
@@ -506,7 +518,7 @@ pub async fn check_store(db: &mut PgConnection, store: &str) -> munarium_core::R
 pub async fn verified_count(c: &Catalog) -> Result<i64> {
     sqlx::query_scalar(
         "SELECT count(*) FROM original_move_locations WHERE move_id=$1 AND location='target'
-        AND verified_pass=$2 AND retired_at IS NULL",
+        AND verified_pass=$2 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL",
     )
     .bind(c.id)
     .bind(c.pass)
@@ -569,7 +581,7 @@ pub async fn retain_denied(c: &Catalog, i: &Item) -> Result<()> {
         FROM sources s JOIN source_retention r USING(tenant_id,source_id)
         WHERE s.tenant_id=$2 AND s.source_id=$3 AND r.denied AND r.cleanup_state<>'completed'
           AND NOT EXISTS(SELECT FROM original_move_locations l WHERE l.tenant_id=$2
-             AND l.kind='source' AND l.object_id=$3 AND l.retired_at IS NULL AND l.move_id<>$1)
+             AND l.kind='source' AND l.object_id=$3 AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL AND l.move_id<>$1)
         ON CONFLICT DO NOTHING").bind(c.id).bind(&i.tenant).bind(&i.id).execute(&mut *tx).await.map_err(|_|DB)?;
     tx.commit().await.map_err(|_| DB)
 }

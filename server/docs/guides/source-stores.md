@@ -362,6 +362,76 @@ evidence DELETE refused with `evidence-delete-retry` leaves the bytes
 in place. Repeat that authorized request after retiring the old copies.
 The gauge `munarium_evidence_delete_retries` counts outstanding retries.
 
+## Retiring copies after a live move
+
+Use `originals status` first. The report lists each denied source with
+an outstanding location. It counts pending PostgreSQL erasures and
+denials without a PostgreSQL erasure request separately. A denied
+source on hold can be the only copy. Release the hold if authorized
+or keep the old store.
+
+Keep Server's source settings pointed at the active store. Set
+`MUNARIUM_MOVE_STORE` and its destination settings to identify the
+inactive store. Use `--target-root PATH` only for a file root.
+`--location source` selects the original side of this move and
+`--location target` the destination, including after rollback.
+For example, to inspect a list of inactive PostgreSQL copies, run
+
+```sh
+MUNARIUM_MOVE_STORE=pg munarium-server originals retire \
+  --move "$move" --location source --declared-by "$operator" --list removals.tsv
+```
+
+Each line has a tenant, `source` or `evidence`, and an object ID,
+separated by tabs. A list permits early retirement only for authorized
+erasure of denied originals, expired committed evidence or an
+artifact with a refused authorized DELETE. A request from the expiry
+sweep alone never authorizes removal. A new hold blocks the action
+even after the DELETE. A denied
+external original requires the storage owner's removal procedure.
+Use `--all yes` in place of the list for retirement of the whole
+inactive store after the recovery window. Set MUNARIUM_RECOVERY_WINDOW_DAYS
+to a positive whole number of days. Without it the command refuses
+whole-store retirement. The longer of the current window and the move's
+recovery interval applies. Time starts when the database first observes
+the committed switch or rollback. After a crash that can be the first
+retirement check. Resolve denials separately.
+The command refuses an active store, an open move, an unresolved
+hold, shared ownership of a denied source or a change that prevents identification.
+A purge request by itself grants no permission.
+
+Review the per-object results. A hold or a refusal leaves that object
+open while eligible entries proceed. If PostgreSQL reports unexpected
+rows, keep the store, reconcile the affected move IDs and path revisions
+against the catalog and backups, and repeat the command. Never clear
+a conflicting row by hand. Keep other writers out of the inactive
+store. For files and cloud storage, the deployer removes the eligible
+copies, including partial uploads and versions. Leave the empty file
+root mounted for verification. For a whole store remove its marker
+too. If a denial interrupted publication, remove the denied bytes
+from any external store that could have received them, including
+the serving store. The command checks that the current object is
+absent. The cloud client cannot list earlier versions or unfinished
+uploads. Only after checking and removing them at the provider may
+the deployer supply `--versions-and-parts-removed yes`. The report
+says “current object absent, older versions not checked” and records
+the declaration.
+
+Repeat with `--confirm yes` to record the result. For PostgreSQL this
+command removes the matching inactive bytes itself. For an unreachable
+store `--declare-unreachable yes` records “declared, not verified”
+(declared by the operator, not verified). It cannot establish absence
+for a denied original. If an inactive store is permanently lost, the
+deployer can instead attest to its loss with `--declare-lost yes`.
+The record distinguishes that declaration from verified removal.
+The stated operator name is a declaration.
+Each record has a timestamp. The command processes up to 128 entries
+per page and reports each refusal. A retry of the whole store skips
+closed entries. For lists, resubmit only unresolved entries.
+Ordinary cleanup handles the live copy after the last inactive
+obligation closes. A refused DELETE inside the retention period still
+requires another authorized request.
+
 ## Deleting data
 
 There is no delete API, deliberately. Physical removal of index data is the

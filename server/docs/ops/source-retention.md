@@ -155,3 +155,16 @@ denial, retained audit history and zero provider calls after denial.
 These local/CI fixtures do not qualify database crashes, power loss, cloud object
 erasure or an actual operational backup restoration. Those require separately
 owned environments and evidence.
+
+## Cleanup after moving originals
+
+Denial applies immediately to every copy. A pending PostgreSQL erasure
+remains pending while an old location, an unverified transfer or an
+interrupted upload can still hold bytes. Check the IDs and both counts
+in `originals status`. For denied external originals the storage owner
+must remove the copies, versions and upload parts. Follow the
+[retirement procedure](../guides/source-stores.md#retiring-copies-after-a-live-move).
+A hold still prevents confirmation. The active store never receives
+a retirement record. Only the ordinary PostgreSQL cleaner reports
+`completed`, after the other copies have been accounted for and
+the original PostgreSQL bytes removed. A denied source stays denied.

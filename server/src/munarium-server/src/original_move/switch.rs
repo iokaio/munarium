@@ -413,6 +413,27 @@ pub(super) async fn status(pool: &PgPool) -> Result<()> {
     if let Some(v) = db::cleanup::report(pool).await? {
         println!("phase={} denied_skipped={} denied_held={} expired_copied={} held={} open_purge_requests={}",
             v.phase,v.denied,v.denied_held,v.expired_copied,v.held,v.requests);
+        let mut after = (String::new(), String::new());
+        let (mut erasures, mut owner) = (0u64, 0u64);
+        loop {
+            let rows = munarium_store_pg::original_retirement::pending(pool, &after).await?;
+            if rows.is_empty() {
+                break;
+            }
+            for (tenant, id, pending) in rows {
+                if pending {
+                    erasures += 1
+                } else {
+                    owner += 1
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({"tenant_id":tenant,"denied_source":id,"pg_erasure_pending":pending})
+                );
+                after = (tenant, id);
+            }
+        }
+        println!("pending_pg_erasure={erasures} denied_without_pg_request={owner}");
         if v.denied_held > 0 {
             println!("A denied original on hold can be the only copy. Release the hold if authorized or keep the old store.");
         }
@@ -840,5 +861,304 @@ mod tests {
         assert_eq!(source.get_bounded(&key, 5).await.unwrap(), bytes);
         assert!(join(&a).await.is_err());
         sign_off(&b).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn retirement_refuses_the_active_copy_and_a_new_hold_before_handing_cleanup_back() {
+        use munarium_store_pg::original_retirement::{Proof, Retirement};
+        let (_db, mut cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        cfg.source_store = Config::Pg;
+        let a = AppState::new(cfg).await.unwrap();
+        join(&a).await.unwrap();
+        let pool = a.pg_pool().unwrap();
+        let id = Uuid::new_v4();
+        let hash = format!("{:x}", Sha256::digest(b"hello"));
+        let key = SourceKey::new("demo", "private", &hash).unwrap();
+        let sid = key.source_id();
+        a.source_store()
+            .put(&key, "text/plain", b"hello")
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+          VALUES('demo',$1,'private',$2,'text/plain','pg:test','pg',5)")
+            .bind(&sid).bind(&hash).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO source_retention(tenant_id,source_id,path,denied,cleanup_state)
+            VALUES('demo',$1,'private',true,'pending')",
+        )
+        .bind(&sid)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,'inactive','pg')")
+            .bind(id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO original_switches(move_id,source_backend,target_backend,phase,recovery_seconds,closed_at)
+            VALUES($1,'file','pg','active',3600,now())").bind(id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE original_write_gate SET active_store='pg'")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO original_move_locations(move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type)
+            SELECT $1,'demo','source',$2,l,'private',5,$3,'text/plain' FROM unnest(ARRAY['source','target']) l")
+            .bind(id).bind(&sid).bind(&hash).execute(pool).await.unwrap();
+        let cleanup = || munarium_store_pg::source_retention::cleanup_one(pool, "demo", &sid);
+        assert!(!cleanup().await.unwrap());
+        let active = Retirement {
+            id,
+            location: "target".into(),
+            inactive: "pg".into(),
+            actor: "test".into(),
+            whole: false,
+            expected_active: "pg".into(),
+            minimum_seconds: 0.0,
+        };
+        let e = active.find(pool, "demo", "source", &sid).await.unwrap();
+        assert!(active.close(pool, &e, Proof::Postgres, None).await.is_err());
+        let previous = Retirement {
+            id,
+            location: "source".into(),
+            inactive: "inactive".into(),
+            actor: "test".into(),
+            whole: false,
+            expected_active: "pg".into(),
+            minimum_seconds: 0.0,
+        };
+        let e = previous.find(pool, "demo", "source", &sid).await.unwrap();
+        let hold = |value: bool| {
+            sqlx::query(
+                "UPDATE source_retention SET hold=$1 WHERE tenant_id='demo' AND source_id=$2",
+            )
+            .bind(value)
+            .bind(&sid)
+            .execute(pool)
+        };
+        hold(true).await.unwrap();
+        assert!(previous.close(pool, &e, Proof::Absent, None).await.is_err());
+        hold(false).await.unwrap();
+        assert!(previous
+            .close(pool, &e, Proof::Declared, None)
+            .await
+            .is_err());
+        previous.close(pool, &e, Proof::Absent, None).await.unwrap();
+        assert!(a.source_store().exists(&key).await.unwrap());
+        assert!(cleanup().await.unwrap());
+        assert!(!a.source_store().exists(&key).await.unwrap());
+        let handed: bool = sqlx::query_scalar(
+            "SELECT ordinary_cleanup_at IS NOT NULL AND retired_at IS NULL
+            FROM original_move_locations WHERE move_id=$1 AND location='target'",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(handed);
+        sign_off(&a).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn an_unverified_external_copy_must_be_absent_before_postgres_cleanup() {
+        use munarium_store_pg::original_retirement::{Proof, Retirement};
+        let (_db, mut cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        cfg.source_store = Config::File {
+            root: root.path().to_str().unwrap().to_owned(),
+        };
+        let active = identity(&cfg.source_store);
+        let a = AppState::new(cfg).await.unwrap();
+        join(&a).await.unwrap();
+        beat(&a).await.unwrap();
+        let pool = a.pg_pool().unwrap();
+        let id = Uuid::new_v4();
+        let hash = format!("{:x}", Sha256::digest(b"hello"));
+        let key = SourceKey::new("demo", "partial", &hash).unwrap();
+        let sid = key.source_id();
+        let source = PgSourceStore::new(pool.clone());
+        source.put(&key, "text/plain", b"hello").await.unwrap();
+        sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+          VALUES('demo',$1,'partial',$2,'text/plain','pg:test','pg',5)")
+            .bind(&sid).bind(&hash).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO source_retention(tenant_id,source_id,path,denied,cleanup_state)
+            VALUES('demo',$1,'partial',true,'pending')",
+        )
+        .bind(&sid)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,'pg',$2)")
+            .bind(id).bind(&active).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO original_switches(move_id,source_backend,target_backend,phase,recovery_seconds,closed_at)
+            VALUES($1,'pg','file','active',3600,now())").bind(id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE original_write_gate SET active_store=$1")
+            .bind(&active)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO original_move_locations(move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type)
+            SELECT $1,'demo','source',$2,l,'partial',5,$3,'text/plain' FROM unnest(ARRAY['source','target']) l")
+            .bind(id).bind(&sid).bind(format!("{:x}",Sha256::digest(b"older"))).execute(pool).await.unwrap();
+        let mut previous = Retirement {
+            id,
+            location: "source".into(),
+            inactive: "pg".into(),
+            actor: "test".into(),
+            whole: true,
+            expected_active: active,
+            minimum_seconds: 0.0,
+        };
+        let e = previous.find(pool, "demo", "source", &sid).await.unwrap();
+        assert!(previous.validate(pool).await.is_err());
+        previous.whole = false;
+        assert!(previous
+            .close(pool, &e, Proof::Postgres, None)
+            .await
+            .is_err());
+        assert!(source.exists(&key).await.unwrap());
+        assert!(previous
+            .close(pool, &e, Proof::Postgres, Some(Proof::Declared))
+            .await
+            .is_err());
+        previous
+            .close(pool, &e, Proof::Postgres, Some(Proof::Absent))
+            .await
+            .unwrap();
+        assert!(!source.exists(&key).await.unwrap());
+        assert!(
+            munarium_store_pg::source_retention::cleanup_one(pool, "demo", &sid)
+                .await
+                .unwrap()
+        );
+        sign_off(&a).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn retirement_observes_the_window_and_rechecks_authorized_deletion() {
+        use munarium_store_pg::original_retirement::{Proof, Retirement};
+        let (_db, mut cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        cfg.source_store = Config::File {
+            root: root.path().to_str().unwrap().to_owned(),
+        };
+        let active = identity(&cfg.source_store);
+        let a = AppState::new(cfg).await.unwrap();
+        join(&a).await.unwrap();
+        beat(&a).await.unwrap();
+        let pool = a.pg_pool().unwrap();
+        let id = Uuid::new_v4();
+        let hash = format!("{:x}", Sha256::digest(b"hello"));
+        let key = SourceKey::new("demo", "shared", &hash).unwrap();
+        let sid = key.source_id();
+        let old = PgSourceStore::new(pool.clone());
+        let artifact = SourceKey::new("demo", "evidence/keep", &hash).unwrap();
+        for k in [&key, &artifact] {
+            old.put(k, "text/plain", b"hello").await.unwrap();
+            a.source_store()
+                .put(k, "text/plain", b"hello")
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+          VALUES('demo',$1,'shared',$2,'text/plain','file:test','file',5)")
+            .bind(&sid).bind(&hash).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO collection_sources(tenant_id,collection_id,source_id) VALUES('demo','one',$1),('demo','two',$1)")
+            .bind(&sid).execute(pool).await.unwrap();
+        let mut m = crate::evidence_routes::tests::manifest(0, &[]);
+        m["tenant"] = "demo".into();
+        m["bytes_len"] = 5.into();
+        m["artifact_hash"] = format!("sha256:{hash}").into();
+        sqlx::query("INSERT INTO evidence_artifacts(tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,
+            artifact_hash,bytes_len,media_type,kind,access_level,blob_path,expires_at)
+            VALUES('demo','keep','committed',$1,'keep','b',$2,5,'text/plain','table',0,'evidence/keep',now()+interval '1 day')")
+            .bind(m).bind(format!("sha256:{hash}")).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,'pg',$2)")
+            .bind(id).bind(&active).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO original_switches(move_id,source_backend,target_backend,phase,recovery_seconds,closed_at)
+            VALUES($1,'pg','file','active',3600,now()-interval '5 days')").bind(id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE original_write_gate SET active_store=$1")
+            .bind(&active)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO original_move_locations(move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type,verified_pass)
+            SELECT $1,'demo',kind,obj,l,path,5,$3,'text/plain',$1 FROM unnest(ARRAY['source','target']) l
+              CROSS JOIN (VALUES ('source',$2,'shared'),('evidence','keep','evidence/keep')) AS items(kind,obj,path)")
+            .bind(id).bind(&sid).bind(&hash).execute(pool).await.unwrap();
+        let mut previous = Retirement {
+            id,
+            location: "source".into(),
+            inactive: "pg".into(),
+            actor: "test".into(),
+            whole: true,
+            expected_active: active,
+            minimum_seconds: 86400.0,
+        };
+        let shared = previous.find(pool, "demo", "source", &sid).await.unwrap();
+        let e = previous
+            .find(pool, "demo", "evidence", "keep")
+            .await
+            .unwrap();
+        assert!(previous.validate(pool).await.is_err());
+        previous.whole = false;
+        sqlx::query(
+            "UPDATE original_move_locations SET purge_requested_at=now() WHERE kind='evidence'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(previous
+            .close(pool, &e, Proof::Postgres, None)
+            .await
+            .is_err());
+        assert!(old.exists(&artifact).await.unwrap());
+        assert!(
+            matches!(crate::evidence_api::op_purge(&a,"demo","keep").await,Err(crate::error::ApiError::Custom(e)) if e.slug=="evidence-delete-retry")
+        );
+        let hold = |h: bool| {
+            sqlx::query("UPDATE evidence_artifacts SET legal_hold=$1 WHERE tenant_id='demo' AND evidence_id='keep'").bind(h).execute(pool)
+        };
+        hold(true).await.unwrap();
+        assert!(previous
+            .close(pool, &e, Proof::Postgres, None)
+            .await
+            .is_err());
+        assert!(old.exists(&artifact).await.unwrap());
+        hold(false).await.unwrap();
+        previous
+            .close(pool, &e, Proof::Postgres, None)
+            .await
+            .unwrap();
+        assert!(!old.exists(&artifact).await.unwrap());
+        assert!(a.source_store().exists(&artifact).await.unwrap());
+        assert_eq!(db::retry_count(pool).await.unwrap(), 1);
+        assert!(crate::evidence_api::op_purge(&a, "demo", "keep")
+            .await
+            .unwrap());
+        assert_eq!(db::retry_count(pool).await.unwrap(), 0);
+        previous.whole = true;
+        sqlx::query("UPDATE original_switches SET release_observed_at=now()-interval '2 hours' WHERE move_id=$1").bind(id).execute(pool).await.unwrap();
+        assert!(previous
+            .close(pool, &shared, Proof::Postgres, None)
+            .await
+            .is_err());
+        sqlx::query("UPDATE original_switches SET release_observed_at=now()-interval '2 days' WHERE move_id=$1").bind(id).execute(pool).await.unwrap();
+        previous
+            .close(pool, &shared, Proof::Postgres, None)
+            .await
+            .unwrap();
+        assert!(!old.exists(&key).await.unwrap());
+        assert_eq!(
+            a.source_store().get_bounded(&key, 5).await.unwrap(),
+            b"hello"
+        );
+        sign_off(&a).await;
     }
 }

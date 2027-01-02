@@ -11,7 +11,7 @@ pub async fn due(
        FROM evidence_artifacts e WHERE (e.tenant_id,e.evidence_id)>($1,$2)
         AND e.state='committed' AND e.purged_at IS NULL AND NOT e.legal_hold AND e.expires_at<=$3::timestamptz
         AND NOT EXISTS(SELECT FROM original_move_locations l WHERE l.tenant_id=e.tenant_id
-             AND l.kind='evidence' AND l.object_id=e.evidence_id AND l.retired_at IS NULL)
+             AND l.kind='evidence' AND l.object_id=e.evidence_id AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL)
        ORDER BY e.tenant_id,e.evidence_id LIMIT 128")
         .bind(&after.0).bind(&after.1).bind(at).fetch_all(&c.pool).await.map_err(|_|DB)
 }
@@ -25,7 +25,7 @@ pub async fn still_due(
     sqlx::query_scalar("SELECT EXISTS(SELECT FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2
        AND regexp_replace(artifact_hash,'^sha256:','')=$3 AND state='committed' AND purged_at IS NULL
        AND NOT legal_hold AND expires_at<=clock_timestamp() AND NOT EXISTS(
-          SELECT FROM original_move_locations WHERE tenant_id=$1 AND kind='evidence' AND object_id=$2 AND retired_at IS NULL))")
+          SELECT FROM original_move_locations WHERE tenant_id=$1 AND kind='evidence' AND object_id=$2 AND retired_at IS NULL AND ordinary_cleanup_at IS NULL))")
         .bind(t).bind(id).bind(hash).fetch_one(pool).await.map_err(crate::storage_err)
 }
 
@@ -52,7 +52,7 @@ pub async fn report(pool: &PgPool) -> Result<Option<Report>> {
        (SELECT count(*) FROM evidence_artifacts WHERE legal_hold AND purged_at IS NULL)
           +(SELECT count(*) FROM source_retention WHERE hold) held,
        (SELECT count(DISTINCT (tenant_id,kind,object_id)) FROM original_move_locations
-           WHERE retired_at IS NULL AND purge_requested_at IS NOT NULL) requests FROM m")
+           WHERE retired_at IS NULL AND ordinary_cleanup_at IS NULL AND purge_requested_at IS NOT NULL) requests FROM m")
         .fetch_optional(pool).await.map_err(|_|DB)
 }
 
@@ -67,14 +67,14 @@ pub async fn interrupted(
        FROM evidence_artifacts e
        LEFT JOIN LATERAL (SELECT l.move_id FROM original_move_locations l
            WHERE l.tenant_id=e.tenant_id AND l.kind='evidence' AND l.object_id=e.evidence_id
-             AND l.retired_at IS NULL AND l.purge_requested_at IS NOT NULL
+             AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL AND l.purge_requested_at IS NOT NULL
            ORDER BY (l.move_id=$3) DESC,l.move_id LIMIT 1) req ON true
        WHERE (e.tenant_id,e.evidence_id)>($1,$2)
         AND NOT e.legal_hold AND e.purged_at IS NULL AND e.state<>'purged'
         AND (req.move_id IS NOT NULL OR EXISTS(SELECT FROM original_delete_retries d
            WHERE d.tenant_id=e.tenant_id AND d.evidence_id=e.evidence_id))
         AND NOT EXISTS(SELECT FROM original_move_locations l WHERE l.tenant_id=e.tenant_id AND l.kind='evidence'
-              AND l.object_id=e.evidence_id AND l.move_id=$3 AND l.location='target' AND l.retired_at IS NULL AND l.verified_pass=$3)
+              AND l.object_id=e.evidence_id AND l.move_id=$3 AND l.location='target' AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL AND l.verified_pass=$3)
        ORDER BY e.tenant_id,e.evidence_id LIMIT 128")
         .bind(&after.0).bind(&after.1).bind(c.id).fetch_all(&c.pool).await.map_err(|_|DB)
 }
@@ -105,7 +105,7 @@ pub async fn cancel_copy(
     let eligible=sqlx::query("SELECT FROM evidence_artifacts e WHERE tenant_id=$1 AND evidence_id=$2 AND blob_path=$3
         AND NOT legal_hold AND purged_at IS NULL AND EXISTS(
            SELECT FROM original_move_locations WHERE move_id=$4 AND location='target' AND kind='evidence'
-             AND tenant_id=$1 AND object_id=$2 AND path=$3 AND verified_pass IS NULL AND retired_at IS NULL AND purge_requested_at IS NOT NULL)
+             AND tenant_id=$1 AND object_id=$2 AND path=$3 AND verified_pass IS NULL AND retired_at IS NULL AND ordinary_cleanup_at IS NULL AND purge_requested_at IS NOT NULL)
         AND EXISTS(SELECT FROM original_write_gate WHERE pause_id=$4 AND tracking_id=$4) FOR UPDATE")
         .bind(&key.tenant).bind(id).bind(&key.path).bind(c.id).fetch_optional(&mut *tx).await.map_err(|_|DB)?;
     if eligible.is_none() {
@@ -146,7 +146,7 @@ pub async fn cancel_copy(
     // These two provisional records never certified a second location.
     // Keep the refused DELETE visible until ordinary cleanup succeeds.
     let count=sqlx::query("DELETE FROM original_move_locations WHERE move_id=$1 AND tenant_id=$2
-        AND kind='evidence' AND object_id=$3 AND path=$4 AND verified_pass IS NULL AND retired_at IS NULL")
+        AND kind='evidence' AND object_id=$3 AND path=$4 AND verified_pass IS NULL AND retired_at IS NULL AND ordinary_cleanup_at IS NULL")
         .bind(c.id).bind(&key.tenant).bind(id).bind(&key.path)
         .execute(&mut *tx).await.map_err(|_|DB)?.rows_affected();
     if count != 2 {
