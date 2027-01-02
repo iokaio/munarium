@@ -377,10 +377,10 @@ impl MatrixProvider {
             ));
         }
 
-        let deadline = layer
-            .deadline_ms
-            .map(Duration::from_millis)
-            .unwrap_or_else(|| Duration::from_secs(10));
+        // A runbook published before this limit existed can have a larger value.
+        let limit = munarium_limits::Limit::LayerDeadline;
+        let deadline = layer.deadline_ms.unwrap_or(limit.default_value());
+        let deadline = Duration::from_millis(deadline.min(limit.max()));
 
         // The contract's QueryIntent. Not a bare question: Matrix executes a
         // PRE-DECLARED contract and needs the authorization snapshot to pick
@@ -1411,6 +1411,40 @@ mod tests {
         let block = p.fetch(&layer, &intent).await.expect("refusal, not error");
         match block {
             EvidenceBlock::Refusal(r) => assert_eq!(r.code, REFUSAL_CIRCUIT_OPEN),
+            other => panic!("expected a refusal, got {}", other.kind_str()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_layer_of_a_published_runbook_waits_no_longer_than_the_limit() {
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {{ name: old, version: 1 }}\nspec:\n  collections: [{{ name: a, shape: article@1 }}]\n  dataViews: [{{ name: revenue_by_region, contract: revenue_by_region@1 }}]\n  retrieval: {{ researchProfiles: [{{ name: p, layers: [{{ name: register, sources: [\"matrix:revenue_by_region\"], deadlineMs: {} }}] }}] }}\n  steps: [{{ buildIndex: {{}} }}]\n",
+            u64::MAX
+        );
+        let stored = munarium_runbooks::parse_runbook(&yaml).expect("a stored runbook still loads");
+        let retrieval = stored.spec.retrieval.expect("the runbook has profiles");
+        let intent = QueryIntent {
+            question: "q".into(),
+            kind: None,
+            explicit: true,
+            selections: Default::default(),
+        };
+        let plan =
+            crate::evidence_hierarchy::build_plan(&retrieval.research_profiles[0], intent.clone());
+        let p = MatrixProvider {
+            memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: "http://127.0.0.1:1".into(),
+            token: None,
+            auth: test_auth(),
+            views: test_views(),
+            breaker: Arc::new(CircuitBreaker::default()),
+            metrics: Arc::new(crate::metrics::Metrics::default()),
+        };
+        let block = p.fetch(&plan.layers[0], &intent).await;
+        match block.expect("refusal, not error") {
+            EvidenceBlock::Refusal(r) => assert_eq!(r.code, REFUSAL_UNAVAILABLE),
             other => panic!("expected a refusal, got {}", other.kind_str()),
         }
     }

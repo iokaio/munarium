@@ -101,6 +101,13 @@ authorization and fact selection unchanged. For questions over MCP, an operator
 can limit which tool sets read a `facts:` lineage with
 [lineage rules](../ops/mcp.md#rules-for-ledger-lineages).
 
+### Time limit of a Matrix layer
+
+`deadlineMs` is the longest time that a layer waits for Matrix, 10 seconds without
+the field. The limit `session.layer_deadline_ms` permits at most 600000 (10 minutes),
+and validation refuses a larger value. If a published runbook has one, the layer
+waits 10 minutes at most.
+
 ### Facts of a long version
 
 A facts layer reads every fact of its version and the parents, on each turn. The

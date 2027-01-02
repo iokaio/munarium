@@ -54,6 +54,7 @@ session.candidate_n candidates 1 50 1000
 session.probe_candidates candidates 1 50 1000
 session.candidate_pool candidates 1 100 1000
 session.parallel_collections collections 1 4 16
+session.layer_deadline_ms milliseconds 0 10000 600000
 session.collections collections 1 64 64
 query.collections collections 1 64 64
 query.passages passages 1 24 50

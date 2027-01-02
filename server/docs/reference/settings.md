@@ -409,6 +409,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `session.probe_candidates` | candidates | 1 | 50 | 1000 | refused | runbook author | Probe candidates for collection selection |
 | `session.candidate_pool` | candidates | 1 | 100 | 1000 | refused | runbook author | Candidates per selected collection |
 | `session.parallel_collections` | collections | 1 | 4 | 16 | refused | runbook author | Collections searched concurrently |
+| `session.layer_deadline_ms` | milliseconds | 0 | 10000 | 600000 | refused | runbook author | Longest wait for Matrix in one evidence layer |
 | `session.collections` | collections | 1 | none | 64 | refused | runbook author | Upper bound for explicit collection selection |
 | `query.collections` | collections | 1 | 64 | 64 | refused | fixed in Server | Collections per query |
 | `query.passages` | passages | 1 | 24 | 50 | refused | collection administrator | Passages per query |

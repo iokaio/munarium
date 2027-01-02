@@ -125,7 +125,7 @@ cases(
     reason="skip extra or invalid proposals",
 )
 cases(
-    "session.context_chars session.top_k session.candidate_n session.probe_candidates session.candidate_pool session.parallel_collections session.collections",
+    "session.context_chars session.top_k session.candidate_n session.probe_candidates session.candidate_pool session.parallel_collections session.layer_deadline_ms session.collections",
     "validate runbook",
     reason="validation findings returned in the document",
 )
@@ -949,6 +949,7 @@ PLAN_ONLY = {
             "session.probe_candidates session.candidate_pool session.parallel_collections",
             "fixed two-collection comparison without a selection policy",
         ),
+        ("session.layer_deadline_ms", "no Matrix evidence layers"),
         (
             "query.passages query.context_chars query.candidates query.parallel_indexes",
             "session turns do not use collection query policies",

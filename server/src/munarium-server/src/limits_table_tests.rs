@@ -299,6 +299,11 @@ fn proof(limit: Limit) -> Proof {
         SearchConcurrency => {
             Check(|n| runbook(&format!("  retrieval: {{ searchConcurrency: {n} }}")))
         }
+        LayerDeadline => Check(|n| {
+            runbook(&format!(
+                "  retrieval: {{ researchProfiles: [{{ name: p, layers: [{{ name: l, sources: [a], deadlineMs: {n} }}] }}] }}"
+            ))
+        }),
         VerificationRetries => Test(
             "runbooks/src/validate.rs",
             "more_verification_retries_than_are_used_is_a_warning",

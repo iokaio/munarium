@@ -255,6 +255,11 @@ for registry availability, digests and public signing instructions. The detailed
   [memory for large requests and replies](docs/ops/admission.md#memory-for-large-requests-and-replies).
   `GET /v1/reports/scale` also shows what small requests can take beside it.
 
+- `deadlineMs` of a research profile layer now has a limit of 600000 milliseconds,
+  `session.layer_deadline_ms`. Values above the limit are refused when the runbook
+  is validated. See
+  [time limit of a Matrix layer](docs/guides/evidence-hierarchy.md#time-limit-of-a-matrix-layer).
+
 - Heavy requests such as builds, runs and answers now get at most three quarters
   of the request slots, so that they cannot shut out short ones. Set
   `MUNARIUM_HEAVY_CONCURRENCY=0` for the earlier behavior. Nothing

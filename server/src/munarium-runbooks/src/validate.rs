@@ -478,6 +478,19 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
                 ));
             }
         }
+        for (i, profile) in r.research_profiles.iter().enumerate() {
+            for (j, layer) in profile.layers.iter().enumerate() {
+                let checked = layer.deadline_ms.map(|ms| Limit::LayerDeadline.check(ms));
+                if let Some(Err(detail)) = checked {
+                    out.push(finding(
+                        Severity::Error,
+                        "retrieval.layer-deadline-range",
+                        detail,
+                        format!("{path}.researchProfiles[{i}].layers[{j}].deadlineMs"),
+                    ));
+                }
+            }
+        }
         if r.collection_routes.len() > 32 {
             out.push(finding(
                 Severity::Error,

@@ -373,6 +373,7 @@ limits! {
     ProbeCandidates, "session.probe_candidates", "candidates", Answer, Runbook, 1, 50, Some(1_000), "Probe candidates for collection selection";
     CandidatePool, "session.candidate_pool", "candidates", Answer, Runbook, 1, 100, Some(1_000), "Candidates per selected collection";
     SearchConcurrency, "session.parallel_collections", "collections", SharedResource, Runbook, 1, 4, Some(16), "Collections searched concurrently";
+    LayerDeadline, "session.layer_deadline_ms", "milliseconds", SharedResource, Runbook, 0, 10_000, Some(600_000), "Longest wait for Matrix in one evidence layer";
     SelectedCollections, "session.collections", "collections", Answer, Runbook, 1, 64, Some(64), "Upper bound for explicit collection selection";
     QueryCollections, "query.collections", "collections", Acceptance, Fixed, 1, 64, Some(64), "Collections per query";
     QueryPassages, "query.passages", "passages", Spending, Collection, 1, 24, Some(50), "Passages per query";

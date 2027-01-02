@@ -7,6 +7,7 @@ server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
 server/limit_notice.rs SearchTopK TopK
 server/evidence_api.rs EvidenceRows
 server/evidence_routes.rs EvidenceAccess
+server/evidence_providers.rs LayerDeadline
 runbooks/lib.rs VerificationRetries
 core/sources.rs UploadBytes
 server/ingest_api.rs BatchFiles BulkDocuments
@@ -25,7 +26,7 @@ server/providers_api.rs CompleteRequestTokens
 server/query_api.rs QuestionBytes QueryCollections
 server/answers_api.rs QuestionBytes AnswerSources AnswerSourceBytes AnswerCitations AnswerBytes
 server/search_v12.rs QuestionBytes
-runbooks/validate.rs VerificationRetries ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency SelectedCollections TurnTokens ExpansionTokens
+runbooks/validate.rs VerificationRetries ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency LayerDeadline SelectedCollections TurnTokens ExpansionTokens
 server/governance_api.rs QueryPassages QueryChars QueryCandidates QueryParallel QueryTokens
 server/max_tokens_api.rs TurnTokens ExpansionTokens CompleteTokens HealthTokens ClassifierTokens IntentTokens AdvisoryTokens AuthoringTokens
 server/inference.rs RerankCandidates RerankBytes InferenceCalls
