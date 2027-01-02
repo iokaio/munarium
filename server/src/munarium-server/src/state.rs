@@ -783,55 +783,11 @@ impl Ledger {
         Ok(platform)
     }
 
-    fn start(
-        &self,
-        config: &Config,
-        workers: &crate::lifecycle::Workers,
-        cleanup: Vec<crate::cleanup::Plan>,
-    ) {
-        // Records older than their retention setting. One Server of the
-        // installation removes them at a time.
-        if let (StoreRegistry::Pg(base), false) = (&self.stores, cleanup.is_empty()) {
-            workers.start(crate::cleanup::worker(base.pool().clone(), cleanup));
-        }
-        // Idle-session expiry sweep (pg mode; 2026-08-18 — the deferred
-        // half of the session-lifecycle close): jittered, N-replica-safe (the UPDATE is
-        // idempotent), disabled at ttl=0. An expired session's next turn
-        // answers 409 `session-not-open` — the refusal path already
-        // enforces whatever the column says.
+    fn start(&self, workers: &crate::lifecycle::Workers, cleanup: Vec<crate::cleanup::Plan>) {
+        // Old records and idle sessions. One Server of the installation deals
+        // with each kind at a time.
         if let StoreRegistry::Pg(base) = &self.stores {
-            let ttl = config.session_idle_ttl_secs;
-            if ttl > 0 {
-                let pool = base.pool().clone();
-                let interval = std::time::Duration::from_secs((ttl / 24).max(60));
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-                workers.start(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        let result = sqlx::query(
-                            "UPDATE sessions SET state = 'expired'
-                              WHERE state = 'open'
-                                AND COALESCE(last_turn_at, created_at)
-                                    < now() - make_interval(secs => $1)",
-                        )
-                        .bind(ttl as f64)
-                        .execute(&pool)
-                        .await;
-                        match result {
-                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
-                                expired = r.rows_affected(),
-                                "session janitor expired idle sessions"
-                            ),
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "session janitor sweep failed")
-                            }
-                        }
-                        tokio::time::sleep(interval).await;
-                    }
-                });
-            }
+            crate::cleanup::start(workers, base.pool(), cleanup);
         }
         // ledger_events partition maintenance (pg mode): one sweep now and
         // one per day, a failed one again after five minutes. Advisory-locked
@@ -1220,7 +1176,7 @@ impl AppState {
         };
         let grant_policies = crate::applications::Policies::load(&config.outbound)
             .map_err(KernelError::InvalidInput)?;
-        let cleanup = crate::cleanup::plans_from_env(&config)?;
+        let cleanup = crate::cleanup::plans_from_env(&config, mcp.settings.enabled)?;
         let ledger = Ledger::initialize(&config).await?;
         let stores = &ledger.stores;
         if let Some(policies) = &grant_policies {
@@ -1231,7 +1187,7 @@ impl AppState {
         }
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
-        ledger.start(&config, &workers, cleanup);
+        ledger.start(&workers, cleanup);
         let documents = Documents::initialize(&config, stores, &workers)?;
         let run_leases = Arc::new(crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool()));
         let defaults = match ledger.pg_pool() {
@@ -1457,31 +1413,11 @@ impl AppState {
     }
 
     fn start_mcp(&self) {
-        // MCP operation-key janitor (ClearView §5.3): only on an enabled
-        // endpoint with the durable store. Deletes keys a day past their
-        // immutable expiry, judged on the database clock; an expired key is
-        // refused whether or not its row remains, so pruning reopens nothing.
-        if self.mcp.settings.enabled {
-            if let Some(pool) = self.pg_pool().cloned() {
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 300) as u64);
-                self.workers.start(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        match munarium_store_pg::mcp_calls::prune_keys(&pool, 86_400).await {
-                            Ok(0) => {}
-                            Ok(n) => tracing::info!(pruned = n, "MCP operation-key janitor"),
-                            Err(e) => tracing::warn!(error = %e, "MCP operation-key sweep failed"),
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                    }
-                });
-            } else {
-                tracing::warn!(
-                    "MUNARIUM_MCP=enabled on the memory store: discovery and listing work, \
-                     but every tool call is refused (no durable audit store, A6)"
-                );
-            }
+        if self.mcp.settings.enabled && self.pg_pool().is_none() {
+            tracing::warn!(
+                "MUNARIUM_MCP=enabled on the memory store: discovery and listing work, \
+                 but every tool call is refused (no durable audit store, A6)"
+            );
         }
     }
 

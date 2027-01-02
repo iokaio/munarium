@@ -37,7 +37,7 @@ async fn store() -> Option<(impl Drop, PgPool)> {
 #[test]
 fn identity_records_stay_unless_the_deployer_names_a_time() {
     let kinds = |ttl, days: &str| -> Vec<_> {
-        let plans = plans(ttl, days).unwrap();
+        let plans = plans(ttl, days, 0, false).unwrap();
         plans.iter().map(|plan| plan.records.table()).collect()
     };
     let unset = crate::settings::UNSET;
@@ -54,9 +54,23 @@ fn identity_records_stay_unless_the_deployer_names_a_time() {
             "application_audit"
         ]
     );
-    for wrong in ["0", "-1", "1.5", "", "forever"] {
-        let refused = plans(0, wrong).unwrap_err().to_string();
+    for wrong in ["0", "-1", "1.5", "", "forever", "2440589"] {
+        let refused = plans(0, wrong, 0, false).unwrap_err().to_string();
         assert!(refused.contains("MUNARIUM_IDENTITY_RETENTION_DAYS"));
+    }
+}
+
+/// The longest times still give a date that the database accepts.
+#[tokio::test]
+async fn the_longest_times_are_valid_dates() {
+    let plans = plans(u64::MAX, "2440588", u64::MAX, true).unwrap();
+    assert_eq!(plans.len(), 7);
+    let Some((_db, pool)) = store().await else {
+        return;
+    };
+    for plan in &plans {
+        assert_eq!(pass(&pool, plan).await.unwrap(), 0, "{plan:?}");
+        assert!(cleanup::take(&pool, plan.records).await.unwrap().is_none());
     }
 }
 
@@ -78,7 +92,7 @@ async fn one_server_at_a_time_removes_old_records() {
     .execute(&pool)
     .await
     .unwrap();
-    let plan = &plans(86_400, crate::settings::UNSET).unwrap()[0];
+    let plan = &plans(86_400, crate::settings::UNSET, 0, false).unwrap()[0];
     let (one, two) = tokio::join!(pass(&pool, plan), pass(&pool, plan));
     let mut removed = [one.unwrap(), two.unwrap()];
     removed.sort();
@@ -122,7 +136,7 @@ async fn old_identity_records_go_and_the_others_stay() {
     .execute(&pool)
     .await
     .unwrap();
-    for plan in &plans(86_400, TWO_DAYS).unwrap() {
+    for plan in &plans(86_400, TWO_DAYS, 0, false).unwrap() {
         let old = u64::from(plan.records != Records::IdempotencyKeys);
         assert_eq!(pass(&pool, plan).await.unwrap(), old, "{plan:?}");
     }
@@ -136,4 +150,45 @@ async fn old_identity_records_go_and_the_others_stay() {
         let names: String = sqlx::query_scalar(&sql).fetch_one(&pool).await.unwrap();
         assert_eq!(names, left, "{table}");
     }
+}
+
+/// Two Servers look at the same time. One of them expires the idle sessions,
+/// and one removes the old operation keys and leaves a tombstone for each.
+#[tokio::test]
+async fn one_server_at_a_time_ends_sessions_and_removes_operation_keys() {
+    let Some((_db, pool)) = store().await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "INSERT INTO sessions (tenant_id, id, uid, runbook_ref, access_level, state, created_at, last_turn_at)
+         VALUES ('t', 'never used', 'u', 'r@1', 0, 'open', now() - interval '2 hours', NULL),
+                ('t', 'idle', 'u', 'r@1', 0, 'open', now() - interval '9 hours', now() - interval '2 hours'),
+                ('t', 'in use', 'u', 'r@1', 0, 'open', now() - interval '9 hours', now()),
+                ('t', 'closed', 'u', 'r@1', 0, 'closed', now() - interval '9 hours', NULL);
+         INSERT INTO mcp_operations (tenant_id, uid, tool, key_id, expires_at, args_digest, invocation_id, state, deadline_at)
+         SELECT 't', 'u', 'ask', n::text, now() - CASE WHEN n > 1001 THEN interval '1 hour'
+                                                     ELSE interval '2 days' END, 'd', 'i', 'completed', now()
+           FROM generate_series(1, 1003) n;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let plans = plans(0, crate::settings::UNSET, 3600, true).unwrap();
+    assert_eq!(plans.len(), 2);
+    for (plan, changed) in plans.iter().zip([2, 1001]) {
+        let (one, two) = tokio::join!(pass(&pool, plan), pass(&pool, plan));
+        let mut rows = [one.unwrap(), two.unwrap()];
+        rows.sort();
+        assert_eq!(rows, [0, changed], "{plan:?}");
+    }
+    let expired: String = sqlx::query_scalar(
+        "SELECT string_agg(id, ', ' ORDER BY id) FROM sessions WHERE state = 'expired'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(expired, "idle, never used");
+    assert_eq!(count(&pool, "sessions").await, 4);
+    assert_eq!(count(&pool, "mcp_operations").await, 2);
+    assert_eq!(count(&pool, "mcp_operation_tombstones").await, 1001);
 }

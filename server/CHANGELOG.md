@@ -51,9 +51,9 @@ for registry availability, digests and public signing instructions. The detailed
   application operations and the application audit history. Set
   [`MUNARIUM_IDENTITY_RETENTION_DAYS`](docs/guides/application-credentials.md#keep-tokens-and-their-history-for-a-limited-time).
   Unset, Server keeps them as before. One Server at a time now removes old
-  records, in small batches. Previously every Server removed all old
-  idempotency records in one statement. Migration 0162 adds four indexes and
-  briefly holds writes to these tables.
+  records, in small batches, and ends idle sessions. Previously every Server
+  did this for all old idempotency records, MCP operation keys and sessions.
+  Migration 0162 adds four indexes and briefly holds writes to these tables.
 
 - The new operator command `munarium-server object-check` tells after a restore
   whether the object store holds every original, sealed evidence object and search

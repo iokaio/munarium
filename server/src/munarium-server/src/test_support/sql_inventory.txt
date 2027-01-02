@@ -39,7 +39,7 @@ reports_api.rs 21
 runbooks_api.rs 24
 scale_diagnostics.rs 1
 sessions_api.rs 7
-state.rs 8
+state.rs 7
 statement_support.rs 1
 storage_api.rs 6
 vocabulary_api.rs 13

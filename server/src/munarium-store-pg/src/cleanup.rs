@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Removal of old records, by one Server at a time and in small batches.
+//! Removal of old records, by one Server at a time and in small batches, and
+//! the end of idle sessions.
 //!
 //! `cleanup_turns` (migration 0162) has one row for each kind of record. A
 //! Server that finds it due has the turn until `TURN` has passed without a
@@ -20,6 +21,10 @@ pub enum Records {
     AccessTokens,
     ApplicationOperations,
     ApplicationAudit,
+    /// Counted from their expiry. A tombstone keeps the key spent.
+    McpOperationKeys,
+    /// They expire and stay.
+    IdleSessions,
 }
 
 impl Records {
@@ -30,16 +35,19 @@ impl Records {
             Self::AccessTokens => "access_tokens",
             Self::ApplicationOperations => "application_operations",
             Self::ApplicationAudit => "application_audit",
+            Self::McpOperationKeys => "mcp_operations",
+            Self::IdleSessions => "sessions",
         }
     }
 
-    /// The column that gives the age, and an index has it.
+    /// What gives the age. An index has it, except for sessions.
     const fn since(self) -> &'static str {
         match self {
             Self::IdempotencyKeys => "created_at",
             Self::CommandReceipts => "completed_at",
-            Self::AccessTokens => "expires_at",
+            Self::AccessTokens | Self::McpOperationKeys => "expires_at",
             Self::ApplicationOperations | Self::ApplicationAudit => "recorded_at",
+            Self::IdleSessions => "COALESCE(last_turn_at, created_at)",
         }
     }
 
@@ -47,6 +55,7 @@ impl Records {
     const fn only(self) -> &'static str {
         match self {
             Self::CommandReceipts => "state = 'completed' AND ",
+            Self::IdleSessions => "state = 'open' AND ",
             _ => "",
         }
     }
@@ -82,29 +91,45 @@ pub async fn take(pool: &PgPool, records: Records) -> sqlx::Result<Option<Turn>>
 
 impl Turn {
     /// Removes up to [`BATCH`] records older than `keep` and renews the turn.
-    /// Removes nothing after the turn has passed to another Server.
+    /// Idle sessions expire in one statement, because each one reads the whole
+    /// table. Changes nothing after the turn has passed to another Server.
     pub async fn remove(&self, pool: &PgPool, keep: Duration) -> sqlx::Result<u64> {
         let (table, since, only) = (
             self.records.table(),
             self.records.since(),
             self.records.only(),
         );
+        let old = format!("{only}{since} < now() - make_interval(secs => $4)");
+        let delete = format!(
+            "DELETE FROM {table}
+              WHERE ctid = ANY (ARRAY (
+                        SELECT ctid FROM {table} WHERE {old}
+                         ORDER BY {since} LIMIT {BATCH} FOR UPDATE SKIP LOCKED))
+                AND EXISTS (SELECT FROM turn)"
+        );
+        let change = match self.records {
+            Records::McpOperationKeys => format!(
+                ", gone AS ({delete} RETURNING tenant_id, uid, tool, key_id, expires_at)
+                 INSERT INTO mcp_operation_tombstones (tenant_id, uid, tool, key_id, expires_at)
+                 SELECT tenant_id, uid, tool, key_id, expires_at FROM gone
+                 ON CONFLICT (tenant_id, uid, tool, key_id) DO NOTHING"
+            ),
+            Records::IdleSessions => format!(
+                "UPDATE sessions SET state = 'expired'
+                  WHERE {old} AND EXISTS (SELECT FROM turn)"
+            ),
+            _ => delete,
+        };
         let removed = sqlx::query(&format!(
             "WITH turn AS (
                  UPDATE cleanup_turns SET due_at = now() + make_interval(secs => $3)
                   WHERE records = $1 AND holder = $2 RETURNING records)
-             DELETE FROM {table}
-              WHERE ctid = ANY (ARRAY (
-                        SELECT ctid FROM {table}
-                         WHERE {only}{since} < now() - make_interval(secs => $4)
-                         ORDER BY {since} LIMIT $5 FOR UPDATE SKIP LOCKED))
-                AND EXISTS (SELECT FROM turn)"
+             {change}"
         ))
         .bind(self.records.table())
         .bind(&self.holder)
         .bind(TURN.as_secs_f64())
         .bind(keep.as_secs_f64())
-        .bind(BATCH as i64)
         .execute(pool)
         .await?;
         Ok(removed.rows_affected())

@@ -6878,9 +6878,12 @@ async fn a5_t5_recovery_across_replicas() {
         .await
         .unwrap();
     assert!(
-        munarium_store_pg::mcp_calls::prune_keys(f.a.pg_pool().unwrap(), 86_400)
-            .await
-            .unwrap()
+        crate::cleanup::tests::remove_now(
+            f.a.pg_pool().unwrap(),
+            munarium_store_pg::cleanup::Records::McpOperationKeys,
+            std::time::Duration::from_secs(86_400),
+        )
+        .await
             >= 1
     );
     let sessions = f.sessions_of(uid).await;

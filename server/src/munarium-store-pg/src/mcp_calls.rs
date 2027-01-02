@@ -418,26 +418,6 @@ pub async fn spend(pool: &PgPool, tenant: &str, invocation: &str) -> Result<Spen
     })
 }
 
-/// Delete the keys of all tenants that expired more than `grace_secs` ago,
-/// and keep the identity of each in the same statement, so that a late
-/// request cannot open a removed key again. Other records stay.
-pub async fn prune_keys(pool: &PgPool, grace_secs: u64) -> Result<u64> {
-    let pruned = sqlx::query(
-        "WITH gone AS (
-             DELETE FROM mcp_operations
-              WHERE expires_at < now() - make_interval(secs => $1)
-          RETURNING tenant_id, uid, tool, key_id, expires_at)
-         INSERT INTO mcp_operation_tombstones (tenant_id, uid, tool, key_id, expires_at)
-         SELECT tenant_id, uid, tool, key_id, expires_at FROM gone
-         ON CONFLICT (tenant_id, uid, tool, key_id) DO NOTHING",
-    )
-    .bind(grace_secs as f64)
-    .execute(pool)
-    .await
-    .map_err(storage_err)?;
-    Ok(pruned.rows_affected())
-}
-
 /// The calls of a tenant as the console shows them.
 pub struct Activity {
     /// Of the last day: tool, admitted, completed, refused, unknown or pending.

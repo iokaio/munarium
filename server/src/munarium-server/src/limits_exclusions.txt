@@ -7,6 +7,7 @@ extract/workbook.rs CONTINUE_LIMIT
 retrieval-pg/direct.rs MAX_NOTE_BYTES
 server/applications/policy.rs MAX_WORKLOAD_AGE
 server/audit_export/wire.rs MAX_BYTES
+server/cleanup.rs MAX_DAYS
 server/console_identity.rs MAX_MAP_BYTES
 server/console_oidc.rs MAX_DOCUMENT
 server/console_oidc.rs MAX_TOKEN
