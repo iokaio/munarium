@@ -12311,7 +12311,7 @@
           },
           "part": {
             "type": "string",
-            "description": "`heartbeat`, `run_leases`, `compute_claims`, `compute_seals` or `audit_export`."
+            "description": "`heartbeat`, `run_leases`, `table_work`, `compute_claims`, `compute_seals` or\n`audit_export`."
           }
         }
       },

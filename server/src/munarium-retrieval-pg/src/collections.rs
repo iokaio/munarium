@@ -589,12 +589,12 @@ fn row_to_listed(row: &sqlx::postgres::PgRow) -> ListedCollection {
     }
 }
 
-/// Partition ident derived from the server-generated collection id
-/// (`col-<hex>`). Defense in depth: reject anything outside [a-z0-9-].
 const NOT_GRANTED: &str = "the role of MUNARIUM_DATABASE_URL may not create collections; as \
     the owner of the tables, run GRANT EXECUTE ON FUNCTION create_collection_partition(text) TO \
     that role";
 
+/// Partition ident derived from the server-generated collection id
+/// (`col-<hex>`). Defense in depth: reject anything outside [a-z0-9-].
 pub(crate) fn partition_name(collection_id: &str) -> Result<String> {
     if collection_id.is_empty()
         || !collection_id

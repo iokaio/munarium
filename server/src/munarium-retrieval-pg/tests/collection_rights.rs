@@ -36,6 +36,21 @@ async fn a_role_that_does_not_own_the_tables_creates_collections_by_the_function
     let address = rest.split_once('@').map_or(rest, |(_, address)| address);
     let requests = format!("{scheme}://{role}:throwaway@{address}");
 
+    // The database and the role go also after a failed assertion.
+    let checked = check(url, requests, role.clone());
+    let result = tokio::task::LocalSet::new()
+        .run_until(async { tokio::task::spawn_local(checked).await })
+        .await;
+    for sql in [
+        format!("DROP DATABASE {database} WITH (FORCE)"),
+        format!("DROP ROLE {role}"),
+    ] {
+        sqlx::query(&sql).execute(&mut admin).await.unwrap();
+    }
+    result.unwrap();
+}
+
+async fn check(url: String, requests: String, role: String) {
     let owner = PgStore::connect(&url, "rights").await.unwrap();
     let owner = owner.pool();
     // The list of the guide, without the function.
@@ -154,12 +169,6 @@ async fn a_role_that_does_not_own_the_tables_creates_collections_by_the_function
 
     pool.close().await;
     owner.close().await;
-    for sql in [
-        format!("DROP DATABASE {database} WITH (FORCE)"),
-        format!("DROP ROLE {role}"),
-    ] {
-        sqlx::query(&sql).execute(&mut admin).await.unwrap();
-    }
 }
 
 fn state(error: &sqlx::Error) -> String {

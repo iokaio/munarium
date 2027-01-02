@@ -71,7 +71,7 @@ division of the table `claims`, the ranges of session turns, the partitions of t
 ledger and of the audit and the commands above use the owner's role. Requests never
 do.
 
-A Server role that does not own the database needs these rights, and no others.
+A Server role that does not own the database needs these rights.
 Run this as the owner, after the first start or `migrate`, with your schema and
 your role in place of `public` and `munarium`:
 
@@ -79,10 +79,14 @@ your role in place of `public` and `munarium`:
 GRANT USAGE ON SCHEMA public TO munarium;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO munarium;
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO munarium;
-GRANT EXECUTE ON FUNCTION create_collection_partition(text) TO munarium;
+GRANT EXECUTE ON FUNCTION public.create_collection_partition(text) TO munarium;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO munarium;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO munarium;
 ```
+
+With [Code Mode](code-mode.md#worker-settings) the role also needs `EXECUTE` on the
+queue functions of versions v2, v3 and v4 (`cq_*_v2`, `cq_*_v3`, `cq_*_v4`),
+which the migrations take from `PUBLIC`.
 
 The function `create_collection_partition` runs with the owner's rights. It adds
 the partition of a new collection and nothing else. Server warns at start if the
@@ -94,6 +98,27 @@ Server compares the two addresses and not what they lead to. If they name one
 PostgreSQL in two ways, such as by name and by IP address, it takes it that there
 is a pooler and asks for the two values of step 3. Both addresses of one pooler
 count as no pooler, so give the second one the address of PostgreSQL itself.
+
+### When no audit range is left
+
+If the role of the requests does not own the tables, set
+`MUNARIUM_DATABASE_DIRECT_URL` to the owner's address. Server then prepares the
+ranges of the audit a week ahead, at start and every day. Without that address
+nothing prepares them, and a restart fails as soon as a further range is due.
+
+Server warns at start that the role lacks the right. While it runs, the metric
+`munarium_audit_ranges_low` becomes 1 when less than two days are left, also if
+the daily work keeps failing; alert on that value. The console's monitoring page
+then shows `audit ranges: warning, fewer than two days prepared`.
+
+Once no range is left for the time of a record:
+
+- A request that changes something is refused, and nothing is done.
+- A read gets an error, a stream at its end, and its record is lost.
+- A record that is written without waiting is lost and only counted.
+
+Each lost record is counted in `munarium_interactions_insert_failures_total`
+and is not written later.
 
 ## Choose the sizes
 
@@ -110,6 +135,7 @@ The sessions behind PgBouncer have to fit into PostgreSQL:
 ```text
 default_pool_size × PgBouncer instances
   + one direct connection for each Server that starts at the same time
+  + one for the table work of each Server, two with an audit archive
   + monitoring, backup and administration
   < max_connections
 ```

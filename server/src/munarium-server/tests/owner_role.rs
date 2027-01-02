@@ -71,6 +71,8 @@ async fn check(base: String, database: String, role: String) {
 
     // The same endpoint: no pooler, and the owner's work is done.
     let server = Server::start(requests.as_str(), Some(owner.as_str()));
+    // The pool of 10, the heartbeat, the run leases and the work on the tables.
+    server.says("can open 13 primary connections");
     server.says("new collections cannot be created");
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {

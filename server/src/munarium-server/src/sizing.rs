@@ -24,7 +24,8 @@ const PLANES: u64 = 2;
 /// Connections that one part of a process can open.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ConnectionUse {
-    /// `heartbeat`, `run_leases`, `compute_claims`, `compute_seals` or `audit_export`.
+    /// `heartbeat`, `run_leases`, `table_work`, `compute_claims`, `compute_seals` or
+    /// `audit_export`.
     pub part: &'static str,
     pub connections: u32,
 }
@@ -199,8 +200,8 @@ impl ConnectionPlan {
         if self.through_pooler {
             text.push_str(
                 "Fit unknown. Compare clients with PgBouncer max_client_conn and SHOW POOLS. \
-                 Check backend pools and direct startup sessions against PostgreSQL max_connections, \
-                 reservations, role and database limits.",
+                 Check backend pools, and the direct sessions of startup and of table_work, against \
+                 PostgreSQL max_connections, reservations, role and database limits.",
             );
         } else if let Some(limit) = self.permitted_connections {
             let fit = if self.fits == Some(true) {
@@ -350,6 +351,11 @@ impl Sizing {
                         .as_deref()
                         .is_none_or(|url| crate::settings::through_pooler(url, direct))
                 });
+                // Work on tables has connections of its own under the owner's address:
+                // the daily sweep, and the audit archive beside it.
+                let table_work = direct
+                    .as_ref()
+                    .map(|_| 1 + u32::from(set(crate::settings::INTERACTION_ARCHIVE)));
                 // Without a pooler, requests come with the role of their own address.
                 let asked = if through_pooler {
                     direct
@@ -374,6 +380,12 @@ impl Sizing {
                         connections: crate::runbooks_api::runs::CONNECTIONS,
                     },
                 ];
+                if let Some(connections) = table_work {
+                    others.push(ConnectionUse {
+                        part: "table_work",
+                        connections,
+                    });
+                }
                 #[cfg(feature = "code-mode")]
                 let queue = set(crate::settings::COMPUTE_URL)
                     && std::env::var(crate::settings::MCP.name)
@@ -605,14 +617,24 @@ mod tests {
         assert_eq!(requests(64, 16 << 20), (512, "default"));
     }
 
-    /// Every pool, and every connection taken out of one, is counted above.
-    /// Add a new one to [`Sizing::resolve`] before it is added here. The
-    /// store opens the pool for requests, and `beside` the other pools. The
-    /// two detached connections are closed at once. `capacity` is this
-    /// module's read at startup. `operator`, the command `audit-bodies` in
-    /// `interactions/bodies/settings` and the store's `object_check` are
-    /// commands of their own process, which no serving process runs, so they
-    /// are not part of its plan.
+    /// Every pool, every use of the pool options, and every connection taken
+    /// out of a pool, is counted above or named here with its reason. Add a new
+    /// one to [`Sizing::resolve`] before it is added here.
+    ///
+    /// Counted: `beside` opens the other pools; `table_work` opens those for
+    /// the owner's work on tables. In the store, `lib` opens the pool of the
+    /// requests with the options that `position` gives it.
+    ///
+    /// Open only while a Server starts, and closed before it serves: the two
+    /// other uses in the store's `lib`, which migrate under the owner's address,
+    /// beside an owner or through a pooler. `capacity` is this module's read.
+    ///
+    /// Commands of their own process, which no serving process runs:
+    /// `document_adoption`, `migrate`, `original_move`, `operator`, `audit-bodies`
+    /// in `interactions/bodies/settings`, the store's `object_check`, and
+    /// `connect_current` in the store's `lib`, which commands alone call.
+    ///
+    /// The two detached connections are closed at once.
     #[test]
     fn no_other_code_opens_database_connections() {
         let found = connections::found(&[
@@ -624,15 +646,24 @@ mod tests {
             found,
             [
                 "munarium-server/audit_export.rs session::beside",
+                "munarium-server/document_adoption.rs session::pool_options",
                 "munarium-server/evidence_reads.rs detach",
                 "munarium-server/interactions/bodies/settings.rs PgPool::connect",
                 "munarium-server/mcp_compute/registry.rs session::beside",
+                "munarium-server/migrate.rs session::pool_options",
+                "munarium-server/original_move.rs session::pool_options",
                 "munarium-server/replica_fleet/operator.rs PgPoolOptions::new",
                 "munarium-server/runbooks_api/runs.rs session::beside",
+                "munarium-server/table_work.rs session::pool_options",
                 "munarium-store-pg/capacity.rs PgConnection::connect_with",
+                "munarium-store-pg/lib.rs session::pool_options",
+                "munarium-store-pg/lib.rs session::pool_options",
+                "munarium-store-pg/lib.rs session::pool_options",
+                "munarium-store-pg/lib.rs session::pool_options",
                 "munarium-store-pg/object_check.rs PgPoolOptions::new",
                 // The lazy read pool counts against the standby alone.
                 "munarium-store-pg/position.rs PgPoolOptions::new",
+                "munarium-store-pg/position.rs session::pool_options",
                 "munarium-store-pg/session.rs PgPoolOptions::new",
                 "munarium-store-pg/session.rs PgPoolOptions::new",
                 "munarium-store-pg/sources/original.rs detach",
@@ -692,7 +723,7 @@ mod tests {
                     let opens = match owner.as_str() {
                         "PgPoolOptions" => name == "new",
                         "PgPool" | "PgConnection" | "PgListener" => name.starts_with("connect"),
-                        "session" => name == "beside",
+                        "session" => name == "beside" || name == "pool_options",
                         _ => false,
                     };
                     if opens {

@@ -130,11 +130,11 @@ fn parse_upper_bound(bound: &str) -> Option<i64> {
 }
 
 /// Whether the role of `pool` may add partitions to these tables: whether it
-/// owns them and may create tables.
+/// owns them and may create tables in the schema of each.
 pub async fn may_add_partitions(pool: &PgPool, tables: &[&str]) -> Result<bool> {
     sqlx::query_scalar(
         "SELECT bool_and(pg_has_role(relowner, 'USAGE'))
-                AND has_schema_privilege(current_schema(), 'CREATE')
+                AND bool_and(has_schema_privilege(relnamespace, 'CREATE'))
            FROM pg_class WHERE oid = ANY($1::text[]::regclass[])",
     )
     .bind(tables)

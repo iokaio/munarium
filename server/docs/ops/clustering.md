@@ -304,7 +304,9 @@ separately, including the overlap during a rolling update.
 
 Count the maximum during an update at every deployment level. Add groups
 separately if they have different pool sizes. Each Server allows two extra
-connections for its heartbeat and runbook leases. A Server with MCP enabled
+connections for its heartbeat and runbook leases. With
+`MUNARIUM_DATABASE_DIRECT_URL` it also allows one for the work on its tables,
+and one more with an audit archive (`table_work`). A Server with MCP enabled
 and a compute worker configured reserves one more for [queue claims](code-mode.md#changing-queue-policy).
 
 With a Code Mode worker, Server reserves one in eight of

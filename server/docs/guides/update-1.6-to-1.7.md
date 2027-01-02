@@ -36,6 +36,20 @@ database of the size of a level. Rehearse on a restored copy and take the time t
    If the table of audit records is larger than `effective_cache_size` of PostgreSQL and not prepared, neither this
    command nor a 1.7 Server changes anything. Prepare it, or run `migrate --unprepared` in a maintenance window.
    Only the command accepts this option, so the chart cannot do it for you.
+
+   If the requests come with a role that does not own the tables, then after the migration and before the first
+   1.7 Server takes requests, run as the owner the statements of the
+   [list of rights](../ops/connection-pooler.md#the-owners-address-without-a-pooler). They cover the tables that
+   the migration added and include this one, with your schema and role in place of `public` and `munarium`:
+
+   ```sql
+   GRANT EXECUTE ON FUNCTION public.create_collection_partition(text) TO munarium;
+   ```
+
+   Until then 1.7 Servers refuse to create a collection. With the Helm chart, run `migrate` by hand first and
+   upgrade the chart after the grant. A 1.6 Server beside them does not use the function: it makes a partition by
+   its own statement, which only the owner of `collection_chunks` or a member of that role can run, as before
+   the update.
 6. **Replace the Servers** one after the other. Both versions may run side by side, with
    the limits [below](#while-both-versions-run). Make this time short.
    On Kubernetes, read first about [requests while 1.6 pods end](#requests-while-16-pods-end-on-kubernetes).
