@@ -6,6 +6,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
 use munarium_core::{KernelError, Result};
 use munarium_limits::Limit;
+use munarium_store_pg::reports;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -131,36 +132,29 @@ impl<K> Page<K> {
         &mut self,
         pool: &sqlx::PgPool,
         token_total: Option<&str>,
-    ) -> Result<&str> {
+    ) -> Result<()> {
         if self.after.is_none() {
-            let (at, snapshot): (DateTime<Utc>, String) =
-                sqlx::query_as("SELECT now(), pg_current_snapshot()::text")
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|e| KernelError::Storage(e.to_string()))?;
+            let (at, snapshot) = reports::snapshot(pool).await?;
             self.at = at;
             self.snapshot = Some(snapshot);
-        } else {
-            // Only parse cursor parameters here. A data error in the report
-            // itself must still surface as a storage failure.
-            let snapshot = self.snapshot.as_deref().ok_or_else(invalid)?;
-            let canonical: bool = sqlx::query_scalar(
-                "SELECT $1::text::pg_snapshot::text = $1 AND
-                       ($2::text IS NULL OR $2::numeric::text = $2)",
-            )
-            .bind(snapshot)
-            .bind(token_total)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| match e.as_database_error().and_then(|d| d.code()) {
-                Some(code) if code.starts_with("22") => invalid(),
-                _ => KernelError::Storage(e.to_string()),
-            })?;
-            if !canonical {
-                return Err(invalid());
-            }
+            return Ok(());
         }
-        self.snapshot.as_deref().ok_or_else(invalid)
+        // Only parse cursor parameters here. A data error in the report
+        // itself must still surface as a storage failure.
+        let snapshot = self.snapshot.as_deref().ok_or_else(invalid)?;
+        if !reports::is_canonical(pool, snapshot, token_total).await? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// The rows that `population` fixed.
+    pub fn counted(&self) -> Result<reports::Population<'_>> {
+        Ok(reports::Population {
+            at: self.at,
+            snapshot: self.snapshot.as_deref().ok_or_else(invalid)?,
+            fetch: self.fetch(),
+        })
     }
 
     pub fn fetch(&self) -> Option<i64> {
@@ -211,34 +205,9 @@ impl<K> Page<K> {
     }
 }
 
-/// PostgreSQL retains the original low xmin bits on frozen tuples. Product
-/// inserts use now() at transaction start. Older rows predate this page.
-/// For recent rows use the current query's epoch, or the preceding epoch
-/// if the raw ID is above the low word of the query's upper bound. This
-/// assumes fewer than 2^32 transactions per day and no day-long insert.
-/// Arguments are fixed SQL fragments. All cursor values are bound separately.
-pub(crate) fn visible_sql(raw: &str, created: &str, at: &str, snap: &str, next: &str) -> String {
-    format!("(CASE WHEN {created} < {at}::timestamptz - interval '24 hours' THEN TRUE
-                WHEN {raw}::text::numeric < 3 THEN TRUE
-                ELSE pg_visible_in_snapshot(
-                    greatest(2, {next} - mod({next} + 4294967296 - {raw}::text::numeric, 4294967296))::text::xid8,
-                    {snap}::text::pg_snapshot)
-              END)")
-}
-
 /// Cut a list that was read with one row more than `most`. True if it had it.
 pub(crate) fn cut<T>(rows: &mut Vec<T>, most: usize) -> bool {
     let more = rows.len() > most;
     rows.truncate(most);
     more
-}
-
-pub(crate) fn visible(table: &str, at: &str, snap: &str) -> String {
-    visible_sql(
-        &format!("{table}xmin"),
-        &format!("{table}created_at"),
-        at,
-        snap,
-        "(SELECT pg_snapshot_xmax(pg_current_snapshot())::text::numeric)",
-    )
 }

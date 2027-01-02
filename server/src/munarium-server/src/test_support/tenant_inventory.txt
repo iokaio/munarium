@@ -7,7 +7,6 @@ munarium-server/src/audit_export/store.rs register audit_export_events 1: the re
 munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
 munarium-server/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
 munarium-server/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
-munarium-server/src/reports_api.rs usage_page sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
@@ -116,6 +115,7 @@ munarium-store-pg/src/original_switch/cleanup.rs report original_move_locations 
 munarium-store-pg/src/original_switch/cleanup.rs report source_retention 3: operator totals of held and denied originals for the entire catalog
 munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
 munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
+munarium-store-pg/src/reports.rs usage sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant
 munarium-store-pg/src/run_leases.rs take_interrupted runbook_runs 1: any Server continues the interrupted runs of all tenants, and each is taken by its tenant and id
 munarium-store-pg/src/search_servers.rs ready index_artifact_bindings 1: joined on the tenant of each version that waits

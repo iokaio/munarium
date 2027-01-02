@@ -683,8 +683,13 @@ async fn rankings_exclude_a_write_open_on_the_first_page() {
 #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
 async fn ranked_visibility_spans_xid_wrap_and_old_rows() {
     let (state, _) = fixture(1).await;
-    let predicate =
-        crate::report_page::visible_sql("raw_id", "created_at", "first_at", "snap", "next_id");
+    let predicate = munarium_store_pg::reports::visible_sql(
+        "raw_id",
+        "created_at",
+        "first_at",
+        "snap",
+        "next_id",
+    );
     let sql=format!("SELECT label, {predicate} FROM (
         SELECT label,raw_id,next_id,snap,now() AS first_at,now()-age AS created_at FROM (VALUES
          ('before',4294967293::numeric,4294967305::numeric,'4294967294:4294967295:'::text,interval '0'),

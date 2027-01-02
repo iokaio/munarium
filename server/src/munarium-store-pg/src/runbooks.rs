@@ -21,6 +21,21 @@ pub async fn available(pool: &PgPool, tenant: &str) -> Result<Vec<(String, Strin
     .map_err(storage_err)
 }
 
+/// Reference and text of every version in use, without those whose removal was
+/// requested, in the order of the references.
+pub async fn active(pool: &PgPool, tenant: &str) -> Result<Vec<(String, String)>> {
+    sqlx::query_as(
+        "SELECT runbook_ref, yaml
+           FROM runbooks
+          WHERE tenant_id = $1 AND status = 'active'
+          ORDER BY runbook_ref",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)
+}
+
 /// A stored version with the dates of its life.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Runbook {

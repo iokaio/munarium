@@ -109,6 +109,7 @@ pub mod provider_configs;
 pub mod provider_rate;
 pub mod quota;
 pub mod report_windows;
+pub mod reports;
 pub mod rollout;
 pub mod run_leases;
 pub mod runbook_runs;
