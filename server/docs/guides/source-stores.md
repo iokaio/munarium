@@ -97,6 +97,10 @@ refused too, because a half-configured credential is a misconfiguration, not
 a fallback to ambient.
 
 The file backend writes `MUNARIUM_FILE_ROOT/{tenant}/{logical path}`.
+Use file storage for small installations with few Servers. On every
+heartbeat each Server reads every other file Server's marker. For larger
+installations use an object store or PostgreSQL.
+
 Use private storage only with a single Server. Multiple Servers sharing a
 PostgreSQL catalog must see the same files, even when each declares one
 replica. Each creates a fresh `.munarium-root-*` marker outside the tenant
@@ -237,7 +241,15 @@ the pause is active and writers are draining. Check the move ID before
 resuming. Each admitted operation renews a 60-second lease every 15
 seconds. A lost lease prevents publication. Transaction pooling works
 because leases are database rows. Wait for outstanding provider operations
-from a failed process to settle before relying on a drain.
+from a failed process to settle before relying on a drain. The cleanup
+sweep removes expired leases even if nobody requests a pause.
+
+Migration 0165 adds write tracking for moves. It leaves tracking off at
+upgrade. During tracking, each writer records the tenant and path before
+writing bytes. This invalidates a verification receipt at that path. The
+same happens when the lease ends, so a copy that raced the writer needs
+a new check. Let writers admitted before tracking began drain before
+trusting any receipts.
 
 New uploads and evidence purges return 503 with `Retry-After: 5`.
 Byte cleanup waits. Denials, holds, reads and unrelated writes continue.

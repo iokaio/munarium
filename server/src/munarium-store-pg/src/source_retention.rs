@@ -159,7 +159,7 @@ impl SourceStore for GuardedSources {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
         crate::original_writers::run(Some(&self.pool), async {
             self.check(key).await?;
-            crate::original_writers::before_io(Some(&self.pool)).await?;
+            crate::original_writers::before_io(Some(&self.pool), key).await?;
             let result = self.inner.put(key, media_type, bytes).await?;
             self.check(key).await?;
             Ok(result)
@@ -211,7 +211,7 @@ impl SourceStore for GuardedSources {
     async fn delete(&self, key: &SourceKey) -> Result<()> {
         crate::original_writers::run(Some(&self.pool), async {
             self.check(key).await?;
-            crate::original_writers::before_io(Some(&self.pool)).await?;
+            crate::original_writers::before_io(Some(&self.pool), key).await?;
             self.inner.delete(key).await
         })
         .await
@@ -346,6 +346,21 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
 }
 
 pub async fn sweep(pool: &PgPool) -> Result<()> {
+    // A cancelled upload cannot release its permit. A publishing transaction
+    // pins its row, so leave that one for the next sweep.
+    loop {
+        let deleted = sqlx::query(
+            "DELETE FROM original_writers WHERE writer_id IN (
+        SELECT writer_id FROM original_writers WHERE expires_at <= statement_timestamp()
+        ORDER BY expires_at LIMIT 512 FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(pool)
+        .await
+        .map_err(storage_err)?;
+        if deleted.rows_affected() < 512 {
+            break;
+        }
+    }
     let jobs: Vec<(String,String)> = sqlx::query_as("SELECT tenant_id,source_id FROM source_retention WHERE cleanup_state='pending' ORDER BY updated_at LIMIT 32")
         .fetch_all(pool).await.map_err(storage_err)?;
     let mut first_error = None;

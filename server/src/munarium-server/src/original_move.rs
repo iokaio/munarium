@@ -415,6 +415,98 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn cancelled_write_invalidates_only_its_path_at_entry_and_expiry() {
+        use munarium_store_pg::original_writers::{before_io, run};
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let db = munarium_store_pg::PgStore::connect(cfg.database_url.as_deref().unwrap(), "demo")
+            .await
+            .unwrap();
+        let pool = db.pool();
+        let id = Uuid::new_v4();
+        let key = SourceKey::new("demo", "x", &"a".repeat(64)).unwrap();
+        run(Some(pool), before_io(Some(pool), &key)).await.unwrap();
+        sqlx::query("INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,'file','dest')")
+            .bind(id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE original_write_gate SET tracking_id=$1 WHERE singleton")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO original_move_locations(move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type,verified_pass,attempt_id)
+            SELECT $1,t,'source',p,l,p,1,repeat('a',64),'text/plain',$1,$1
+              FROM unnest(ARRAY['demo','other']) t CROSS JOIN unnest(ARRAY['x','y']) p
+                CROSS JOIN unnest(ARRAY['source','target']) l")
+            .bind(id).execute(pool).await.unwrap();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let cancelled = run(Some(pool), async {
+            before_io(Some(pool), &key).await?;
+            entered.send(()).unwrap();
+            std::future::pending::<munarium_core::Result<()>>().await
+        });
+        tokio::select! {
+            result=cancelled=>panic!("writer stopped early: {result:?}"),
+            ready=started=>ready.unwrap()
+        }
+        let dirty = || async {
+            sqlx::query_scalar::<_,i64>("SELECT count(*) FROM original_move_locations
+                WHERE (verified_pass IS NULL AND attempt_id IS NULL)=(tenant_id='demo' AND path='x')")
+                .fetch_one(pool).await.unwrap()
+        };
+        assert_eq!(dirty().await, 8);
+        // A racing verifier started after the byte operation but before
+        // the cancelled lease was removed. Its attempt must be lost too.
+        sqlx::query("UPDATE original_move_locations SET verified_pass=$1,attempt_id=$1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE original_writers SET expires_at=now()")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO original_writers(writer_id,expires_at)
+            SELECT gen_random_uuid(),now() FROM generate_series(1,512)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        munarium_store_pg::source_retention::sweep(pool)
+            .await
+            .unwrap();
+        assert_eq!(dirty().await, 8);
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM original_writers")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+
+        // A direct PostgreSQL change has no process-scoped lease to release.
+        sqlx::query("UPDATE original_moves SET source_identity='pg' WHERE move_id=$1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE original_move_locations SET verified_pass=$1,attempt_id=$1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(dirty().await, 6);
+        sqlx::query(
+            "INSERT INTO source_blobs(tenant_id,blob_name,bytes) VALUES ('demo','demo/x',$1)",
+        )
+        .bind(&b"a"[..])
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(dirty().await, 8);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
     async fn pause_drains_writers_and_fences_expired_leases() {
         use axum::response::IntoResponse;
         use munarium_core::KernelError;

@@ -8,33 +8,38 @@ use tokio::time::{sleep_until, timeout_at, Instant};
 use uuid::Uuid;
 
 pub const CAPABILITY: &str = "original-writers-v1";
+pub const TRACKING: &str = "original-tracking-v1";
 pub const PAUSED: &str = "original and evidence writes paused or writer lease lost";
 
 fn paused() -> KernelError {
     KernelError::DatastoreUnavailable(PAUSED.into())
 }
 
+#[derive(Clone, Copy)]
+struct Permit {
+    id: Uuid,
+    tracking: bool,
+}
+
 tokio::task_local! {
-    static WRITER:Uuid;
+    static WRITER: Permit;
 }
 
 // The share lock orders each registration with the pause, and lasts
 // only through this statement. There is no connection held during I/O.
-async fn acquire(pool: &PgPool) -> Result<Uuid> {
+async fn acquire(pool: &PgPool) -> Result<Permit> {
     let id = Uuid::new_v4();
-    let inserted = sqlx::query(
-        "INSERT INTO original_writers(writer_id,expires_at)
-        SELECT $1,clock_timestamp()+interval '60 seconds' FROM original_write_gate
-        WHERE singleton AND pause_id IS NULL FOR SHARE",
+    let tracking = sqlx::query_scalar(
+        "INSERT INTO original_writers(writer_id,expires_at,tracking_id)
+        SELECT $1,clock_timestamp()+interval '60 seconds',tracking_id FROM original_write_gate
+        WHERE singleton AND pause_id IS NULL FOR SHARE RETURNING tracking_id IS NOT NULL",
     )
     .bind(id)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(storage_err)?;
-    if inserted.rows_affected() != 1 {
-        return Err(paused());
-    }
-    Ok(id)
+    .map_err(storage_err)?
+    .ok_or_else(paused)?;
+    Ok(Permit { id, tracking })
 }
 
 // Use the time before sending, so a delayed response never extends
@@ -82,11 +87,12 @@ where
         return work.await;
     }
     let start = Instant::now();
-    let id = acquire(pool).await?;
+    let permit = acquire(pool).await?;
+    let id = permit.id;
     let result = tokio::select! {
         biased;
         lost=renew(pool,id,start)=>return Err(lost.into()),
-        result=WRITER.scope(id,work)=>result
+        result=WRITER.scope(permit,work)=>result
     };
     // Cancellation or failed release leaves a bounded lease. A lost
     // acknowledgement must not turn a successful publication into a retry.
@@ -99,17 +105,43 @@ where
 
 /// Recheck after waits and before mutating a non-transactional store.
 /// A stalled task must not start another object after losing its lease.
-pub async fn before_io(pool: Option<&PgPool>) -> Result<()> {
+pub async fn before_io(
+    pool: Option<&PgPool>,
+    key: &munarium_core::sources::SourceKey,
+) -> Result<()> {
     let Some(pool) = pool else { return Ok(()) };
-    let id = WRITER.try_with(|id| *id).map_err(|_| paused())?;
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM original_writers
-         WHERE writer_id=$1 AND expires_at>clock_timestamp())",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
-    .map_err(storage_err)?;
+    let Permit { id, tracking } = WRITER.try_with(|p| *p).map_err(|_| paused())?;
+    // A lease keeps its admission mode. A move waits for earlier leases,
+    // so the ordinary path needs only the original read of the deadline.
+    let live: bool = if !tracking {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM original_writers
+            WHERE writer_id=$1 AND expires_at>clock_timestamp())",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)?
+    } else {
+        // The insert and lease check commit together before any external write.
+        // The deletion trigger invalidates the path again on release or expiry.
+        sqlx::query_scalar(
+            "WITH writer AS (
+            SELECT writer_id,tracking_id FROM original_writers
+             WHERE writer_id=$1 AND expires_at>clock_timestamp() FOR KEY SHARE
+         ), tracked AS (
+            INSERT INTO original_writer_paths(writer_id,move_id,tenant_id,path)
+            SELECT writer_id,tracking_id,$2,$3 FROM writer WHERE tracking_id IS NOT NULL
+            ON CONFLICT DO NOTHING
+         ) SELECT EXISTS(SELECT FROM writer)",
+        )
+        .bind(id)
+        .bind(&key.tenant)
+        .bind(&key.path)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)?
+    };
     if live {
         Ok(())
     } else {
@@ -120,7 +152,7 @@ pub async fn before_io(pool: Option<&PgPool>) -> Result<()> {
 /// Check inside the publishing transaction. Expiry cleanup must wait for
 /// this transaction to end. Renewals can still extend the same row.
 pub async fn pin(tx: &mut PgConnection) -> Result<()> {
-    let valid = if let Ok(id) = WRITER.try_with(|id| *id) {
+    let valid = if let Ok(id) = WRITER.try_with(|permit| permit.id) {
         sqlx::query(
             "SELECT true FROM original_writers
           WHERE writer_id=$1 AND expires_at>clock_timestamp() FOR KEY SHARE",

@@ -169,6 +169,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         CAP_INDEX_PARTS.to_owned(),
         crate::document_adoption::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
+        munarium_store_pg::original_writers::TRACKING.to_owned(),
     ];
     mount::advertise(state, &mut caps);
     caps.extend(state.quotas.capability());
@@ -1105,7 +1106,8 @@ mod pg_tests {
                 CAP_VOCABULARY,
                 CAP_INDEX_PARTS,
                 crate::document_adoption::CAPABILITY,
-                munarium_store_pg::original_writers::CAPABILITY
+                munarium_store_pg::original_writers::CAPABILITY,
+                munarium_store_pg::original_writers::TRACKING
             ]
         );
         let reported: (i64, i64, bool, bool, String, String) = sqlx::query_as(

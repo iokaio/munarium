@@ -67,21 +67,23 @@ fn path(root: &Path, id: &str) -> Option<PathBuf> {
     Some(root.join(format!(".munarium-root-{}", boot.simple())))
 }
 
-fn visible(root: &Path, id: &str) -> bool {
-    let Some(file) = path(root, id) else {
-        return false;
-    };
-    let Ok(meta) = fs::symlink_metadata(&file) else {
-        return false;
-    };
+fn read_marker(root: &Path, id: &str) -> std::io::Result<()> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid file marker");
+    let file = path(root, id).ok_or_else(invalid)?;
+    let meta = fs::symlink_metadata(&file)?;
     let mut bytes = [0; 64];
-    meta.is_file()
-        && meta.len() == id.len() as u64
-        && id.len() <= bytes.len()
-        && fs::File::open(file)
-            .and_then(|mut f| f.read_exact(&mut bytes[..id.len()]))
-            .is_ok()
-        && &bytes[..id.len()] == id.as_bytes()
+    if !meta.is_file() || meta.len() != id.len() as u64 || id.len() > bytes.len() {
+        return Err(invalid());
+    }
+    fs::File::open(file)?.read_exact(&mut bytes[..id.len()])?;
+    if &bytes[..id.len()] != id.as_bytes() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn visible(root: &Path, id: &str) -> bool {
+    read_marker(root, id).is_ok()
 }
 
 // A timeout cannot cancel a blocked file system call. Keep at most one
@@ -98,29 +100,23 @@ async fn access<T: Send + 'static>(
     tokio::time::timeout(READ_TIMEOUT, task).await.ok()?.ok()?
 }
 
-fn create(root: &Path, id: &str) -> bool {
-    if visible(root, id) {
-        return true;
+fn create(root: &Path, id: &str) -> std::io::Result<()> {
+    let file = path(root, id).ok_or(std::io::ErrorKind::InvalidInput)?;
+    match fs::symlink_metadata(&file) {
+        // Repair only this boot's incomplete marker.
+        Ok(meta) if meta.is_file() && meta.len() < id.len() as u64 => fs::remove_file(&file)?,
+        Ok(_) => return read_marker(root, id),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    let Some(file) = path(root, id) else {
-        return false;
-    };
-    // Repair only this boot's incomplete marker. Never truncate an existing file.
-    if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() < id.len() as u64) {
-        let _ = fs::remove_file(&file);
-    }
-    let Ok(mut out) = fs::OpenOptions::new()
+    let mut out = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(&file)
-    else {
-        return false;
-    };
-    if out.write_all(id.as_bytes()).is_err() || out.flush().is_err() {
-        return false;
-    }
+        .open(&file)?;
+    out.write_all(id.as_bytes())?;
+    out.flush()?;
     drop(out);
-    visible(root, id)
+    read_marker(root, id)
 }
 
 pub(super) async fn prepare(state: &AppState) {
@@ -129,15 +125,18 @@ pub(super) async fn prepare(state: &AppState) {
     };
     let id = state.fleet.replica_id.clone();
     let mount = &state.fleet.mount;
-    let own = access(mount, move || create(&root, &id)).await == Some(true);
+    let marker = access(mount, move || create(&root, &id))
+        .await
+        .unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()));
+    let own = marker.is_ok();
     let mut observed = mount.get();
     if !observed.joined {
         mount.unavailable.store(true, Ordering::Relaxed)
     }
-    if !own {
+    if let Err(error) = marker {
         observed.acknowledged = None;
         if observed.own || !observed.waiting {
-            tracing::warn!(instance=%state.config.instance_id,"MUNARIUM_FILE_ROOT marker cannot be written and read back");
+            tracing::warn!(instance=%state.config.instance_id,%error,"MUNARIUM_FILE_ROOT marker cannot be written and read back");
         }
     }
     observed.own = own;

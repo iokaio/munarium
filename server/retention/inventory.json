@@ -1459,14 +1459,16 @@
         "media_type": "text",
         "verified_pass": "uuid",
         "purge_requested_at": "timestamptz",
-        "retired_at": "timestamptz"
+        "retired_at": "timestamptz",
+        "attempt_id": "uuid"
       },
       "content": "Tenant original and evidence paths, digest receipts and outstanding obligations at both stores.",
       "json_content": {},
       "owner": "Storage operator and tenant retention owner.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0155_original_moves.sql"
+        "src/munarium-store-pg/migrations/0155_original_moves.sql",
+        "src/munarium-store-pg/migrations/0165_original_tracking.sql"
       ]
     },
     "source_blobs": {
@@ -4756,27 +4758,46 @@
     "original_write_gate": {
       "columns": {
         "singleton": "boolean",
-        "pause_id": "uuid"
+        "pause_id": "uuid",
+        "tracking_id": "uuid"
       },
       "content": "Current operator pause identifier for original and evidence writes.",
       "json_content": {},
       "owner": "Storage operator.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0163_original_writers.sql"
+        "src/munarium-store-pg/migrations/0163_original_writers.sql",
+        "src/munarium-store-pg/migrations/0165_original_tracking.sql"
       ]
     },
     "original_writers": {
       "columns": {
         "writer_id": "uuid",
-        "expires_at": "timestamptz"
+        "expires_at": "timestamptz",
+        "tracking_id": "uuid"
       },
-      "content": "Temporary write permits removed at completion or after expiration.",
+      "content": "Temporary write permits released at completion. The source cleanup sweep and write gate commands remove expired permits.",
       "json_content": {},
       "owner": "Storage operator.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0163_original_writers.sql"
+        "src/munarium-store-pg/migrations/0163_original_writers.sql",
+        "src/munarium-store-pg/migrations/0165_original_tracking.sql"
+      ]
+    },
+    "original_writer_paths": {
+      "columns": {
+        "writer_id": "uuid",
+        "move_id": "uuid",
+        "tenant_id": "text",
+        "path": "text"
+      },
+      "content": "Temporary tenant and path of an original or evidence write during a move. Removed with its writer lease.",
+      "json_content": {},
+      "owner": "Storage operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0165_original_tracking.sql"
       ]
     }
   },
