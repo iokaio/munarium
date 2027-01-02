@@ -9,6 +9,10 @@
 //! Every document's passages are searchable in exactly one part. Ranking uses
 //! figures over all searchable passages, so an answer does not depend on how
 //! the passages are divided.
+//!
+//! The parts of one index can also be open in several places. Each place gives
+//! the figures and the best passages of its parts, and [`merge_words`] and
+//! [`merge_nearest`] make of them what one place with all parts would find.
 
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +98,34 @@ fn check(parts: &[PartRef]) -> Result<(), Error> {
     Ok(())
 }
 
+fn manifest_of(
+    store: &dyn ArtifactStore,
+    artifact_id: &str,
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+) -> Result<ArtifactManifest, Error> {
+    let bytes = store.get_component(MANIFEST, None)?;
+    crate::verify::verify_manifest_bytes(&bytes, artifact_id)?;
+    let manifest: ArtifactManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| Error::Invalid(format!("manifest does not parse: {e}")))?;
+    validate_manifest(&manifest, reader, limits)?;
+    Ok(manifest)
+}
+
+/// `None` if the artifact does not have it.
+fn small_component(
+    store: &dyn ArtifactStore,
+    manifest: &ArtifactManifest,
+    path: &str,
+) -> Result<Option<Vec<u8>>, Error> {
+    let Some(component) = manifest.components.iter().find(|c| c.path == path) else {
+        return Ok(None);
+    };
+    let bytes = store.get_component(path, None)?;
+    verify_component(component, &bytes)?;
+    Ok(Some(bytes))
+}
+
 /// What a build needs to know about an artifact that it may keep as a part:
 /// everything but the passages and their indexes.
 #[derive(Debug, Clone)]
@@ -114,19 +146,8 @@ impl Outline {
         reader: &ReaderCapabilities,
         limits: &Limits,
     ) -> Result<Self, Error> {
-        let bytes = store.get_component(MANIFEST, None)?;
-        crate::verify::verify_manifest_bytes(&bytes, artifact_id)?;
-        let manifest: ArtifactManifest = serde_json::from_slice(&bytes)
-            .map_err(|e| Error::Invalid(format!("manifest does not parse: {e}")))?;
-        validate_manifest(&manifest, reader, limits)?;
-        let read = |path: &str| -> Result<Option<Vec<u8>>, Error> {
-            let Some(component) = manifest.components.iter().find(|c| c.path == path) else {
-                return Ok(None);
-            };
-            let bytes = store.get_component(path, None)?;
-            verify_component(component, &bytes)?;
-            Ok(Some(bytes))
-        };
+        let manifest = manifest_of(store, artifact_id, reader, limits)?;
+        let read = |path| small_component(store, &manifest, path);
         let spec = read(BUILD_SPEC)?
             .ok_or_else(|| Error::Integrity("the artifact has no build specification".into()))?;
         let documents = match read(DOCUMENTS)?.map(|b| DocumentTable::from_bytes(&b)) {
@@ -143,8 +164,62 @@ impl Outline {
     }
 }
 
+/// What the head says about its whole index, without the passages of the head.
 #[cfg(feature = "lexical-tantivy")]
-pub use open::{OpenParts, PartRows};
+#[derive(Debug, Clone)]
+pub struct IndexList {
+    head_id: String,
+    head_passages: u64,
+    dimensions: Option<u32>,
+    lexical: bool,
+    parts: Vec<PartRef>,
+    /// As in [`PartList`]. `None` if the head is the whole index.
+    passages: Option<u64>,
+}
+
+#[cfg(feature = "lexical-tantivy")]
+impl IndexList {
+    /// The components that [`Self::read`] needs. They are small, and the head
+    /// itself can be large.
+    pub const COMPONENTS: [&str; 2] = [MANIFEST, PART_LIST];
+
+    /// Read and verify the list.
+    pub fn read(
+        store: &dyn ArtifactStore,
+        head_id: &str,
+        reader: &ReaderCapabilities,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        let manifest = manifest_of(store, head_id, reader, limits)?;
+        let list = small_component(store, &manifest, PART_LIST)?;
+        let list = list.map(|bytes| from_bytes(&bytes)).transpose()?;
+        Ok(Self {
+            head_id: head_id.to_string(),
+            head_passages: manifest.counts.chunks,
+            dimensions: manifest.counts.dimensions,
+            lexical: manifest
+                .components
+                .iter()
+                .any(|c| c.path == crate::shard::LEXICAL_INDEX),
+            passages: list.as_ref().map(|list| list.passages),
+            parts: list.map_or_else(Vec::new, |list| list.parts),
+        })
+    }
+
+    /// Every artifact of the index, the head first.
+    pub fn artifact_ids(&self) -> impl Iterator<Item = &str> {
+        let parts = self.parts.iter().map(|part| part.artifact_id.as_str());
+        std::iter::once(self.head_id.as_str()).chain(parts)
+    }
+
+    /// Passages of the whole index that count.
+    pub fn passages(&self) -> u64 {
+        self.passages.unwrap_or(self.head_passages)
+    }
+}
+
+#[cfg(feature = "lexical-tantivy")]
+pub use open::{merge_nearest, merge_words, FoundWords, OpenParts, PartRows, Scored};
 
 #[cfg(feature = "lexical-tantivy")]
 mod open {
@@ -152,13 +227,28 @@ mod open {
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
+    use crate::canonical::canonical_sha256;
     use crate::diagnostics::{CandidateBatch, CandidateDiagnostics};
     use crate::documents::{DocumentRestriction, RowSet};
     use crate::lexical::{LexicalPlan, Statistics};
+    use crate::parts::IndexList;
     use crate::records::ChunkRecord;
     use crate::shard::OpenShard;
     use crate::vector::Candidate;
     use crate::Error;
+
+    impl IndexList {
+        fn of(head: &OpenShard) -> Self {
+            Self {
+                head_id: head.artifact_id.clone(),
+                head_passages: head.passages() as u64,
+                dimensions: head.manifest.counts.dimensions,
+                lexical: head.has_lexical(),
+                parts: head.parts().to_vec(),
+                passages: head.index_passages(),
+            }
+        }
+    }
 
     /// What the excluded documents of a part take away from it.
     #[derive(Debug)]
@@ -170,15 +260,18 @@ mod open {
 
     #[derive(Debug)]
     struct Part {
+        /// Its place in [`IndexList::artifact_ids`].
+        at: usize,
         shard: Arc<OpenShard>,
         /// `None` if every passage counts.
         remaining: Option<Remaining>,
     }
 
     impl Part {
-        fn open(shard: Arc<OpenShard>, excluded: &[String]) -> Result<Self, Error> {
+        fn open(at: usize, shard: Arc<OpenShard>, excluded: &[String]) -> Result<Self, Error> {
             if excluded.is_empty() {
                 return Ok(Self {
+                    at,
                     shard,
                     remaining: None,
                 });
@@ -206,6 +299,7 @@ mod open {
             }
             remaining.rows = Arc::new(rows);
             Ok(Self {
+                at,
                 shard,
                 remaining: Some(remaining),
             })
@@ -237,10 +331,88 @@ mod open {
         }
     }
 
-    /// A whole index: the head and the parts that it lists, or one artifact.
+    /// A passage that matches words, before its demotion.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Scored {
+        pub chunk_id: String,
+        /// The score that it has in the whole index.
+        pub score: f32,
+        /// What the demotions of the plan make of the score.
+        pub factor: f32,
+    }
+
+    /// The best passages by words among some parts of an index.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct FoundWords {
+        pub passages: Vec<Scored>,
+        /// How many were asked from the parts, and how many they found.
+        pub asked: usize,
+        pub found: usize,
+    }
+
+    /// Of every matching passage, the best `limit` after demotion, as if all
+    /// parts were in one place. `filtered` says whether a filter was applied.
+    pub fn merge_words(
+        plan: &LexicalPlan,
+        limit: usize,
+        filtered: bool,
+        found: impl IntoIterator<Item = FoundWords>,
+    ) -> CandidateBatch {
+        let (mut all, mut asked, mut seen) = (Vec::new(), 0, 0);
+        for one in found {
+            all.extend(one.passages);
+            asked += one.asked;
+            seen += one.found;
+        }
+        // Without a filter a demoted passage can only be replaced by one of a
+        // pool, which the scores before the demotion decide.
+        if !plan.demotes_all(filtered) {
+            asked = plan.pool(limit, None);
+            best(&mut all, asked, |s| s.score);
+            seen = all.len();
+        }
+        best(&mut all, limit, |s| s.score * s.factor);
+        let mut diagnostics = CandidateDiagnostics::returned(limit, seen, all.len());
+        diagnostics.candidate_limit = asked;
+        let candidates = all.into_iter().map(|s| Candidate {
+            score: s.score * s.factor,
+            chunk_id: s.chunk_id,
+        });
+        CandidateBatch {
+            candidates: candidates.collect(),
+            diagnostics,
+        }
+    }
+
+    fn best(passages: &mut Vec<Scored>, limit: usize, score: impl Fn(&Scored) -> f32) {
+        passages.sort_by(|a, b| order(score(b), score(a), &a.chunk_id, &b.chunk_id));
+        passages.truncate(limit);
+    }
+
+    /// The nearest `limit` passages of several searches over other parts.
+    pub fn merge_nearest(limit: usize, mut batches: Vec<CandidateBatch>) -> CandidateBatch {
+        if batches.len() == 1 {
+            return batches.remove(0);
+        }
+        let diagnostics =
+            CandidateDiagnostics::of_parts(limit, batches.iter().map(|b| &b.diagnostics));
+        let mut candidates: Vec<_> = batches.into_iter().flat_map(|b| b.candidates).collect();
+        candidates.sort_by(|a, b| order(a.score, b.score, &a.chunk_id, &b.chunk_id));
+        candidates.truncate(limit);
+        CandidateBatch {
+            candidates,
+            diagnostics,
+        }
+    }
+
+    /// An index, or those of its parts that are in this place.
     #[derive(Debug)]
     pub struct OpenParts {
         parts: Vec<Part>,
+        /// Whether every part is here.
+        whole: bool,
+        reading: Option<String>,
+        index_passages: u64,
         passages: u64,
         tokens: u64,
         resident_bytes: u64,
@@ -260,30 +432,67 @@ mod open {
                     others.len()
                 )));
             }
-            let shape = (head.manifest.counts.dimensions, head.has_lexical());
-            let mut parts = vec![Part::open(Arc::clone(&head), &[])?];
-            for (named, shard) in listed.iter().zip(others) {
-                if named.artifact_id != shard.artifact_id
-                    || named.passages != shard.passages() as u64
-                {
-                    return Err(Error::Invalid(format!(
-                        "part {} was listed, {} was opened",
-                        named.artifact_id, shard.artifact_id
-                    )));
-                }
-                if (shard.manifest.counts.dimensions, shard.has_lexical()) != shape {
-                    return Err(Error::Invalid(format!(
-                        "part {} has vectors of another size than the head, or no index of words",
-                        named.artifact_id
-                    )));
-                }
-                if shard.reading().is_none() || shard.reading() != head.reading() {
+            let list = IndexList::of(&head);
+            let others = others.into_iter().enumerate();
+            let held = std::iter::once((0, head)).chain(others.map(|(i, s)| (i + 1, s)));
+            let open = Self::open_some(&list, held.collect())?;
+            // A part can itself be an older head. Its own list does not count,
+            // so the number tells whether this list names everything.
+            if let Some(expected) = list.passages.filter(|n| *n != open.passages) {
+                return Err(Error::Integrity(format!(
+                    "the index has {expected} passages, its parts have {}",
+                    open.passages
+                )));
+            }
+            Ok(open)
+        }
+
+        /// Some artifacts of an index, each with its place in
+        /// [`IndexList::artifact_ids`], in ascending order. A document that
+        /// counts in two parts is found only if both are here. The build of an
+        /// index looks at all parts, and an index never changes.
+        pub fn open_some(
+            list: &IndexList,
+            held: Vec<(usize, Arc<OpenShard>)>,
+        ) -> Result<Self, Error> {
+            if held.is_empty() || !held.is_sorted_by(|a, b| a.0 < b.0) {
+                return Err(Error::Invalid("no parts, or parts not in order".into()));
+            }
+            let whole = held.len() == list.parts.len() + 1;
+            let reading = Arc::clone(&held[0].1);
+            let alone = whole && held.len() == 1;
+            let mut parts = Vec::with_capacity(held.len());
+            for (at, shard) in held {
+                let same = shard.reading().is_some() && shard.reading() == reading.reading();
+                if !same && !alone {
                     return Err(Error::Invalid(format!(
                         "part {} was analyzed or embedded otherwise than the head",
-                        named.artifact_id
+                        shard.artifact_id
                     )));
                 }
-                parts.push(Part::open(shard, &named.excluded)?);
+                let (id, passages, excluded) = match at.checked_sub(1) {
+                    None => (&list.head_id, list.head_passages, [].as_slice()),
+                    Some(at) => {
+                        let named = list.parts.get(at).ok_or_else(|| {
+                            Error::Invalid(format!("the head lists no part {}", at + 1))
+                        })?;
+                        (&named.artifact_id, named.passages, &named.excluded[..])
+                    }
+                };
+                if *id != shard.artifact_id || passages != shard.passages() as u64 {
+                    return Err(Error::Invalid(format!(
+                        "part {id} was listed, {} was opened",
+                        shard.artifact_id
+                    )));
+                }
+                if (shard.manifest.counts.dimensions, shard.has_lexical())
+                    != (list.dimensions, list.lexical)
+                {
+                    return Err(Error::Invalid(format!(
+                        "part {id} has vectors of another size than the head, or no index of words"
+                    )));
+                }
+                parts.push(Part::open(at, shard, excluded)?);
             }
             if parts.len() > 1 {
                 only_once(&parts)?;
@@ -292,17 +501,10 @@ mod open {
             for part in &parts {
                 let excluded = part.remaining.as_ref();
                 passages += excluded.map_or(part.shard.passages(), |r| r.rows.len()) as u64;
-                if shape.1 {
+                if list.lexical {
                     let excluded = excluded.map_or(0, |r| r.excluded_tokens);
                     tokens += less(part.shard.lexical_tokens()?, excluded)?;
                 }
-            }
-            // A part can itself be an older head. Its own list does not count,
-            // so the number tells whether this list names everything.
-            if let Some(expected) = head.index_passages().filter(|n| *n != passages) {
-                return Err(Error::Integrity(format!(
-                    "the index has {expected} passages, its parts have {passages}"
-                )));
             }
             let remaining = parts.iter().filter_map(|part| part.remaining.as_ref());
             let held = remaining.map(|r| {
@@ -312,22 +514,40 @@ mod open {
             let resident_bytes = held.sum::<usize>() as u64;
             Ok(Self {
                 parts,
+                whole,
+                reading: reading.reading().map(canonical_sha256).transpose()?,
+                index_passages: list.passages(),
                 passages,
                 tokens,
                 resident_bytes,
             })
         }
 
+        /// Whether every part of the index is here. Otherwise the searches find
+        /// passages of the parts that are, and [`merge_words`] and
+        /// [`merge_nearest`] put them together with those of the others.
+        pub fn is_whole(&self) -> bool {
+            self.whole
+        }
+
+        /// Names how the text of the parts was analyzed and embedded. Parts in
+        /// several places must have the same one, or their answers do not fit
+        /// together. `None` if a single artifact does not say.
+        pub fn reading(&self) -> Option<&str> {
+            self.reading.as_deref()
+        }
+
+        /// The passages that the whole index has, as its head says.
+        pub fn index_passages(&self) -> u64 {
+            self.index_passages
+        }
+
         /// The only artifact of an index in one part.
         fn only(&self) -> Option<&OpenShard> {
             match self.parts.as_slice() {
-                [part] if part.remaining.is_none() => Some(&part.shard),
+                [part] if self.whole => Some(&part.shard),
                 _ => None,
             }
-        }
-
-        fn head(&self) -> &OpenShard {
-            &self.parts[0].shard
         }
 
         /// As [`OpenShard::select`], for every part. `None` if a part has no
@@ -350,15 +570,22 @@ mod open {
         }
 
         pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
-            self.head().analyze(text)
+            // Every part was analyzed as the head was.
+            self.parts[0].shard.analyze(text)
         }
 
         /// The searchable passage with this id.
         pub fn record(&self, chunk_id: &str) -> Result<Option<ChunkRecord>, Error> {
+            Ok(self.find(chunk_id)?.map(|(_, record)| record))
+        }
+
+        /// As [`Self::record`], with the place of its artifact in
+        /// [`IndexList::artifact_ids`].
+        pub fn find(&self, chunk_id: &str) -> Result<Option<(usize, ChunkRecord)>, Error> {
             for part in &self.parts {
                 if let Some((row, record)) = part.shard.row(chunk_id)? {
                     if part.rows().is_none_or(|rows| rows.contains(row)) {
-                        return Ok(Some(record));
+                        return Ok(Some((part.at, record)));
                     }
                 }
             }
@@ -383,26 +610,66 @@ mod open {
             if let Some(shard) = self.only() {
                 return shard.lexical_candidates_in(plan, limit, allowed.map(|rows| &rows.0[0]));
             }
-            let fetch = plan.pool(limit, allowed.map(PartRows::len));
+            if !self.whole {
+                return Err(Error::Invalid(
+                    "only some parts of the index are here; merge them with the others".into(),
+                ));
+            }
             let statistics = self.statistics(plan)?;
-            let mut candidates = Vec::new();
+            let found = self.find_words(plan, limit, allowed, &statistics, stop)?;
+            Ok(merge_words(plan, limit, allowed.is_some(), [found]))
+        }
+
+        /// What these parts give to [`merge_words`]. `statistics` are those of
+        /// the whole index, and the same for all its parts.
+        pub fn find_words(
+            &self,
+            plan: &LexicalPlan,
+            limit: usize,
+            allowed: Option<&PartRows>,
+            statistics: &Statistics,
+            stop: &dyn Fn() -> bool,
+        ) -> Result<FoundWords, Error> {
+            let asked = plan.pool(limit, allowed.map(PartRows::len));
+            let mut passages = Vec::new();
             for (i, part) in self.parts.iter().enumerate() {
                 unless(stop)?;
                 let rows = allowed.map(|rows| &rows.0[i]).or(part.rows());
-                candidates.extend(part.shard.ranked(plan, fetch, rows, Some(&statistics))?);
+                let found = part.shard.ranked(plan, asked, rows, Some(statistics))?;
+                passages.extend(found.into_iter().map(|c| Scored {
+                    chunk_id: c.chunk_id,
+                    score: c.score,
+                    factor: 1.0,
+                }));
             }
-            candidates.sort_by(|a, b| order(b.score, a.score, a, b));
-            candidates.truncate(fetch);
-            plan.finish(candidates, limit, fetch, &|id| self.record(id))
+            best(&mut passages, asked, |s| s.score);
+            let found = passages.len();
+            if !plan.demotions.is_empty() {
+                let factor = plan.factor_of();
+                for passage in &mut passages {
+                    if let Some(record) = self.record(&passage.chunk_id)? {
+                        passage.factor = factor(&record.text);
+                    }
+                }
+            }
+            if plan.demotes_all(allowed.is_some()) {
+                best(&mut passages, limit, |s| s.score * s.factor);
+            }
+            Ok(FoundWords {
+                passages,
+                asked,
+                found,
+            })
         }
 
-        fn statistics(&self, plan: &LexicalPlan) -> Result<Statistics, Error> {
+        /// The figures of these parts about the words of the plan.
+        pub fn statistics(&self, plan: &LexicalPlan) -> Result<Statistics, Error> {
             let mut statistics = Statistics {
                 passages: self.passages,
                 tokens: self.tokens,
                 doc_freq: HashMap::new(),
             };
-            for term in plan.terms.iter().chain(plan.phrases.iter().flatten()) {
+            for term in plan.words() {
                 if statistics.doc_freq.contains_key(&term.text) {
                     continue;
                 }
@@ -435,18 +702,7 @@ mod open {
                 let rows = rows.map(Arc::as_ref);
                 batches.push(part.shard.nearest(embedding, limit, rows)?);
             }
-            if batches.len() == 1 {
-                return Ok(batches.remove(0));
-            }
-            let diagnostics =
-                CandidateDiagnostics::of_parts(limit, batches.iter().map(|b| &b.diagnostics));
-            let mut candidates: Vec<_> = batches.into_iter().flat_map(|b| b.candidates).collect();
-            candidates.sort_by(|a, b| order(a.score, b.score, a, b));
-            candidates.truncate(limit);
-            Ok(CandidateBatch {
-                candidates,
-                diagnostics,
-            })
+            Ok(merge_nearest(limit, batches))
         }
     }
 
@@ -468,11 +724,11 @@ mod open {
         })
     }
 
-    fn order(first: f32, second: f32, a: &Candidate, b: &Candidate) -> Ordering {
+    fn order(first: f32, second: f32, a: &str, b: &str) -> Ordering {
         first
             .partial_cmp(&second)
             .unwrap_or(Ordering::Equal)
-            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+            .then_with(|| a.cmp(b))
     }
 
     /// A document whose passages counted in two parts would appear twice, or in

@@ -142,6 +142,21 @@ fn munarium_en() -> TextAnalyzer {
 /// Register the analyzer on an index. Must be called on BOTH build and open:
 /// the schema stores the tokenizer's NAME, never its definition, so an index
 /// opened without registering it fails at query time rather than at open.
+/// The words that an index of this release makes of a text. An older index can
+/// make others: [`crate::parts::OpenParts::analyze`] asks the index itself.
+pub fn words_of(text: &str) -> Vec<String> {
+    tokens_of(&mut munarium_en(), text)
+}
+
+fn tokens_of(analyzer: &mut TextAnalyzer, text: &str) -> Vec<String> {
+    let mut stream = analyzer.token_stream(text);
+    let mut out = Vec::new();
+    while stream.advance() {
+        out.push(stream.token().text.clone());
+    }
+    out
+}
+
 fn register_tokenizer(index: &Index) {
     index.tokenizers().register(TOKENIZER_ID, munarium_en());
 }
@@ -191,6 +206,35 @@ pub struct Demotion {
 }
 
 impl LexicalPlan {
+    pub(crate) fn words(&self) -> impl Iterator<Item = &PlanTerm> {
+        self.terms.iter().chain(self.phrases.iter().flatten())
+    }
+
+    /// What the demotions make of the score of a passage with this text.
+    pub(crate) fn factor_of(&self) -> impl Fn(&str) -> f32 {
+        // The markers are lowercased once, not once per candidate per rule:
+        // this runs on the request path over the widened candidate pool.
+        let markers: Vec<(String, f32)> = self
+            .demotions
+            .iter()
+            .map(|d| (d.contains.to_lowercase(), d.multiplier))
+            .collect();
+        move |text| {
+            let lower = text.to_lowercase();
+            // The STRONGEST demotion wins (the minimum multiplier), matching the
+            // PostgreSQL path's `MIN(multiplier)` -- so two rules cannot compound
+            // into a penalty neither one expressed.
+            let hit = markers.iter().filter(|(m, _)| lower.contains(m.as_str()));
+            hit.fold(1.0f32, |factor, (_, multiplier)| factor.min(*multiplier))
+        }
+    }
+
+    /// Whether the demotions apply to every passage that matches, and not only
+    /// to a pool of the best. With a filter the number of those is known.
+    pub(crate) fn demotes_all(&self, filtered: bool) -> bool {
+        filtered && !self.demotions.is_empty()
+    }
+
     /// How many passages to fetch for `limit` results. With `allowed` only that
     /// many passages are permitted.
     ///
@@ -243,13 +287,49 @@ impl LexicalPlan {
     }
 }
 
-/// The figures of BM25 over a whole index in several artifacts.
-#[derive(Debug)]
-pub(crate) struct Statistics {
+/// The figures that BM25 needs about an index. Those of its parts add up to
+/// those of the whole index, wherever the parts are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statistics {
+    /// Passages that count.
     pub passages: u64,
+    /// The words of all of them.
     pub tokens: u64,
-    /// Every term of the plan that is being answered.
+    /// For each word of a question, how many passages have it.
     pub doc_freq: HashMap<String, u64>,
+}
+
+impl Statistics {
+    /// Add the figures of other parts. Both must be about the same words.
+    pub fn add(&mut self, other: &Self) -> Result<(), Error> {
+        let same = self.doc_freq.len() == other.doc_freq.len();
+        if !same
+            || other
+                .doc_freq
+                .keys()
+                .any(|w| !self.doc_freq.contains_key(w))
+        {
+            return Err(Error::Invalid(
+                "two figures of one index are about different words".into(),
+            ));
+        }
+        let sum = |a: u64, b: u64| {
+            a.checked_add(b)
+                .ok_or_else(|| Error::Integrity("the figures of an index are too large".into()))
+        };
+        self.passages = sum(self.passages, other.passages)?;
+        self.tokens = sum(self.tokens, other.tokens)?;
+        for (word, found) in &mut self.doc_freq {
+            *found = sum(*found, other.doc_freq[word])?;
+        }
+        Ok(())
+    }
+
+    /// Whether every word of the plan has its figure.
+    pub fn cover(&self, plan: &LexicalPlan) -> bool {
+        plan.words()
+            .all(|term| self.doc_freq.contains_key(&term.text))
+    }
 }
 
 impl Bm25StatisticsProvider for Statistics {
@@ -605,18 +685,11 @@ impl TantivyLexicalIndex {
 
     /// [`Self::analyze`] for many texts.
     pub(crate) fn analyzer(&self) -> Result<impl FnMut(&str) -> Vec<String>, Error> {
-        let mut manager = self
+        let mut analyzer = self
             .index
             .tokenizer_for_field(self.f_text)
             .map_err(|e| Error::Invalid(format!("tokenizer: {e}")))?;
-        Ok(move |text: &str| {
-            let mut stream = manager.token_stream(text);
-            let mut out = Vec::new();
-            while stream.advance() {
-                out.push(stream.token().text.clone());
-            }
-            out
-        })
+        Ok(move |text: &str| tokens_of(&mut analyzer, text))
     }
 
     /// The tokens of all passages.
@@ -807,28 +880,11 @@ pub fn apply_demotions(
     if plan.demotions.is_empty() {
         return;
     }
-    // The markers are lowercased once, not once per candidate per rule: this
-    // runs on the request path over the widened candidate pool.
-    let markers: Vec<(String, f32)> = plan
-        .demotions
-        .iter()
-        .map(|d| (d.contains.to_lowercase(), d.multiplier))
-        .collect();
+    let factor = plan.factor_of();
     for c in candidates.iter_mut() {
-        let Some(text) = text_of(&c.chunk_id) else {
-            continue;
-        };
-        let lower = text.to_lowercase();
-        // The STRONGEST demotion wins (the minimum multiplier), matching the
-        // PostgreSQL path's `MIN(multiplier)` -- so two rules cannot compound
-        // into a penalty neither one expressed.
-        let mut factor = 1.0f32;
-        for (marker, multiplier) in &markers {
-            if lower.contains(marker.as_str()) {
-                factor = factor.min(*multiplier);
-            }
+        if let Some(text) = text_of(&c.chunk_id) {
+            c.score *= factor(&text);
         }
-        c.score *= factor;
     }
     candidates.sort_by(|a, b| {
         b.score

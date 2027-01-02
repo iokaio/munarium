@@ -258,7 +258,7 @@ fn document(
 fn an_index_in_parts_answers_as_one_artifact() {
     use munarium_datastore::documents::DocumentRestriction;
     use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
-    use munarium_datastore::parts::{OpenParts, PartRef, FEATURE_BIT};
+    use munarium_datastore::parts::{IndexList, OpenParts, PartRef, FEATURE_BIT};
     use std::sync::Arc;
 
     let dir = tempfile::tempdir().unwrap();
@@ -293,13 +293,13 @@ fn an_index_in_parts_answers_as_one_artifact() {
     let first = open("first", &[0, 1, 2, 3, 4].map(|n| (n, false)), vec![], 0);
     let second = open("second", &[5, 6, 7, 8, 9].map(|n| (n, false)), vec![], 0);
     let third = open("third", &[(3, true)], vec![], 0);
-    let list = vec![
+    let listed_parts = vec![
         part(&first, &["d01", "d03"]),
         part(&second, &["d06"]),
         part(&third, &["d03"]),
     ];
     let newest = [(1, true), (6, true), (10, false), (11, false)];
-    let head = open("head", &newest, list.clone(), 22);
+    let head = open("head", &newest, listed_parts.clone(), 22);
     let parts = OpenParts::open(
         Arc::clone(&head),
         vec![Arc::clone(&first), Arc::clone(&second), Arc::clone(&third)],
@@ -354,6 +354,18 @@ fn an_index_in_parts_answers_as_one_artifact() {
         assert!(!expected.is_empty());
         assert_eq!(found, expected);
     }
+    let store = LocalFileStore::new(dir.path().join("head")).unwrap();
+    let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+    let list = IndexList::read(&store, &head.artifact_id, &reader, &limits).unwrap();
+    assert_eq!(list.passages(), 22);
+    places_answer_as_one(
+        &parts,
+        &list,
+        [&head, &first, &second, &third].map(Arc::clone),
+        &[None, Some(later)],
+        &[&plain, &demoted, &phrase],
+    );
+
     let text = |index: &OpenParts, id| index.record(id).unwrap().map(|r| r.text);
     assert_eq!(text(&parts, "d01#0"), text(&whole, "d01#0"));
     assert_ne!(
@@ -367,7 +379,7 @@ fn an_index_in_parts_answers_as_one_artifact() {
     let [a, b, c] = [&first, &second, &third].map(Arc::clone);
     assert!(refused(vec![a.clone(), b.clone()]).is_err());
     assert!(refused(vec![b.clone(), a.clone(), c]).is_err());
-    let both = vec![part(&first, &[]), list[1].clone()];
+    let both = vec![part(&first, &[]), listed_parts[1].clone()];
     let twice = open("twice", &newest, both, 22);
     let error = OpenParts::open(twice, vec![a, b]).unwrap_err();
     assert!(error.to_string().contains("counts in two parts"));
@@ -393,11 +405,94 @@ fn an_index_in_parts_answers_as_one_artifact() {
         "{error}"
     );
     // A list that lacks a part, and a search of the head alone.
-    let short = open("short", &newest, vec![list[0].clone()], 22);
+    let short = open("short", &newest, vec![listed_parts[0].clone()], 22);
     let error = OpenParts::open(short, vec![first]).unwrap_err();
     assert!(error.to_string().contains("its parts have 14"), "{error}");
     assert!(head.lexical_candidates(&plain, 5).is_err());
     assert!(head.vector_candidates(&[0.3, 0.9, 0.2], 5).is_err());
+}
+
+/// Divide the artifacts of `whole` over three places in every way. The figures
+/// and the passages that the places find give the answer of `whole`.
+#[cfg(feature = "lexical-tantivy")]
+fn places_answer_as_one(
+    whole: &munarium_datastore::parts::OpenParts,
+    list: &munarium_datastore::parts::IndexList,
+    artifacts: [std::sync::Arc<OpenShard>; 4],
+    filters: &[Option<munarium_datastore::documents::DocumentRestriction>],
+    plans: &[&munarium_datastore::lexical::LexicalPlan],
+) {
+    use munarium_datastore::fusion::{fuse, FusionWeights};
+    use munarium_datastore::parts::{merge_nearest, merge_words, OpenParts};
+
+    let never = || false;
+    let near = [0.3, 0.9, 0.2];
+    let mut equal_scores = false;
+    for divided in 0..81usize {
+        let place_of = |at: usize| divided / 3usize.pow(at as u32) % 3;
+        let held = |place| {
+            let own = (0..4).filter(|at| place_of(*at) == place);
+            own.map(|at| (at, std::sync::Arc::clone(&artifacts[at])))
+                .collect::<Vec<_>>()
+        };
+        let places: Vec<OpenParts> = (0..3)
+            .map(held)
+            .filter(|held| !held.is_empty())
+            .map(|held| OpenParts::open_some(list, held).unwrap())
+            .collect();
+        for (filter, plan) in filters
+            .iter()
+            .flat_map(|f| plans.iter().map(move |p| (f, p)))
+        {
+            let rows = |index: &OpenParts| filter.as_ref().and_then(|f| index.select(f));
+            let of_all = rows(whole);
+            // The smaller one cuts between passages with the same score.
+            for limit in [3, 30] {
+                let mut figures = places.iter().map(|p| p.statistics(plan).unwrap());
+                let mut sum = figures.next().unwrap();
+                figures.for_each(|other| sum.add(&other).unwrap());
+                assert_eq!(sum.passages, list.passages());
+                assert!(sum.cover(plan));
+                let words = merge_words(
+                    plan,
+                    limit,
+                    filter.is_some(),
+                    places.iter().map(|place| {
+                        let rows = rows(place);
+                        let found = place.find_words(plan, limit, rows.as_ref(), &sum, &never);
+                        found.unwrap()
+                    }),
+                );
+                let expected = whole.lexical_candidates_in(plan, limit, of_all.as_ref(), &never);
+                let expected = expected.unwrap();
+                assert_eq!(words.candidates, expected.candidates);
+                assert_eq!(words.diagnostics, expected.diagnostics);
+                let scores = expected.candidates.windows(2);
+                equal_scores |= scores.into_iter().any(|two| two[0].score == two[1].score);
+
+                let nearest = places.iter().map(|place| {
+                    let rows = rows(place);
+                    place.vector_candidates_in(&near, limit, rows.as_ref(), &never)
+                });
+                let nearest = merge_nearest(limit, nearest.collect::<Result<_, _>>().unwrap());
+                let by_vector = whole.vector_candidates_in(&near, limit, of_all.as_ref(), &never);
+                let by_vector = by_vector.unwrap();
+                assert_eq!(nearest.candidates, by_vector.candidates);
+                let weights = FusionWeights::default();
+                assert_eq!(
+                    fuse(&words.candidates, &nearest.candidates, &weights),
+                    fuse(&expected.candidates, &by_vector.candidates, &weights)
+                );
+            }
+        }
+        if places.len() > 1 {
+            assert!(places
+                .iter()
+                .all(|p| !p.is_whole()
+                    && p.lexical_candidates_in(plans[0], 3, None, &never).is_err()));
+        }
+    }
+    assert!(equal_scores);
 }
 
 #[cfg(feature = "lexical-tantivy")]

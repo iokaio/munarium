@@ -1216,7 +1216,7 @@ pub struct OpenShard {
 
 /// How a build read its text: the part of the build specification that every
 /// part of an index must share.
-#[derive(Debug, PartialEq, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Reading {
     lexical_analysis: LexicalAnalysis,
     embedder: Option<Embedder>,

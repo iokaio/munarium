@@ -338,6 +338,14 @@ async fn keep(
             live,
         });
     }
+    // Search Servers can hold the parts apart, and none of them sees this then.
+    if !distinct(&parts) {
+        tracing::warn!(
+            %base,
+            "a document counts in two parts of the active index; building all documents"
+        );
+        return Ok(None);
+    }
     // Unchanged documents have the same passages in both versions.
     if parts.iter().map(Kept::live_passages).sum::<u64>() > total {
         return Ok(None);
@@ -346,6 +354,13 @@ async fn keep(
     let denied = denied_among(pg.pool(), ctx.catalog.tenant_id(), &ids).await?;
     let denied = denied.into_iter().collect();
     Ok(Some(choose(parts, &denied, total, size)))
+}
+
+/// Every document counts in one part only.
+fn distinct(parts: &[Kept]) -> bool {
+    let mut seen = HashSet::new();
+    let mut documents = parts.iter().flat_map(|part| part.live.keys());
+    documents.all(|id| seen.insert(id))
 }
 
 /// `None` if one of the artifacts was analyzed or embedded otherwise than
@@ -422,6 +437,17 @@ mod tests {
         assert_eq!(chosen(usual(), &["large-gone"], 10), ["middle"]);
         // Only a removal: the smallest part gives the new one its passages.
         assert_eq!(chosen(usual(), &[], 0), ["large"]);
+    }
+
+    #[test]
+    fn a_document_counts_in_one_part() {
+        let (first, mut second) = (part("first", 10, 1), part("second", 20, 1));
+        // One that a part excludes can count in another one.
+        second.live.insert("first-gone".into(), 3);
+        let mut parts = vec![first, second];
+        assert!(distinct(&parts));
+        parts[1].live.insert("first-doc".into(), 10);
+        assert!(!distinct(&parts));
     }
 
     #[test]
