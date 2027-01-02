@@ -36,6 +36,9 @@ of PostgreSQL coverage. The `ux13_` tests in `munarium-server` are reported as
 ignored when they are built without the URL. The JSON qualification database tests use explicit
 `--ignored` selection and require a URL rather than returning early.
 
+The [release checks](../../tools/release_checks/README.md) start several Server processes on a disposable
+PostgreSQL. They check updates from 1.6.0, real waiting times and a restore.
+
 ## Regenerate the Server API files
 
 After changing a REST endpoint, a proto or a Server setting, run the first
