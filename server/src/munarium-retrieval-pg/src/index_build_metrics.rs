@@ -69,9 +69,12 @@ impl IndexBuildPhase {
     fn applies_to(self, kind: IndexBuildKind) -> bool {
         use IndexBuildKind::*;
         match self {
-            Self::Cache | Self::Verify => matches!(kind, Direct | DirectSpool | Semantic),
-            Self::Stage | Self::Seal | Self::Publish => matches!(kind, Direct | DirectSpool),
-            Self::SpoolSync => kind == DirectSpool,
+            // A semantic build can keep its passages only in parts. It then
+            // goes through the same phases as a direct one.
+            Self::Cache | Self::Verify | Self::Stage | Self::Seal | Self::Publish => {
+                matches!(kind, Direct | DirectSpool | Semantic)
+            }
+            Self::SpoolSync => matches!(kind, DirectSpool | Semantic),
             Self::Embed => kind == Semantic,
             _ => true,
         }

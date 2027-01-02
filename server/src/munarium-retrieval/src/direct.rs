@@ -42,9 +42,10 @@ use munarium_retrieval_pg::{
 use munarium_store_pg::jobs::{JobFence, ProgressPhase};
 
 use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
+use crate::inference::{LearnedBuild, LearnedVectors};
 use crate::mirror::{
-    direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome, MirrorTarget,
-    PreparedPassages,
+    direct_index_with_feed, direct_plan, name_space, ChunkFeed, InOrder, MirrorContext,
+    MirrorOutcome, MirrorTarget, PreparedPassages,
 };
 use crate::parts::{divide, existing_plan, sealed_part, Division};
 
@@ -136,6 +137,58 @@ impl crate::Retrieval {
         )
         .await
     }
+
+    /// Whether a semantic index of the collection keeps its passages only in
+    /// parts: the setting allows it, and the active version is that large.
+    pub async fn semantic_index_in_parts(&self, collection_id: &str) -> Result<bool> {
+        let Some(from) = self.pg.passages_in_parts() else {
+            return Ok(false);
+        };
+        let active = self
+            .pg
+            .current_active_collection_index(collection_id)
+            .await?;
+        Ok(match active {
+            Some(active) => self.pg.version_facts(&active).await?.chunks >= from,
+            None => false,
+        })
+    }
+
+    /// A queued build of a semantic index with its passages and vectors only
+    /// in parts. It is never activated here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build_semantic_in_parts(
+        &self,
+        ctx: &MirrorContext,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        limits: DirectSpoolLimits,
+        learned: &LearnedBuild<'_>,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<DirectBuildOutcome> {
+        // Only the spool of a queued build feeds the parts with learned vectors.
+        if ctx.job_fence.is_none() || limits.seals_one_artifact() {
+            return Err(KernelError::InvalidInput(
+                "a semantic index in parts needs a queued build without \
+                 MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES"
+                    .into(),
+            ));
+        }
+        // The caller has decided where the passages go.
+        let pg = self.pg.clone().with_passages_in_parts_from(Some(0));
+        build_direct_inner(
+            ctx,
+            &pg,
+            collection_id,
+            max_chars,
+            watermark_seq,
+            Some(limits),
+            Some(learned),
+            timer,
+        )
+        .await
+    }
 }
 
 /// What a direct build produced, all identities included.
@@ -189,6 +242,7 @@ async fn build_direct(
         max_chars,
         watermark_seq,
         limits,
+        None,
         &mut timer,
     )
     .await;
@@ -200,6 +254,7 @@ async fn build_direct(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_direct_inner(
     ctx: &MirrorContext,
     pg: &PgRetrieval,
@@ -207,6 +262,7 @@ async fn build_direct_inner(
     max_chars: usize,
     watermark_seq: u64,
     limits: Option<DirectSpoolLimits>,
+    learned: Option<&LearnedBuild<'_>>,
     timer: &mut IndexBuildTimer<'_>,
 ) -> Result<DirectBuildOutcome> {
     // §7.2 step 1: record what is active BEFORE the work, so activation can
@@ -268,7 +324,15 @@ async fn build_direct_inner(
 
     timer.phase(IndexBuildPhase::Plan);
     // The REAL spec, from what extraction actually did.
-    let spec = direct_spec(collection_id, watermark_seq, &build, pg)?;
+    let mut spec = direct_spec(collection_id, watermark_seq, &build, pg)?;
+    if let Some(learned) = learned {
+        // Without a passage there is no embedding space to name.
+        let embedder = spec.embedder.as_mut().ok_or_else(|| {
+            KernelError::InvalidInput("a semantic index needs a document that is not denied".into())
+        })?;
+        embedder.model = learned.stage.space.identity.clone();
+        embedder.dimensions = learned.stage.space.dimensions as u32;
+    }
     let index_version_id = spec
         .index_version_id()
         .map_err(|e| KernelError::InvalidInput(format!("canonical spec: {e}")))?;
@@ -291,6 +355,9 @@ async fn build_direct_inner(
         "direct": true,
         "spec_version": spec.spec_version,
     });
+    if let Some(learned) = learned {
+        manifest["semantic"] = learned.stage.space.manifest();
+    }
     if pg.extraction_reuse_enabled() {
         manifest["recipe"] = serde_json::json!(REUSE_RECIPE_VERSION);
         manifest["chunker"] = serde_json::json!(spec.chunker.version);
@@ -335,6 +402,9 @@ async fn build_direct_inner(
     // reports exactly that.
     timer.phase(IndexBuildPhase::Stage);
     ctx.inject(crate::mirror::BuildPhase::AfterLogicalCommit)?;
+    if learned.is_some() {
+        timer.phase(IndexBuildPhase::Embed);
+    }
     let sources = build.sources.len() as u64;
     ctx.checkpoint(ProgressPhase::Sealing, Some(sources), Some(sources))
         .await?;
@@ -342,6 +412,11 @@ async fn build_direct_inner(
     // The plan records the actual chunk count from this preparation, even
     // when the logical commit converged on an existing PostgreSQL version.
     let target = MirrorTarget::Collection { collection_id };
+    if learned.is_some() && !pg.in_parts(&index_version_id).await? {
+        return Err(KernelError::Storage(format!(
+            "the semantic index {index_version_id} has no passages in parts"
+        )));
+    }
     let artifact = match (preparation, limits.and_then(|limits| limits.seal_bytes)) {
         (_, _) if sources == 0 => {
             direct_index_with_feed(
@@ -360,7 +435,7 @@ async fn build_direct_inner(
         (Preparation::Memory(build), _) => {
             let count = build.chunks.len() as u64;
             let feed = if pg.in_parts(&index_version_id).await? {
-                in_order(PreparedPassages::Memory(build.chunks.into_iter()))
+                in_order(PreparedPassages::Memory(build.chunks.into_iter()), None)
             } else if in_several_parts(ctx, count) {
                 ChunkFeed::Export(target)
             } else {
@@ -383,7 +458,18 @@ async fn build_direct_inner(
             let spans = pg.document_spans(collection_id, &index_version_id).await?;
             let count = spans.iter().map(|d| d.passages as u64).sum();
             let reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
-            let feed = in_order(PreparedPassages::Spool(reader));
+            let vectors = learned.map(|build| {
+                Arc::new(LearnedVectors {
+                    pg,
+                    tenant: ctx.catalog.tenant_id(),
+                    collection: collection_id,
+                    version: &index_version_id,
+                    build,
+                    fence: Some(fence),
+                    signal: ctx.job_signal.as_ref(),
+                })
+            });
+            let feed = in_order(PreparedPassages::Spool(reader), vectors);
             seal_collection(
                 ctx,
                 pg,
@@ -468,8 +554,14 @@ fn in_several_parts(ctx: &MirrorContext, passages: u64) -> bool {
     ctx.part_passages.is_some_and(|size| passages > size)
 }
 
-fn in_order(passages: PreparedPassages<'_>) -> ChunkFeed<'_> {
-    ChunkFeed::InOrder(Arc::new(tokio::sync::Mutex::new(passages)))
+fn in_order<'a>(
+    passages: PreparedPassages<'a>,
+    learned: Option<Arc<LearnedVectors<'a>>>,
+) -> ChunkFeed<'a> {
+    ChunkFeed::InOrder(InOrder {
+        passages: Arc::new(tokio::sync::Mutex::new(passages)),
+        learned,
+    })
 }
 
 /// Seal a collection version in one artifact, or in the parts that it needs.
@@ -486,21 +578,38 @@ async fn seal_collection<'a>(
     feed: ChunkFeed<'a>,
     timer: &mut IndexBuildTimer<'_>,
 ) -> Result<MirrorOutcome> {
+    let learned = match &feed {
+        ChunkFeed::InOrder(InOrder { learned, .. }) => learned.clone(),
+        _ => None,
+    };
+    let base = learned.as_ref().and_then(|learned| learned.build.base);
     let existing = existing_plan(ctx, version).await?;
     let mut division = match existing {
         Some(_) => None,
-        None => divide(ctx, pg, &spec.scope.id, version, spec, passages).await?,
+        None => divide(ctx, pg, &spec.scope.id, version, spec, passages, base).await?,
+    };
+    let plan_for = |passages: u64| {
+        let mut plan = direct_plan(true, passages, &ctx.vector_policy);
+        if let Some(learned) = &learned {
+            name_space(&mut plan, &learned.build.stage.space.identity);
+        }
+        plan
     };
     let plan_of = |division: &Division| -> Result<ArtifactBuildPlan> {
-        let mut plan = direct_plan(true, division.own_passages, &ctx.vector_policy);
+        let mut plan = plan_for(division.own_passages);
         division.record(&mut plan)?;
         Ok(plan)
+    };
+    // A published part holds its vectors itself.
+    let drop_kept = async || match &learned {
+        Some(_) => pg.drop_kept_vectors(&spec.scope.id, version).await,
+        None => Ok(()),
     };
     if let Some(whole) = &mut division {
         while let Some(part) = whole.next_part() {
             let plan = plan_of(&part)?;
             let from = match &feed {
-                ChunkFeed::InOrder(passages) => ChunkFeed::InOrder(Arc::clone(passages)),
+                ChunkFeed::InOrder(passages) => ChunkFeed::InOrder(passages.clone()),
                 _ => ChunkFeed::Export(target),
             };
             let built = direct_index_with_feed(
@@ -514,19 +623,32 @@ async fn seal_collection<'a>(
                 None,
                 Some(&part),
             );
-            match sealed_part(built.await?) {
+            let built = built.await?;
+            let published = matches!(built, MirrorOutcome::Published { .. });
+            match sealed_part(built) {
                 Ok(artifact_id) => whole.add_part(&part, version, &artifact_id),
                 Err(elsewhere) => return Ok(elsewhere),
+            }
+            // An earlier run finished the other parts. What is kept now belongs
+            // to a later part.
+            if published {
+                drop_kept().await?;
             }
         }
     }
     let plan = match (existing, &division) {
         (Some(plan), _) => plan,
         (None, Some(division)) => plan_of(division)?,
-        (None, None) => direct_plan(true, passages, &ctx.vector_policy),
+        (None, None) => plan_for(passages),
     };
     let (timer, division) = (Some(timer), division.as_ref());
-    direct_index_with_feed(ctx, pg, target, version, spec, &plan, feed, timer, division).await
+    let built =
+        direct_index_with_feed(ctx, pg, target, version, spec, &plan, feed, timer, division)
+            .await?;
+    if !matches!(built, MirrorOutcome::AlreadyRunning { .. }) {
+        drop_kept().await?;
+    }
+    Ok(built)
 }
 
 pub(crate) fn artifact_chunk(c: BuiltChunk) -> PreparedChunk {

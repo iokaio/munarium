@@ -42,7 +42,8 @@ use munarium_providers::outbound::{tls_reason, OutboundPolicy, TlsReason};
 use munarium_providers::{parse_provider_config, ProviderConfigDoc};
 use munarium_retrieval::inference::{
     rerank_identity, CollectionPlan, EmbeddingStage, InferenceGovernor, InferenceRecorder,
-    RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
+    LearnedBuild, RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint,
+    StageEvent,
 };
 use munarium_retrieval::{Retrieval, SemanticSpace, SEMANTIC_DIMENSIONS};
 use munarium_store_pg::inference as store;
@@ -2266,15 +2267,25 @@ pub async fn describe(
     })
 }
 
+/// What a semantic build needs to keep its passages only in parts.
+pub struct SemanticParts {
+    pub ctx: munarium_retrieval::mirror::MirrorContext,
+    pub limits: munarium_retrieval::direct::DirectSpoolLimits,
+}
+
 /// IR-2: the `semantic` build job. Builds (or resumes) the semantic index
 /// beside the active one, fills its vectors through the collection's
 /// tenant-owned budget as build work attributed to the initiating caller,
 /// and records it on the binding. Never activates anything.
+///
+/// With `in_parts`, a large collection gets an index whose passages and vectors
+/// are only in its parts, if [`Retrieval`] allows that.
 pub async fn run_semantic_job(
     scope: TenantInference,
     job: &munarium_store_pg::jobs::BuildJob,
     fence: Option<&munarium_store_pg::jobs::JobFence>,
     signal: Option<&munarium_store_pg::jobs::JobSignal>,
+    in_parts: Option<SemanticParts>,
 ) -> Result<serde_json::Value> {
     let TenantInference {
         tenant,
@@ -2333,9 +2344,6 @@ pub async fn run_semantic_job(
     let (retrieval, max_chars, exact) = crate::datastore_jobs::job_build_recipe(retrieval, job)?;
     let mut timer = retrieval.semantic_build_timer();
     let measured: Result<_> = async {
-        let index = retrieval
-            .build_semantic_index_measured(collection, max_chars, watermark_seq, &space, &mut timer)
-            .await?;
         let stage = EmbeddingStage {
             policy: StagePolicy::Require,
             endpoint: Ok(runtime.metered(
@@ -2354,21 +2362,64 @@ pub async fn run_semantic_job(
             passage_instruction: settings.passage_instruction.clone().unwrap_or_default(),
         };
         let profile = config.doc.spec.inference.clone().unwrap_or_default();
-        let coverage = retrieval
-            .fill_semantic_index_measured(
-                collection,
-                &index.id,
-                &stage,
-                SemanticBuildLimits {
-                    max_batch: profile.max_batch(),
-                    max_request_bytes: profile.max_request_bytes(),
-                    batch_timeout: BUILD_BATCH_TIMEOUT,
-                },
-                fence,
-                signal,
-                &mut timer,
-            )
-            .await?;
+        let limits = SemanticBuildLimits {
+            max_batch: profile.max_batch(),
+            max_request_bytes: profile.max_request_bytes(),
+            batch_timeout: BUILD_BATCH_TIMEOUT,
+        };
+        let in_parts = match in_parts {
+            Some(parts) if retrieval.semantic_index_in_parts(collection).await? => Some(parts),
+            _ => None,
+        };
+        let only_in_parts = in_parts.is_some();
+        let (index_id, coverage) = match in_parts {
+            Some(SemanticParts { ctx, limits: spool }) => {
+                let base = match &b.semantic_index_id {
+                    Some(earlier) => retrieval
+                        .semantic_identity(earlier)
+                        .await?
+                        .filter(|(identity, _)| *identity == space.identity)
+                        .map(|_| earlier.as_str()),
+                    None => None,
+                };
+                let learned = LearnedBuild {
+                    stage: &stage,
+                    limits,
+                    base,
+                };
+                let built = retrieval
+                    .build_semantic_in_parts(
+                        &ctx,
+                        collection,
+                        max_chars,
+                        watermark_seq,
+                        spool,
+                        &learned,
+                        &mut timer,
+                    )
+                    .await?;
+                let index = built.index_version_id;
+                let coverage = retrieval.semantic_coverage(collection, &index).await?;
+                (index, coverage)
+            }
+            None => {
+                let index = retrieval
+                    .build_semantic_index_measured(
+                        collection,
+                        max_chars,
+                        watermark_seq,
+                        &space,
+                        &mut timer,
+                    )
+                    .await?;
+                let coverage = retrieval
+                    .fill_semantic_index_measured(
+                        collection, &index.id, &stage, limits, fence, signal, &mut timer,
+                    )
+                    .await?;
+                (index.id, coverage)
+            }
+        };
         // Record the index on the binding if it still defines this space.
         let mut tx = pool.begin().await.map_err(storage)?;
         if let Some(fence) = fence {
@@ -2376,14 +2427,17 @@ pub async fn run_semantic_job(
                 return Err(fence.stale());
             }
         }
+        // An index in parts that another builder finishes is no base for the next.
+        let record = coverage.complete() || !only_in_parts;
         if let Some(current) = load_binding(&mut *tx, tenant, collection, true).await? {
-            if current.embedding.as_ref() == Some(&settings)
+            if record
+                && current.embedding.as_ref() == Some(&settings)
                 && current.provider_config == b.provider_config
-                && current.semantic_index_id.as_deref() != Some(index.id.as_str())
+                && current.semantic_index_id.as_deref() != Some(index_id.as_str())
             {
                 let next = Binding {
                     revision: current.revision + 1,
-                    semantic_index_id: Some(index.id.clone()),
+                    semantic_index_id: Some(index_id.clone()),
                     ..current
                 };
                 write_binding(&mut tx, tenant, &next, "semantic_index_built", &caller).await?;
@@ -2391,7 +2445,7 @@ pub async fn run_semantic_job(
         }
         tx.commit().await.map_err(storage)?;
         let mut result = serde_json::json!({
-            "index_version_id": index.id,
+            "index_version_id": index_id,
             "semantic_identity": space.identity,
             "chunks": coverage.chunks,
             "vectors": coverage.vectors,
@@ -2399,7 +2453,7 @@ pub async fn run_semantic_job(
         });
         if exact {
             result["location_coverage"] =
-                crate::datastore_jobs::committed_location_coverage(&retrieval, &index.id).await;
+                crate::datastore_jobs::committed_location_coverage(&retrieval, &index_id).await;
         }
         Ok((result, coverage.complete()))
     }

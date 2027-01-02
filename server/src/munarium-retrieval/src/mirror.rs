@@ -572,7 +572,15 @@ pub enum ChunkFeed<'a> {
     },
     /// Passages of this build, read on from where the part before this one
     /// stopped. For a version whose passages are nowhere else.
-    InOrder(Arc<tokio::sync::Mutex<PreparedPassages<'a>>>),
+    InOrder(InOrder<'a>),
+}
+
+/// See [`ChunkFeed::InOrder`].
+#[derive(Clone)]
+pub struct InOrder<'a> {
+    pub(crate) passages: Arc<tokio::sync::Mutex<PreparedPassages<'a>>>,
+    /// Where a semantic index gets its vectors.
+    pub(crate) learned: Option<Arc<crate::inference::LearnedVectors<'a>>>,
 }
 
 /// The passages of a build in the order of its documents.
@@ -1071,29 +1079,43 @@ async fn mirror_body(
             }
             (SealWriter::Memory(Box::new(writer)), count, None)
         }
-        ChunkFeed::InOrder(passages) => {
+        ChunkFeed::InOrder(InOrder { passages, learned }) => {
             let mut writer = memory_writer(documents)?;
             let own: Option<std::collections::HashSet<&str>> =
                 own.map(|own| own.iter().map(|d| d.source_id.as_str()).collect());
             let expected = division.map(|division| division.own_passages);
             let mut passages = passages.lock().await;
             let mut count = 0;
+            let batch = learned.as_ref().map_or(1, |learned| learned.batch());
+            let mut waiting = Vec::with_capacity(batch);
             // Documents of parts that exist already are passed over.
-            while expected.is_none_or(|expected| count < expected) {
+            loop {
                 ctx.stop_if_signalled()?;
-                let Some(chunk) = passages.next().await? else {
-                    break;
+                let next = match expected.is_none_or(|expected| count < expected) {
+                    true => passages.next().await?,
+                    false => None,
                 };
-                if own
-                    .as_ref()
-                    .is_some_and(|own| !own.contains(&*chunk.source_id))
-                {
+                let end = next.is_none();
+                let next = next.filter(|chunk| {
+                    own.as_ref()
+                        .is_none_or(|own| own.contains(&*chunk.source_id))
+                });
+                count += next.is_some() as u64;
+                waiting.extend(next);
+                if waiting.len() < batch && !end {
                     continue;
                 }
-                writer
-                    .add(crate::direct::artifact_chunk(chunk))
-                    .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
-                count += 1;
+                if let Some(learned) = &learned {
+                    learned.give(&mut waiting).await?;
+                }
+                for chunk in waiting.drain(..) {
+                    writer
+                        .add(crate::direct::artifact_chunk(chunk))
+                        .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
+                }
+                if end {
+                    break;
+                }
             }
             (SealWriter::Memory(Box::new(writer)), count, None)
         }
@@ -1690,6 +1712,18 @@ async fn bind_staged_fenced(
             Ok(false)
         }
     }
+}
+
+/// Name the embedding space of learned vectors in the plan. A search with a
+/// learned query vector reads only an artifact that names the same space.
+pub(crate) fn name_space(plan: &mut ArtifactBuildPlan, space: &str) {
+    plan.shaper.decisions.push(ShaperDecision {
+        setting: "vector.space".into(),
+        chosen: Param::Text(space.into()),
+        because: "the version is searched by these learned vectors".into(),
+        threshold: None,
+        observed: None,
+    });
 }
 
 /// Put `artifact_id` into an occupied `staged` slot if the occupant holds

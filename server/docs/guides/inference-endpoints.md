@@ -301,6 +301,11 @@ coverage.
 Hash-only collections and the hash index keep their v1.4 ids: the semantic
 identity is appended only to the new index's identity.
 
+A very large collection can keep the passages and vectors of its semantic index
+only in the object store. The job then also builds the parts of the index and
+reuses those of the semantic index before it. See
+[Passages only in the parts of an index](datastore.md#passages-only-in-the-parts-of-an-index).
+
 ## Compare in shadow
 
 With `shadow.semantic_index`, every served read of a bound collection also

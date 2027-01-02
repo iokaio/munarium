@@ -1512,7 +1512,7 @@ async fn direct_trial(trial: Trial) {
     let start = std::time::Instant::now();
     let mut reservation = None;
     let job = jobs
-        .claim_next_with_memory(node, 600, MAX_JOB_ATTEMPTS, ClaimPolicy::Fifo, |_, _| {
+        .claim_next_with_memory(node, 600, MAX_JOB_ATTEMPTS, ClaimPolicy::Fifo, |_, _, _| {
             reservation = state
                 .memory
                 .queue_build(spool.bounds().1 as u64)

@@ -236,6 +236,7 @@ fn check_deadline(deadline: Instant) -> std::result::Result<(), InferenceFailure
 }
 
 /// The limits on one semantic build batch and its endpoint call.
+#[derive(Debug, Clone, Copy)]
 pub struct SemanticBuildLimits {
     pub max_batch: usize,
     pub max_request_bytes: usize,
@@ -1308,13 +1309,9 @@ impl crate::Retrieval {
         signal: Option<&munarium_store_pg::jobs::JobSignal>,
         timer: &mut IndexBuildTimer<'_>,
     ) -> Result<munarium_retrieval_pg::semantic::SemanticCoverage> {
-        let endpoint = stage.endpoint.as_ref().map_err(|f| build_failure(*f))?;
+        let stopped = || stop_if_signalled(fence, signal);
         loop {
-            if let (Some(fence), Some(signal)) = (fence, signal) {
-                if signal.stopped().is_some() {
-                    return Err(fence.stale());
-                }
-            }
+            stopped()?;
             timer.phase(IndexBuildPhase::Prepare);
             let pending = self
                 .pg
@@ -1323,42 +1320,7 @@ impl crate::Retrieval {
             if pending.is_empty() {
                 break;
             }
-            let packed = PassageBatch::pack(
-                &pending,
-                &stage.model,
-                &stage.passage_instruction,
-                limits.max_request_bytes,
-            )
-            .map_err(build_failure)?;
-            timer.phase(IndexBuildPhase::Embed);
-            let mut reply = endpoint
-                .embed(EmbedCall {
-                    model: &stage.model,
-                    inputs: &packed.inputs,
-                    dimensions: stage.space.dimensions,
-                    deadline: Instant::now() + limits.batch_timeout,
-                })
-                .await
-                .map_err(build_failure)?;
-            timer.phase(IndexBuildPhase::Prepare);
-            if let (Some(fence), Some(signal)) = (fence, signal) {
-                if signal.stopped().is_some() {
-                    return Err(fence.stale());
-                }
-            }
-            // The endpoint validates reply indices and returns vectors in input
-            // order. Check cardinality before using the chunk-to-input mapping.
-            if reply.vectors.len() != packed.inputs.len() {
-                return Err(build_failure(InferenceFailure::invalid("count_mismatch")));
-            }
-            for vector in &mut reply.vectors {
-                normalize(vector);
-            }
-            let rows: Vec<(String, Vec<f32>)> = pending
-                .into_iter()
-                .zip(packed.input_for_chunk)
-                .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
-                .collect();
+            let rows = embed_batch(stage, limits, pending, &stopped, timer).await?;
             timer.phase(IndexBuildPhase::Write);
             self.pg
                 .write_semantic_vectors(collection_id, index_id, &rows, fence)
@@ -1366,6 +1328,166 @@ impl crate::Retrieval {
         }
         timer.phase(IndexBuildPhase::Finish);
         self.pg.semantic_coverage(collection_id, index_id).await
+    }
+}
+
+fn stop_if_signalled(
+    fence: Option<&munarium_store_pg::jobs::JobFence>,
+    signal: Option<&munarium_store_pg::jobs::JobSignal>,
+) -> Result<()> {
+    match (fence, signal) {
+        (Some(fence), Some(signal)) if signal.stopped().is_some() => Err(fence.stale()),
+        _ => Ok(()),
+    }
+}
+
+/// Embed as many of the first `pending` passages (ID and text) as fit into one
+/// request, and return their vectors. There is at least one.
+async fn embed_batch(
+    stage: &EmbeddingStage,
+    limits: SemanticBuildLimits,
+    pending: Vec<(String, String)>,
+    stopped: &impl Fn() -> Result<()>,
+    timer: &mut IndexBuildTimer<'_>,
+) -> Result<Vec<(String, Vec<f32>)>> {
+    let endpoint = stage.endpoint.as_ref().map_err(|f| build_failure(*f))?;
+    let packed = PassageBatch::pack(
+        &pending,
+        &stage.model,
+        &stage.passage_instruction,
+        limits.max_request_bytes,
+    )
+    .map_err(build_failure)?;
+    timer.phase(IndexBuildPhase::Embed);
+    let mut reply = endpoint
+        .embed(EmbedCall {
+            model: &stage.model,
+            inputs: &packed.inputs,
+            dimensions: stage.space.dimensions,
+            deadline: Instant::now() + limits.batch_timeout,
+        })
+        .await
+        .map_err(build_failure)?;
+    timer.phase(IndexBuildPhase::Prepare);
+    stopped()?;
+    // The endpoint validates reply indices and returns vectors in input
+    // order. Check cardinality before using the chunk-to-input mapping.
+    if reply.vectors.len() != packed.inputs.len() {
+        return Err(build_failure(InferenceFailure::invalid("count_mismatch")));
+    }
+    for vector in &mut reply.vectors {
+        normalize(vector);
+    }
+    Ok(pending
+        .into_iter()
+        .zip(packed.input_for_chunk)
+        .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
+        .collect())
+}
+
+/// Gives the passages of a version in parts their learned vectors while a part
+/// of it is built. PostgreSQL keeps the vectors of that part until it is
+/// published, so that an interrupted build does not pay for them again.
+pub(crate) struct LearnedVectors<'a> {
+    pub pg: &'a munarium_retrieval_pg::PgRetrieval,
+    pub tenant: &'a str,
+    pub collection: &'a str,
+    pub version: &'a str,
+    pub build: &'a LearnedBuild<'a>,
+    pub fence: Option<&'a munarium_store_pg::jobs::JobFence>,
+    pub signal: Option<&'a munarium_store_pg::jobs::JobSignal>,
+}
+
+/// What a build of a semantic index needs besides the documents.
+pub struct LearnedBuild<'a> {
+    pub stage: &'a EmbeddingStage,
+    pub limits: SemanticBuildLimits,
+    /// An earlier semantic index of the same embedding space. Its parts and
+    /// vectors are used again for unchanged passages.
+    pub base: Option<&'a str>,
+}
+
+impl LearnedVectors<'_> {
+    /// The number of passages to give at a time.
+    pub(crate) fn batch(&self) -> usize {
+        self.build.limits.max_batch.max(1)
+    }
+
+    /// Replace the hash vectors of `chunks` by learned ones.
+    pub(crate) async fn give(
+        &self,
+        chunks: &mut [munarium_retrieval_pg::direct::BuiltChunk],
+    ) -> Result<()> {
+        use sha2::Digest as _;
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let LearnedBuild {
+            stage,
+            limits,
+            base,
+        } = self.build;
+        let passages: Vec<(&str, [u8; 32])> = chunks
+            .iter()
+            .map(|c| {
+                let sha256 = sha2::Sha256::digest(c.text.as_bytes());
+                (c.chunk_id.as_str(), sha256.into())
+            })
+            .collect();
+        let mut vectors = self
+            .pg
+            .known_semantic_vectors(self.collection, self.version, *base, &passages)
+            .await?;
+        let stopped = || stop_if_signalled(self.fence, self.signal);
+        loop {
+            stopped()?;
+            let missing: Vec<_> = chunks
+                .iter()
+                .filter(|c| !vectors.contains_key(&c.chunk_id))
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            // The text of a denied document goes to no provider. The next
+            // build leaves the document out.
+            let sources: Vec<String> = missing.iter().map(|c| c.source_id.clone()).collect();
+            let denied = munarium_store_pg::source_retention::denied_among(
+                self.pg.pool(),
+                self.tenant,
+                &sources,
+            )
+            .await?;
+            if !denied.is_empty() {
+                return Err(munarium_core::KernelError::InvalidInput(
+                    "a document was denied while its semantic index was built. Start the build \
+                     again; it leaves the document out"
+                        .into(),
+                ));
+            }
+            let pending = missing
+                .into_iter()
+                .map(|c| (c.chunk_id.clone(), c.text.clone()))
+                .collect();
+            let timer = &mut IndexBuildTimer::default();
+            let rows = embed_batch(stage, *limits, pending, &stopped, timer).await?;
+            self.pg
+                .write_semantic_vectors(self.collection, self.version, &rows, self.fence)
+                .await?;
+            vectors.extend(rows);
+        }
+        for chunk in chunks {
+            // No hash vector may stay in a part with learned vectors.
+            chunk.embedding = vectors
+                .remove(&chunk.chunk_id)
+                .filter(|vector| vector.len() == stage.space.dimensions)
+                .ok_or_else(|| {
+                    munarium_core::KernelError::Storage(format!(
+                        "the passage {} has no vector of the semantic index {}",
+                        chunk.chunk_id, self.version
+                    ))
+                })?;
+        }
+        Ok(())
     }
 }
 

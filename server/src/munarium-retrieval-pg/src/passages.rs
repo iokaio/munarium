@@ -326,15 +326,16 @@ impl Passages<'_> {
     /// The statement that reads the next page of whole passages, in the order
     /// of their chunks. It takes the version like every reader here, then the
     /// last chunk that was read, the size of the page, and for a part of the
-    /// version its documents with the first and the last chunk.
-    async fn page_statement(&self) -> Result<String> {
+    /// version its documents with the first and the last chunk. `learned`
+    /// gives the passages of a semantic index their learned vectors.
+    async fn page_statement(&self, learned: bool) -> Result<String> {
         // A semantic index is searched by its learned vectors, so these go
         // into the artifact. Its hash vectors stay behind.
-        let table = match self.pg.semantic_identity(self.version).await? {
-            None => None,
-            Some((_, crate::semantic::SEMANTIC_DIMS)) => Some("semantic_chunk_vectors"),
-            Some(_) => Some("semantic_chunk_vectors_any"),
+        let space = match learned {
+            true => self.pg.semantic_identity(self.version).await?,
+            false => None,
         };
+        let table = space.map(|(_, dims)| crate::semantic::vector_table(dims));
         let (embedding, vectors) = match table {
             None => ("c.embedding", String::new()),
             Some(table) => (
@@ -384,10 +385,20 @@ impl Passages<'_> {
     /// Whole passages, page by page in the order of their chunks. `only` limits
     /// the walk to these documents, in the order of [`Self::documents`].
     pub async fn walk(&self, only: Option<&[DocumentSpan]>) -> Result<Walk<'_>> {
+        self.walk_with(only, true).await
+    }
+
+    /// Every passage as the build prepared it, so with its hash vector also in
+    /// a semantic index.
+    pub async fn walk_prepared(&self) -> Result<Walk<'_>> {
+        self.walk_with(None, false).await
+    }
+
+    async fn walk_with(&self, only: Option<&[DocumentSpan]>, learned: bool) -> Result<Walk<'_>> {
         self.need_rows().await?;
         Ok(Walk {
             passages: self,
-            statement: self.page_statement().await?,
+            statement: self.page_statement(learned).await?,
             sources: only.map(|only| only.iter().map(|d| d.source_id.clone()).collect()),
             first: only.and_then(|only| only.first()).map(|d| d.first.clone()),
             last: only.and_then(|only| only.last()).map(|d| d.last.clone()),

@@ -20,7 +20,7 @@
 //! whoever reads it.
 
 use munarium_core::{KernelError, Result};
-use munarium_datastore::model::{ArtifactBuildPlan, BuildSpec, Param, ShaperDecision};
+use munarium_datastore::model::{ArtifactBuildPlan, BuildSpec, Param};
 use munarium_retrieval_pg::export::VersionFacts;
 use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 use munarium_retrieval_pg::PgRetrieval;
@@ -29,8 +29,8 @@ use munarium_store_pg::jobs::ProgressPhase;
 use munarium_store_pg::source_retention::DENIED_PREFIX;
 
 use crate::mirror::{
-    direct_plan, mirror_index, mirror_index_in, mirror_plan, reconstructed_spec, MirrorContext,
-    MirrorOutcome, MirrorTarget,
+    direct_plan, mirror_index, mirror_index_in, mirror_plan, name_space, reconstructed_spec,
+    MirrorContext, MirrorOutcome, MirrorTarget,
 };
 
 use crate::parts::{divide, existing_plan, sealed_part, Division};
@@ -295,6 +295,7 @@ pub async fn backfill_one(
                 index_version_id,
                 &spec,
                 facts.chunks,
+                None,
             )
             .await?
         }
@@ -344,13 +345,7 @@ async fn copy_plan(
     let has_vectors = facts.embedded;
     let named = |mut plan: ArtifactBuildPlan| {
         if let Some((space, _)) = facts.semantic.as_ref().filter(|_| has_vectors) {
-            plan.shaper.decisions.push(ShaperDecision {
-                setting: "vector.space".into(),
-                chosen: Param::Text(space.clone()),
-                because: "the version is searched by these learned vectors".into(),
-                threshold: None,
-                observed: None,
-            });
+            name_space(&mut plan, space);
         }
         plan
     };

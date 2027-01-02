@@ -171,8 +171,30 @@ async fn execute_job(
             Ok(serde_json::to_value(&built).map_err(|e| KernelError::Storage(e.to_string()))?)
         }
         JobKind::Semantic => {
-            crate::inference::run_semantic_job(state.inference_for(tenant)?, job, fence, signal)
-                .await
+            let mut scope = state.inference_for(tenant)?;
+            let in_parts = match (direct_spool, job.scope_id.as_deref(), fence) {
+                (Some((limits, guard)), Some(collection), Some(_)) => {
+                    scope.retrieval = state
+                        .keeping_passages_in_parts(
+                            scope.retrieval,
+                            tenant,
+                            collection,
+                            Some(limits),
+                        )
+                        .await?;
+                    // Otherwise the build needs no place for artifacts.
+                    match scope.retrieval.reference().passages_in_parts() {
+                        Some(_) => {
+                            scope.retrieval = scope.retrieval.with_direct_guard(guard);
+                            let ctx = state.build_context(tenant, fence, signal).await?;
+                            Some(crate::inference::SemanticParts { ctx, limits })
+                        }
+                        None => None,
+                    }
+                }
+                _ => None,
+            };
+            crate::inference::run_semantic_job(scope, job, fence, signal, in_parts).await
         }
         JobKind::Direct => {
             let collection = job.scope_id.as_deref().ok_or_else(|| {
@@ -387,6 +409,11 @@ async fn run_builder(
             Err(e) => tracing::warn!(error = %e, "could not set build-job event retention"),
         }
     }
+    // Only then does a semantic build prepare its passages in the spool.
+    let semantic_spools = crate::datastore_builds::passages_in_parts_from()
+        .ok()
+        .flatten()
+        .is_some();
     let mut waiting = None;
     loop {
         let Some(state) = weak.upgrade() else { break };
@@ -423,30 +450,41 @@ async fn run_builder(
         let mut attempt = None;
         waits.candidate = None;
         let claim = jobs
-            .claim_next_with_memory(&node, lease_secs, MAX_JOB_ATTEMPTS, policy, |tenant, id| {
-                let Some(limits) = direct_spool else {
-                    return true;
-                };
-                let candidate = (tenant.to_owned(), id.to_owned());
-                if waits.marked.as_ref() != Some(&candidate) {
-                    waiting = None;
-                }
-                let ticket = waiting
-                    .get_or_insert_with(|| state.memory.queue_build(limits.bounds().1 as u64));
-                let Some(reservation) = ticket.try_reserve() else {
-                    waits.candidate = Some(candidate);
-                    return false;
-                };
-                attempt = Some((
-                    limits,
-                    Arc::new(DirectAttempt {
-                        _reservation: reservation,
-                        metrics: state.metrics.clone(),
-                        short: false.into(),
-                    }),
-                ));
-                true
-            })
+            .claim_next_with_memory(
+                &node,
+                lease_secs,
+                MAX_JOB_ATTEMPTS,
+                policy,
+                |kind, tenant, id| {
+                    let Some(limits) = direct_spool else {
+                        return true;
+                    };
+                    if kind == JobKind::Semantic
+                        && (!semantic_spools || limits.seals_one_artifact())
+                    {
+                        return true;
+                    }
+                    let candidate = (tenant.to_owned(), id.to_owned());
+                    if waits.marked.as_ref() != Some(&candidate) {
+                        waiting = None;
+                    }
+                    let ticket = waiting
+                        .get_or_insert_with(|| state.memory.queue_build(limits.bounds().1 as u64));
+                    let Some(reservation) = ticket.try_reserve() else {
+                        waits.candidate = Some(candidate);
+                        return false;
+                    };
+                    attempt = Some((
+                        limits,
+                        Arc::new(DirectAttempt {
+                            _reservation: reservation,
+                            metrics: state.metrics.clone(),
+                            short: false.into(),
+                        }),
+                    ));
+                    true
+                },
+            )
             .await;
         if claim.is_err() || waits.candidate.is_none() {
             waiting = None;

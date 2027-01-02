@@ -13,6 +13,12 @@
 //! The legacy 1,024-dimension companion column is unchanged. Other supported
 //! dimensions use a separate dimensionless column. Both use exact scans of one
 //! index version; approximate indexing remains future work.
+//!
+//! A semantic index with its passages only in parts has its vectors there too.
+//! The tables then hold only those of the part that is being built, so that an
+//! interrupted build does not pay for them again.
+
+use std::collections::HashMap;
 
 use munarium_core::retrieval::{IndexVersion, PreparedSearchQuery, SearchResult};
 use munarium_core::{KernelError, Result};
@@ -26,6 +32,14 @@ pub const SEMANTIC_DIMS: usize = 1024;
 
 /// Supported semantic dimensions, bounded for exact-scan storage and cost.
 pub const SEMANTIC_DIMENSIONS: std::ops::RangeInclusive<usize> = 64..=4096;
+
+/// The table that holds the vectors of `dims` dimensions.
+pub(crate) fn vector_table(dims: usize) -> &'static str {
+    match dims {
+        SEMANTIC_DIMS => "semantic_chunk_vectors",
+        _ => "semantic_chunk_vectors_any",
+    }
+}
 
 /// A semantic embedding space: what a passage vector in a semantic index
 /// means. Two spaces with different identities are never compared.
@@ -192,11 +206,7 @@ impl PgRetrieval {
         limit: i64,
     ) -> Result<Vec<(String, String)>> {
         let dims = self.semantic_dimensions(collection_id, index_id).await?;
-        let vectors = if dims == SEMANTIC_DIMS {
-            "semantic_chunk_vectors"
-        } else {
-            "semantic_chunk_vectors_any"
-        };
+        let vectors = vector_table(dims);
         let sql = format!(
             "SELECT c.chunk_id, c.text FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
@@ -281,20 +291,18 @@ impl PgRetrieval {
         index_id: &str,
     ) -> Result<SemanticCoverage> {
         let dims = self.semantic_dimensions(collection_id, index_id).await?;
-        let sql = if dims == SEMANTIC_DIMS {
+        if self.in_parts(index_id).await? {
+            return self.coverage_in_parts(collection_id, index_id).await;
+        }
+        let vectors = vector_table(dims);
+        let sql = format!(
             "SELECT
                 (SELECT count(*) FROM collection_chunks
                   WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS chunks,
-                (SELECT count(*) FROM semantic_chunk_vectors
+                (SELECT count(*) FROM {vectors}
                   WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS vectors"
-        } else {
-            "SELECT
-                (SELECT count(*) FROM collection_chunks
-                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS chunks,
-                (SELECT count(*) FROM semantic_chunk_vectors_any
-                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS vectors"
-        };
-        let row = sqlx::query(sql)
+        );
+        let row = sqlx::query(&sql)
             .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)
             .bind(collection_id)
@@ -306,6 +314,123 @@ impl PgRetrieval {
             chunks: row.get("chunks"),
             vectors: row.get("vectors"),
         })
+    }
+
+    /// The artifact of such a version holds a learned vector for every passage,
+    /// or it was never published. It counts only if it names the embedding space
+    /// of the version and if each of its parts is verified, as for a search.
+    async fn coverage_in_parts(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<SemanticCoverage> {
+        let chunks = self.passages(collection_id, index_id).count().await?;
+        let published: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT FROM index_artifact_bindings b
+                  JOIN index_artifacts a
+                    ON a.tenant_id = $1 AND a.index_version_id = b.index_version_id
+                   AND a.artifact_id = b.artifact_id AND a.state = 'verified'
+                  JOIN index_versions v ON v.tenant_id = $1 AND v.id = b.index_version_id
+                   AND v.manifest->'semantic'->>'identity' = jsonb_path_query_first(
+                           a.artifact_plan,
+                           '$.shaper.decisions[*] ? (@.setting == "vector.space").chosen'
+                       ) #>> '{}'
+                 WHERE b.tenant_id = $1 AND b.index_version_id = $2
+                   AND b.slot IN ('serving', 'staged')
+                   AND NOT EXISTS (
+                       SELECT FROM index_artifact_members m
+                         LEFT JOIN index_artifacts part
+                           ON part.tenant_id = $1
+                          AND part.index_version_id = m.part_index_version_id
+                          AND part.artifact_id = m.part_artifact_id
+                        WHERE m.tenant_id = $1 AND m.index_version_id = b.index_version_id
+                          AND m.artifact_id = b.artifact_id
+                          AND part.state IS DISTINCT FROM 'verified'))"#,
+        )
+        .bind(&self.tenant_id)
+        .bind(index_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(SemanticCoverage {
+            chunks,
+            vectors: if published { chunks } else { 0 },
+        })
+    }
+
+    /// The learned vectors of `passages`, each an ID with the SHA-256 of its
+    /// text, as far as PostgreSQL has them. They belong to `index_id`, or to
+    /// the semantic index `base` if that one has the same embedding space and an
+    /// equal passage. Nobody then pays for them again.
+    pub async fn known_semantic_vectors(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+        base: Option<&str>,
+        passages: &[(&str, [u8; 32])],
+    ) -> Result<HashMap<String, Vec<f32>>> {
+        let dims = self.semantic_dimensions(collection_id, index_id).await?;
+        let ids: Vec<&str> = passages.iter().map(|(id, _)| *id).collect();
+        let texts: Vec<&[u8]> = passages.iter().map(|(_, sha256)| &sha256[..]).collect();
+        let sql = format!(
+            "SELECT p.chunk_id, v.embedding
+               FROM unnest($5::text[], $6::bytea[]) AS p(chunk_id, text_sha256)
+               JOIN {vectors} v
+                 ON v.tenant_id = $1 AND v.collection_id = $2 AND v.chunk_id = p.chunk_id
+                AND v.index_version_id IN ($3, $4)
+              WHERE v.index_version_id = $3
+                 OR EXISTS (
+                    SELECT FROM index_versions own
+                      JOIN index_versions base
+                        ON base.tenant_id = $1 AND base.id = $4
+                       AND base.manifest->'semantic'->'identity'
+                           = own.manifest->'semantic'->'identity'
+                       AND base.manifest->'semantic'->'dims' = own.manifest->'semantic'->'dims'
+                      JOIN collection_chunks c
+                        ON c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $4
+                       AND c.chunk_id = p.chunk_id
+                       AND sha256(convert_to(c.text, 'UTF8')) = p.text_sha256
+                     WHERE own.tenant_id = $1 AND own.id = $3)
+              -- The last one counts, so the version's own vector.
+              ORDER BY v.index_version_id = $3",
+            vectors = vector_table(dims)
+        );
+        let rows = sqlx::query(&sql)
+            .persistent(munarium_store_pg::session::named())
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(index_id)
+            .bind(base)
+            .bind(&ids)
+            .bind(&texts)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.get("chunk_id"), r.get::<Vector, _>("embedding").to_vec()))
+            .collect())
+    }
+
+    /// Delete the vectors that the build of a version in parts kept for its
+    /// next part. That part is published and holds them.
+    pub async fn drop_kept_vectors(&self, collection_id: &str, index_id: &str) -> Result<()> {
+        let dims = self.semantic_dimensions(collection_id, index_id).await?;
+        sqlx::query(&format!(
+            "DELETE FROM {} v
+              WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.index_version_id = $3
+                AND EXISTS (SELECT FROM index_passage_places p
+                             WHERE p.tenant_id = $1 AND p.index_version_id = $3)",
+            vector_table(dims)
+        ))
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(index_id)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
     }
 
     /// Search one collection's semantic index: the ordinary lexical leg and
@@ -362,11 +487,7 @@ impl PgRetrieval {
         sources: Option<&crate::SourceFilter>,
     ) -> Result<Vec<sqlx::postgres::PgRow>> {
         // The entry point validated this length against the immutable index manifest.
-        let table = if query.vector.len() == SEMANTIC_DIMS {
-            "semantic_chunk_vectors"
-        } else {
-            "semantic_chunk_vectors_any"
-        };
+        let table = vector_table(query.vector.len());
         let sql = format!(
             "WITH rules AS (
                 SELECT (rule->>'vector_distance_penalty')::double precision AS penalty,

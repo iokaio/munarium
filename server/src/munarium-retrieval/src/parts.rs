@@ -236,8 +236,10 @@ pub(crate) async fn usable(
     Ok(None)
 }
 
-/// Decide what to keep of the active version and what to seal. `None` means
-/// that the build seals every document into one artifact.
+/// Decide what to keep of the version `base`, or else of the active one, and
+/// what to seal. `None` means that the build seals every document into one
+/// artifact.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn divide(
     ctx: &MirrorContext,
     pg: &PgRetrieval,
@@ -245,6 +247,7 @@ pub(crate) async fn divide(
     index_version_id: &str,
     spec: &BuildSpec,
     total: u64,
+    base: Option<&str>,
 ) -> Result<Option<Division>> {
     let Some(size) = ctx.part_passages.filter(|size| total > size / 64) else {
         return Ok(None);
@@ -253,9 +256,25 @@ pub(crate) async fn divide(
     if recorded.is_none() {
         return Ok(None);
     }
-    let kept = keep(ctx, pg, collection_id, index_version_id, spec, total, size)
+    let base = match base {
+        Some(base) => Some(base.to_owned()),
+        None => pg.current_active_collection_index(collection_id).await?,
+    };
+    let kept = match base.filter(|base| base != index_version_id) {
+        Some(base) => keep(
+            ctx,
+            pg,
+            collection_id,
+            index_version_id,
+            spec,
+            total,
+            size,
+            &base,
+        )
         .await?
-        .unwrap_or_default();
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
     if kept.is_empty() && total <= size {
         return Ok(None);
     }
@@ -289,7 +308,8 @@ pub(crate) async fn divide(
     Ok(divided.then_some(division))
 }
 
-/// The artifacts of the active version that stay in use.
+/// The artifacts of the version `base` that stay in use.
+#[allow(clippy::too_many_arguments)]
 async fn keep(
     ctx: &MirrorContext,
     pg: &PgRetrieval,
@@ -298,25 +318,20 @@ async fn keep(
     spec: &BuildSpec,
     total: u64,
     size: u64,
+    base: &str,
 ) -> Result<Option<Vec<Kept>>> {
-    let Some(base) = pg.current_active_collection_index(collection_id).await? else {
-        return Ok(None);
-    };
-    if base == index_version_id {
-        return Ok(None);
-    }
-    let Some(head) = usable(ctx, &base, false).await? else {
+    let Some(head) = usable(ctx, base, false).await? else {
         return Ok(None);
     };
     let mut rows = vec![head];
     if rows[0].in_parts {
-        rows.extend(ctx.catalog.parts(&base, &rows[0].artifact_id).await?);
+        rows.extend(ctx.catalog.parts(base, &rows[0].artifact_id).await?);
     }
     let Some(outlines) = outlines(ctx, &rows, spec).await? else {
         return Ok(None);
     };
     let changed = pg
-        .changed_documents(collection_id, &base, index_version_id)
+        .changed_documents(collection_id, base, index_version_id)
         .await?;
 
     let listed = outlines[0].parts.clone();
@@ -342,7 +357,7 @@ async fn keep(
     if !distinct(&parts) {
         tracing::warn!(
             %base,
-            "a document counts in two parts of the active index; building all documents"
+            "a document counts in two parts of this index; building all documents"
         );
         return Ok(None);
     }

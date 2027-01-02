@@ -768,11 +768,12 @@ impl BuildJobs {
         max_attempts: i32,
         policy: ClaimPolicy,
     ) -> Result<Option<BuildJob>> {
-        self.claim_next_with_memory(node_id, lease_secs, max_attempts, policy, |_, _| true)
+        self.claim_next_with_memory(node_id, lease_secs, max_attempts, policy, |_, _, _| true)
             .await
     }
 
-    /// Try to reserve preparation memory only for the selected direct job.
+    /// Try to reserve preparation memory only for the selected job, if it is a
+    /// direct or a semantic one.
     /// The callback must not block. A miss spends neither a generation nor
     /// a tenant turn. The caller waits outside the transaction and retries
     /// normal selection, so another replica remains free to take the job.
@@ -782,7 +783,7 @@ impl BuildJobs {
         lease_secs: i64,
         max_attempts: i32,
         policy: ClaimPolicy,
-        admit_direct: impl FnOnce(&str, &str) -> bool,
+        admit: impl FnOnce(JobKind, &str, &str) -> bool,
     ) -> Result<Option<BuildJob>> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
         if let Some(running) = self.running_workers {
@@ -823,8 +824,9 @@ impl BuildJobs {
         };
         let tenant: String = row.get("tenant_id");
         let job_id: String = row.get("job_id");
-        if row.get::<&str, _>("kind") == JobKind::Direct.as_str() && !admit_direct(&tenant, &job_id)
-        {
+        let kind = JobKind::parse(row.get("kind"))?;
+        let prepares = matches!(kind, JobKind::Direct | JobKind::Semantic);
+        if prepares && !admit(kind, &tenant, &job_id) {
             // Never replace an expired holder's progress or refresh its lease.
             // Repeated polls must not fill the tenant's event history.
             sqlx::query(

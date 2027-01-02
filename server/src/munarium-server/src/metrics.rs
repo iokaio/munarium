@@ -1001,7 +1001,15 @@ mod tests {
         (
             IndexBuildKind::Semantic,
             "semantic",
-            &["cache", "verify", "embed"],
+            &[
+                "cache",
+                "verify",
+                "stage",
+                "spool_sync",
+                "seal",
+                "publish",
+                "embed",
+            ],
         ),
     ];
     const BASE_PHASES: [&str; 8] = [

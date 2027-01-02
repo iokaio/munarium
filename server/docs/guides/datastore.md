@@ -1484,9 +1484,28 @@ PostgreSQL. Otherwise Server extracts it again, which costs only time.
    WHERE v.active;
   ```
 
-Semantic indexes still store their passages and vectors in PostgreSQL. This form
-was tested with small collections. Its use with many millions of passages was not
-measured.
+**Semantic indexes.** A `semantic` job does the same under the same conditions.
+What counts is the size of the active version. The passages and the learned
+vectors are then only in the parts. Promote the staged artifact before you enroll
+the collection, as after a direct build. The builder holds one part in memory.
+With 1,024 dimensions, the vectors of 500,000 passages take 2 GB.
+`MUNARIUM_DATASTORE_PART_PASSAGES` sets the size of a part.
+
+A semantic job pays the embedding endpoint only for passages without a known
+vector:
+
+- The move of a present semantic index pays for no unchanged passage. The job
+  takes its vectors from the semantic index that the collection built last, if
+  that one has the same embedding space.
+- Later jobs keep the parts of unchanged documents. If a part is small or almost
+  a third of it changed, the job builds it again and pays for its passages again.
+- PostgreSQL keeps the vectors of the part that is being built, and finished
+  parts are kept. A job that starts again pays only for the request that was
+  interrupted. A new job with other documents or another `watermark_seq` uses
+  nothing of an unfinished one.
+
+This form was tested with small collections. Its use with many millions of
+passages was not measured.
 
 ### Mixed-version builders: drain before switching
 
@@ -1616,4 +1635,6 @@ PostgreSQL stores 1,024-dimension semantic vectors in
 `semantic_chunk_vectors` and other supported dimensions in
 `semantic_chunk_vectors_any`. Both tables belong in database backups and
 restores. The index manifest records the dimension used for routing; retired
-inactive index vectors are reclaimed with their chunks.
+inactive index vectors are reclaimed with their chunks. Of an index with its
+[passages only in parts](#passages-only-in-the-parts-of-an-index), the tables hold
+only the vectors of the part that is being built.

@@ -152,6 +152,11 @@ impl PgRetrieval {
         self
     }
 
+    /// See [`Self::with_passages_in_parts_from`].
+    pub fn passages_in_parts(&self) -> Option<u64> {
+        self.passages_in_parts_from
+    }
+
     /// Whether the passages of `version` are only in the parts of its index.
     pub async fn in_parts(&self, version: &str) -> Result<bool> {
         sqlx::query_scalar(
@@ -323,7 +328,9 @@ impl PgRetrieval {
     }
 
     /// The digest of each document of a version with its passages in
-    /// PostgreSQL. This reads every passage once.
+    /// PostgreSQL. This reads every passage once. A digest covers the hash
+    /// vector and no learned one. The embedding space of a semantic index says
+    /// what its learned vectors are.
     pub async fn digest_rows(
         &self,
         collection: &str,
@@ -342,7 +349,7 @@ impl PgRetrieval {
             ))
         };
         let mut digests = HashMap::with_capacity(waiting.len());
-        let mut walk = passages.walk(None).await?;
+        let mut walk = passages.walk_prepared().await?;
         loop {
             let page = walk.next().await?;
             if page.is_empty() {
