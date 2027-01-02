@@ -153,10 +153,80 @@ pub async fn expire_audit(pool: &PgPool, days: u32) -> Result<i64> {
 }
 
 pub async fn cleanup_audit(pool: &PgPool) -> Result<bool> {
-    sqlx::query_scalar("SELECT finish_interaction_retirement()")
-        .fetch_one(pool)
+    let mut tx = pool.begin().await.map_err(storage_err)?;
+    sqlx::query("SET LOCAL lock_timeout = '100ms'")
+        .execute(&mut *tx)
         .await
-        .map_err(storage_err)
+        .map_err(storage_err)?;
+    // Upgrading the recorded checksum of a draft installation leaves its
+    // original boolean function in place. It already finished the entire
+    // step. A new installation returns a name only for a cleared item.
+    let step: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(child) FROM finish_interaction_retirement() AS step(child)",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(storage_err)?;
+    let progress = match step {
+        None => false,
+        Some(None) => true,
+        Some(Some(serde_json::Value::Bool(done))) => done,
+        Some(Some(serde_json::Value::String(name))) => {
+            drop_retired_child(&mut tx, &name).await?;
+            true
+        }
+        _ => {
+            return Err(KernelError::Storage(
+                "invalid audit retirement result".into(),
+            ))
+        }
+    };
+    tx.commit().await.map_err(storage_err)?;
+    Ok(progress)
+}
+
+async fn drop_retired_child(conn: &mut PgConnection, name: &str) -> Result<()> {
+    // The function still holds the item lock. Resolve and quote both names
+    // in PostgreSQL, in the same schema as the queue, before taking the
+    // child lock. Refuse a reattachment even if it used a different parent.
+    let child: String = sqlx::query_scalar(
+        "SELECT format('%I.%I', n.nspname, r.relation_name)
+         FROM interaction_retirements r
+         JOIN pg_class c ON c.oid=r.tableoid
+         JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE r.cleared AND r.relation_name=$1::name FOR UPDATE OF r",
+    )
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(storage_err)?;
+    sqlx::query(&format!("LOCK TABLE ONLY {child} IN ACCESS EXCLUSIVE MODE"))
+        .execute(&mut *conn)
+        .await
+        .map_err(storage_err)?;
+    let attached: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_inherits WHERE inhrelid=$1::regclass)")
+            .bind(&child)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(storage_err)?;
+    if attached {
+        return Err(KernelError::Storage(
+            "refusing to drop a reattached audit child".into(),
+        ));
+    }
+    sqlx::query(&format!("DROP TABLE {child}"))
+        .execute(&mut *conn)
+        .await
+        .map_err(storage_err)?;
+    sqlx::query_scalar::<_, bool>(
+        "DELETE FROM interaction_retirements WHERE relation_name=$1::name AND cleared RETURNING true",
+    )
+    .bind(name)
+    .fetch_one(conn)
+    .await
+    .map_err(storage_err)?;
+    Ok(())
 }
 
 pub async fn overdue_audit(
@@ -172,6 +242,74 @@ pub async fn overdue_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn audit_retirement_refuses_reattachment_and_rolls_back_a_failed_delete() {
+        let Some((db, store)) = crate::own_database::Database::create().await else {
+            return;
+        };
+        let pool = store.pool();
+        assert!(!cleanup_audit(pool).await.unwrap());
+        // Use an actual range with its original ownership and indexes.
+        sqlx::raw_sql(
+            "INSERT INTO interactions(tenant_id,id,uid,plane,method,created_at)
+             VALUES ('red','one','writer','rest','GET',now()-interval '30 days');
+             ALTER TABLE interactions DETACH PARTITION interactions_prior;
+             WITH retired AS (DELETE FROM interaction_ranges WHERE relation_name='interactions_prior'
+                              RETURNING relation_name,lower_at,upper_at)
+             INSERT INTO interaction_retirements(relation_name,lower_at,upper_at)
+                SELECT * FROM retired;",
+        ).execute(pool).await.unwrap();
+        // One page with a row, one empty page that marks the child clear.
+        assert!(cleanup_audit(pool).await.unwrap());
+        assert!(cleanup_audit(pool).await.unwrap());
+        sqlx::raw_sql(
+            "DO $$ DECLARE edge timestamptz; BEGIN
+               SELECT upper_at INTO STRICT edge FROM interaction_retirements;
+               EXECUTE format('ALTER TABLE interactions ATTACH PARTITION interactions_prior
+                               FOR VALUES FROM (MINVALUE) TO (%L)',edge);
+             END $$;",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let error = cleanup_audit(pool).await.unwrap_err();
+        assert!(error.to_string().contains("reattached audit child"));
+        sqlx::raw_sql(
+            "ALTER TABLE interactions DETACH PARTITION interactions_prior;
+             CREATE FUNCTION stop_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF to_regclass('interactions_prior') IS NOT NULL THEN
+                 RAISE EXCEPTION 'child still present';
+               END IF;
+               RAISE EXCEPTION 'stop after drop';
+             END $$;
+             CREATE TRIGGER stop_retirement BEFORE DELETE ON interaction_retirements
+               FOR EACH ROW EXECUTE FUNCTION stop_retirement();",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let error = cleanup_audit(pool).await.unwrap_err();
+        assert!(error.to_string().contains("stop after drop"), "{error}");
+        let saved: bool=sqlx::query_scalar(
+           "SELECT cleared AND EXISTS (SELECT FROM interactions_prior WHERE tenant_id='red' AND id='one')
+             FROM interaction_retirements WHERE relation_name='interactions_prior'"
+        ).fetch_one(pool).await.unwrap();
+        assert!(saved);
+        sqlx::query("DROP TRIGGER stop_retirement ON interaction_retirements")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(cleanup_audit(pool).await.unwrap());
+        assert!(!cleanup_audit(pool).await.unwrap());
+        let gone: bool = sqlx::query_scalar("SELECT to_regclass('interactions_prior') IS NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert!(gone);
+        db.drop(store).await;
+    }
 
     #[test]
     fn bound_parsing_handles_catalog_forms() {

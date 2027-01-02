@@ -237,7 +237,10 @@ and checks the history. The pause grows with the number of rows and
 depends on storage speed. We have no timing for a large installation.
 
 For a large history, run the following in the Server schema **before
-0142**, with autocommit on. Allow space for the second index. Keep
+0142**, with autocommit on. The historical range keeps its original
+primary key on `(tenant_id, id)` and a second unique index on
+`(tenant_id, id, created_at)` until it retires. Budget space for both
+indexes and for the build's write-ahead log. Keep
 Servers running during the concurrent build and validation. Adding the
 check needs a brief exclusive lock. If that lock times out, retry the
 DO block and validation after the conflicting reader finishes. Record
@@ -269,7 +272,12 @@ bound and makes current and future ranges before readiness.
 
 The migration reuses each valid preparation independently. A missing or
 invalid index or an unvalidated check entails work under the exclusive
-lock. Resolve unexpected definitions of the reserved names before retrying.
+lock. If validation fails, replace `prior_end` on `interactions` with a
+cutoff later than every stored timestamp and the planned upgrade, validate
+it and retry. Resolve unexpected definitions of the reserved names first.
+The partitioned parent uses a unique constraint. If you use logical
+replication for updates or deletes, configure replica identity explicitly
+for the published relations that lack a primary key.
 The migration waits up to two seconds for each lock and keeps the
 exclusive lock from rename through attachment until commit. Rehearse on
 a populated copy and retry after conflicting readers finish.

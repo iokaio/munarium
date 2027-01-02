@@ -35,12 +35,11 @@ class RetentionInventoryTests(unittest.TestCase):
     def conversion(self, old="", new=""):
         sql = """
             ALTER TABLE interactions RENAME TO interactions_prior;
-            ALTER TABLE interactions_prior DROP CONSTRAINT interactions_pkey;
             CREATE UNIQUE INDEX IF NOT EXISTS interactions_range_key ON interactions_prior (tenant_id,id,created_at);
-            ALTER TABLE interactions_prior ADD PRIMARY KEY USING INDEX interactions_range_key;
+            ALTER TABLE interactions_prior ADD UNIQUE USING INDEX interactions_range_key;
             CREATE TABLE interactions (
                 LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE,
-                PRIMARY KEY (tenant_id, id, created_at)
+                UNIQUE (tenant_id, id, created_at)
             ) PARTITION BY RANGE (created_at);
         """
         with tempfile.TemporaryDirectory() as temp:
@@ -63,7 +62,11 @@ class RetentionInventoryTests(unittest.TestCase):
     def test_audit_conversion_rejects_other_forms(self):
         for old, new in (
             ("RENAME TO interactions_prior", "RENAME TO unrelated"),
-            ("DROP CONSTRAINT interactions_pkey", "DROP CONSTRAINT other_key"),
+            (
+                "RENAME TO interactions_prior;",
+                "RENAME TO interactions_prior; ALTER TABLE interactions_prior DROP CONSTRAINT interactions_pkey;",
+            ),
+            ("ADD UNIQUE USING INDEX", "ADD PRIMARY KEY USING INDEX"),
             ("ON interactions_prior (tenant_id,id,created_at)", "ON interactions_prior (id)"),
             ("USING INDEX interactions_range_key", "USING INDEX unrelated"),
             ("LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE", "tenant_id text, id text, created_at timestamptz"),

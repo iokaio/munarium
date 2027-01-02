@@ -63,15 +63,14 @@ def column(field: str) -> tuple[str, str]:
     return match[1].lower(), re.sub(r"\s+", " ", match[2]).lower()
 
 
-# Only these five schema changes are supported for the in-place audit
+# Only these four schema changes are supported for the in-place audit
 # conversion. Both the original relation and its new parent require entries.
 AUDIT_CONVERSION = (
     "alter table interactions rename to interactions_prior",
-    "alter table interactions_prior drop constraint interactions_pkey",
     "create unique index if not exists interactions_range_key on interactions_prior(tenant_id,id,created_at)",
-    "alter table interactions_prior add primary key using index interactions_range_key",
+    "alter table interactions_prior add unique using index interactions_range_key",
     "create table interactions(like interactions_prior including defaults including storage,"
-    "primary key(tenant_id,id,created_at))partition by range(created_at)",
+    "unique(tenant_id,id,created_at))partition by range(created_at)",
 )
 
 
@@ -83,10 +82,10 @@ def audit_conversion(statement: str, result: dict[str, dict], step: int, origin:
         if "interactions" not in result or "interactions_prior" in result:
             raise ValueError("invalid audit table rename")
         result["interactions_prior"] = result.pop("interactions")
-    elif step == 2:
+    elif step == 1:
         if not {"tenant_id", "id", "created_at"} <= result["interactions_prior"]["columns"].keys():
-            raise ValueError("unknown audit primary key column")
-    elif step == 4:
+            raise ValueError("unknown audit unique key column")
+    elif step == 3:
         if "interactions" in result:
             raise ValueError("duplicate audit parent")
         result["interactions"] = {"columns": dict(result["interactions_prior"]["columns"]), "origin": origin}

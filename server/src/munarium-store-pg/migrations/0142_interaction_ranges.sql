@@ -18,11 +18,10 @@ CREATE TABLE interaction_holds (
 CREATE INDEX ON interaction_holds (created_at);
 CREATE INDEX ON interaction_admissions (created_at);
 
--- Keep the old data in place. The primary key must include created_at
--- on every child. Fail quickly if a reader prevents the upgrade lock.
+-- Keep the old data and its stronger primary key in place. The parent
+-- key includes created_at. Fail quickly if a reader blocks the upgrade.
 SET LOCAL lock_timeout='2s';
 ALTER TABLE interactions RENAME TO interactions_prior;
-ALTER TABLE interactions_prior DROP CONSTRAINT interactions_pkey;
 -- Reuse the operator's concurrent build. Never promote an unrelated
 -- index just because its name matches. An interrupted concurrent build
 -- can leave an invalid index, which must be rebuilt.
@@ -48,13 +47,13 @@ BEGIN
     END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS interactions_range_key ON interactions_prior (tenant_id,id,created_at);
-ALTER TABLE interactions_prior ADD PRIMARY KEY USING INDEX interactions_range_key;
+ALTER TABLE interactions_prior ADD UNIQUE USING INDEX interactions_range_key;
 DROP TRIGGER audit_export_interactions ON interactions_prior;
 DROP TRIGGER audit_export_delete_interactions ON interactions_prior;
 
 CREATE TABLE interactions (
     LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE,
-    PRIMARY KEY (tenant_id, id, created_at)
+    UNIQUE (tenant_id, id, created_at)
 ) PARTITION BY RANGE (created_at);
 CREATE INDEX ON interactions (tenant_id, uid, created_at);
 CREATE INDEX ON interactions (tenant_id, session_id, created_at);
@@ -80,8 +79,12 @@ BEGIN
             RAISE EXCEPTION 'unexpected definition of prior_end';
         END IF;
         IF NOT validated THEN
-            ALTER TABLE interactions_prior DROP CONSTRAINT prior_end;
-            edge := NULL;
+            BEGIN
+                ALTER TABLE interactions_prior VALIDATE CONSTRAINT prior_end;
+            EXCEPTION WHEN check_violation THEN
+                RAISE EXCEPTION 'prior_end excludes existing interactions'
+                    USING HINT = 'Replace prior_end on interactions with a later cutoff covering all rows, validate it and retry the upgrade.';
+            END;
         END IF;
     END IF;
     IF edge IS NULL THEN
@@ -228,24 +231,21 @@ END $$;
 CREATE TRIGGER check_interaction_hold BEFORE INSERT OR UPDATE ON interaction_holds
     FOR EACH ROW EXECUTE FUNCTION check_interaction_hold();
 
--- Process one primary-key page, or drop a previously cleared child.
+-- No row means idle. A null row means one page was processed. Return the
+-- locked child's name only on a later call, after the last page committed.
+-- The caller must finish that work item in this same transaction.
 -- No lock on the live parent survives the detach transaction.
-CREATE FUNCTION finish_interaction_retirement() RETURNS boolean
+CREATE FUNCTION finish_interaction_retirement() RETURNS SETOF name
 LANGUAGE plpgsql SET search_path FROM CURRENT SET lock_timeout='100ms' AS $$
 DECLARE
     item interaction_retirements%ROWTYPE;
     tail record;
 BEGIN
     SELECT * INTO item FROM interaction_retirements ORDER BY upper_at LIMIT 1 FOR UPDATE;
-    IF NOT FOUND THEN RETURN false; END IF;
+    IF NOT FOUND THEN RETURN; END IF;
     IF item.cleared THEN
-        EXECUTE format('LOCK TABLE %I IN ACCESS EXCLUSIVE MODE',item.relation_name);
-        IF EXISTS (SELECT FROM pg_inherits WHERE inhrelid=item.relation_name::regclass) THEN
-            RAISE EXCEPTION 'refusing to drop a reattached audit child';
-        END IF;
-        EXECUTE format('DROP TABLE %I',item.relation_name);
-        DELETE FROM interaction_retirements WHERE upper_at=item.upper_at;
-        RETURN true;
+        RETURN NEXT item.relation_name;
+        RETURN;
     END IF;
     -- Use the child primary key and audit_export_by_origin. No offset,
     -- no full export history scan. Commit the cursor with each batch.
@@ -263,7 +263,7 @@ BEGIN
         INTO tail USING item.last_tenant,item.last_id,item.last_at;
     UPDATE interaction_retirements SET last_tenant=tail.tenant_id,last_id=tail.id,
         last_at=tail.created_at,cleared=tail.tenant_id IS NULL WHERE upper_at=item.upper_at;
-    RETURN true;
+    RETURN NEXT NULL::name;
 END $$;
 
 CREATE FUNCTION retire_interaction_ranges(cutoff timestamptz)
