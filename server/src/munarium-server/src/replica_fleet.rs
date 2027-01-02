@@ -70,6 +70,9 @@ const CAP_VOCABULARY: &str = "indexed-vocabulary";
 const CAP_INDEX_PARTS: &str = "index-parts";
 /// This build reads versions that hold only the passages of changed documents.
 const CAP_CHANGED_ROWS: &str = "index-changed-rows";
+/// This build understands both forms of a corpus fingerprint, see
+/// `munarium_store_pg::vocabulary_corpus`.
+const CAP_VOCABULARY_FINGERPRINT: &str = "vocabulary-fingerprint-2";
 /// Reported when a tenant has a quota and this replica runs without the
 /// setting that names its operator.
 pub(crate) const QUOTA_SETTING_MISSING: &str = "quota-setting-missing";
@@ -170,6 +173,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         CAP_VOCABULARY.to_owned(),
         CAP_INDEX_PARTS.to_owned(),
         CAP_CHANGED_ROWS.to_owned(),
+        CAP_VOCABULARY_FINGERPRINT.to_owned(),
         crate::document_adoption::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::TRACKING.to_owned(),
@@ -271,6 +275,17 @@ impl KnownReplicas {
                 )
             })
     }
+
+    /// Whether every known Server has `capability`. One that stopped reporting
+    /// keeps what it reported last, so it holds nothing back if it had it.
+    fn all_have(&self, own: &str, capability: &str) -> bool {
+        self.live.iter().any(|r| r.replica_id == own)
+            && self
+                .live
+                .iter()
+                .chain(&self.unconfirmed)
+                .all(|r| r.capabilities.iter().any(|c| c == capability))
+    }
 }
 
 /// Reads the live and the unconfirmed replicas of `environment`. Inside a
@@ -341,6 +356,14 @@ pub(crate) async fn index_parts_obstacle(state: &AppState) -> Result<Option<Stri
 pub(crate) async fn changed_rows_obstacle(state: &AppState) -> Result<Option<String>> {
     let known = known(state).await?;
     Ok(known.obstacle(&state.fleet.replica_id, CAP_CHANGED_ROWS))
+}
+
+/// Whether a corpus fingerprint may have its newer form. Each change of the
+/// form costs a rebuild of the phrase index, so a Server that only stopped
+/// must not bring the older form back.
+pub(crate) async fn vocabulary_fingerprint_2(state: &AppState) -> Result<bool> {
+    let known = known(state).await?;
+    Ok(known.all_have(&state.fleet.replica_id, CAP_VOCABULARY_FINGERPRINT))
 }
 
 /// The replicas sharing this replica's database and environment. The
@@ -956,15 +979,21 @@ mod tests {
         known.live.push(new());
         assert_eq!(known.obstacle(&a.replica_id, "wanted"), None);
         assert!(known.obstacle("r-other", "wanted").is_some());
+        assert!(known.all_have(&a.replica_id, "wanted"));
+        assert!(!known.all_have("r-other", "wanted"));
         let old = replica(1, true);
         known.live.push(old.clone());
+        assert!(!known.all_have(&a.replica_id, "wanted"));
         let text = known.obstacle(&a.replica_id, "wanted").unwrap();
         assert!(
             text.contains(&old.replica_id) && text.contains("1.5.0"),
             "{text}"
         );
         known.live.pop();
-        known.unconfirmed.push(b.clone());
+        known.unconfirmed.push(old.clone());
+        assert!(!known.all_have(&a.replica_id, "wanted"));
+        known.unconfirmed = vec![b.clone()];
+        assert!(known.all_have(&a.replica_id, "wanted"));
         let text = known.obstacle(&a.replica_id, "wanted").unwrap();
         assert!(
             text.contains(&format!("confirm-stopped {}", b.replica_id)),
@@ -1115,6 +1144,7 @@ mod pg_tests {
                 CAP_VOCABULARY,
                 CAP_INDEX_PARTS,
                 CAP_CHANGED_ROWS,
+                CAP_VOCABULARY_FINGERPRINT,
                 crate::document_adoption::CAPABILITY,
                 munarium_store_pg::original_writers::CAPABILITY,
                 munarium_store_pg::original_writers::TRACKING

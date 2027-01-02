@@ -99,6 +99,7 @@ pub mod source_retention;
 pub mod sources;
 pub mod turn_decisions;
 pub mod upkeep;
+pub mod vocabulary_corpus;
 pub mod vocabulary_turns;
 pub mod warmer;
 pub use artifacts::{ArtifactCatalog, ArtifactState, BindingSlot, InsertOutcome};

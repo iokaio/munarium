@@ -7,6 +7,7 @@ use axum::{
     Json,
 };
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::vocabulary_corpus::{self, Corpus};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -575,6 +576,7 @@ async fn generate(
     expected: i64,
     selected: &[String],
     automatic: bool,
+    seen: Option<Corpus>,
 ) -> Result<Vocabulary> {
     let config = settings(state, tenant).await?;
     let governance = crate::governance_api::load(state, tenant, collection).await?;
@@ -600,7 +602,12 @@ async fn generate(
             ));
         }
     }
-    let fingerprint = corpus_fingerprint(state, tenant, collection).await?;
+    // Read before the sample is taken, so that the next look sees every later
+    // change of the collection.
+    let corpus = match seen {
+        Some(corpus) => corpus,
+        None => corpus(state, tenant, collection, None).await?,
+    };
     let mut value = load(state, tenant, collection).await?;
     if automatic
         && (!value.enabled
@@ -614,30 +621,37 @@ async fn generate(
     }
     let sampling = value.sampling.as_ref().unwrap_or(&config.sampling).clone();
     sampling.validate()?;
-    let candidates: Vec<(String,String)> = sqlx::query_as("SELECT s.source_id,s.media_type FROM collection_sources cs JOIN sources s ON s.tenant_id=cs.tenant_id AND s.source_id=cs.source_id
-        WHERE cs.tenant_id=$1 AND cs.collection_id=$2 AND (cardinality($3::text[])=0 OR s.media_type=ANY($3))
-          AND NOT EXISTS (SELECT 1 FROM source_retention r
-                           WHERE r.tenant_id=cs.tenant_id AND r.source_id=cs.source_id AND r.denied)
-        ORDER BY s.source_id")
-        .bind(tenant).bind(collection).bind(&sampling.media_types).fetch_all(crate::runbooks_api::pool(state)?).await.map_err(storage)?;
     if selected.len() > sampling.document_count {
         return Err(KernelError::InvalidInput(
             munarium_limits::Limit::SampleDocuments
                 .refusal(sampling.document_count as u64, Some(selected.len() as u64)),
         ));
     }
-    if selected.iter().collect::<HashSet<_>>().len() != selected.len()
-        || selected
-            .iter()
-            .any(|id| !candidates.iter().any(|c| &c.0 == id))
-    {
-        return Err(invalid(
-            "selected sources must belong to this collection and fit its sampling policy",
-        ));
-    }
+    let pool = crate::runbooks_api::pool(state)?;
     let chosen = if selected.is_empty() {
+        let candidates = corpus
+            .first(
+                pool,
+                tenant,
+                collection,
+                &sampling.media_types,
+                sampling.document_count,
+                sampling.balance_document_types,
+            )
+            .await
+            .map_err(storage)?;
         sample(candidates, &sampling)
     } else {
+        let eligible =
+            vocabulary_corpus::hashes(pool, tenant, collection, selected, &sampling.media_types)
+                .await
+                .map_err(storage)?;
+        // A source that is given twice is found once.
+        if eligible.len() != selected.len() {
+            return Err(invalid(
+                "selected sources must belong to this collection and fit its sampling policy",
+            ));
+        }
         selected.to_vec()
     };
     if chosen.is_empty() {
@@ -661,15 +675,14 @@ async fn generate(
     let result: Result<Vocabulary> = async {
         let retrieval=state.retrieval_for(tenant)?;
         let mut documents=Vec::new();
-        // (source id, content hash) of each sampled document, kept typed so the
-        // change check below needs no `as_str().unwrap()` on JSON built here.
-        let mut sampled:Vec<(String,String)>=Vec::new();
+        // The content hash of each chosen document, also of one without text.
+        let mut read=BTreeMap::new();
         for id in &chosen {
             let (hash,text)=retrieval.source_sample(id,sampling.characters_per_document).await?;
             if !text.trim().is_empty() {
-                documents.push(serde_json::json!({"source_id":id,"hash":hash,"text":text}));
-                sampled.push((id.clone(),hash));
+                documents.push(serde_json::json!({"source_id":id,"hash":&hash,"text":text}));
             }
+            read.insert(id.clone(),hash);
         }
         if documents.is_empty() {return Err(invalid("sampled sources contained no extractable text"));}
         retrieval.assert_scope_readable("collection", collection).await?;
@@ -693,13 +706,14 @@ async fn generate(
         if crate::governance_api::load(state,tenant,collection).await?.map(|g|g.revision) != governance.as_ref().map(|g|g.revision) {
             return Err(invalid("collection governance changed during generation"));
         }
-        for (source_id,hash) in &sampled {
-            let source=retrieval.source_info(source_id).await?;
-            if &source.content_hash!=hash {return Err(invalid("sampled source changed during generation"));}
+        // Other documents may have come or gone meanwhile. A collection that
+        // grows all the time would otherwise never keep a result.
+        retrieval.assert_sources_readable(&chosen).await?;
+        if vocabulary_corpus::hashes(pool,tenant,collection,&chosen,&sampling.media_types).await.map_err(storage)?!=read {
+            return Err(invalid("sampled source changed during generation"));
         }
         if retrieval.collection_by_id(collection).await?.status != "active" {return Err(invalid("collection retired during generation"));}
-        if corpus_fingerprint(state,tenant,collection).await?!=fingerprint {return Err(invalid("collection sources changed during generation"));}
-        value.groups=generated.groups;value.origin="generated".into();value.status="ready".into();value.sampled_sources=chosen.clone();value.corpus_fingerprint=fingerprint;
+        value.groups=generated.groups;value.origin="generated".into();value.status="ready".into();value.sampled_sources=chosen.clone();value.corpus_fingerprint=corpus.fingerprint.clone();
         let mut tx=crate::runbooks_api::pool(state)?.begin().await.map_err(storage)?;
         index::lock_active(&mut tx,tenant,collection).await?;
         check_fleet(&state.fleet,&mut tx,&value.groups).await?;
@@ -721,15 +735,21 @@ async fn generate(
     result
 }
 
-async fn corpus_fingerprint(state: &AppState, tenant: &str, collection: &str) -> Result<String> {
-    // This is an inexpensive change detector, not an integrity commitment.
-    // Each sampled file is independently verified by its SHA-256 before use.
-    sqlx::query_scalar("SELECT COALESCE(md5(string_agg(s.source_id || ':' || s.content_hash, ',' ORDER BY s.source_id)),'')
-        FROM collection_sources cs JOIN sources s ON s.tenant_id=cs.tenant_id AND s.source_id=cs.source_id
-        WHERE cs.tenant_id=$1 AND cs.collection_id=$2
-          AND NOT EXISTS (SELECT 1 FROM source_retention r
-                           WHERE r.tenant_id=cs.tenant_id AND r.source_id=cs.source_id AND r.denied)")
-        .bind(tenant).bind(collection).fetch_one(crate::runbooks_api::pool(state)?).await.map_err(storage)
+/// Reads the documents of a collection and compares them with the `stored`
+/// fingerprint. If the fleet cannot be read, the older form is the safe one.
+async fn corpus(
+    state: &AppState,
+    tenant: &str,
+    collection: &str,
+    stored: Option<&str>,
+) -> Result<Corpus> {
+    let new_form = crate::replica_fleet::vocabulary_fingerprint_2(state)
+        .await
+        .unwrap_or(false);
+    let pool = crate::runbooks_api::pool(state)?;
+    vocabulary_corpus::read(pool, tenant, collection, stored, new_form)
+        .await
+        .map_err(storage)
 }
 
 #[utoipa::path(post,path="/v1.2/collections/{id}/vocabulary/refresh",params(("id"=String,Path)),request_body=VocabularyRefresh,responses((status=200,body=Vocabulary)),tag="vocabulary")]
@@ -758,6 +778,7 @@ pub async fn refresh(
             body.revision,
             &body.source_ids,
             false,
+            None,
         ),
     )
     .await
@@ -826,14 +847,30 @@ pub(crate) async fn automatic_batch(
         sqlx::query("UPDATE collection_vocabularies SET attempted_at=now() WHERE tenant_id=$1 AND collection_id=$2 AND revision=$3")
             .bind(tenant).bind(&collection).bind(value.revision).execute(pool).await.map_err(storage)?;
         advanced = true;
-        if value.origin == "generated"
-            && corpus_fingerprint(state, tenant, &collection).await? == value.corpus_fingerprint
-        {
-            continue;
+        let mut seen = None;
+        if value.origin == "generated" {
+            let stored = value.corpus_fingerprint.as_str();
+            let now = corpus(state, tenant, &collection, Some(stored)).await?;
+            if now.unchanged {
+                if now.fingerprint != stored {
+                    vocabulary_corpus::rewrite(
+                        pool,
+                        tenant,
+                        &collection,
+                        value.revision,
+                        stored,
+                        &now.fingerprint,
+                    )
+                    .await
+                    .map_err(storage)?;
+                }
+                continue;
+            }
+            seen = Some(now);
         }
         match tokio::time::timeout(
             std::time::Duration::from_secs(120),
-            generate(state, tenant, &collection, value.revision, &[], true),
+            generate(state, tenant, &collection, value.revision, &[], true, seen),
         )
         .await
         {

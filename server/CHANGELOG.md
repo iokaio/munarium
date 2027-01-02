@@ -24,6 +24,12 @@ for registry availability, digests and public signing instructions. The detailed
   are left out, the layer has `truncated: true` in the response. See
   [facts of a long version](docs/guides/evidence-hierarchy.md#facts-of-a-long-version).
 
+- A collection with more than about 10 million files can now get a vocabulary.
+  Previously each generation failed, also a manual one. A generation no longer loads
+  the list of all files into memory, and its result is kept if other files than the
+  sampled ones change meanwhile. See
+  [Large collections](docs/guides/collection-vocabularies.md#large-collections).
+
 - Facts of a parent and a child version with the same sequence number now have a
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.

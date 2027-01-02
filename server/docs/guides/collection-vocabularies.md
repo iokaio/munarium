@@ -70,9 +70,11 @@ Server works for several tenants at once, one for each four connections of
 `MUNARIUM_DB_MAX_CONNS`. A tenant with more to do continues after the tenants that wait.
 If a Server is lost, another one continues for its tenants within five minutes.
 It retries failed attempts after ten minutes; a five-minute lease prevents concurrent
-replicas from publishing competing results. Collection settings, defaults and source
-hashes are checked again before a result is committed. A stale generation never
-replaces a newer edit. A request that times out can leave a lease until it expires;
+replicas from publishing competing results. Collection settings, defaults and the
+sampled files are checked again before a result is committed: each must still belong
+to the collection, be readable and have the same hash. Other files may be added,
+changed or removed meanwhile; the next look at the collection sees that. A stale
+generation never replaces a newer edit. A request that times out can leave a lease until it expires;
 reload the status before retrying.
 
 Generation is enabled by default for active collections, including existing collections
@@ -118,6 +120,19 @@ Generation still has a separate spending limit and each generated group must
 include wording found in its samples.
 This validation does not prove that every proposed synonym is semantically equivalent:
 review and edit the terms for the collection. Unrelated concepts should remain separate.
+
+### Large collections
+
+To see a change, Server stores a fingerprint of the bound source identities and hashes
+with each vocabulary. For a collection with more than one million files it uses a form
+that also works for the largest collections; the older form fails above about 10 million
+files. Server changes the form without another generation, and only if every Server of
+the deployment reports that it understands the new one. A Server that stopped without
+signing off [counts for 10 minutes](../ops/clustering.md#replicas-that-stop-or-lose-contact)
+with what it reported last. Where the older form would fail, Server does not wait. If
+you go back to a Server that knows only the older form, it generates once more
+for each collection between these two sizes. For a larger one it fails before it calls
+the model, and the saved terms stay.
 
 ### Edit groups in parts
 
