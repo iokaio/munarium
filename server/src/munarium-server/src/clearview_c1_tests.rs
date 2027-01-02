@@ -696,6 +696,55 @@ fn an_unselected_policy_serializes_the_v14_turn_byte_for_byte() {
     }
 }
 
+/// A search statement that ran out of time: the member's own binding timeout
+/// is a gap while the caller has time left; the caller's deadline is not.
+#[tokio::test]
+async fn a_member_timeout_is_a_gap_only_while_the_caller_has_time() {
+    use munarium_store_pg::search_deadline::{refused, within};
+    use std::time::{Duration, Instant};
+    let reason = || member_unavailable_reason(&refused());
+    // REST has no deadline of its own, MCP and gRPC have one.
+    assert_eq!(reason(), Some("binding_timeout"));
+    let later = Instant::now() + Duration::from_secs(60);
+    assert_eq!(
+        within(later, async { reason() }).await,
+        Some("binding_timeout")
+    );
+    assert_eq!(within(Instant::now(), async { reason() }).await, None);
+    // A turn with that gap is not handed back once the caller's time is over.
+    let partial = |reason| {
+        coverage(
+            dto::CollectionAvailabilityDto::Report,
+            vec![member_missing("beta", "search", reason)],
+        )
+    };
+    let gap = partial("binding_timeout");
+    assert!(!gap_outlived_the_caller(Some(&gap)));
+    assert!(!within(later, async { gap_outlived_the_caller(Some(&gap)) }).await);
+    assert!(
+        within(Instant::now(), async {
+            gap_outlived_the_caller(Some(&gap))
+        })
+        .await
+    );
+    let other = partial("engine_unavailable");
+    assert!(
+        !within(Instant::now(), async {
+            gap_outlived_the_caller(Some(&other))
+        })
+        .await
+    );
+    // Without a policy there is no outcome to report, as before.
+    assert_eq!(event_outcome(None, &Err(refused())), (None, None));
+    assert_eq!(
+        event_outcome(
+            Some(dto::CollectionAvailabilityDto::Report),
+            &Err(refused())
+        ),
+        (Some("unavailable".into()), Some("binding_timeout".into()))
+    );
+}
+
 #[test]
 fn withholding_follows_the_missing_member_and_only_it() {
     let complete = coverage(
@@ -734,8 +783,6 @@ fn withholding_follows_the_missing_member_and_only_it() {
             munarium_store_pg::source_retention::DENIED_PREFIX
         )),
         KernelError::Provider("x".into()),
-        // A search statement that ran out of the request's time.
-        munarium_store_pg::search_deadline::refused(),
     ] {
         assert_eq!(member_unavailable_reason(&fatal), None, "{fatal:?}");
     }

@@ -568,9 +568,25 @@ connection, also behind a transaction pooler. Server sends no search statement
 when it finds no time left. When Server refuses a statement for that, or takes
 its cancellation for the deadline, the search answers 503
 `inference-stage-unavailable` with `stage=search state=unavailable
-reason=deadline`, never a partial or empty result, also under `prefer`. A question over several collections fails as a
-whole, also under an availability policy: the collection is not reported as a
-gap.
+reason=deadline`, never a partial or empty result, also under `prefer`.
+
+An MCP tool call that reaches its own deadline first ends as MCP ends any call
+at that point, with an unknown outcome and the problem `storage-error`.
+
+A question over several collections fails as a whole with the 503 refusal, with
+one exception. A turn with an explicit `collection_availability` policy treats a
+collection that ran into the `timeout_ms` of its own binding as it treats a
+failed inference stage: the collection is `unavailable` in the coverage, with the
+reason `binding_timeout`, and contributes none of its candidates. This is the
+case when a search statement of the collection was ended at that time, or when
+Server sent none because the time was used up, for example by waiting for a
+database connection. The turn then follows the policy as for any unavailable
+member: under `report` it can answer from the other collections, unless none
+completed or a required research-profile layer misses the member; under
+`require` it is refused with 424 `required-evidence-unavailable`. The exception
+applies only while the caller has time left: once the deadline of an MCP call or
+a gRPC caller is over, the collection is not reported as a gap and the question
+fails.
 
 The deadlines are:
 

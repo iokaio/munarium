@@ -639,9 +639,15 @@ fn member_unavailable_reason(error: &KernelError) -> Option<&'static str> {
         KernelError::NotFound { .. } => Some("no_active_index"),
         KernelError::DatastoreUnavailable(_) => Some("engine_unavailable"),
         KernelError::Storage(_) => Some("search_failed"),
-        // A search statement that ran out of the request's time fails the
-        // whole read: a partial answer must not stand in for it.
-        e if munarium_store_pg::search_deadline::is_refused(e) => None,
+        // A search that ran out of time. Once the caller's own deadline (MCP,
+        // gRPC) is over, the whole read fails. While the caller has time left,
+        // the time that is used up is the `timeout_ms` of this member's
+        // binding, whether PostgreSQL ended a statement or Server sent none:
+        // the member is unavailable, and contributes none of its candidates.
+        e if munarium_store_pg::search_deadline::is_refused(e) => {
+            munarium_store_pg::search_deadline::left_at_least(std::time::Duration::from_nanos(1))
+                .then_some("binding_timeout")
+        }
         // ClearView I1: an enrolled member whose required inference stage
         // could not run is unavailable to an explicit-policy read; it never
         // contributes an unapproved fallback.
@@ -762,6 +768,17 @@ pub(crate) fn coverage_notice(coverage: &dto::TurnCoverageDto) -> Option<String>
          only from the evidence above, and say that the answer is partial.\n",
         missing.join(", ")
     ))
+}
+
+/// A member that ran into its own timeout is a gap only while the caller has
+/// time. Whether a turn with such a gap ends after the caller's own deadline,
+/// for example after it waited to be recorded: it then fails as a whole.
+fn gap_outlived_the_caller(coverage: Option<&dto::TurnCoverageDto>) -> bool {
+    coverage.is_some_and(|c| {
+        c.members
+            .iter()
+            .any(|m| m.reason.as_deref() == Some("binding_timeout"))
+    }) && !munarium_store_pg::search_deadline::left_at_least(std::time::Duration::from_nanos(1))
 }
 
 /// What a fan-out knows about its collections.
@@ -2373,6 +2390,9 @@ pub async fn op_turn_covered(
         .retrieval_for(tenant)?
         .assert_sources_readable(&hits.iter().map(|h| h.source_id.clone()).collect::<Vec<_>>())
         .await?;
+    if gap_outlived_the_caller(coverage.as_ref()) {
+        return Err(munarium_store_pg::search_deadline::refused().into());
+    }
     let response = dto::CoveredTurnResponse {
         documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
         filter: req.filter,

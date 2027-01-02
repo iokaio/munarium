@@ -37,6 +37,10 @@ for registry availability, digests and public signing instructions. The detailed
   `inference-stage-unavailable` when Server refuses one of its statements for
   lack of time, or takes the statement's cancellation for the deadline, also
   under `prefer`, and a question over several collections then fails as a whole.
+  Under an explicit `collection_availability` policy a collection that ran into
+  the `timeout_ms` of its own binding, while the caller has time left, is instead
+  reported `unavailable` with the reason `binding_timeout` and contributes
+  nothing, as for a failed inference stage.
   [Details](docs/guides/inference-endpoints.md#search-statements-and-the-deadline)
 
 - A failed automatic vocabulary generation now names the class of its error in

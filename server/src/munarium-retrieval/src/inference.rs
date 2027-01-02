@@ -789,8 +789,9 @@ impl crate::Retrieval {
 
     /// A search statement that met the plan's deadline is recorded against the
     /// collection's stage. The refusal stays the one of the statement, under
-    /// `prefer` too: there is nothing to answer with, and no read of several
-    /// collections may turn it into a gap.
+    /// `prefer` too: there is nothing to answer with. A read of several
+    /// collections with an availability policy reports the collection as a gap
+    /// while the caller's own deadline is not over.
     async fn out_of_time(
         &self,
         plan: &CollectionPlan,

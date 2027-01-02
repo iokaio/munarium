@@ -52,8 +52,9 @@ See [wire compatibility](../reference/wire-compatibility.md#clearview-phase-2-ex
   authorized results of the members that completed and a `coverage` object:
   `policy`, `complete`, `members[]` (`collection`, optional `layer`, `stage`
   `search` or `probe`, `outcome` `complete`, `empty` or `unavailable`, `hits`,
-  and a content-free `reason`: `no_active_index`, `engine_unavailable` or
-  `search_failed`) and `withheld_claims` (`absence`, `exhaustive_coverage`
+  and a content-free `reason`: `no_active_index`, `engine_unavailable`,
+  `search_failed`, `inference_unavailable` or `binding_timeout`) and
+  `withheld_claims` (`absence`, `exhaustive_coverage`
   while any member is unavailable). Only collections the session can see
   appear; a hidden collection contributes no outcome, name, count or
   diagnostic. A completion over a partial read receives a coverage notice
