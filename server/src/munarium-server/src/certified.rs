@@ -264,6 +264,15 @@ impl Question {
         })
     }
 
+    /// A stored answer with a conflict report serves only callers who ask for
+    /// one, and the reverse. Keys without the option keep their value.
+    pub(crate) fn comparing(mut self, multi_collection: bool) -> Self {
+        if multi_collection {
+            self.key = request_hash(format!("{}/multi_collection", self.key).as_bytes());
+        }
+        self
+    }
+
     fn log_skipped(&self, tenant: &str, limit: Limit) {
         tracing::warn!(
             event.name = crate::logging::CERTIFICATION_SKIPPED,

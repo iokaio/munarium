@@ -196,6 +196,12 @@ produces exactly the v1.4 wire bytes and index ids (COMPAT-T4).
   single-collection receipt is unchanged. Typed gRPC `TurnResponse` gains no
   field (REST-first); `/v1.2/query` over `ServerApiService` carries the JSON
   member as is.
+- **Conflict report of a single question (1.7.3).** The requests of `/v1.2/query`
+  and `/v1.2/answers` accept an optional boolean `multi_collection`, default false.
+  The response has the member `multi_collection` only if it was true. Both
+  operations over `ServerApiService` carry the JSON unchanged. These requests
+  refuse unknown fields, so Servers before 1.7.3 answer `invalid-input`
+  and never a reply without the report.
 - **Provider configuration.** `spec.provider: openai-compatible`,
   `spec.models.rerank`, `spec.inference` (`embedDimensions`, `maxBatch`,
   `maxRequestBytes`, `maxAttempts`, `allowTestBackend`) and

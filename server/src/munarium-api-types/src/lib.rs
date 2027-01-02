@@ -2358,7 +2358,8 @@ pub struct CollectionCitationDto {
     pub index_version: String,
 }
 
-/// Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+/// Half-open UTF-8 byte range in completion.text of a turn or content.answer
+/// of a single question. Only verified labels appear.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AttributedStatementDto {
     pub start: u32,

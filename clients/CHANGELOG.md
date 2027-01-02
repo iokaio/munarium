@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The generated models have `multi_collection` in the requests and replies of
+  collection queries and composed answers. It returns
+  [possible conflicts between collections](README.md#multi-collection-answers)
+  for a single question.
+
 - The OpenAPI models contain the new `QuotaChange` for `PUT /v1/quotas`.
   The model `Change`, which the document named for that request, has the
   fields of a review decision and is now called `ReviewChange`. Rename it

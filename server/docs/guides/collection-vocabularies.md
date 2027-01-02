@@ -273,7 +273,8 @@ The response has `api_version:"1.2"`, `content:{status,answer,citations}`, `refe
 provider/model and token usage. A supported answer has a narrative and at least one exact
 quotation with a citation ID. The [operator limit](../api/rest.md#questions-passages-and-citations)
 defaults to four citations and can rise to 50. The model cannot supply source identities: the server
-constructs references from verified hits and includes only cited IDs. It checks current
+constructs references from verified hits and includes only cited IDs and passages named in a
+conflict report. It checks current
 capability and collection clearance again after completion. Exact-quote validation
 checks provenance; it does not prove every narrative claim is semantically correct.
 
@@ -281,6 +282,10 @@ For answer generation, the model receives the question and passage text with
 request-local IDs (`p1`, `p2`, ...). Caller citation IDs, source paths and hashes
 are kept out of that citation namespace. Server maps checked model citations
 back to the original IDs and rejects unknown IDs or altered quotations.
+
+Add `"multi_collection": true` to attribute each statement to a collection and
+[report possible conflicts](multi-collection.md#ask-a-single-question) between
+collections. `POST /v1.2/query` accepts the same option.
 
 Display `content.answer` once. Group supporting citations below it by the immutable
 source version, retaining distinct passages and separately identified amendments.

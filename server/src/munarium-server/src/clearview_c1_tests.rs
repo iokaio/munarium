@@ -863,3 +863,5 @@ async fn metadata_filter_preserves_retention_refusal_before_recording_a_turn() {
 
 #[path = "multi_collection_turn_tests.rs"]
 mod multi_collection_turn_tests;
+#[path = "query_comparison_tests.rs"]
+mod query_comparison_tests;

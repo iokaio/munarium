@@ -23,6 +23,15 @@ for registry availability, digests and public signing instructions. The detailed
   `public.index_version_replaced`. The primary continues to answer reads that
   the standby cannot serve.
 
+- A single question can now report
+  [possible conflicts between collections](docs/guides/multi-collection.md#ask-a-single-question).
+  Send `"multi_collection": true` to `POST /v1.2/query` or `POST /v1.2/answers`,
+  the same gRPC operations or MCP `ask` with `collections`. The reply names the
+  collection behind each statement and pairs verified quotations. An empty list
+  does not establish agreement. Without the option the prompt and the reply are
+  unchanged. Earlier Servers refuse the field. Accuracy with a real model has not
+  been measured.
+
 - Fact reads with `limit` or `scope_prefix` no longer read every claim of the
   version, so their time no longer grows with it, except for a scope with few
   facts. See [Time of a fact read](docs/api/rest.md#time-of-a-fact-read). After

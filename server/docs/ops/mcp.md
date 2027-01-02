@@ -506,7 +506,7 @@ Use a new operation key when changing the filter.
 |---|---|---|
 | `list` | `query` | Set `kind` to `collections` or `runbooks`. Collections must be active and visible. Runbooks must be allowed by the token and have a visible collection. Runbook results show the latest available version and only visible collection names. Both kinds filter before ordering, counting and paging. Use `limit` up to 100 and reuse `next_cursor` with the same kind and authority. |
 | `search` | `query` | Keyed. Searches one collection through `POST /v1.2/search`. |
-| `ask` | `query` | Keyed, generating. Send `operation_key` alone to recover. For a new call include `operation_key` and optionally `filter`. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
+| `ask` | `query` | Keyed, generating. Send `operation_key` alone to recover. For a new call include `operation_key` and optionally `filter`. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on` and `multi_collection`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
 | `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
@@ -526,6 +526,10 @@ A runbook `ask` with completion can return
 [`completion.multi_collection`](../guides/multi-collection.md). Read the
 same report by ordinal with `get_session`. Access to every named collection
 is checked again before returning the stored report.
+
+An `ask` with `collections` takes an optional boolean `multi_collection` and returns
+[the same report](../guides/multi-collection.md#ask-a-single-question) in
+`multi_collection`. With `runbook` the argument is refused.
 
 Before an MCP turn, transcript read or close, the endpoint checks that the
 session belongs to the caller's uid, that the token's runbook allowlist still

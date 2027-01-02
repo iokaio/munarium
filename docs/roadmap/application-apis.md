@@ -68,7 +68,8 @@ between collections.
 - **Answer.** The answer keeps the evidence of each collection separate.
   Conflicts between collections are reported, never merged silently.
 - **Evaluation.** [Frozen fictional cases](../benchmark/README.md#multi-collection-answers)
-  check the [opt-in report](../../server/docs/guides/multi-collection.md).
+  check the [opt-in report](../../server/docs/guides/multi-collection.md) of
+  runbook turns and of [single questions](../../server/docs/guides/multi-collection.md#ask-a-single-question).
   Accuracy with a real model remains unmeasured.
 
 **Size.** M.

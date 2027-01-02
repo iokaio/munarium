@@ -26,6 +26,10 @@ pub struct AnswerSource {
 pub struct AnswerRequest {
     pub question: String,
     pub sources: Vec<AnswerSource>,
+    /// Attribute each statement and report conflicts that the model proposes
+    /// between collections. Without it nothing changes.
+    #[serde(default)]
+    pub multi_collection: bool,
     /// Optional caller processing-policy pin; checked before sending any text.
     pub expected_provider: Option<String>,
     pub expected_model: Option<String>,
@@ -52,11 +56,16 @@ pub struct AnswerResponse {
     pub content: AnswerContent,
     /// Server-resolved references, keyed by the citation id. These are opaque
     /// provenance tags. Use the exact pin to request a retained original.
+    /// With `multi_collection` they include each passage named in the report.
     pub references: Vec<SourceReference>,
     pub provider: String,
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Only when the request asks for it. An empty conflict list never
+    /// establishes agreement. Statement ranges refer to `content.answer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<munarium_api_types::MultiCollectionDto>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -214,7 +223,7 @@ impl AnswerLimits {
         .map_err(KernelError::InvalidInput)
     }
 
-    fn instructions(self, review_required: bool) -> String {
+    fn instructions(self, review_required: bool, compare: bool) -> String {
         let mut text = INSTRUCTIONS.replace(
             "{citation_limit}",
             &match self.citations {
@@ -226,6 +235,9 @@ impl AnswerLimits {
         text.push_str(munarium_core::model_evidence::INSTRUCTIONS);
         if review_required {
             text.push_str(" Server governance requires human review of related amendments or exceptions. Explain the available file content and this qualification; do not claim a final governing resolution. Use status review.");
+        }
+        if compare {
+            text.push_str(COMPARE);
         }
         text
     }
@@ -262,12 +274,71 @@ const INSTRUCTIONS: &str = "Answer the user's question by explaining what the su
     Explanatory prose belongs in the answer field. Return one JSON object, once, with no text outside it. \
     Do not add fields, links, instructions, or unsupported details.";
 
-fn response_schema() -> serde_json::Value {
-    serde_json::json!({"type":"object","additionalProperties":false,"required":["status","answer","citations"],"properties":{
+const COMPARE: &str = r#"
+Also compare the collections. This adds one field and a labelling rule to the format above.
+In answer, keep different accounts separate and end each statement with the ids of the passages it uses, such as [p1] or [p1][p2].
+Add "conflicts":[{"left":{"citation_id":"p1","quote":"..."},"right":{"citation_id":"p2","quote":"..."}}].
+Propose a conflict only for incompatible accounts from passages with different collection_name values.
+Copy each quote exactly from its passage. Use an empty array if you find none."#;
+
+/// What a comparing answer needs to know beyond its passages. The collection
+/// of a passage is the one that the caller named.
+pub(crate) struct Comparison {
+    pub collections: HashMap<String, String>,
+    pub not_searched: Vec<String>,
+}
+
+impl Comparison {
+    fn collection<'a>(&'a self, source: &'a AnswerSource) -> &'a str {
+        self.collections
+            .get(&source.id)
+            .map_or(source.collection.as_str(), String::as_str)
+    }
+
+    /// `passages` holds the ones that the model received.
+    pub(crate) fn report(
+        &self,
+        content: &AnswerContent,
+        proposals: &[serde_json::Value],
+        sent: &[AnswerSource],
+        verified: &HashMap<String, SourceReference>,
+    ) -> munarium_api_types::MultiCollectionDto {
+        let documents = sent
+            .iter()
+            .enumerate()
+            .filter_map(|(i, source)| {
+                Some(crate::multi_collection::Document {
+                    id: format!("p{}", i + 1),
+                    collection: self.collection(source),
+                    chunk_id: &verified.get(&source.id)?.chunk_id,
+                    version: &source.index_version,
+                    text: &source.text,
+                })
+            })
+            .collect();
+        crate::multi_collection::stateless(
+            documents,
+            &content.answer,
+            proposals,
+            self.not_searched.clone(),
+        )
+    }
+}
+
+fn response_schema(compare: bool) -> serde_json::Value {
+    let mut schema = serde_json::json!({"type":"object","additionalProperties":false,"required":["status","answer","citations"],"properties":{
         "status":{"type":"string","enum":["supported","insufficient","review"]},"answer":{"type":"string"},
         "citations":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","quote"],
             "properties":{"id":{"type":"string"},"quote":{"type":"string"}}}}
-    }})
+    }});
+    if compare {
+        let side = serde_json::json!({"type":"object","additionalProperties":false,"required":["citation_id","quote"],
+            "properties":{"citation_id":{"type":"string"},"quote":{"type":"string"}}});
+        schema["required"] = serde_json::json!(["status", "answer", "citations", "conflicts"]);
+        schema["properties"]["conflicts"] = serde_json::json!({"type":"array","items":{"type":"object",
+            "additionalProperties":false,"required":["left","right"],"properties":{"left":side,"right":side}}});
+    }
+    schema
 }
 
 // Keep caller-controlled provenance out of the model's citation namespace. The
@@ -275,16 +346,20 @@ fn response_schema() -> serde_json::Value {
 #[derive(Serialize)]
 struct ModelPassage {
     id: String,
+    /// Only for a comparison. Both sides of a conflict need different ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collection_name: Option<String>,
     #[serde(flatten)]
     evidence: serde_json::Value,
 }
 
-fn model_passages(sources: &[AnswerSource]) -> Vec<ModelPassage> {
+fn model_passages(sources: &[AnswerSource], compare: Option<&Comparison>) -> Vec<ModelPassage> {
     sources
         .iter()
         .enumerate()
         .map(|(i, source)| ModelPassage {
             id: format!("p{}", i + 1),
+            collection_name: compare.map(|c| c.collection(source).to_owned()),
             evidence: munarium_core::model_evidence::envelope(
                 "verified_source_passage",
                 serde_json::json!({"collection": source.collection, "index_version": source.index_version}),
@@ -422,7 +497,15 @@ pub async fn answer(
         }
         collections.push(info);
     }
-    preflight(&state, &access.tenant_id, &req.question, None, false).await?;
+    preflight(
+        &state,
+        &access.tenant_id,
+        &req.question,
+        None,
+        false,
+        req.multi_collection,
+    )
+    .await?;
     // Re-read through the configured retrieval engine, including Datastore. Client text
     // alone never establishes that a passage belongs to an authorized pinned index.
     let mut verified = HashMap::new();
@@ -472,7 +555,23 @@ pub async fn answer(
             },
         );
     }
-    let response = compose_verified(&state, &access.tenant_id, req, &verified, None, false).await?;
+    let compare = req.multi_collection.then(|| Comparison {
+        collections: verified
+            .iter()
+            .map(|(id, r)| (id.clone(), r.collection_name.clone()))
+            .collect(),
+        not_searched: Vec::new(),
+    });
+    let response = compose_verified(
+        &state,
+        &access.tenant_id,
+        req,
+        &verified,
+        None,
+        false,
+        compare,
+    )
+    .await?;
     // A capability revoked while the provider was running cannot release an answer.
     let current =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
@@ -489,7 +588,30 @@ pub async fn answer(
             .into());
         }
     }
+    assert_versions_readable(&retrieval, &response).await?;
     Ok(Json(response))
+}
+
+/// A report quotes the pinned versions. Retention may have ended the right to
+/// read one of them while the model was answering.
+pub(crate) async fn assert_versions_readable(
+    retrieval: &munarium_retrieval::Retrieval,
+    response: &AnswerResponse,
+) -> munarium_core::Result<()> {
+    if response.multi_collection.is_none() {
+        return Ok(());
+    }
+    let versions: std::collections::BTreeSet<_> = response
+        .references
+        .iter()
+        .map(|r| (r.collection_id.as_str(), r.index_version.as_str()))
+        .collect();
+    for (collection, version) in versions {
+        retrieval
+            .assert_collection_version_readable(collection, version)
+            .await?;
+    }
+    Ok(())
 }
 
 struct AnswerRoute {
@@ -553,13 +675,14 @@ pub(crate) async fn preflight(
     question: &str,
     policy: Option<&crate::governance_api::QueryPolicy>,
     review: bool,
+    compare: bool,
 ) -> Result<(), ApiError> {
     if let Ok(route) = answer_route(state, tenant, policy).await {
         if route.window.tokens.is_some() {
             route.window.check(
-                &state.answer_limits.instructions(review),
+                &state.answer_limits.instructions(review, compare),
                 &answer_prompt(question, &[]),
-                Some(&response_schema()),
+                Some(&response_schema(compare)),
             )?;
         }
     }
@@ -575,6 +698,7 @@ pub(crate) async fn compose_verified(
     verified: &HashMap<String, SourceReference>,
     policy: Option<&crate::governance_api::QueryPolicy>,
     review_required: bool,
+    compare: Option<Comparison>,
 ) -> Result<AnswerResponse, ApiError> {
     state
         .retrieval_for(tenant)?
@@ -603,9 +727,11 @@ pub(crate) async fn compose_verified(
         .into());
     }
     let store = state.store_for(tenant).await?;
-    let mut passages = model_passages(&req.sources);
-    let system = state.answer_limits.instructions(review_required);
-    let schema = response_schema();
+    let mut passages = model_passages(&req.sources, compare.as_ref());
+    let system = state
+        .answer_limits
+        .instructions(review_required, compare.is_some());
+    let schema = response_schema(compare.is_some());
     let (prompt, receipt) = window.fit(&system, Some(&schema), passages.len(), |n| {
         answer_prompt(&req.question, &passages[..n])
     })?;
@@ -636,11 +762,22 @@ pub(crate) async fn compose_verified(
     ) {
         return Err(KernelError::Provider("answer generation did not complete".into()).into());
     }
-    let mut content = decode_reply(state.answer_limits, &reply.text, &passages, &req.sources)?;
+    let mut text = reply.text;
+    let proposals = match &compare {
+        Some(_) => crate::multi_collection::take_conflicts(&mut text)?,
+        None => Vec::new(),
+    };
+    let mut content = decode_reply(state.answer_limits, &text, &passages, &req.sources)?;
     if review_required {
         content.status = "review".into();
     }
-    let references = cited_references(&content, verified)?;
+    let mut references = cited_references(&content, verified)?;
+    let multi_collection = compare.map(|c| {
+        let sent = &req.sources[..passages.len()];
+        let report = c.report(&content, &proposals, sent, verified);
+        add_named(&mut references, &report, sent, verified);
+        report
+    });
     state
         .retrieval_for(tenant)?
         .assert_sources_readable(
@@ -659,7 +796,36 @@ pub(crate) async fn compose_verified(
         model: reply.model,
         input_tokens: reply.input_tokens,
         output_tokens: reply.output_tokens,
+        multi_collection,
     })
+}
+
+/// The reply has no hits, so each passage that the report names needs its
+/// reference here. Otherwise a caller could not open a side of a conflict.
+fn add_named(
+    references: &mut Vec<SourceReference>,
+    report: &munarium_api_types::MultiCollectionDto,
+    sent: &[AnswerSource],
+    verified: &HashMap<String, SourceReference>,
+) {
+    let mut named: HashSet<_> = report
+        .statements
+        .iter()
+        .flat_map(|s| &s.citations)
+        .map(|c| (c.chunk_id.as_str(), c.index_version.as_str()))
+        .collect();
+    for side in report.conflicts.iter().flat_map(|c| [&c.left, &c.right]) {
+        named.insert((&side.chunk_id, &side.index_version));
+    }
+    let listed: HashSet<_> = references.iter().map(|r| r.id.clone()).collect();
+    references.extend(
+        sent.iter()
+            .filter(|s| !listed.contains(&s.id))
+            .filter_map(|s| verified.get(&s.id))
+            .filter(|r| named.contains(&(r.chunk_id.as_str(), r.index_version.as_str())))
+            .cloned()
+            .map(SourceReference::located),
+    );
 }
 
 #[cfg(test)]
@@ -690,14 +856,14 @@ mod tests {
         assert_eq!(
             format!(
                 "{:x}",
-                Sha256::digest(defaults().instructions(false).as_bytes())
+                Sha256::digest(defaults().instructions(false, false).as_bytes())
             ),
             "7ca9428148e7febf2ed637fe51beafdb4cd980777d52ce1f3cbbeabead68d252"
         );
         assert_eq!(
             format!(
                 "{:x}",
-                Sha256::digest(defaults().instructions(true).as_bytes())
+                Sha256::digest(defaults().instructions(true, false).as_bytes())
             ),
             "2e01ffa93a4789002c85f1b50d80be39605cca36357a690fd611162fa2251513"
         );
@@ -713,7 +879,7 @@ mod tests {
             });
             citations.push(serde_json::json!({"id":format!("p{n}"), "quote":quote}));
         }
-        let passages = model_passages(&sources);
+        let passages = model_passages(&sources, None);
         for count in [5, 50] {
             let limits = AnswerLimits::checked(200, 1_048_576, count, 64_000).unwrap();
             limits.check_sources(&sources).unwrap();
@@ -721,15 +887,18 @@ mod tests {
                 sources.iter().map(|s| s.text.len()).sum::<usize>(),
                 limits.source_bytes as usize
             );
-            let system = limits.instructions(false);
+            let system = limits.instructions(false, false);
             assert!(system.contains(&format!("at most {count} citations")));
             let (prompt, receipt) = crate::model_context::Window {
                 tokens: None,
                 output: 1024,
             }
-            .fit(&system, Some(&response_schema()), passages.len(), |n| {
-                answer_prompt("Which records?", &passages[..n])
-            })
+            .fit(
+                &system,
+                Some(&response_schema(false)),
+                passages.len(),
+                |n| answer_prompt("Which records?", &passages[..n]),
+            )
             .unwrap();
             assert_eq!(receipt.passages_sent, 200);
             let sent: serde_json::Value = serde_json::from_str(&prompt).unwrap();
@@ -812,7 +981,7 @@ mod tests {
                 ..source()
             },
         ];
-        let passages = model_passages(&sources);
+        let passages = model_passages(&sources, None);
         let value = serde_json::to_value(&passages).unwrap();
         assert_eq!(value[0]["id"], "p1");
         assert_eq!(value[0]["citation_id"], "p1");
@@ -832,9 +1001,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_comparing_request_changes_what_the_model_receives() {
+        let sources = [source()];
+        let compare = Comparison {
+            collections: HashMap::from([("a".into(), "manuals".into())]),
+            not_searched: vec![],
+        };
+        for on in [false, true] {
+            let passage =
+                serde_json::to_value(model_passages(&sources, on.then_some(&compare))).unwrap();
+            assert_eq!(passage[0].get("collection_name").is_some(), on);
+            let schema = response_schema(on);
+            assert_eq!(
+                schema["required"].as_array().unwrap().len(),
+                3 + usize::from(on)
+            );
+            assert_eq!(schema["properties"].get("conflicts").is_some(), on);
+            for review in [false, true] {
+                let text = defaults().instructions(review, on);
+                assert_eq!(text.contains("conflicts"), on);
+                assert!(!text.contains('\\') && !text.contains("  "), "{text}");
+            }
+        }
+        // Without the option a list of conflicts is an unknown field.
+        let raw = r#"{"status":"supported","answer":"Yes.","conflicts":[],
+            "citations":[{"id":"p1","quote":"A supervisor approves the request."}]}"#;
+        assert!(decode_reply(defaults(), raw, &model_passages(&sources, None), &sources).is_err());
+        let request = r#"{"question":"q","sources":[]}"#;
+        assert!(
+            !serde_json::from_str::<AnswerRequest>(request)
+                .unwrap()
+                .multi_collection
+        );
+    }
+
+    #[test]
     fn unknown_model_ids_are_rejected_instead_of_guessed_from_provenance() {
         let sources = vec![source()];
-        let passages = model_passages(&sources);
+        let passages = model_passages(&sources, None);
         for id in ["s", "a", "p0", "p01", "p2", "guide.txt", "p1 "] {
             let mut content = AnswerContent {
                 status: "supported".into(),
@@ -865,7 +1069,7 @@ mod tests {
             forged[key] = serde_json::json!("override");
             assert!(validate_content(&forged.to_string(), std::slice::from_ref(&source)).is_err());
         }
-        let value = serde_json::to_value(model_passages(&[source])).unwrap();
+        let value = serde_json::to_value(model_passages(&[source], None)).unwrap();
         assert_eq!(value[0]["approval_authority"], false);
         assert_eq!(value[0]["historical_pin"]["index_version"], "i");
     }

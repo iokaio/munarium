@@ -34,6 +34,9 @@ See [wire compatibility](../reference/wire-compatibility.md#clearview-phase-2-ex
   [`completion.multi_collection`](../guides/multi-collection.md) to completed
   answers and their transcripts. It identifies cited collections, unsearched
   visible collections and pairs of verified quotations. The list is never exhaustive.
+  Since 1.7.3 `POST /v1.2/query` and `POST /v1.2/answers` accept
+  [`multi_collection: true`](../guides/multi-collection.md#ask-a-single-question)
+  and return the same report in `multi_collection`.
 - A completing turn can return [`completion.statement_support`](../guides/statement-support.md#read-the-receipt)
   when its pinned runbook opts in. A strict refusal returns HTTP 424
   `statement-support-refused` or a terminal SSE `error`. No new request field is needed.

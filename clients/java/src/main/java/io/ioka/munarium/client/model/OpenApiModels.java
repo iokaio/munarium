@@ -103,6 +103,7 @@ public final class OpenApiModels {
     public record AnswerRequest(
             @JsonProperty("expected_model") String expectedModel,
             @JsonProperty("expected_provider") String expectedProvider,
+            @JsonProperty("multi_collection") Boolean multiCollection,
             @JsonProperty("question") String question,
             @JsonProperty("sources") List<AnswerSource> sources) {}
 
@@ -113,6 +114,7 @@ public final class OpenApiModels {
             @JsonProperty("input_tokens") BigInteger inputTokens,
             @JsonProperty("model") String model,
             @JsonProperty("model_context") ModelContextDto modelContext,
+            @JsonProperty("multi_collection") MultiCollectionDto multiCollection,
             @JsonProperty("output_tokens") BigInteger outputTokens,
             @JsonProperty("provider") String provider,
             @JsonProperty("references") List<SourceReference> references) {
@@ -716,6 +718,7 @@ public final class OpenApiModels {
             @JsonProperty("decline_certified") Boolean declineCertified,
             @JsonProperty("effective_on") String effectiveOn,
             @JsonProperty("filter") JsonNode filter,
+            @JsonProperty("multi_collection") Boolean multiCollection,
             @JsonProperty("question") String question) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -731,6 +734,7 @@ public final class OpenApiModels {
             @JsonProperty("input_tokens") BigInteger inputTokens,
             @JsonProperty("model") String model,
             @JsonProperty("model_context") ModelContextDto modelContext,
+            @JsonProperty("multi_collection") MultiCollectionDto multiCollection,
             @JsonProperty("output_tokens") BigInteger outputTokens,
             @JsonProperty("provider") String provider,
             @JsonProperty("references") List<SourceReference> references,

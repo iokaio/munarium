@@ -89,6 +89,7 @@ public sealed record AnswerRequest
 {
     [JsonPropertyName("expected_model")] public string? ExpectedModel { get; init; }
     [JsonPropertyName("expected_provider")] public string? ExpectedProvider { get; init; }
+    [JsonPropertyName("multi_collection")] public bool? MultiCollection { get; init; }
     [JsonPropertyName("question")] public required string Question { get; init; }
     [JsonPropertyName("sources")] public required List<AnswerSource> Sources { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
@@ -101,6 +102,7 @@ public sealed record AnswerResponse
     [JsonPropertyName("input_tokens")] public required ulong InputTokens { get; init; }
     [JsonPropertyName("model")] public required string Model { get; init; }
     [JsonPropertyName("model_context")] public ModelContextDto? ModelContext { get; init; }
+    [JsonPropertyName("multi_collection")] public MultiCollectionDto? MultiCollection { get; init; }
     [JsonPropertyName("output_tokens")] public required ulong OutputTokens { get; init; }
     [JsonPropertyName("provider")] public required string Provider { get; init; }
     [JsonPropertyName("references")] public required List<SourceReference> References { get; init; }
@@ -705,6 +707,7 @@ public sealed record CollectionQuery
     [JsonPropertyName("decline_certified")] public bool? DeclineCertified { get; init; }
     [JsonPropertyName("effective_on")] public string? EffectiveOn { get; init; }
     [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
+    [JsonPropertyName("multi_collection")] public bool? MultiCollection { get; init; }
     [JsonPropertyName("question")] public required string Question { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
@@ -722,6 +725,7 @@ public sealed record CollectionQueryResponse
     [JsonPropertyName("input_tokens")] public required ulong InputTokens { get; init; }
     [JsonPropertyName("model")] public required string Model { get; init; }
     [JsonPropertyName("model_context")] public ModelContextDto? ModelContext { get; init; }
+    [JsonPropertyName("multi_collection")] public MultiCollectionDto? MultiCollection { get; init; }
     [JsonPropertyName("output_tokens")] public required ulong OutputTokens { get; init; }
     [JsonPropertyName("provider")] public required string Provider { get; init; }
     [JsonPropertyName("references")] public required List<SourceReference> References { get; init; }

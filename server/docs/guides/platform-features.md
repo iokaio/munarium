@@ -165,7 +165,8 @@ Key spec decisions:
   its token budgets (§7): declare it when a reasoning-always-on model
   serves the runbook, since hidden reasoning spends the same ceiling.
   Set [`multiCollection: true`](multi-collection.md) to attribute statements
-  and report model-proposed conflicts with verified quotations.
+  and report model-proposed conflicts with verified quotations. A
+  [single question](multi-collection.md#ask-a-single-question) needs no runbook for that.
 - **`execution:`** (optional, default `{ order: stepMajor }`) decides how the
   plan is flattened across collections, which is really a decision about how
   much work one HTTP request carries. Only `cutover` can pause a run, so

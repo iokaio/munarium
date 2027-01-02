@@ -149,20 +149,14 @@ fn multi_collection_limits_and_plain_answer() {
     assert_eq!(plain, "No citation.");
     assert!(extract(&mut "a".repeat(Limit::ComparisonBytes.max() as usize + 1)).is_err());
     let quote = "x".repeat(Limit::ComparisonQuote.max() as usize + 1);
-    let hit = dto::TurnHitDto {
-        collection: "a".into(),
-        chunk_id: "c".into(),
-        source_id: "s".into(),
-        source_path: "path".into(),
-        source_content_hash: "hash".into(),
-        text: quote.clone(),
-        score: 1.,
-    };
     let docs = BTreeMap::from([(
         "a/c".to_string(),
         Document {
-            hit: &hit,
+            id: "a/c".into(),
+            collection: "a",
+            chunk_id: "c",
             version: "v",
+            text: &quote,
         },
     )]);
     assert!(side(&json!({"citation_id":"a/c","quote":quote}), &docs).is_none());
@@ -185,4 +179,90 @@ fn comparison_reply_byte_boundary() {
         detail,
         "session.comparison_bytes limit 262144 bytes, received 262145 (fixed in Server)"
     );
+}
+
+/// The frozen cases again, as a single question sees them: the passages have
+/// positions instead of names. Every outcome stays, except that a name from
+/// outside is one unverified side, because there is no list of visible names.
+#[test]
+fn frozen_answers_of_a_single_question() {
+    let input: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/benchmark/multi-collection/input.json"
+    ))
+    .unwrap();
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/benchmark/multi-collection/expected.json"
+    ))
+    .unwrap();
+    let served = input["served"].as_array().unwrap();
+    let mut ids = BTreeMap::new();
+    let mut passages = vec![];
+    for hit in input["hits"].as_array().unwrap() {
+        let field = |name: &str| hit[name].as_str().unwrap();
+        let old = format!("{}/{}", field("collection"), field("chunk_id"));
+        if served.contains(&json!(old)) {
+            let id = format!("p{}", passages.len() + 1);
+            ids.insert(old, id.clone());
+            passages.push(Document {
+                id,
+                collection: field("collection"),
+                chunk_id: field("chunk_id"),
+                version: field("index_version"),
+                text: field("text"),
+            });
+        }
+    }
+    let rename = |text: &str| {
+        ids.iter()
+            .fold(text.to_owned(), |t, (old, new)| t.replace(old, new))
+    };
+    let answer = rename(input["answer"].as_str().unwrap());
+    for proposal in input["proposals"].as_array().unwrap() {
+        let case = proposal["case"].as_str().unwrap();
+        let mut pair = proposal.clone();
+        for key in ["left", "right"] {
+            pair[key]["citation_id"] = json!(rename(pair[key]["citation_id"].as_str().unwrap()));
+        }
+        let mut reply =
+            json!({"status":"review","answer":answer,"citations":[],"conflicts":[pair]})
+                .to_string();
+        let pairs = take_conflicts(&mut reply).unwrap();
+        assert!(!reply.contains("conflicts"));
+        let report = stateless(passages.clone(), &answer, &pairs, vec![]);
+        let value = serde_json::to_value(&report).unwrap();
+        for key in ["compared", "not_searched", "partial", "exhaustive"] {
+            assert_eq!(value[key], expected[key], "{case}: {key}");
+        }
+        let collections: Vec<Vec<_>> = report
+            .statements
+            .iter()
+            .map(|s| s.citations.iter().map(|c| &c.collection).collect())
+            .collect();
+        assert_eq!(json!(collections), expected["statement_collections"]);
+        let outcome = match case {
+            "unknown" => "unverified",
+            _ => expected["outcomes"][case].as_str().unwrap(),
+        };
+        let found = (report.unverified, report.conflicts.len());
+        let wanted = match outcome {
+            "conflict" => (0, 1),
+            "unverified" => (1, 0),
+            _ => (0, 0),
+        };
+        assert_eq!(found, wanted, "{case}");
+    }
+    let gap = stateless(vec![], "Nothing was found.", &[], vec!["vacant".into()]);
+    assert!(gap.partial && !gap.exhaustive && gap.compared.is_empty());
+}
+
+#[test]
+fn a_structured_reply_needs_its_list_of_conflicts() {
+    for reply in [
+        r#"{"status":"supported","answer":"A.","citations":[]}"#,
+        r#"{"status":"supported","answer":"A.","citations":[],"conflicts":null}"#,
+    ] {
+        assert!(take_conflicts(&mut reply.to_string()).is_err(), "{reply}");
+    }
+    let mut long = "a".repeat(Limit::ComparisonBytes.max() as usize + 1);
+    assert!(take_conflicts(&mut long).is_err());
 }

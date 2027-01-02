@@ -100,7 +100,9 @@ same text as the REST header.
 [REST response fields](rest.md#questions-passages-and-citations) in their JSON
 bodies. For a typed session turn, read `TurnResponse.shortened_stages` and
 `TurnCompletion.model_context` (field 10). Older servers omit this field.
-Field 9 remains `TurnCompletion.multi_collection`.
+Field 9 remains `TurnCompletion.multi_collection`. `QueryCollections` and
+`ComposeAnswer` accept [`multi_collection`](../guides/multi-collection.md#ask-a-single-question)
+in their JSON request and return the report in their JSON reply.
 An absent `window_tokens` means the window is unknown.
 
 For [report pages](rest.md#report-pages), put `limit` and `cursor` in

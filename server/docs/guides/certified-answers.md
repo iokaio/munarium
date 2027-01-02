@@ -73,7 +73,8 @@ The `certified-question/1` rule applies Unicode NFC, removes outer whitespace,
 joins each internal whitespace run with one space, folds case and drops
 one final ASCII `?` or `.`. “WHO approves purchase orders.” matches the
 example. “Who approves 2 purchase orders?” does not. Tenant, application,
-collection set, filter and version must match. A session also needs the same
+collection set, filter, [conflict report option](multi-collection.md#ask-a-single-question)
+and version must match. A session also needs the same
 research profile, availability policy and pinned runbook. Later turns always run normally.
 
 A miss, unavailable evidence or insufficient clearance follows ordinary

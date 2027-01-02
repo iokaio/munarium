@@ -122,6 +122,8 @@ pub struct AnswerRequest {
     pub expected_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<bool>,
     pub question: String,
     pub sources: Vec<AnswerSource>,
     #[serde(flatten)]
@@ -136,6 +138,8 @@ pub struct AnswerResponse {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_context: Option<ModelContextDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<MultiCollectionDto>,
     pub output_tokens: u64,
     pub provider: String,
     pub references: Vec<SourceReference>,
@@ -903,6 +907,8 @@ pub struct CollectionQuery {
     pub effective_on: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<bool>,
     pub question: String,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
@@ -926,6 +932,8 @@ pub struct CollectionQueryResponse {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_context: Option<ModelContextDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<MultiCollectionDto>,
     pub output_tokens: u64,
     pub provider: String,
     pub references: Vec<SourceReference>,

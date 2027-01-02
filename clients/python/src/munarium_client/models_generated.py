@@ -97,6 +97,7 @@ class AnswerPage(_Model):
 class AnswerRequest(_Model):
     expected_model: str | None = None
     expected_provider: str | None = None
+    multi_collection: bool | None = None
     question: str
     sources: list[AnswerSource]
 
@@ -107,6 +108,7 @@ class AnswerResponse(_Model):
     input_tokens: UInt64
     model: str
     model_context: ModelContextDto | None = None
+    multi_collection: MultiCollectionDto | None = None
     output_tokens: UInt64
     provider: str
     references: list[SourceReference]
@@ -593,6 +595,7 @@ class CollectionQuery(_Model):
     decline_certified: bool | None = None
     effective_on: str | None = None
     filter: Any | None = None
+    multi_collection: bool | None = None
     question: str
 
 
@@ -608,6 +611,7 @@ class CollectionQueryResponse(_Model):
     input_tokens: UInt64
     model: str
     model_context: ModelContextDto | None = None
+    multi_collection: MultiCollectionDto | None = None
     output_tokens: UInt64
     provider: str
     references: list[SourceReference]

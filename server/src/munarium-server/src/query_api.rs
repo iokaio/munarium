@@ -37,6 +37,10 @@ pub struct CollectionQuery {
     pub collections: Vec<String>,
     /// Governing business date; defaults to today. It is not a caller version pin.
     pub effective_on: Option<String>,
+    /// Attribute each statement and report conflicts that the model proposes
+    /// between the named collections. Without it nothing changes.
+    #[serde(default)]
+    pub multi_collection: bool,
 }
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CollectionQueryResponse {
@@ -213,6 +217,7 @@ fn no_answer(status: &str) -> AnswerResponse {
         model: String::new(),
         input_tokens: 0,
         output_tokens: 0,
+        multi_collection: None,
     }
 }
 fn unavailable() -> ApiError {
@@ -441,6 +446,7 @@ pub async fn query_collections(
             None,
         )
         .await
+        .map(|q| q.comparing(req.multi_collection))
     } else {
         None
     };
@@ -464,6 +470,7 @@ pub async fn query_collections(
         &req.question,
         Some(&query_policy),
         decisions_require_review,
+        req.multi_collection,
     )
     .await?;
     // Every pool prepares the request's question; the reranker scores
@@ -696,12 +703,40 @@ pub async fn query_collections(
     }
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
     let sent = certification.as_ref().map(|_| sources.clone());
+    // The unit is the collection that the caller named. A governed one holds
+    // each publication in a member of its own.
+    let compare = req.multi_collection.then(|| {
+        let names: HashMap<&str, &str> = snapshots
+            .iter()
+            .map(|s| (s.info.id.as_str(), s.info.name.as_str()))
+            .collect();
+        let searched: HashSet<&str> = results.iter().map(|(t, _)| t.parent.as_str()).collect();
+        let mut not_searched: Vec<_> = snapshots
+            .iter()
+            .filter(|s| !searched.contains(s.info.id.as_str()))
+            .map(|s| s.info.name.clone())
+            .collect();
+        not_searched.sort();
+        crate::answers_api::Comparison {
+            collections: references
+                .values()
+                .map(|r| {
+                    let parent = r.parent_collection_id.as_ref().unwrap_or(&r.collection_id);
+                    let name = names.get(parent.as_str()).copied();
+                    (r.id.clone(), name.unwrap_or(&r.collection_name).to_owned())
+                })
+                .collect(),
+            not_searched,
+        }
+    });
     let answer = if sources.is_empty() {
-        no_answer(if decisions_require_review {
+        let mut answer = no_answer(if decisions_require_review {
             "review"
         } else {
             "insufficient"
-        })
+        });
+        answer.multi_collection = compare.map(|c| c.report(&answer.content, &[], &[], &references));
+        answer
     } else {
         crate::answers_api::compose_verified(
             &state,
@@ -709,16 +744,19 @@ pub async fn query_collections(
             AnswerRequest {
                 question: req.question,
                 sources,
+                multi_collection: req.multi_collection,
                 expected_provider: None,
                 expected_model: None,
             },
             &references,
             Some(&query_policy),
             decisions_require_review,
+            compare,
         )
         .await?
     };
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
+    crate::answers_api::assert_versions_readable(&retrieval, &answer).await?;
     let reply = CollectionQueryResponse {
         certification: None,
         shortened_stages,
@@ -746,7 +784,13 @@ pub async fn query_collections(
     if let (Some(q), Some(sources), Some(receipt)) =
         (certification, sent, reply.answer.model_context.as_ref())
     {
-        if reply.answer.content.status == "supported" {
+        // As for a turn, a report with a gap is no candidate for reuse.
+        let complete = reply
+            .answer
+            .multi_collection
+            .as_ref()
+            .is_none_or(|m| !m.partial && m.unverified == 0);
+        if complete && reply.answer.content.status == "supported" {
             if let Some(pins) =
                 crate::certified::Pins::query(&sources, &references, receipt.passages_sent as usize)
             {

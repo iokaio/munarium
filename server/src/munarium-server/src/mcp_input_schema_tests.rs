@@ -46,7 +46,8 @@ fn ask_field_combinations_are_enforced_before_dispatch() {
             "operation_key":{"id":"one-operation-key","expires_at":"2030-01-01T00:00:00Z"},
             "collections":["a"],"question":"q","effective_on":"2026-01-01",
             "runbook":"r","query":"q","session_id":"s","top_k":1,
-            "complete":true,"research_profile":"p","filter":{"media_types":["text/plain"]}
+            "complete":true,"research_profile":"p","filter":{"media_types":["text/plain"]},
+            "multi_collection":true
         }),
         |args| {
             let recover = args.len() == 1;
@@ -58,7 +59,10 @@ fn ask_field_combinations_are_enforced_before_dispatch() {
                             || optional.contains(&k.as_str())
                     })
             };
-            let collections = matches(["collections", "question"], &["effective_on", "filter"]);
+            let collections = matches(
+                ["collections", "question"],
+                &["effective_on", "filter", "multi_collection"],
+            );
             let runbook = matches(
                 ["runbook", "query"],
                 &[
@@ -75,9 +79,9 @@ fn ask_field_combinations_are_enforced_before_dispatch() {
                 Form::Execute(_) => plan(spec, args).map(|_| false),
                 Form::Read => panic!("ask requires a key"),
             });
-            // The 1.6 listing had the same forms without filter. Check every
+            // The 1.6 listing had the same forms without the later fields. Check every
             // subset of its ten fields, including key-only receipt recovery.
-            if !args.contains_key("filter") {
+            if !args.contains_key("filter") && !args.contains_key("multi_collection") {
                 legacy.0 += 1;
                 legacy.1 += usize::from(checked.is_ok());
             }
@@ -97,7 +101,26 @@ fn ask_field_combinations_are_enforced_before_dispatch() {
         },
     );
     assert_eq!(legacy, (1024, 1 + 2 + 16));
-    assert_eq!(accepted, 1 + 4 + 32);
+    assert_eq!(accepted, 1 + 8 + 32);
+}
+
+#[test]
+fn ask_passes_the_comparison_to_the_question_only() {
+    let spec = find("ask").unwrap();
+    let args = |v: Value| v.as_object().unwrap().clone();
+    let base = json!({"collections":["a","b"],"question":"q"});
+    let body = |v: &Value| plan(spec, &args(v.clone())).map(|p| p.body.unwrap());
+    assert!(body(&base).unwrap().get("multi_collection").is_none());
+    for on in [false, true] {
+        let mut wanted = base.clone();
+        wanted["multi_collection"] = json!(on);
+        assert_eq!(body(&wanted).unwrap()["multi_collection"], on);
+    }
+    let mut wrong = base;
+    wrong["multi_collection"] = json!("yes");
+    assert!(body(&wrong).is_err());
+    let turn = json!({"runbook":"r","query":"q","multi_collection":true});
+    assert!(body(&turn).is_err(), "the runbook version decides");
 }
 
 #[test]
@@ -148,6 +171,7 @@ fn fields_describe_the_supported_argument_forms() {
         ("collections", "question"),
         ("question", "collections"),
         ("effective_on", "collections"),
+        ("multi_collection", "collections"),
         ("runbook", "query"),
         ("query", "runbook"),
         ("top_k", "runbook"),

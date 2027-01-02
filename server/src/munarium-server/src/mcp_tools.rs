@@ -438,6 +438,7 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
                 json!({"type": "string", "format": "date"}),
                 false,
             ),
+            ("multi_collection", json!({"type": "boolean"}), false),
             ("runbook", string(256), false),
             ("session_id", string(256), false),
             (
@@ -528,6 +529,10 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
                 ),
                 ("question", "Required with collections only."),
                 ("effective_on", "Optional with collections only."),
+                (
+                    "multi_collection",
+                    "Optional with collections only. Set true to attribute statements and report possible conflicts between the collections. An empty list does not establish agreement.",
+                ),
                 (
                     "runbook",
                     "For a session turn, supply runbook and query. Omit collections and question.",
@@ -833,12 +838,21 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             if let Some(d) = get_date(a, "effective_on")? {
                 request["effective_on"] = json!(d);
             }
+            match a.get("multi_collection") {
+                None => {}
+                Some(Value::Bool(b)) => request["multi_collection"] = json!(b),
+                Some(_) => return Err(bad("multi_collection must be a boolean")),
+            }
             resources = json!({"collections": names});
             body = Some(request);
             Action::AskCollections
         }
         "ask" => {
-            reject_fields(a, &["question", "effective_on"], "ask with runbook")?;
+            reject_fields(
+                a,
+                &["question", "effective_on", "multi_collection"],
+                "ask with runbook",
+            )?;
             let runbook = get_str(a, "runbook", 256, true)?.unwrap_or_default();
             let id = get_str(a, "session_id", 256, false)?;
             let turn = question(a, "query")?;

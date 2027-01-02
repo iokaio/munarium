@@ -14,6 +14,26 @@ Return one JSON object {"answer":"...","conflicts":[{"left":{"citation_id":"coll
 In answer, keep different accounts separate. Cite each statement with [citation_id] for each document used.
 Propose a conflict only for incompatible accounts from different collections. Copy each quote exactly from that document_hit. Use an empty array if you find none."#;
 
+/// The proposals of a structured reply, which keeps its other fields for the
+/// checks of an ordinary answer.
+pub(crate) fn take_conflicts(text: &mut String) -> Result<Vec<Value>> {
+    Limit::ComparisonBytes
+        .check(text.len() as u64)
+        .map_err(KernelError::Provider)?;
+    let Ok(Value::Object(mut reply)) = serde_json::from_str::<Value>(text) else {
+        return Ok(vec![]);
+    };
+    let conflicts = reply.remove("conflicts");
+    *text = Value::Object(reply).to_string();
+    match conflicts {
+        Some(Value::Array(pairs)) => Ok(pairs),
+        // Without the list nobody may read the report as a comparison.
+        _ => Err(KernelError::Provider(
+            "answer response has no list of conflicts".into(),
+        )),
+    }
+}
+
 /// Keep the side channel out of the narrative, verification loop and audit.
 /// Plain answers still get attribution. Never infer a pair from prose.
 pub(crate) fn extract(text: &mut String) -> Result<Vec<Value>> {
@@ -45,17 +65,22 @@ pub(crate) fn extract(text: &mut String) -> Result<Vec<Value>> {
         .unwrap_or_default())
 }
 
-#[derive(Clone, Copy)]
-struct Document<'a> {
-    hit: &'a dto::TurnHitDto,
-    version: &'a str,
+/// One passage that the model received. `id` is its citation ID. A statement
+/// may use another unambiguous label, a side of a conflict only the ID.
+#[derive(Clone)]
+pub(crate) struct Document<'a> {
+    pub id: String,
+    pub collection: &'a str,
+    pub chunk_id: &'a str,
+    pub version: &'a str,
+    pub text: &'a str,
 }
 
 impl Document<'_> {
-    fn citation(self) -> dto::CollectionCitationDto {
+    fn citation(&self) -> dto::CollectionCitationDto {
         dto::CollectionCitationDto {
-            collection: self.hit.collection.clone(),
-            chunk_id: self.hit.chunk_id.clone(),
+            collection: self.collection.into(),
+            chunk_id: self.chunk_id.into(),
             index_version: self.version.into(),
         }
     }
@@ -110,27 +135,34 @@ fn documents<'a>(
         .into_iter()
         .filter_map(|(label, hit)| {
             let hit = hit?;
-            let version = (*pins.get(&format!("{}/{}", hit.collection, hit.chunk_id))?)?;
-            Some((label, Document { hit, version }))
+            let id = format!("{}/{}", hit.collection, hit.chunk_id);
+            let version = (*pins.get(&id)?)?;
+            let document = Document {
+                id,
+                collection: &hit.collection,
+                chunk_id: &hit.chunk_id,
+                version,
+                text: &hit.text,
+            };
+            Some((label, document))
         })
         .collect()
 }
 
 fn side(value: &Value, docs: &BTreeMap<String, Document<'_>>) -> Option<dto::ConflictSideDto> {
     let id = value["citation_id"].as_str()?;
-    let doc = *docs.get(id)?;
-    let hit = doc.hit;
+    let doc = docs.get(id)?;
     let quote = value["quote"].as_str()?;
-    if id != format!("{}/{}", hit.collection, hit.chunk_id)
+    if id != doc.id
         || Limit::ComparisonQuote.check(quote.len() as u64).is_err()
         || quote.trim().is_empty()
-        || !hit.text.contains(quote)
+        || !doc.text.contains(quote)
     {
         return None;
     }
     Some(dto::ConflictSideDto {
-        collection: hit.collection.clone(),
-        chunk_id: hit.chunk_id.clone(),
+        collection: doc.collection.into(),
+        chunk_id: doc.chunk_id.into(),
         index_version: doc.version.into(),
         quote: quote.into(),
     })
@@ -148,81 +180,110 @@ pub(crate) struct Evidence<'a> {
 impl Evidence<'_> {
     pub(crate) fn report(&self, answer: &str, proposals: &[Value]) -> dto::MultiCollectionDto {
         let docs = documents(self.context, self.hits, self.envelopes);
-        let compared: BTreeSet<_> = docs.values().map(|d| d.hit.collection.clone()).collect();
         let not_searched: Vec<_> = self
             .visible
             .keys()
             .filter(|name| !self.searched.contains(name))
             .cloned()
             .collect();
-        let mut report = dto::MultiCollectionDto {
-            compared: compared.into_iter().collect(),
-            partial: self.partial || !not_searched.is_empty(),
-            not_searched,
-            exhaustive: false,
-            unverified: 0,
-            statements: vec![],
-            conflicts: vec![],
-        };
-        for span in statement_support::split::split(answer)
-            .into_iter()
-            .filter(|s| s.statement)
-        {
-            let mut citations = vec![];
-            let mut seen = BTreeSet::new();
-            let mut rest = &answer[span.start..span.end];
-            while let Some((_, after)) = rest.split_once('[') {
-                let Some((label, tail)) = after.split_once(']') else {
-                    break;
-                };
-                rest = tail;
-                if let Some(doc) = docs.get(label.trim()) {
-                    if seen.insert((&doc.hit.collection, &doc.hit.chunk_id)) {
-                        citations.push(doc.citation());
-                    }
-                }
-            }
-            report.statements.push(dto::AttributedStatementDto {
-                start: span.start as u32,
-                end: span.end as u32,
-                uncited: citations.is_empty(),
-                citations,
-            });
-        }
+        let partial = self.partial || !not_searched.is_empty();
         // Unknown names and hidden names have exactly the same effect.
         // Neither consumes a comparison slot or contributes to a count.
-        let mut attempts = 0;
-        for pair in proposals {
-            if ["left", "right"].iter().any(|key| {
-                pair[*key]["citation_id"]
-                    .as_str()
-                    .and_then(|id| id.split_once('/'))
-                    .is_some_and(|(name, _)| !self.visible.contains_key(name))
-            }) {
-                continue;
-            }
-            attempts += 1;
-            if Limit::ComparisonPairs.check(attempts).is_err() {
+        let outside = |id: &str| {
+            id.split_once('/')
+                .is_some_and(|(name, _)| !self.visible.contains_key(name))
+        };
+        attribute(&docs, answer, proposals, outside, not_searched, partial)
+    }
+}
+
+/// The report for an answer without a session. The model saw the passages
+/// under their position, `p1` onwards. An ID outside them is one unverified
+/// side, whatever it says, so it tells the caller nothing about other names.
+pub(crate) fn stateless(
+    passages: Vec<Document<'_>>,
+    answer: &str,
+    proposals: &[Value],
+    not_searched: Vec<String>,
+) -> dto::MultiCollectionDto {
+    let docs = passages.into_iter().map(|d| (d.id.clone(), d)).collect();
+    let partial = !not_searched.is_empty();
+    attribute(&docs, answer, proposals, |_| false, not_searched, partial)
+}
+
+/// The same rules for both kinds of question. `outside` names the citation
+/// IDs whose proposal is ignored as a whole.
+fn attribute(
+    docs: &BTreeMap<String, Document<'_>>,
+    answer: &str,
+    proposals: &[Value],
+    outside: impl Fn(&str) -> bool,
+    not_searched: Vec<String>,
+    partial: bool,
+) -> dto::MultiCollectionDto {
+    let compared: BTreeSet<String> = docs.values().map(|d| d.collection.into()).collect();
+    let mut report = dto::MultiCollectionDto {
+        compared: compared.into_iter().collect(),
+        partial,
+        not_searched,
+        exhaustive: false,
+        unverified: 0,
+        statements: vec![],
+        conflicts: vec![],
+    };
+    for span in statement_support::split::split(answer)
+        .into_iter()
+        .filter(|s| s.statement)
+    {
+        let mut citations = vec![];
+        let mut seen = BTreeSet::new();
+        let mut rest = &answer[span.start..span.end];
+        while let Some((_, after)) = rest.split_once('[') {
+            let Some((label, tail)) = after.split_once(']') else {
                 break;
-            }
-            let Some((left, right)) = side(&pair["left"], &docs).zip(side(&pair["right"], &docs))
-            else {
-                report.unverified += 1;
-                continue;
             };
-            if left.collection != right.collection
-                && !left
-                    .quote
-                    .split_whitespace()
-                    .eq(right.quote.split_whitespace())
-            {
-                report
-                    .conflicts
-                    .push(dto::CollectionConflictDto { left, right });
+            rest = tail;
+            if let Some(doc) = docs.get(label.trim()) {
+                if seen.insert((doc.collection, doc.chunk_id)) {
+                    citations.push(doc.citation());
+                }
             }
         }
-        report
+        report.statements.push(dto::AttributedStatementDto {
+            start: span.start as u32,
+            end: span.end as u32,
+            uncited: citations.is_empty(),
+            citations,
+        });
     }
+    let mut attempts = 0;
+    for pair in proposals {
+        if ["left", "right"]
+            .iter()
+            .any(|key| pair[*key]["citation_id"].as_str().is_some_and(&outside))
+        {
+            continue;
+        }
+        attempts += 1;
+        if Limit::ComparisonPairs.check(attempts).is_err() {
+            break;
+        }
+        let Some((left, right)) = side(&pair["left"], docs).zip(side(&pair["right"], docs)) else {
+            report.unverified += 1;
+            continue;
+        };
+        if left.collection != right.collection
+            && !left
+                .quote
+                .split_whitespace()
+                .eq(right.quote.split_whitespace())
+        {
+            report
+                .conflicts
+                .push(dto::CollectionConflictDto { left, right });
+        }
+    }
+    report
 }
 
 pub(crate) fn denied() -> KernelError {

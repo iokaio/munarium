@@ -619,6 +619,12 @@ in .NET or `completion().multiCollection()` in Java. REST and gRPC return
 statement citations and verified pairs of quotations. Older Servers omit
 the report. An empty conflict list cannot establish agreement.
 
+For a [single question](../server/docs/guides/multi-collection.md#ask-a-single-question),
+set `multi_collection` to true in the JSON body of the `query_collections` or
+`compose_answer` operation of `ServerApiClient`, over REST or gRPC.
+The generated models have the field in the request and the report in the response.
+Servers before 1.7.3 refuse the field.
+
 ## Statement support
 
 Runbook authors can [enable statement support](../server/docs/guides/statement-support.md).

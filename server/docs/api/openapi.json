@@ -9160,6 +9160,10 @@
             ],
             "description": "Optional caller processing-policy pin; checked before sending any text."
           },
+          "multi_collection": {
+            "type": "boolean",
+            "description": "Attribute each statement and report conflicts that the model proposes\nbetween collections. Without it nothing changes."
+          },
           "question": {
             "type": "string"
           },
@@ -9209,6 +9213,17 @@
               }
             ]
           },
+          "multi_collection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MultiCollectionDto",
+                "description": "Only when the request asks for it. An empty conflict list never\nestablishes agreement. Statement ranges refer to `content.answer`."
+              }
+            ]
+          },
           "output_tokens": {
             "type": "integer",
             "format": "int64",
@@ -9222,7 +9237,7 @@
             "items": {
               "$ref": "#/components/schemas/SourceReference"
             },
-            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original."
+            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original.\nWith `multi_collection` they include each passage named in the report."
           }
         }
       },
@@ -9875,7 +9890,7 @@
       },
       "AttributedStatementDto": {
         "type": "object",
-        "description": "Half-open UTF-8 byte range in completion.text. Only verified labels appear.",
+        "description": "Half-open UTF-8 byte range in completion.text of a turn or content.answer\nof a single question. Only verified labels appear.",
         "required": [
           "start",
           "end",
@@ -11628,6 +11643,10 @@
               "null"
             ],
             "description": "Optional publication_ids, source_path_prefixes, media_types and an inclusive document_date range. Match any value in each list and all supplied keys."
+          },
+          "multi_collection": {
+            "type": "boolean",
+            "description": "Attribute each statement and report conflicts that the model proposes\nbetween the named collections. Without it nothing changes."
           },
           "question": {
             "type": "string"

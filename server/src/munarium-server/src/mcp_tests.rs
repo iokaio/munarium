@@ -7348,6 +7348,14 @@ fn restore_ask(reply: &Reply, paid: bool, bytes: &mut String) {
     let current = schema.to_string();
     let fields = &mut schema["properties"];
     if paid {
+        // Server 1.7 added this argument. Check all of it, then take it out.
+        assert_eq!(
+            fields.as_object_mut().unwrap().remove("multi_collection"),
+            Some(json!({
+                "type": "boolean",
+                "description": "Optional with collections only. Set true to attribute statements and report possible conflicts between the collections. An empty list does not establish agreement."
+            }))
+        );
         for (name, detail) in [
             (
                 "collections",

@@ -98,7 +98,7 @@ and API references when applying them to a new deployment.
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
 | [guides/lens.md](guides/lens.md) | Semantic search with Lens: deployment, indexing, shadow comparison, enrollment, security and rollback |
 | [Matrix, Server and Lens pilot](../../docs/lab/integration/README.md) | Disposable local materialization and retrieval comparison, with a recorded run and limitations |
-| [guides/multi-collection.md](guides/multi-collection.md) | Attribute statements and compare verified quotations across collections |
+| [guides/multi-collection.md](guides/multi-collection.md) | Attribute statements and compare verified quotations across collections, in a runbook turn or a single question |
 | [guides/statement-support.md](guides/statement-support.md) | Configure and read a runbook turn’s sentence-level support check |
 | [guides/inference-endpoints.md](guides/inference-endpoints.md) | Semantic indexing and reranking through an endpoint such as Munarium Lens, including [endpoint status and bindings in the operator console](guides/inference-endpoints.md#inference-in-the-operator-console), probes, enrollment, and rollback |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
