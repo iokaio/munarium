@@ -64,6 +64,11 @@ for registry availability, digests and public signing instructions. The detailed
   [raw evidence uploads](docs/ops/admission.md#raw-evidence-uploads). For S3 and
   GCS, add a [rule for parts of unfinished uploads](docs/guides/source-stores.md#parts-of-unfinished-uploads).
 
+- A bulk upload with its manifest in parts can no longer start while a Server of an
+  earlier release runs. That Server could not find the session, so a long upload
+  could fail in the middle. The refusal names it. See
+  [upgrading request limits](docs/api/rest.md#upgrading-request-limits).
+
 - You can now limit how long Server keeps expired access tokens, receipts of
   application operations and the application audit history. Set
   [`MUNARIUM_IDENTITY_RETENTION_DAYS`](docs/guides/application-credentials.md#keep-tokens-and-their-history-for-a-limited-time).

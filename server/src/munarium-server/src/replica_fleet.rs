@@ -74,6 +74,8 @@ const CAP_CHANGED_ROWS: &str = "index-changed-rows";
 /// This build understands both forms of a corpus fingerprint, see
 /// `munarium_store_pg::vocabulary_corpus`.
 const CAP_VOCABULARY_FINGERPRINT: &str = "vocabulary-fingerprint-2";
+/// This build finds bulk upload sessions whose manifest arrived in parts.
+const CAP_BULK_PARTS: &str = "bulk-manifest-parts";
 /// Reported when a tenant has a quota and this replica runs without the
 /// setting that names its operator.
 pub(crate) const QUOTA_SETTING_MISSING: &str = "quota-setting-missing";
@@ -175,6 +177,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         CAP_INDEX_PARTS.to_owned(),
         CAP_CHANGED_ROWS.to_owned(),
         CAP_VOCABULARY_FINGERPRINT.to_owned(),
+        CAP_BULK_PARTS.to_owned(),
         crate::document_adoption::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::TRACKING.to_owned(),
@@ -274,6 +277,21 @@ impl KnownReplicas {
                 .chain(&self.unconfirmed)
                 .all(|r| r.capabilities.iter().any(|c| c == capability))
     }
+
+    fn without(&self, capability: &str) -> Option<&LiveReplica> {
+        self.live
+            .iter()
+            .chain(&self.unconfirmed)
+            .find(|r| !r.capabilities.iter().any(|c| c == capability))
+    }
+}
+
+/// The running Server that could not find a bulk upload session in parts, or
+/// `None`. One that stopped keeps what it reported last, so a crash of a
+/// current Server holds nothing back.
+pub(crate) async fn without_bulk_parts(state: &AppState) -> Result<Option<LiveReplica>> {
+    let known = known(state).await?;
+    Ok(known.without(CAP_BULK_PARTS).cloned())
 }
 
 /// Reads the live and the unconfirmed replicas of `environment`. Inside a
@@ -923,11 +941,18 @@ mod tests {
             text.contains(&old.replica_id) && text.contains("1.5.0"),
             "{text}"
         );
+        let id = |r: Option<&LiveReplica>| r.map(|r| r.replica_id.clone());
+        assert_eq!(id(known.without("wanted")), Some(old.replica_id.clone()));
         known.live.pop();
         known.unconfirmed.push(old.clone());
         assert!(!known.all_have(&a.replica_id, "wanted"));
         known.unconfirmed = vec![b.clone()];
         assert!(known.all_have(&a.replica_id, "wanted"));
+        known.unconfirmed.push(b.clone());
+        assert_eq!(id(known.without("wanted")), None);
+        known.unconfirmed.push(old.clone());
+        assert_eq!(id(known.without("wanted")), Some(old.replica_id));
+        known.unconfirmed.pop();
         let text = known.obstacle(&a.replica_id, "wanted").unwrap();
         assert!(
             text.contains(&format!("confirm-stopped {}", b.replica_id)),
@@ -1079,6 +1104,7 @@ mod pg_tests {
                 CAP_INDEX_PARTS,
                 CAP_CHANGED_ROWS,
                 CAP_VOCABULARY_FINGERPRINT,
+                CAP_BULK_PARTS,
                 crate::document_adoption::CAPABILITY,
                 munarium_store_pg::original_writers::CAPABILITY,
                 munarium_store_pg::original_writers::TRACKING,

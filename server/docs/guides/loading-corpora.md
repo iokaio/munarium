@@ -141,9 +141,11 @@ replica is upgraded.
 Apply migration 0127 with the Server upgrade. It creates two tables and a
 partial index on the existing file table. Plan for the index build to scan
 that table and block writes while it runs. Set the same session limit on
-all replicas. Wait until every replica supports multipart manifests before
-using them. Older replicas return “not found” for multipart IDs at every
-stage, including after sealing. Existing sessions and clients continue to
+all replicas. Server refuses to open a multipart manifest while a replica of an
+earlier release runs, or has stopped without signing off in the last 10
+minutes, and names that replica. Older replicas return “not found” for multipart
+IDs at every stage, including after sealing. Do not go back to one while a
+session is unfinished. Existing sessions and clients continue to
 use the single-request protocol.
 
 For corpus-specific path mapping — hash-bucketed shards, year-parsed

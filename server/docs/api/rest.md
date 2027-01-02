@@ -646,9 +646,10 @@ gRPC list of access tokens has it too. Servers before 1.7 never send it.
 
 ### Upgrading request limits
 
-Before using multipart bulk uploads, check that every replica reports
-`upload.bulk_session_documents`. Earlier versions cannot find multipart
-sessions, even after sealing. See [replica upgrades](../guides/loading-corpora.md#upgrade-a-replicated-installation)
+Multipart bulk uploads start after the last replica has been updated. Earlier
+versions cannot find multipart sessions, even after sealing. Until then
+`POST /v1/ingest/bulk/manifest` returns 400 `invalid-input` and names the
+older replica. See [replica upgrades](../guides/loading-corpora.md#upgrade-a-replicated-installation)
 for the migration and storage requirements.
 
 Finish updating **all Server replicas first**. During a rolling update an

@@ -118,8 +118,10 @@ build". Limits that only decide whether a request is accepted can take the new
 defaults at upgrade. New installations start with
 the new defaults.
 
-Older replicas do not understand the larger values. Do not raise a limit until
-every replica runs the new version.
+Older replicas do not understand the larger values. Do not raise a limit whose
+value is stored until every replica runs the new version. A larger value inside
+one request needs only the
+[upgrade order](../../server/docs/api/rest.md#upgrading-request-limits).
 
 ## Proposed limits
 
@@ -328,8 +330,10 @@ in the limits table.
 - An interrupted large upload leaves nothing readable, and a retry succeeds.
 - An upgraded deployment makes the same paid calls and keeps the same
   extraction identities until an administrator accepts the new defaults.
-- A cluster with old and new replicas does not accept a value the old
-  replicas would refuse.
+- A cluster with old and new replicas does not store a value that an old
+  replica cannot use. A larger value inside one request needs no such check:
+  an old replica refuses it, and the
+  [upgrade order](../../server/docs/api/rest.md#upgrading-request-limits) applies.
 
 ## Decisions needed
 

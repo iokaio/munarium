@@ -727,3 +727,31 @@ async fn receipt_and_needed_pages_have_independent_cursors_and_completion_caps_s
     assert_eq!(check["missing_count"], 1002);
     assert_eq!(check["missing"].as_array().unwrap().len(), 100);
 }
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn a_list_in_parts_waits_for_the_last_older_server() {
+    let c = Client::new(true).await;
+    let pool = c.state.pg_pool().unwrap();
+    c.state.fleet.set_environment(&c.tenant);
+    sqlx::query(
+        "INSERT INTO server_replica_heartbeats(environment_id,replica_id,instance_id,version,plane,replica_count,expires_at)
+         VALUES ($1,'r-old','node-7','1.6.0','rest',2,now()+interval '1 hour')",
+    )
+    .bind(&c.tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    let refused = c.request("/manifest", json!({"total":2}), 400).await;
+    let detail = refused["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("r-old on node-7, version 1.6.0") && detail.contains("100000"),
+        "{detail}"
+    );
+    sqlx::query("DELETE FROM server_replica_heartbeats WHERE environment_id=$1")
+        .bind(&c.tenant)
+        .execute(pool)
+        .await
+        .unwrap();
+    c.open(2).await;
+}
