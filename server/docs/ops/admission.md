@@ -145,8 +145,15 @@ meanwhile waits for that load and reserves only the page. Server verifies and
 parses as many tables at once as it has processors, apart from other requests.
 
 Matrix JSON replies have a separate 1 GiB ceiling. Matrix management keeps
-its smaller 4 MiB limit. The pool never changes a completed Matrix operation
-into an admission refusal.
+its smaller 4 MiB limit. The evidence of a session turn waits for room, twice
+its size, at most `MUNARIUM_REQUEST_IDLE_SECS` and never past the deadline of
+its layer. If Matrix declares the length, the whole reply is reserved before its
+first byte is read. Without room in time, or if twice the size is more than the
+whole pool, the layer is refused with `source-unavailable`, like an unreachable
+Matrix, and the message names the limit. A data view whose selections get no
+room is left out, as if Matrix did not answer. The pool never changes a completed
+Matrix management operation, which includes the verification of data views, into
+an admission refusal.
 
 The default is half the finite Linux cgroup memory limit, with a 1 GiB floor.
 In a container below 1 GiB the floor is the container's whole limit.

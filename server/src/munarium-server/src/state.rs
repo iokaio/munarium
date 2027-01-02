@@ -2060,6 +2060,7 @@ impl AppState {
             .collect();
         Some(crate::evidence_providers::MatrixProvider {
             memory: self.memory.clone(),
+            memory_wait: self.request_idle,
             http: self.matrix.http.clone(),
             base_url,
             token: std::env::var("MUNARIUM_MATRIX_TOKEN").ok(),

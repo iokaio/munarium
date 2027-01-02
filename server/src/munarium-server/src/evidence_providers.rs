@@ -46,6 +46,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::body_budget::waiting::{read_remote, Unread, Wait};
 use async_trait::async_trait;
 use munarium_core::hierarchy::{
     CountBlock, EvidenceBlock, EvidenceLayer, EvidenceProvider, EvidenceRefusal, QueryIntent,
@@ -268,6 +269,8 @@ pub struct SessionAuthorization {
 
 pub struct MatrixProvider {
     pub memory: Arc<crate::body_budget::Budget>,
+    /// The longest time that one reply waits for room in `memory`.
+    pub memory_wait: Duration,
     pub http: reqwest::Client,
     pub base_url: String,
     pub token: Option<String>,
@@ -421,6 +424,7 @@ impl MatrixProvider {
             rb = rb.bearer_auth(t);
         }
 
+        let until = tokio::time::Instant::now() + deadline;
         // A client disconnect drops this future, which drops the request and
         // cancels the connection. No detached task keeps spending Matrix
         // budget for an answer nobody will read.
@@ -450,27 +454,18 @@ impl MatrixProvider {
         };
 
         let status = resp.status();
-        let bytes = match crate::body_budget::remote(
-            &self.memory,
-            resp,
-            crate::body_budget::MATRIX_REPLY_BYTES,
-        )
-        .await
-        {
-            Ok(b) => b,
-            Err(None) => {
+        let wait = Wait::new(self.memory_wait, until);
+        let bytes = match read_remote(&self.memory, resp, wait).await {
+            Ok(bytes) => bytes,
+            Err(unread) => {
+                if matches!(unread, Unread::NoRoom(_)) {
+                    self.note("no_memory");
+                }
                 return Ok(refuse(
                     REFUSAL_UNAVAILABLE,
-                    "Matrix response exceeds its size limit",
+                    unread.to_string(),
                     Some(view_name),
-                ))
-            }
-            Err(Some(_)) => {
-                return Ok(refuse(
-                    REFUSAL_UNAVAILABLE,
-                    "Matrix response interrupted",
-                    Some(view_name),
-                ))
+                ));
             }
         };
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -1232,6 +1227,7 @@ mod tests {
     fn matrix_only_serves_matrix_prefixed_sources() {
         let p = MatrixProvider {
             memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::new(),
             base_url: "http://localhost:8180".into(),
             token: None,
@@ -1248,6 +1244,7 @@ mod tests {
     async fn an_unbound_layer_refuses_rather_than_calling_anything() {
         let p = MatrixProvider {
             memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::new(),
             // Deliberately unroutable: reaching the network would be the bug.
             base_url: "http://127.0.0.1:1".into(),
@@ -1299,6 +1296,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider = Arc::new(MatrixProvider {
             memory: state.memory.clone(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             base_url: format!("http://{}", listener.local_addr().unwrap()),
             token: None,
@@ -1383,6 +1381,7 @@ mod tests {
         breaker.record_failure();
         let p = MatrixProvider {
             memory: crate::body_budget::Budget::new(None, None).unwrap(),
+            memory_wait: Duration::from_secs(60),
             http: reqwest::Client::new(),
             base_url: "http://127.0.0.1:1".into(),
             token: None,

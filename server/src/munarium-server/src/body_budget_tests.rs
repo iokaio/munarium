@@ -1086,3 +1086,73 @@ async fn a_large_list_is_refused_while_the_pool_is_full() {
     assert!(bytes.unwrap().len() > 3 << 20);
     assert_eq!(state.memory.current.load(Ordering::Relaxed), 0);
 }
+
+/// Matrix replies to reads wait for room, and hold nothing before the first
+/// byte if their length is known.
+#[tokio::test]
+async fn a_matrix_reply_waits_for_room_but_not_for_ever() {
+    use crate::body_budget::waiting::{read_remote, Unread, Wait};
+    use crate::body_budget::{Budget, SMALL};
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout, Instant};
+    let known = || async { vec![b'x'; 2 * SMALL] };
+    let unknown = || async {
+        let part = Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b'x'; SMALL]));
+        let parts = [part, Ok(vec![b'x'; SMALL].into())];
+        Body::from_stream(tokio_stream::iter(parts))
+    };
+    let app = axum::Router::new()
+        .route("/known", axum::routing::get(known))
+        .route("/unknown", axum::routing::get(unknown));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let pool = Budget::new(None, Some(&(5 * SMALL).to_string())).unwrap();
+    let held = || pool.current.load(Ordering::Relaxed);
+    let limit = Duration::from_secs(60);
+    let read = |path: &str, left: Duration, deadline: Duration| {
+        let (pool, get) = (pool.clone(), http.get(format!("{base}{path}")));
+        tokio::spawn(async move {
+            let wait = Wait::new(left, Instant::now() + deadline);
+            read_remote(&pool, get.send().await.unwrap(), wait).await
+        })
+    };
+    for path in ["/known", "/unknown"] {
+        let busy = pool.reserve(4 * SMALL).unwrap();
+        let waiting = read(path, limit, limit);
+        sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "{path}");
+        assert_eq!(held(), 4 * SMALL as u64, "{path}");
+        // A caller who leaves ends the wait.
+        let left = read(path, limit, limit);
+        sleep(Duration::from_millis(50)).await;
+        left.abort();
+        assert!(left.await.unwrap_err().is_cancelled());
+        drop(busy);
+        let bytes = timeout(limit, waiting).await.unwrap().unwrap().unwrap();
+        assert_eq!(bytes.len(), 2 * SMALL, "{path}");
+        assert_eq!(held(), 4 * SMALL as u64, "{path}");
+        drop(bytes);
+        assert_eq!((held(), pool.refusals.load(Ordering::Relaxed)), (0, 0));
+    }
+    // Neither past the longest wait nor past the deadline of the request.
+    let short = Duration::from_millis(100);
+    let busy = pool.reserve(4 * SMALL).unwrap();
+    for (left, deadline) in [(short, limit), (limit, short)] {
+        let ended = timeout(Duration::from_secs(30), read("/known", left, deadline)).await;
+        assert!(matches!(ended.unwrap().unwrap(), Err(Unread::NoRoom(_))));
+    }
+    drop(busy);
+    assert_eq!((held(), pool.refusals.load(Ordering::Relaxed)), (0, 2));
+    // A reply that the whole pool cannot hold is not waited for.
+    let small = Budget::new(None, Some(&(3 * SMALL).to_string())).unwrap();
+    let reply = http.get(format!("{base}/known")).send().await.unwrap();
+    let wait = Wait::new(limit, Instant::now() + limit);
+    let never = timeout(Duration::from_secs(30), read_remote(&small, reply, wait)).await;
+    let Err(Unread::NoRoom(never)) = never.unwrap() else {
+        panic!("the reply does not fit");
+    };
+    assert_eq!(never.slug, "result-too-large");
+    server.abort();
+}

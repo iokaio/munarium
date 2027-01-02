@@ -30,6 +30,7 @@ use munarium_core::hierarchy::{
 };
 use munarium_runbooks::{AnswerRoleSpec, LayerRequirementSpec, ResearchProfileSpec, RunbookDoc};
 
+use crate::body_budget::waiting::{read_remote, Wait};
 use crate::error::{ApiError, CustomError};
 use crate::sessions_api::DocumentRetrieval;
 use crate::state::AppState;
@@ -249,11 +250,13 @@ async fn resolve_selections(
             view.kind.route(),
             view.contract
         );
+        let deadline = std::time::Duration::from_secs(10);
+        let until = tokio::time::Instant::now() + deadline;
         let mut rb = state
             .matrix
             .http
             .get(&url)
-            .timeout(std::time::Duration::from_secs(10))
+            .timeout(deadline)
             .header("X-Munarium-Uid", "munarium-server");
         if let Some(t) = &token {
             rb = rb.bearer_auth(t);
@@ -264,10 +267,8 @@ async fn resolve_selections(
         else {
             continue;
         };
-        let Ok(bytes) =
-            crate::body_budget::remote(&state.memory, resp, crate::body_budget::MATRIX_REPLY_BYTES)
-                .await
-        else {
+        let wait = Wait::new(state.request_idle, until);
+        let Ok(bytes) = read_remote(&state.memory, resp, wait).await else {
             continue;
         };
         let text = String::from_utf8_lossy(&bytes);

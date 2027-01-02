@@ -3,6 +3,7 @@
 //! reservations have a small working allowance outside their pool.
 pub(crate) mod pieces;
 pub(crate) mod staged;
+pub(crate) mod waiting;
 use crate::error::{ApiError, CustomError};
 use axum::{
     body::Body,
@@ -42,6 +43,8 @@ pub struct Budget {
     pub refusals: AtomicU64,
     /// Replies that were larger than the room reserved for them.
     pub above: AtomicU64,
+    /// Wakes those who wait for room whenever some is given back.
+    freed: tokio::sync::Notify,
 }
 
 /// What to do about a reply that can never fit, before the name of the setting
@@ -171,6 +174,7 @@ impl Budget {
             peak: 0.into(),
             refusals: 0.into(),
             above: 0.into(),
+            freed: Default::default(),
         })
     }
 
@@ -386,6 +390,7 @@ impl Drop for BuildTicket {
             .usage()
             .queue
             .retain(|entry| !Arc::ptr_eq(entry, &self.bytes));
+        self.pool.freed.notify_waiters();
     }
 }
 
@@ -418,8 +423,20 @@ impl Reservation {
     }
 
     fn grow_exact(&mut self, size: usize) -> Result<(), CustomError> {
-        if size as u64 <= self.held {
+        if self.try_grow(size) {
             return Ok(());
+        }
+        self.pool.count_refusal();
+        Err(CustomError::at_capacity(
+            self.pool.resource,
+            self.pool.limit as usize,
+        ))
+    }
+
+    /// False, without a count, if there is no room now.
+    fn try_grow(&mut self, size: usize) -> bool {
+        if size as u64 <= self.held {
+            return true;
         }
         let extra = size as u64 - self.held;
         let mut usage = self.pool.usage();
@@ -432,19 +449,12 @@ impl Reservation {
             .map_or(0, |bytes| **bytes)
             .min(self.pool.build_limit() - usage.builds);
         if next > u128::from(self.pool.limit - pending) {
-            // Writers of the refusal counter also hold this short lock.
-            let n = self.pool.refusals.load(Relaxed).saturating_add(1);
-            self.pool.refusals.store(n, Relaxed);
-            drop(usage);
-            return Err(CustomError::at_capacity(
-                self.pool.resource,
-                self.pool.limit as usize,
-            ));
+            return false;
         }
         usage.bytes = next;
         self.held = size as u64;
         self.pool.publish(next);
-        Ok(())
+        true
     }
 
     /// Returns what is left over once the real size is known.
@@ -455,6 +465,8 @@ impl Reservation {
             usage.bytes -= u128::from(self.held - size);
             self.held = size;
             self.pool.publish(usage.bytes);
+            drop(usage);
+            self.pool.freed.notify_waiters();
         }
     }
 
@@ -481,6 +493,8 @@ impl Drop for Reservation {
                 self.pool.build_bytes.store(usage.builds, Relaxed);
             }
             self.pool.publish(usage.bytes);
+            drop(usage);
+            self.pool.freed.notify_waiters();
         }
     }
 }
