@@ -321,12 +321,23 @@ and closes the private file once pending disk work finishes. Restart the
 PUT from byte zero while the grant is still valid.
 
 Server checks the length and digest as it writes the anonymous file.
-It then reserves memory to read back the verified content for publication.
-The file closes after readback. Allow for the whole artifact and a storage
-copy in memory at publication, up to 512 MiB for a 256 MiB upload. Server
-checks access, quota and grant again. A storage failure after the grant
-has been spent leaves it spent. Inline seals, the unary bridge and gRPC
-keep their existing buffering and limits.
+What happens next depends on where originals are kept:
+
+- **File store.** Server copies the verified content in pieces of 1 MiB and
+  reserves memory for one piece. The size of the artifact does not matter.
+  The copy is a private file beside its destination and gets its name only
+  when it is complete. Keep room on that volume for the largest artifacts
+  that arrive at the same time. If Server stops during the copy, a file with
+  the name `<destination>#<number>` can remain. It is never read, and you can
+  delete it when no Server is writing.
+- **PostgreSQL, Azure Blob, S3 and GCS.** Server reserves memory to read back
+  the whole artifact, and the file closes after that. Allow for the artifact
+  and a storage copy in memory, up to 512 MiB for a 256 MiB upload.
+
+Server checks access, quota and grant again. If the store refuses the copy
+before the grant is used, retry with the same grant. A storage failure after
+the grant has been spent leaves it spent. Artifacts that fit into one piece,
+inline seals, the unary bridge and gRPC keep their existing buffering and limits.
 
 ## PostgreSQL original reads
 

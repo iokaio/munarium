@@ -21,7 +21,8 @@ use async_trait::async_trait;
 use sha2::Digest as _;
 
 mod write;
-pub use write::{SourceWrite, SourceWriteError, SourceWriteResult, VerifiedWrite};
+pub use bytes::Bytes;
+pub use write::{buffered, SourceWrite, SourceWriteError, SourceWriteResult, VerifiedWrite};
 
 /// Is this a real calendar day, written `YYYY-MM-DD`, in the years 0001 to
 /// 9999? The fixed width also makes text order equal to date order.
@@ -222,7 +223,15 @@ pub trait SourceStore: Send + Sync {
         expected: usize,
         limit: usize,
     ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
-        write::Buffered::begin(self, key, media_type, expected, limit)
+        buffered(self, key, media_type, expected, limit)
+    }
+
+    /// The most bytes of a write of this length that the store wants at once.
+    /// A store that returns less than `len` keeps them outside memory until
+    /// `finish`. Its caller passes pieces of this size, except for the last,
+    /// and never needs the whole value.
+    fn write_piece(&self, len: usize) -> usize {
+        len
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;

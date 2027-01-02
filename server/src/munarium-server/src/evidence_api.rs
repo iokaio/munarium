@@ -146,10 +146,10 @@ async fn stage_bytes<'a>(
     state: &'a AppState,
     manifest: &'a EvidenceManifest,
     key: &'a SourceKey,
-    bytes: bytes::Bytes,
+    upload: Upload,
     limit: usize,
 ) -> ApiResult<Box<dyn VerifiedWrite + 'a>> {
-    let actual = bytes.len() as u64;
+    let actual = upload.len() as u64;
     let refusal = |error| match error {
         SourceWriteError::Length(_) => length_mismatch(manifest, actual),
         SourceWriteError::Digest(digest) => hash_mismatch(manifest, &digest),
@@ -171,7 +171,7 @@ async fn stage_bytes<'a>(
         )
         .await
         .map_err(refusal)?;
-    stage.write_chunk(bytes).await.map_err(refusal)?;
+    upload.write_to(stage.as_mut()).await.map_err(refusal)?;
     stage.verify().map_err(refusal)
 }
 
@@ -234,8 +234,8 @@ async fn seal_admitted(
             let key = SourceKey::new(&tenant, &path, trim_hash(&manifest.artifact_hash))
                 .map_err(ApiError::Mesh)?;
             let len = bytes.len();
-            let ready =
-                stage_bytes(state, &manifest, &key, bytes.into(), INLINE_SEAL_MAX_BYTES).await?;
+            let upload = Upload::Memory(bytes.into());
+            let ready = stage_bytes(state, &manifest, &key, upload, INLINE_SEAL_MAX_BYTES).await?;
 
             let now = now_rfc3339();
             let artifact = EvidenceArtifact {
@@ -329,6 +329,7 @@ fn trim_hash(hash: &str) -> &str {
 }
 
 pub(crate) mod upload;
+use upload::Upload;
 
 /// Check the upload credential before accepting bytes. A slow sender can
 /// outlive or race a grant, so op_put_bytes still verifies and spends it.
@@ -360,16 +361,16 @@ pub(crate) async fn preflight_upload(
 }
 
 /// `PUT /v1/evidence/{id}/bytes` — spend a grant and store the bytes.
-pub async fn op_put_bytes(
+pub(crate) async fn op_put_bytes(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
     grant_id: &str,
-    bytes: bytes::Bytes,
+    upload: impl Into<Upload>,
 ) -> ApiResult<()> {
     munarium_store_pg::original_writers::run(
         state.pg_pool(),
-        put_admitted(state, access, evidence_id, grant_id, bytes),
+        put_admitted(state, access, evidence_id, grant_id, upload.into()),
     )
     .await
 }
@@ -379,7 +380,7 @@ async fn put_admitted(
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
     grant_id: &str,
-    bytes: bytes::Bytes,
+    upload: Upload,
 ) -> ApiResult<()> {
     let tenant = &access.tenant_id;
     let evidence = state.evidence();
@@ -405,11 +406,15 @@ async fn put_admitted(
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
-    let len = bytes.len();
-    let ready = stage_bytes(state, &artifact.manifest, &key, bytes, MAX_ARTIFACT_BYTES).await?;
+    // A store that got pieces makes no copy of the whole artifact.
+    let copy = match &upload {
+        Upload::Memory(bytes) => bytes.len(),
+        Upload::File(_) => 0,
+    };
+    let ready = stage_bytes(state, &artifact.manifest, &key, upload, MAX_ARTIFACT_BYTES).await?;
 
     // A refusal to allocate the storage copy must not spend a grant.
-    let _store = state.memory.reserve(len)?;
+    let _store = state.memory.reserve(copy)?;
     let spent = evidence
         .consume_grant(tenant, evidence_id, grant_id, &now_rfc3339())
         .await?;

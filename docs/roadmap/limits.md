@@ -11,8 +11,10 @@ This page is a proposal. The "1.6 today" values were read from the source at
 are starting points for testing. For implemented sizes and upgrade order,
 see the [Server limits guide](../../server/docs/api/rest.md#server-limits).
 In particular, the proposed evidence page sizes below predate the 10,000-row
-ceiling on both REST and MCP. Both still default to 100 rows. The proposed
-MCP reply and grant lifetime increases have not shipped.
+ceiling on both REST and MCP. Server 1.7 raises the maximums for pages, lists,
+reports and sealed evidence, and by decision keeps the defaults that callers
+get today: 100 rows in an evidence page, 256 KiB in an MCP reply and an upload
+grant of 15 minutes. The larger defaults below for these are not part of 1.7.
 
 This page covers how much one request, document, answer or session may hold.
 [Scaling](scaling.md) covers how many of them a deployment can serve at once.

@@ -2,23 +2,100 @@
 //! Only the native REST grant PUT reaches this collector.
 use super::{hash_mismatch, length_mismatch, AppState, EvidenceManifest};
 use crate::{
-    body_budget::{self, staged::Staged},
+    body_budget::{self, staged::Staged, Reservation},
     quotas::Refusal,
 };
 use axum::body::Body;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use munarium_core::{
-    sources::{SourceDigest, SourceHasher},
+    sources::{SourceDigest, SourceHasher, SourceWrite, SourceWriteResult},
     KernelError,
 };
 use munarium_limits::Limit;
-use std::{io::Write, time::Duration};
+use std::{
+    io::{Seek, Write},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::time::{timeout_at, Instant};
 
 /// This marker distinguishes a native upload from an already admitted bridge call.
-#[derive(Clone, Copy)]
-pub(crate) struct FromFile;
+/// It carries the verified file when the store writes the artifact in pieces.
+#[derive(Clone, Default)]
+pub(crate) struct FromFile(Arc<Mutex<Option<VerifiedFile>>>);
+
+impl FromFile {
+    pub(crate) fn take(&self) -> Option<VerifiedFile> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// An artifact whose length and digest were checked as it arrived. It stays
+/// in its private file, and only one piece at a time is read back.
+pub(crate) struct VerifiedFile {
+    stage: Staged,
+    len: usize,
+    piece: usize,
+    memory: Arc<Reservation>,
+}
+
+impl VerifiedFile {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    async fn write_to(mut self, write: &mut dyn SourceWrite<'_>) -> SourceWriteResult<()> {
+        while self.len != 0 {
+            let n = self.len.min(self.piece);
+            let (stage, bytes) = self
+                .stage
+                .read_piece(n, self.memory.clone())
+                .await
+                .map_err(unavailable)?;
+            self.stage = stage;
+            self.len -= n;
+            write.write_chunk(bytes).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The bytes of one artifact on their way to the store.
+pub(crate) enum Upload {
+    Memory(Bytes),
+    File(VerifiedFile),
+}
+
+impl From<Bytes> for Upload {
+    fn from(bytes: Bytes) -> Self {
+        Self::Memory(bytes)
+    }
+}
+
+impl Upload {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Memory(bytes) => bytes.len(),
+            Self::File(file) => file.len(),
+        }
+    }
+
+    pub(super) async fn write_to(self, write: &mut dyn SourceWrite<'_>) -> SourceWriteResult<()> {
+        match self {
+            Self::Memory(bytes) => write.write_chunk(bytes).await,
+            Self::File(file) => file.write_to(write).await,
+        }
+    }
+}
+
+/// What the middleware passes on: the marker, the body of the request and,
+/// for a file, what the audit record says about the body.
+pub(crate) struct Received {
+    pub(crate) marker: FromFile,
+    pub(crate) body: Bytes,
+    pub(crate) summary: Option<serde_json::Value>,
+}
 
 fn unavailable(_: std::io::Error) -> KernelError {
     KernelError::Storage("evidence staging unavailable".into())
@@ -45,7 +122,7 @@ pub(crate) async fn receive(
     mut body: Body,
     declared: Option<u64>,
     manifest: &EvidenceManifest,
-) -> Result<Bytes, Refusal> {
+) -> Result<Received, Refusal> {
     let expected = usize::try_from(manifest.bytes_len)
         .map_err(|_| Refusal::Failure(length_mismatch(manifest, 0)))?;
     let limit = Limit::UploadBytes;
@@ -54,7 +131,7 @@ pub(crate) async fn receive(
     // A trickle of data cannot renew the receive deadline. Leave a minute
     // inside the initial ten-minute quota lease for publication.
     let end = Instant::now() + duration(Limit::UploadTime);
-    let stage = timeout_at(end, async {
+    let (stage, sha256) = timeout_at(end, async {
         let mut stage = Staged::new(disk).await.map_err(unavailable)?;
         let mut hash = SourceHasher::default();
         let mut len = 0usize;
@@ -105,13 +182,36 @@ pub(crate) async fn receive(
         if manifest.artifact_hash.strip_prefix("sha256:") != Some(&sha256) {
             return Err(Refusal::Failure(hash_mismatch(manifest, &sha256)));
         }
-        Ok(stage)
+        Ok((stage, sha256))
     })
     .await
     .map_err(|_| timed_out(Limit::UploadTime))??;
+    let piece = state.source_store().write_piece(expected);
+    if piece < expected {
+        let memory = Arc::new(state.memory.reserve_exact(piece)?);
+        let stage = stage
+            .update(|file| file.rewind())
+            .await
+            .map_err(unavailable)?;
+        let file = VerifiedFile {
+            stage,
+            len: expected,
+            piece,
+            memory,
+        };
+        return Ok(Received {
+            marker: FromFile(Arc::new(Mutex::new(Some(file)))),
+            body: Bytes::new(),
+            summary: Some(crate::interactions::body_summary(&sha256, expected)),
+        });
+    }
     let memory = state.memory.reserve(expected)?;
-    Ok(stage
-        .into_bytes(expected, memory)
-        .await
-        .map_err(unavailable)?)
+    Ok(Received {
+        marker: FromFile::default(),
+        body: stage
+            .into_bytes(expected, memory)
+            .await
+            .map_err(unavailable)?,
+        summary: None,
+    })
 }

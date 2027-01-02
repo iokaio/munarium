@@ -35,7 +35,7 @@ pub trait VerifiedWrite: Send {
     async fn abort(self: Box<Self>) {}
 }
 
-pub(super) struct Buffered<'a, S: ?Sized> {
+struct Buffered<'a, S: ?Sized> {
     store: &'a S,
     key: &'a SourceKey,
     media_type: &'a str,
@@ -45,28 +45,30 @@ pub(super) struct Buffered<'a, S: ?Sized> {
     fragments: Vec<u8>,
 }
 
-impl<'a, S: SourceStore + ?Sized> Buffered<'a, S> {
-    pub(super) fn begin(
-        store: &'a S,
-        key: &'a SourceKey,
-        media_type: &'a str,
-        expected: usize,
-        limit: usize,
-    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
-        if expected > limit {
-            return Err(SourceWriteError::Length(expected));
-        }
-        Ok(Box::new(Self {
-            store,
-            key,
-            media_type,
-            expected,
-            received: 0,
-            single: Bytes::new(),
-            fragments: Vec::new(),
-        }))
+/// Collect the value in memory and hand it to `put`. Also for a store that
+/// writes pieces, when the value is small enough for a single one.
+pub fn buffered<'a, S: SourceStore + ?Sized>(
+    store: &'a S,
+    key: &'a SourceKey,
+    media_type: &'a str,
+    expected: usize,
+    limit: usize,
+) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+    if expected > limit {
+        return Err(SourceWriteError::Length(expected));
     }
+    Ok(Box::new(Buffered {
+        store,
+        key,
+        media_type,
+        expected,
+        received: 0,
+        single: Bytes::new(),
+        fragments: Vec::new(),
+    }))
+}
 
+impl<S: ?Sized> Buffered<'_, S> {
     fn bytes(&self) -> &[u8] {
         if self.fragments.is_empty() {
             &self.single

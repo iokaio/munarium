@@ -48,11 +48,12 @@ pub use artifacts::ObjectArtifactStore;
 
 pub mod inspect;
 pub mod move_target;
+mod parts;
 
 use async_trait::async_trait;
 use munarium_core::sources::{
-    SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReadResult, SourceReceiver,
-    SourceStore,
+    buffered, SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReadResult,
+    SourceReceiver, SourceStore, SourceWrite, SourceWriteResult,
 };
 use munarium_core::{KernelError, Result};
 use object_store::aws::AmazonS3Builder;
@@ -140,6 +141,9 @@ pub struct ObjectSourceStore {
     /// compatibility — rows must stay byte-identical). Other backends record
     /// the raw logical path, like `mem://` and `pg://` always have.
     percent_encode_uri_path: bool,
+    /// Write a large original in pieces. The local filesystem keeps them in
+    /// the same sibling file that a PUT uses.
+    in_pieces: bool,
 }
 
 /// reqwest 0.13's `rustls-no-provider` build path (chosen to keep aws-lc-rs
@@ -212,6 +216,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
+            in_pieces: false,
         })
     }
 
@@ -268,6 +273,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: true,
+            in_pieces: false,
         })
     }
 
@@ -292,6 +298,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: true,
             percent_encode_uri_path: false,
+            in_pieces: false,
         })
     }
 
@@ -317,6 +324,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
+            in_pieces: true,
         })
     }
 
@@ -333,6 +341,7 @@ impl ObjectSourceStore {
             move_identity: None,
             attach_content_type: false,
             percent_encode_uri_path: false,
+            in_pieces: false,
         }
     }
 
@@ -405,6 +414,27 @@ impl SourceStore for ObjectSourceStore {
             .await
             .map_err(|e| self.storage_err("PUT", key, e))?;
         Ok(self.recorded_uri(key))
+    }
+
+    async fn begin_write<'a>(
+        &'a self,
+        key: &'a SourceKey,
+        media_type: &'a str,
+        expected: usize,
+        limit: usize,
+    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+        if self.write_piece(expected) == expected {
+            return buffered(self, key, media_type, expected, limit);
+        }
+        parts::begin(self, key, expected, limit).await
+    }
+
+    fn write_piece(&self, len: usize) -> usize {
+        if self.in_pieces {
+            len.min(parts::PIECE)
+        } else {
+            len
+        }
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {

@@ -99,7 +99,9 @@ appears in metric labels.
 The [route inventory](quota-routes.tsv) lists each method and its reason.
 HEAD follows GET. The gRPC bridge and an MCP tool's internal REST calls
 use the decision for the outer call. An authenticated MCP envelope counts
-once, including discovery and notifications. Health checks, public metadata,
+once, including discovery and notifications. A [Code Mode](code-mode.md) call
+counts once too, also when its arguments are invalid or Server refuses it.
+Health checks, public metadata,
 console sign-in and sign-out, and quota changes stay available when the
 allowance runs out. Reading a quota counts.
 

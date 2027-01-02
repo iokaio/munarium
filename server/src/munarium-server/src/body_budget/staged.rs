@@ -15,6 +15,16 @@ pub(crate) struct Staged {
     _disk: Reservation,
 }
 
+struct Piece {
+    bytes: Vec<u8>,
+    _memory: std::sync::Arc<Reservation>,
+}
+impl AsRef<[u8]> for Piece {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl Staged {
     pub(crate) async fn new(disk: Reservation) -> io::Result<Self> {
         spawn_blocking(move || {
@@ -33,6 +43,27 @@ impl Staged {
         spawn_blocking(move || {
             action(&mut self.file)?;
             Ok(self)
+        })
+        .await?
+    }
+
+    /// Read the next bytes. A cancelled read keeps the file and the charge for
+    /// the piece until its blocking task ends.
+    pub(crate) async fn read_piece(
+        mut self,
+        len: usize,
+        memory: std::sync::Arc<Reservation>,
+    ) -> io::Result<(Self, Bytes)> {
+        spawn_blocking(move || {
+            let mut bytes = vec![0; len];
+            self.file.read_exact(&mut bytes)?;
+            Ok((
+                self,
+                Bytes::from_owner(Piece {
+                    bytes,
+                    _memory: memory,
+                }),
+            ))
         })
         .await?
     }

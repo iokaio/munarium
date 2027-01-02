@@ -56,6 +56,12 @@ for registry availability, digests and public signing instructions. The detailed
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.
 
+- With the file store, an evidence upload no longer needs memory for the whole
+  artifact when Server stores it. Server copies it in pieces of 1 MiB. A failure
+  before the copy is complete also no longer uses up the upload grant. The limit
+  of 256 MiB and the other stores are unchanged. See
+  [raw evidence uploads](docs/ops/admission.md#raw-evidence-uploads).
+
 - You can now limit how long Server keeps expired access tokens, receipts of
   application operations and the application audit history. Set
   [`MUNARIUM_IDENTITY_RETENTION_DAYS`](docs/guides/application-credentials.md#keep-tokens-and-their-history-for-a-limited-time).

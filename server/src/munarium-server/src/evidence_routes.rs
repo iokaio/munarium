@@ -87,10 +87,16 @@ pub async fn put_bytes(
 ) -> ApiResult<axum::http::StatusCode> {
     let uid = uid_or_anonymous(uid.as_ref());
     let access = evidence_api::evidence_access(&state, &headers, &uid).await?;
-    if let (Some(_), Some(pool)) = (staged, state.pg_pool()) {
-        munarium_store_pg::quota::renew(pool, &access.tenant_id, body.len()).await?;
+    let file = staged.as_ref().and_then(|staged| staged.take());
+    if let (Some(_), Some(pool)) = (&staged, state.pg_pool()) {
+        let len = file.as_ref().map_or(body.len(), |file| file.len());
+        munarium_store_pg::quota::renew(pool, &access.tenant_id, len).await?;
     }
-    evidence_api::op_put_bytes(&state, &access, &evidence_id, &q.grant, body).await?;
+    let upload = match file {
+        Some(file) => evidence_api::upload::Upload::File(file),
+        None => body.into(),
+    };
+    evidence_api::op_put_bytes(&state, &access, &evidence_id, &q.grant, upload).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

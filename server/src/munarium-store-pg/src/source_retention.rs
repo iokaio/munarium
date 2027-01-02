@@ -3,7 +3,10 @@
 use crate::storage_err;
 use async_trait::async_trait;
 use munarium_core::{
-    sources::{SourceDigest, SourceKey, SourceReadResult, SourceReceiver, SourceStore},
+    sources::{
+        buffered, Bytes, SourceDigest, SourceKey, SourceReadResult, SourceReceiver, SourceStore,
+        SourceWrite, SourceWriteResult, VerifiedWrite,
+    },
     KernelError, Result,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -171,19 +174,92 @@ impl GuardedSources {
         }
         Ok(())
     }
-}
-#[async_trait]
-impl SourceStore for GuardedSources {
-    async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
+    async fn publish(
+        &self,
+        key: &SourceKey,
+        write: impl std::future::Future<Output = Result<String>> + Send,
+    ) -> Result<String> {
         crate::original_writers::run(Some(&self.pool), async {
             self.check(key).await?;
             crate::original_writers::before_io(Some(&self.pool), key, self.inner.store_identity())
                 .await?;
-            let result = self.inner.put(key, media_type, bytes).await?;
+            let result = write.await?;
             self.check(key).await?;
             Ok(result)
         })
         .await
+    }
+}
+
+/// The pieces go to the inner store. Publication is checked like a PUT.
+struct GuardedWrite<'a, W: ?Sized> {
+    store: &'a GuardedSources,
+    key: &'a SourceKey,
+    inner: Box<W>,
+}
+
+#[async_trait]
+impl<'a> SourceWrite<'a> for GuardedWrite<'a, dyn SourceWrite<'a> + 'a> {
+    async fn write_chunk(&mut self, bytes: Bytes) -> SourceWriteResult<()> {
+        self.inner.write_chunk(bytes).await
+    }
+    fn verify(self: Box<Self>) -> SourceWriteResult<Box<dyn VerifiedWrite + 'a>> {
+        Ok(Box::new(GuardedWrite {
+            store: self.store,
+            key: self.key,
+            inner: self.inner.verify()?,
+        }))
+    }
+    async fn abort(self: Box<Self>) {
+        self.inner.abort().await;
+    }
+}
+
+#[async_trait]
+impl<'a> VerifiedWrite for GuardedWrite<'a, dyn VerifiedWrite + 'a> {
+    async fn finish(self: Box<Self>) -> Result<String> {
+        let (store, key) = (self.store, self.key);
+        let inner = self.inner;
+        store.publish(key, inner.finish()).await
+    }
+    async fn abort(self: Box<Self>) {
+        self.inner.abort().await;
+    }
+}
+
+#[async_trait]
+impl SourceStore for GuardedSources {
+    async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
+        self.publish(key, self.inner.put(key, media_type, bytes))
+            .await
+    }
+    async fn begin_write<'a>(
+        &'a self,
+        key: &'a SourceKey,
+        media_type: &'a str,
+        expected: usize,
+        limit: usize,
+    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+        if self.write_piece(expected) == expected {
+            return buffered(self, key, media_type, expected, limit);
+        }
+        // These pieces reach the store before `finish`. The caller must
+        // already be a registered writer, for the whole time of the write.
+        self.check(key).await?;
+        crate::original_writers::before_io(Some(&self.pool), key, self.inner.store_identity())
+            .await?;
+        let inner = self
+            .inner
+            .begin_write(key, media_type, expected, limit)
+            .await?;
+        Ok(Box::new(GuardedWrite {
+            store: self,
+            key,
+            inner,
+        }))
+    }
+    fn write_piece(&self, len: usize) -> usize {
+        self.inner.write_piece(len)
     }
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
         self.check(key).await?;

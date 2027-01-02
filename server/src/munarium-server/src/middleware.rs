@@ -447,13 +447,18 @@ pub async fn capture(
         } else {
             None
         };
+    // A verified file stays outside the request. Its summary replaces the body.
+    let mut file_summary = None;
     let req_bytes = if incoming.is_some() || upload.is_some() {
         let collected = match incoming {
             Some(manifest) => {
-                parts
-                    .extensions
-                    .insert(crate::evidence_api::upload::FromFile);
-                crate::evidence_api::upload::receive(&state, body, received, &manifest).await
+                crate::evidence_api::upload::receive(&state, body, received, &manifest)
+                    .await
+                    .map(|received| {
+                        parts.extensions.insert(received.marker);
+                        file_summary = received.summary;
+                        received.body
+                    })
             }
             None => {
                 crate::body_budget::collect_upload(
@@ -712,7 +717,7 @@ pub async fn capture(
                 } else if private {
                     Some(interactions::redacted())
                 } else {
-                    interactions::body_json(&req_bytes, cap)
+                    file_summary.or_else(|| interactions::body_json(&req_bytes, cap))
                 },
                 response: None,
                 status: Some(res_parts.status.as_u16() as i32),

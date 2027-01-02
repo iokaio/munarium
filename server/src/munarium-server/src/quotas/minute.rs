@@ -23,6 +23,11 @@ pub(crate) enum Refusal {
     Failure(ApiError),
     Limit(&'static str, u64),
 }
+impl From<ApiError> for Refusal {
+    fn from(e: ApiError) -> Self {
+        Self::Failure(e)
+    }
+}
 impl From<crate::error::CustomError> for Refusal {
     fn from(e: crate::error::CustomError) -> Self {
         Self::Failure(e.into())

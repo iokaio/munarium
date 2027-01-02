@@ -44,10 +44,11 @@ pub fn body_json(body: &[u8], cap: usize) -> Option<serde_json::Value> {
             }
         }
     }
-    Some(json!({
-        "sha256": crate::state::request_hash(body),
-        "bytes_len": body.len(),
-    }))
+    Some(body_summary(&crate::state::request_hash(body), body.len()))
+}
+
+pub fn body_summary(sha256: &str, bytes_len: usize) -> serde_json::Value {
+    json!({ "sha256": sha256, "bytes_len": bytes_len })
 }
 
 /// The application that a token was issued to, and the subject of its grant.
