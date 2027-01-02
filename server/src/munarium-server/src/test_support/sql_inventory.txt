@@ -1,7 +1,3 @@
-applications.rs 23
-applications/grant.rs 1
-applications/management.rs 3
-applications/policy.rs 1
 capabilities.rs 1
 capability_tokens.rs 1
 certified.rs 11

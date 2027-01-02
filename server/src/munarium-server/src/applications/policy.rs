@@ -337,12 +337,10 @@ impl Policies {
             }
         }
         for (tenant, p) in &self.0 {
-            let changed=sqlx::query("INSERT INTO application_grant_policies(tenant_id,revision,digest)
-                VALUES($1,$2,$3) ON CONFLICT (tenant_id) DO UPDATE SET revision=EXCLUDED.revision,digest=EXCLUDED.digest
-                WHERE application_grant_policies.revision < EXCLUDED.revision
-                   OR (application_grant_policies.revision=EXCLUDED.revision AND application_grant_policies.digest=EXCLUDED.digest)")
-                .bind(tenant).bind(p.revision).bind(&p.digest).execute(&mut *tx).await.map_err(storage("activate_policy"))?;
-            if changed.rows_affected() != 1 {
+            if !store::activate_policy(&mut *tx, tenant, p.revision, &p.digest)
+                .await
+                .map_err(storage("activate_policy"))?
+            {
                 return Err(KernelError::InvalidInput(format!(
                     "stale or inconsistent grant policy for tenant {}",
                     crate::logging::tenant(tenant)

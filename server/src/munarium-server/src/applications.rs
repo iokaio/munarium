@@ -42,10 +42,11 @@ use axum::{
     Json,
 };
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::applications as store;
 use rights::Rights;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use std::sync::Arc;
 use utoipa::ToSchema;
 
@@ -257,12 +258,13 @@ fn response(value: Value) -> Response {
     response
 }
 
-struct Operation<'a> {
-    tenant: &'a str,
-    actor: &'a str,
-    operation: &'a str,
-}
-impl Operation<'_> {
+#[derive(Clone, Copy)]
+struct Operation<'a>(store::Operation<'a>);
+impl<'a> Operation<'a> {
+    fn new(tenant: &'a str, actor: &'a str, id: &'a str) -> Self {
+        Self(store::Operation { tenant, actor, id })
+    }
+
     // The unique row serializes even two simultaneous first attempts. An
     // uncommitted placeholder disappears if the operation fails.
     async fn begin(
@@ -270,38 +272,23 @@ impl Operation<'_> {
         db: &mut PgConnection,
         request: &impl Serialize,
     ) -> Result<Option<Value>> {
-        if !text(self.operation) {
+        if !text(self.0.id) {
             return Err(invalid());
         }
         let fingerprint = request_hash(&serde_json::to_vec(request).map_err(|_| invalid())?);
-        let created = sqlx::query(
-            "INSERT INTO application_operations(tenant_id,actor,operation_id,fingerprint,receipt)
-            VALUES($1,$2,$3,$4,'{}') ON CONFLICT DO NOTHING",
-        )
-        .bind(self.tenant)
-        .bind(self.actor)
-        .bind(self.operation)
-        .bind(&fingerprint)
-        .execute(&mut *db)
-        .await
-        .map_err(storage("reserve_operation"))?;
-        if created.rows_affected() == 1 {
+        if self
+            .0
+            .reserve(&mut *db, &fingerprint)
+            .await
+            .map_err(storage("reserve_operation"))?
+        {
             return Ok(None);
         }
         self.replay(db, &fingerprint).await
     }
 
     async fn replay(&self, db: &mut PgConnection, fingerprint: &str) -> Result<Option<Value>> {
-        let row: Option<(String, Value)> = sqlx::query_as(
-            "SELECT fingerprint,receipt FROM application_operations
-            WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3",
-        )
-        .bind(self.tenant)
-        .bind(self.actor)
-        .bind(self.operation)
-        .fetch_optional(db)
-        .await
-        .map_err(storage("read_receipt"))?;
+        let row = self.0.earlier(db).await.map_err(storage("read_receipt"))?;
         let Some((prior, receipt)) = row else {
             return Ok(None);
         };
@@ -311,9 +298,10 @@ impl Operation<'_> {
         Ok(Some(receipt))
     }
     async fn finish(&self, db: &mut PgConnection, receipt: &Value) -> Result<()> {
-        sqlx::query("UPDATE application_operations SET receipt=$4 WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3")
-            .bind(self.tenant).bind(self.actor).bind(self.operation).bind(receipt).execute(db).await.map_err(storage("save_receipt"))?;
-        Ok(())
+        self.0
+            .finish(db, receipt)
+            .await
+            .map_err(storage("save_receipt"))
     }
     async fn audit_grant(
         &self,
@@ -323,13 +311,11 @@ impl Operation<'_> {
         receipt: &Value,
         request_id: &str,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO application_audit(tenant_id,application_id,revision,actor,event,operation_id,key_id,jti,signing_id,request_id,grant_subject)
-            SELECT $1,$2,$3,$2,$4,$5,$6,$7,$8,$9,grant_subject FROM access_tokens
-            WHERE tenant_id=$1 AND application_id=$2 AND jti=$7")
-            .bind(self.tenant).bind(self.actor).bind(revision).bind(event).bind(self.operation)
-            .bind(receipt["key_id"].as_str()).bind(receipt["jti"].as_str()).bind(receipt["signing_id"].as_str())
-            .bind(request_id).execute(db).await.map_err(storage("audit_grant"))?;
-        Ok(())
+        let entry = entry(revision, event, receipt, receipt["key_id"].as_str());
+        self.0
+            .audit_grant(db, &entry, request_id)
+            .await
+            .map_err(storage("audit_grant"))
     }
 
     async fn audit(
@@ -340,12 +326,28 @@ impl Operation<'_> {
         event: &str,
         receipt: &Value,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO application_audit(tenant_id,application_id,revision,actor,event,operation_id,key_id,jti,signing_id)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-            .bind(self.tenant).bind(app).bind(revision).bind(self.actor).bind(event).bind(self.operation)
-            .bind(receipt["key_id"].as_str().or(receipt["workload_id"].as_str())).bind(receipt["jti"].as_str()).bind(receipt["signing_id"].as_str())
-            .execute(db).await.map_err(storage("audit_operation"))?;
-        Ok(())
+        let key = receipt["key_id"]
+            .as_str()
+            .or(receipt["workload_id"].as_str());
+        self.0
+            .audit(db, app, &entry(revision, event, receipt, key))
+            .await
+            .map_err(storage("audit_operation"))
+    }
+}
+
+fn entry<'a>(
+    revision: i64,
+    event: &'a str,
+    receipt: &'a Value,
+    key_id: Option<&'a str>,
+) -> store::Entry<'a> {
+    store::Entry {
+        revision,
+        event,
+        key_id,
+        jti: receipt["jti"].as_str(),
+        signing_id: receipt["signing_id"].as_str(),
     }
 }
 
@@ -426,10 +428,9 @@ pub(crate) async fn manage_in(
         } => (operation_id, application_id.clone()),
         ApplicationCommand::Describe { application_id } => {
             let row = lock_registration(tx, tenant, application_id).await?;
-            let keys:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('key_id',key_id,'expires_at',extract(epoch from expires_at)::bigint,
-                'last_used_at',last_used_at,'revoked_at',revoked_at) FROM application_keys
-                WHERE tenant_id=$1 AND application_id=$2 ORDER BY key_id")
-                .bind(tenant).bind(application_id).fetch_all(&mut **tx).await.map_err(storage("list_keys"))?;
+            let keys = store::keys(&mut **tx, tenant, application_id)
+                .await
+                .map_err(storage("list_keys"))?;
             let workloads =
                 munarium_store_pg::application_workloads::list(&mut **tx, tenant, application_id)
                     .await
@@ -440,11 +441,7 @@ pub(crate) async fn manage_in(
         }
     };
     let app = application_id.as_str();
-    let op = Operation {
-        tenant,
-        actor,
-        operation: operation_id,
-    };
+    let op = Operation::new(tenant, actor, operation_id);
     if let Some(receipt) = op.begin(tx, &command).await? {
         return Ok(receipt);
     }
@@ -452,10 +449,16 @@ pub(crate) async fn manage_in(
     let mut secret = None;
     let (revision, event) = if let ApplicationCommand::Register { registration, .. } = &command {
         registration.validate()?;
-        sqlx::query("INSERT INTO application_registrations(tenant_id,application_id,created_by,registration,expires_at)
-            VALUES($1,$2,$3,$4,to_timestamp($5))").bind(tenant).bind(app).bind(actor)
-            .bind(sqlx::types::Json(registration)).bind(registration.expires_at as f64)
-            .execute(&mut **tx).await.map_err(storage("register_application"))?;
+        store::register(
+            &mut **tx,
+            tenant,
+            app,
+            actor,
+            registration,
+            registration.expires_at,
+        )
+        .await
+        .map_err(storage("register_application"))?;
         receipt["state"] = json!("active");
         (1, "registered")
     } else {
@@ -468,15 +471,9 @@ pub(crate) async fn manage_in(
                 {
                     return Err(invalid().into());
                 }
-                let count: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM application_keys WHERE tenant_id=$1 AND application_id=$2
-                    AND revoked_at IS NULL AND expires_at>clock_timestamp()",
-                )
-                .bind(tenant)
-                .bind(app)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(storage("count_active_keys"))?;
+                let count = store::active_keys(&mut **tx, tenant, app)
+                    .await
+                    .map_err(storage("count_active_keys"))?;
                 if count >= 2 {
                     return Err(KernelError::InvalidInput(
                         "two application keys are already active".into(),
@@ -489,26 +486,20 @@ pub(crate) async fn manage_in(
                     uuid::Uuid::new_v4().simple(),
                     uuid::Uuid::new_v4().simple()
                 );
-                sqlx::query("INSERT INTO application_keys(tenant_id,application_id,key_id,digest,expires_at)
-                    VALUES($1,$2,$3,$4,to_timestamp($5))").bind(tenant).bind(app).bind(&key_id)
-                    .bind(request_hash(key.as_bytes())).bind(*expires_at as f64).execute(&mut **tx).await.map_err(storage("issue_key"))?;
+                let digest = request_hash(key.as_bytes());
+                store::add_key(&mut **tx, tenant, app, &key_id, &digest, *expires_at)
+                    .await
+                    .map_err(storage("issue_key"))?;
                 secret = Some(key);
                 receipt["key_id"] = json!(key_id);
                 receipt["expires_at"] = json!(expires_at);
                 (row.revision, "key_issued")
             }
             ApplicationCommand::RevokeKey { key_id, .. } => {
-                let update = sqlx::query(
-                    "UPDATE application_keys SET revoked_at=COALESCE(revoked_at,clock_timestamp())
-                    WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3",
-                )
-                .bind(tenant)
-                .bind(app)
-                .bind(key_id)
-                .execute(&mut **tx)
-                .await
-                .map_err(storage("revoke_key"))?;
-                if update.rows_affected() != 1 {
+                if !store::revoke_key(&mut **tx, tenant, app, key_id)
+                    .await
+                    .map_err(storage("revoke_key"))?
+                {
                     return Err(missing().into());
                 }
                 receipt["key_id"] = json!(key_id);
@@ -541,9 +532,11 @@ pub(crate) async fn manage_in(
                 (row.revision, "workload_unbound")
             }
             ApplicationCommand::RevokeToken { jti, .. } => {
-                let (key_id,signing_id,issued_at_revision):(String,String,i64)=sqlx::query_as("UPDATE access_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp())
-                    WHERE tenant_id=$1 AND application_id=$2 AND jti=$3 RETURNING application_key_id,signing_id,application_revision")
-                    .bind(tenant).bind(app).bind(jti).fetch_optional(&mut **tx).await.map_err(storage("revoke_token"))?.ok_or_else(missing)?;
+                let (key_id, signing_id, issued_at_revision) =
+                    store::revoke_token(&mut **tx, tenant, app, jti)
+                        .await
+                        .map_err(storage("revoke_token"))?
+                        .ok_or_else(missing)?;
                 receipt["key_id"] = json!(key_id);
                 receipt["signing_id"] = json!(signing_id);
                 receipt["jti"] = json!(jti);
@@ -559,9 +552,15 @@ pub(crate) async fn manage_in(
                 if registration.grant_kind != row.registration.grant_kind {
                     return Err(invalid().into());
                 }
-                sqlx::query("UPDATE application_registrations SET registration=$3, expires_at=to_timestamp($4), revision=revision+1
-                    WHERE tenant_id=$1 AND application_id=$2").bind(tenant).bind(app)
-                    .bind(sqlx::types::Json(registration)).bind(registration.expires_at as f64).execute(&mut **tx).await.map_err(storage("replace_registration"))?;
+                store::replace(
+                    &mut **tx,
+                    tenant,
+                    app,
+                    registration,
+                    registration.expires_at,
+                )
+                .await
+                .map_err(storage("replace_registration"))?;
                 (row.revision + 1, "updated")
             }
             ApplicationCommand::SetState {
@@ -571,16 +570,9 @@ pub(crate) async fn manage_in(
                 if !matches!(state.as_str(), "active" | "suspended" | "revoked") {
                     return Err(invalid().into());
                 }
-                sqlx::query(
-                    "UPDATE application_registrations SET state=$3, revision=revision+1
-                    WHERE tenant_id=$1 AND application_id=$2",
-                )
-                .bind(tenant)
-                .bind(app)
-                .bind(state)
-                .execute(&mut **tx)
-                .await
-                .map_err(storage("change_application_state"))?;
+                store::set_state(&mut **tx, tenant, app, state)
+                    .await
+                    .map_err(storage("change_application_state"))?;
                 receipt["state"] = json!(state);
                 (row.revision + 1, state.as_str())
             }
@@ -597,12 +589,13 @@ pub(crate) async fn manage_in(
     Ok(receipt)
 }
 
-#[derive(sqlx::FromRow)]
-struct Current {
-    registration: sqlx::types::Json<Registration>,
-    revision: i64,
-    state: String,
-    expired: bool,
+/// The registration as the present transaction holds it.
+struct Current(store::Current<Registration>);
+impl std::ops::Deref for Current {
+    type Target = store::Current<Registration>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 impl Current {
     fn active(&self) -> Result<()> {
@@ -616,16 +609,11 @@ impl Current {
     }
 }
 async fn lock_registration(db: &mut PgConnection, tenant: &str, app: &str) -> Result<Current> {
-    sqlx::query_as(
-        "SELECT registration,revision,state,expires_at<=clock_timestamp() AS expired
-        FROM application_registrations WHERE tenant_id=$1 AND application_id=$2 FOR UPDATE",
-    )
-    .bind(tenant)
-    .bind(app)
-    .fetch_optional(db)
-    .await
-    .map_err(storage("lock_registration"))?
-    .ok_or_else(missing)
+    store::lock(db, tenant, app)
+        .await
+        .map_err(storage("lock_registration"))?
+        .map(Current)
+        .ok_or_else(missing)
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -657,16 +645,15 @@ async fn count_key_refusal<'e>(
         "exchange_refused_unknown" | "exchange_refused_invalid" => "unknown",
         _ => sample.unwrap_or("unknown"),
     };
-    sqlx::query(
-            "INSERT INTO application_audit
-                (tenant_id,application_id,revision,actor,event,key_id,recorded_at,refusal_window)
-             VALUES ($1,$2,$3,$6,$4,$5,statement_timestamp(),date_bin('5 minutes',statement_timestamp(),timestamptz 'epoch'))
-             ON CONFLICT (tenant_id,application_id,event,refusal_window)
-             WHERE jti IS NULL AND refusal_window IS NOT NULL
-             DO UPDATE SET attempt_count=application_audit.attempt_count+1"
-        ).bind(tenant).bind(app).bind(revision).bind(event).bind(sample).bind(actor)
-          .execute(db).await.map_err(storage("count_exchange_refusal"))?;
-    Ok(())
+    let refused = store::RefusedExchange {
+        revision,
+        event,
+        sample,
+        actor,
+    };
+    store::count_exchange_refusal(db, tenant, app, &refused)
+        .await
+        .map_err(storage("count_exchange_refusal"))
 }
 
 enum Credential<'a> {
@@ -717,24 +704,18 @@ impl<'a> VerifiedKey<'a> {
         }
         let (key_id, _) = key.split_once('.').ok_or_else(refused)?;
         let db = pool(state)?;
-        let row = sqlx::query(
-            "SELECT r.revision, r.state, r.registration->>'grant_kind' AS mode, r.expires_at<=clock_timestamp() AS expired,
-                    k.digest, k.revoked_at IS NOT NULL AS key_revoked, k.expires_at<=clock_timestamp() AS key_expired
-             FROM application_registrations r
-             LEFT JOIN application_keys k ON k.tenant_id=r.tenant_id
-               AND k.application_id=r.application_id AND k.key_id=$3
-             WHERE r.tenant_id=$1 AND r.application_id=$2",
-        )
-        .bind(tenant).bind(app).bind(key_id)
-        .fetch_optional(db).await.map_err(storage("read_application_key"))?.ok_or_else(refused)?;
+        let row = store::presented_key(db, tenant, app, key_id)
+            .await
+            .map_err(storage("read_application_key"))?
+            .ok_or_else(refused)?;
         let digest = request_hash(key.as_bytes());
-        let revision = row.get("revision");
-        let stored = row.get::<Option<String>, _>("digest");
-        if !stored
+        let revision = row.revision;
+        if !row
+            .digest
             .as_deref()
             .is_some_and(|hash| crate::state::constant_time_eq(hash, &digest))
         {
-            let event = if stored.is_some() {
+            let event = if row.digest.is_some() {
                 "exchange_refused_invalid"
             } else {
                 "exchange_refused_unknown"
@@ -751,14 +732,14 @@ impl<'a> VerifiedKey<'a> {
             app,
             key_id: key_id.into(),
             credential: Credential::Key(digest),
-            mode: row.get("mode"),
+            mode: row.mode,
             revision,
         };
         if let Err(e) = active(
-            row.get("key_revoked"),
-            row.get("key_expired"),
-            row.get("state"),
-            row.get("expired"),
+            row.key_revoked,
+            row.key_expired.unwrap_or(true),
+            &row.state,
+            row.expired,
         ) {
             checked.count(db, revision, &e).await?;
             return Err(rest::promote_auth_error(e));
@@ -801,18 +782,11 @@ impl<'a> VerifiedKey<'a> {
         };
         let (is_revoked, is_expired) = match &self.credential {
             Credential::Key(digest) => {
-                let (current_digest, is_revoked, is_expired): (String, bool, bool) =
-                    sqlx::query_as(
-                        "SELECT digest, revoked_at IS NOT NULL, expires_at<=clock_timestamp()
-                        FROM application_keys WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3",
-                    )
-                    .bind(self.tenant)
-                    .bind(self.app)
-                    .bind(&*self.key_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(storage("recheck_application_key"))?
-                    .ok_or_else(refused)?;
+                let (current_digest, is_revoked, is_expired) =
+                    store::key(&mut *tx, self.tenant, self.app, &self.key_id)
+                        .await
+                        .map_err(storage("recheck_application_key"))?
+                        .ok_or_else(refused)?;
                 if !crate::state::constant_time_eq(&current_digest, digest) {
                     return Err(refused().into());
                 }
@@ -876,11 +850,8 @@ pub async fn exchange_application_key(
     let key = VerifiedKey::read(&state, &headers, tenant, app).await?;
     let db = pool(&state)?;
     let key_id = &*key.key_id;
-    let op = Operation {
-        tenant,
-        actor: if req.grant.is_some() { app } else { key_id },
-        operation: &req.operation_id,
-    };
+    let actor = if req.grant.is_some() { app } else { key_id };
+    let op = Operation::new(tenant, actor, &req.operation_id);
     if !text(&req.operation_id) {
         return Err(invalid().into());
     }
@@ -888,8 +859,10 @@ pub async fn exchange_application_key(
     // An earlier receipt can be recovered even when the issuer is offline.
     // Only a locked recheck of the key can release the public response.
     let grant = if let Some(request) = &req.grant {
-        let prior=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM application_operations WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3)")
-            .bind(tenant).bind(app).bind(&req.operation_id).fetch_one(db).await.map_err(storage("find_grant_receipt"))?;
+        let prior =
+            op.0.exists(db)
+                .await
+                .map_err(storage("find_grant_receipt"))?;
         if prior {
             let (mut tx, _) = match key.admit_and_lock(&state).await {
                 Ok(locked) => locked,
@@ -1011,18 +984,33 @@ pub async fn exchange_application_key(
     claims.exp = issue_time + req.ttl_secs as i64;
     let token = keys.sign(&claims).map_err(|_| invalid())?;
     let g = grant.as_ref();
-    let inserted=sqlx::query("INSERT INTO access_tokens(tenant_id,jti,uid,access_level,compartments,scopes,runbook_refs,issued_by,expires_at,
-        application_id,application_revision,application_key_id,signing_id,application_ttl,
-        grant_kind,grant_subject,grant_issuer,grant_owner,grant_purpose,grant_rule,grant_revision,grant_proof_digest)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,to_timestamp($9),$10,$11,$8,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
-        ON CONFLICT (grant_proof_digest) WHERE grant_proof_digest IS NOT NULL DO NOTHING")
-        .bind(tenant).bind(&claims.jti).bind(&claims.sub).bind(claims.lvl).bind(&claims.cmp).bind(&claims.scopes)
-        .bind(&claims.rb).bind(key_id).bind(claims.exp as f64).bind(app).bind(row.revision).bind(signing_id).bind(claims.exp-claims.iat)
-        .bind(g.map(|g|g.kind)).bind(g.map(|g|&g.subject)).bind(g.and_then(|g|g.issuer.as_deref()))
-        .bind(g.and_then(|g|g.owner)).bind(g.map(|g|&g.rule.purpose)).bind(g.map(|g|&g.rule.id))
-        .bind(g.map(|g|g.policy.revision)).bind(g.and_then(|g|g.proof.as_deref()))
-        .execute(&mut *tx).await.map_err(storage("issue_application_token"))?;
-    if inserted.rows_affected() != 1 {
+    let issued = store::NewToken {
+        jti: &claims.jti,
+        uid: &claims.sub,
+        access_level: claims.lvl,
+        compartments: &claims.cmp,
+        scopes: &claims.scopes,
+        runbooks: claims.rb.as_deref(),
+        key_id,
+        expires_at: claims.exp,
+        revision: row.revision,
+        signing_id,
+        seconds: claims.exp - claims.iat,
+        grant: g.map(|g| store::NewGrant {
+            kind: g.kind,
+            subject: &g.subject,
+            issuer: g.issuer.as_deref(),
+            owner: g.owner,
+            purpose: &g.rule.purpose,
+            rule: &g.rule.id,
+            policy_revision: g.policy.revision,
+            proof_digest: g.proof.as_deref(),
+        }),
+    };
+    if !store::issue(&mut *tx, tenant, app, &issued)
+        .await
+        .map_err(storage("issue_application_token"))?
+    {
         count_key_refusal(
             &mut *tx,
             tenant,
@@ -1036,17 +1024,7 @@ pub async fn exchange_application_key(
         return Err(KernelError::Unauthenticated("identity proof already used".into()).into());
     }
     match &key.credential {
-        Credential::Key(_) => sqlx::query(
-            "UPDATE application_keys SET last_used_at=clock_timestamp()
-            WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3 AND
-            (last_used_at IS NULL OR last_used_at<=clock_timestamp()-interval '5 minutes')",
-        )
-        .bind(tenant)
-        .bind(app)
-        .bind(key_id)
-        .execute(&mut *tx)
-        .await
-        .map(|_| ()),
+        Credential::Key(_) => store::record_key_use(&mut *tx, tenant, app, key_id).await,
         Credential::Workload(_) => {
             munarium_store_pg::application_workloads::record_use(&mut *tx, tenant, key_id).await
         }
@@ -1073,18 +1051,9 @@ pub async fn exchange_application_key(
         op.audit(&mut tx, app, row.revision, "token_issued", &receipt)
             .await?;
     }
-    sqlx::query(
-        "INSERT INTO application_operations(tenant_id,actor,operation_id,fingerprint,receipt)
-        VALUES($1,$2,$3,$4,$5)",
-    )
-    .bind(tenant)
-    .bind(op.actor)
-    .bind(&req.operation_id)
-    .bind(fingerprint)
-    .bind(&receipt)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage("save_exchange_receipt"))?;
+    op.0.record(&mut *tx, &fingerprint, &receipt)
+        .await
+        .map_err(storage("save_exchange_receipt"))?;
     tx.commit().await.map_err(storage("commit_exchange"))?;
     let owner = crate::interactions::Owner {
         subject: receipt["subject"].as_str().unwrap_or(app).to_owned(),
@@ -1125,54 +1094,21 @@ pub(crate) async fn check_live_on(
 ) -> Result<String> {
     let tenant = &access.tenant_id;
     let jti = &access.jti;
-    let row = sqlx::query(
-        "SELECT t.application_id,t.application_revision,t.application_key_id,t.signing_id,
-        t.access_level,t.scopes,t.compartments,t.runbook_refs,t.application_ttl,t.uid,
-        t.grant_kind,t.grant_subject,t.grant_issuer,t.grant_rule,t.grant_purpose,t.grant_revision,
-        r.revision AS current_revision,p.revision AS policy_revision,p.digest AS policy_digest,
-        floor(extract(epoch from clock_timestamp()))::bigint AS now_seconds,
-        t.revoked_at IS NOT NULL AS revoked,
-        t.expires_at<=clock_timestamp() OR r.expires_at<=clock_timestamp() AS expired,
-        r.state, r.registration
-        FROM access_tokens t JOIN application_registrations r USING (tenant_id,application_id)
-        LEFT JOIN application_grant_policies p ON p.tenant_id=t.tenant_id
-        WHERE t.tenant_id=$1 AND t.jti=$2",
-    )
-    .bind(tenant)
-    .bind(jti)
-    .fetch_optional(&mut *db)
-    .await
-    .map_err(storage("read_live_grant"))?
-    .ok_or_else(refused)?;
-    let registration: sqlx::types::Json<Registration> = row
-        .try_get("registration")
-        .map_err(storage("decode_live_grant"))?;
+    let row = store::live::<Registration>(&mut *db, tenant, jti)
+        .await
+        .map_err(storage("read_live_grant"))?
+        .ok_or_else(refused)?;
+    let registration = &row.registration.0;
     let rights = Rights {
-        scopes: &row
-            .try_get::<Vec<String>, _>("scopes")
-            .map_err(storage("decode_live_grant"))?,
-        level: row
-            .try_get("access_level")
-            .map_err(storage("decode_live_grant"))?,
-        compartments: &row
-            .try_get::<Vec<String>, _>("compartments")
-            .map_err(storage("decode_live_grant"))?,
-        runbooks: &row
-            .try_get::<Vec<String>, _>("runbook_refs")
-            .map_err(storage("decode_live_grant"))?,
-        seconds: u64::try_from(
-            row.try_get::<i64, _>("application_ttl")
-                .map_err(storage("decode_live_grant"))?,
-        )
-        .map_err(|_| refused())?,
+        scopes: &row.scopes,
+        level: row.access_level,
+        compartments: &row.compartments,
+        runbooks: &row.runbook_refs,
+        seconds: u64::try_from(row.application_ttl).map_err(|_| refused())?,
     };
-    if access.uid == row.get::<&str, _>("uid") {
-        let application: String = row
-            .try_get("application_id")
-            .map_err(storage("decode_live_grant"))?;
-        let subject = row
-            .try_get::<Option<String>, _>("grant_subject")
-            .map_err(storage("decode_live_grant"))?;
+    if access.uid == row.uid {
+        let application = row.application_id.clone();
+        let subject = row.grant_subject.clone();
         crate::interactions::client::checked(
             access,
             crate::interactions::Owner {
@@ -1182,11 +1118,9 @@ pub(crate) async fn check_live_on(
         );
     }
     let delegated = jti.starts_with("grant-");
-    if delegated != row.get::<Option<&str>, _>("grant_kind").is_some()
-        || access.uid != row.get::<&str, _>("uid")
-        || (!delegated
-            && (registration.grant_kind.is_some()
-                || access.uid != row.get::<&str, _>("application_id")))
+    if delegated != row.grant_kind.is_some()
+        || access.uid != row.uid
+        || (!delegated && (registration.grant_kind.is_some() || access.uid != row.application_id))
         || access.level != rights.level
         || access.compartments != rights.compartments
         || access.scopes != rights.scopes
@@ -1195,27 +1129,13 @@ pub(crate) async fn check_live_on(
     {
         return Err(refused());
     }
-    let (reason, event) = if row
-        .try_get::<bool, _>("revoked")
-        .map_err(storage("decode_live_grant"))?
-        || row
-            .try_get::<String, _>("state")
-            .map_err(storage("decode_live_grant"))?
-            == "revoked"
-    {
+    let (reason, event) = if row.revoked || row.state == "revoked" {
         (revoked(), "token_refused_revoked")
-    } else if row
-        .try_get::<String, _>("state")
-        .map_err(storage("decode_live_grant"))?
-        == "suspended"
-    {
+    } else if row.state == "suspended" {
         (suspended(), "token_refused_suspended")
-    } else if row
-        .try_get::<bool, _>("expired")
-        .map_err(storage("decode_live_grant"))?
-    {
+    } else if row.expired {
         (expired(), "token_refused_expired")
-    } else if delegated && !grant::permits(state, access, &row, &registration, &rights) {
+    } else if delegated && !grant::permits(state, access, &row, &rights) {
         (
             KernelError::Forbidden("grant authority changed or review overdue".into()),
             "grant_refused_policy",
@@ -1226,19 +1146,11 @@ pub(crate) async fn check_live_on(
             "token_refused_rights",
         )
     } else {
-        return row
-            .try_get("application_id")
-            .map_err(storage("decode_live_grant"));
+        return Ok(row.application_id);
     };
-    sqlx::query("INSERT INTO application_audit
-        (tenant_id,application_id,revision,key_id,jti,signing_id,actor,event,grant_subject,recorded_at,refusal_window)
-        SELECT tenant_id,application_id,application_revision,application_key_id,jti,signing_id,uid,$3,grant_subject,statement_timestamp(),
-               date_bin('5 minutes',statement_timestamp(),timestamptz 'epoch')
-        FROM access_tokens WHERE tenant_id=$1 AND jti=$2
-        ON CONFLICT (tenant_id,jti,event,refusal_window)
-        WHERE jti IS NOT NULL AND refusal_window IS NOT NULL
-        DO UPDATE SET attempt_count=application_audit.attempt_count+1")
-        .bind(tenant).bind(jti).bind(event).execute(db).await.map_err(storage("count_token_refusal"))?;
+    store::count_token_refusal(db, tenant, jti, event)
+        .await
+        .map_err(storage("count_token_refusal"))?;
     Err(reason)
 }
 

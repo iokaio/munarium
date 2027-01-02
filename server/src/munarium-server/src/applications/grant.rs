@@ -140,10 +140,14 @@ impl<'a> Grant<'a> {
         current: &Current,
         rights: &Rights<'_>,
     ) -> ApiResult<i64> {
-        let now:Option<i64>=sqlx::query_scalar("SELECT floor(extract(epoch from clock_timestamp()))::bigint
-            FROM application_grant_policies WHERE tenant_id=$1 AND revision=$2 AND digest=$3 FOR SHARE")
-            .bind(key.tenant).bind(self.policy.revision).bind(&self.policy.digest)
-            .fetch_optional(tx).await.map_err(storage("check_grant_policy"))?;
+        let now = munarium_store_pg::application_workloads::policy_time(
+            tx,
+            key.tenant,
+            self.policy.revision,
+            &self.policy.digest,
+        )
+        .await
+        .map_err(storage("check_grant_policy"))?;
         let now = now.ok_or_else(denied)?;
         if current.revision != key.revision
             || !self.rule.rights().permits(rights)
@@ -179,8 +183,7 @@ impl<'a> Grant<'a> {
 pub(super) fn permits(
     state: &AppState,
     access: &munarium_access::AccessCtx,
-    row: &sqlx::postgres::PgRow,
-    registration: &Registration,
+    row: &store::Live<Registration>,
     rights: &Rights<'_>,
 ) -> bool {
     let Some(p) = state
@@ -190,33 +193,30 @@ pub(super) fn permits(
     else {
         return false;
     };
-    let Some(rule) = row
-        .get::<Option<&str>, _>("grant_rule")
-        .and_then(|id| p.rules.get(id))
-    else {
+    let Some(rule) = row.grant_rule.as_deref().and_then(|id| p.rules.get(id)) else {
         return false;
     };
-    let Some(subject) = row.get::<Option<&str>, _>("grant_subject") else {
+    let Some(subject) = row.grant_subject.as_deref() else {
         return false;
     };
-    let app = row.get::<&str, _>("application_id");
-    let Some(kind) = row.get::<Option<&str>, _>("grant_kind") else {
+    let app = row.application_id.as_str();
+    let Some(kind) = row.grant_kind.as_deref() else {
         return false;
     };
-    let issuer = row.get::<Option<&str>, _>("grant_issuer");
-    if row.get::<Option<i64>, _>("grant_revision") != Some(p.revision)
-        || row.get::<Option<i64>, _>("policy_revision") != Some(p.revision)
-        || row.get::<Option<&str>, _>("policy_digest") != Some(p.digest.as_str())
-        || row.get::<Option<i64>, _>("application_revision") != Some(row.get("current_revision"))
+    let issuer = row.grant_issuer.as_deref();
+    if row.grant_revision != Some(p.revision)
+        || row.policy_revision != Some(p.revision)
+        || row.policy_digest.as_deref() != Some(p.digest.as_str())
+        || row.application_revision != Some(row.current_revision)
         || rule.application_id != app
-        || row.get::<Option<&str>, _>("grant_purpose") != Some(rule.purpose.as_str())
+        || row.grant_purpose.as_deref() != Some(rule.purpose.as_str())
         || !rule.rights().permits(rights)
         || !policy::read_scopes(rights.scopes)
         || access.uid != principal_id(&access.tenant_id, app, kind, issuer, subject)
     {
         return false;
     }
-    match (kind, registration.grant_kind, &rule.principal) {
+    match (kind, row.registration.grant_kind, &rule.principal) {
         (
             "user",
             Some(GrantKind::User),
@@ -235,7 +235,7 @@ pub(super) fn permits(
                 suspended,
                 ..
             },
-        ) => !*suspended && service_id == subject && *review_at > row.get::<i64, _>("now_seconds"),
+        ) => !*suspended && service_id == subject && *review_at > row.now_seconds,
         _ => false,
     }
 }

@@ -62,6 +62,7 @@ mod tenant_rows;
 
 pub mod access_tokens;
 pub mod application_workloads;
+pub mod applications;
 pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
