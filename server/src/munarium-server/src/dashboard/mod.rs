@@ -5266,7 +5266,7 @@ mod tests {
                 expires_at: now.to_rfc3339(),
                 revoked_at: None,
             };
-            let activity_row = mcp::McpTokenRow {
+            let activity_row = munarium_store_pg::access_tokens::McpToken {
                 jti: row.jti.clone(),
                 uid: row.uid.clone(),
                 scopes: row.scopes.clone(),

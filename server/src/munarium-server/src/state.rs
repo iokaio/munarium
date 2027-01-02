@@ -1468,7 +1468,7 @@ impl AppState {
                 self.workers.start(async move {
                     tokio::time::sleep(jitter).await;
                     loop {
-                        match crate::mcp_store::prune_keys(&pool, 86_400).await {
+                        match munarium_store_pg::mcp_calls::prune_keys(&pool, 86_400).await {
                             Ok(0) => {}
                             Ok(n) => tracing::info!(pruned = n, "MCP operation-key janitor"),
                             Err(e) => tracing::warn!(error = %e, "MCP operation-key sweep failed"),

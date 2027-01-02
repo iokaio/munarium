@@ -7,16 +7,6 @@ munarium-server/src/audit_export/store.rs register audit_export_events 1: the re
 munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
 munarium-server/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
 munarium-server/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
-munarium-server/src/mcp_generation.rs admit_attempt mcp_token_attempts 1: joined on its primary key to a scope row that has the tenant
-munarium-server/src/mcp_generation.rs release mcp_token_attempts 1: the ID is a primary key that Server created for this call
-munarium-server/src/mcp_generation.rs settle mcp_token_attempts 2: the ID is a primary key that Server created for this call
-munarium-server/src/mcp_store.rs begin_dispatch mcp_invocations 1: the ID is a primary key that Server created for this call
-munarium-server/src/mcp_store.rs mark_withheld mcp_invocations 1: the ID is a primary key that Server created for this call
-munarium-server/src/mcp_store.rs mark_withheld mcp_operations 1: the invocation ID is one that Server created for this call
-munarium-server/src/mcp_store.rs prune_keys mcp_operations 1: removes expired keys of all tenants by age
-munarium-server/src/mcp_store.rs record_opened_session mcp_operations 1: the invocation ID is one that Server created for this call
-munarium-server/src/mcp_store.rs record_outcome mcp_invocations 1: the ID is a primary key that Server created for this call
-munarium-server/src/mcp_store.rs record_outcome mcp_operations 1: the invocation ID is one that Server created for this call
 munarium-server/src/reports_api.rs usage_page sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
@@ -51,6 +41,17 @@ munarium-store-pg/src/evidence.rs purge_due original_move_locations 1: join pend
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
+munarium-store-pg/src/mcp_calls.rs note_session mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-store-pg/src/mcp_calls.rs prune_keys mcp_operations 1: removes expired keys of all tenants by age
+munarium-store-pg/src/mcp_calls.rs record_outcome mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_calls.rs record_receipt mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-store-pg/src/mcp_calls.rs start mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_calls.rs withhold mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_calls.rs withhold mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-store-pg/src/mcp_token_attempts.rs mark_uncertain mcp_token_attempts 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_token_attempts.rs release mcp_token_attempts 1: the ID is a primary key that Server created for this call
+munarium-store-pg/src/mcp_token_attempts.rs reserve mcp_token_attempts 1: joined on its primary key to a scope row that has the tenant
+munarium-store-pg/src/mcp_token_attempts.rs settle mcp_token_attempts 1: the ID is a primary key that Server created for this call
 munarium-store-pg/src/object_check.rs read evidence_artifacts 1: the check after a restore compares the rows of all tenants with the object store
 munarium-store-pg/src/object_check.rs read evidence_grants 1: joined on the tenant of each evidence row that the check after a restore reads
 munarium-store-pg/src/object_check.rs read index_artifacts 1: the check after a restore compares the rows of all tenants with the object store

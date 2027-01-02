@@ -6878,7 +6878,7 @@ async fn a5_t5_recovery_across_replicas() {
         .await
         .unwrap();
     assert!(
-        crate::mcp_store::prune_keys(f.a.pg_pool().unwrap(), 86_400)
+        munarium_store_pg::mcp_calls::prune_keys(f.a.pg_pool().unwrap(), 86_400)
             .await
             .unwrap()
             >= 1

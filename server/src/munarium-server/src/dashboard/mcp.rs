@@ -19,6 +19,8 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
+use munarium_store_pg::access_tokens::{self, McpToken};
+use munarium_store_pg::mcp_calls::{self, Activity};
 use std::sync::Arc;
 
 const ACTIVE: &str = "mcp";
@@ -26,6 +28,8 @@ pub(super) const WHOLE_TABLE_READS_PATH: &str = "/admin/mcp/whole-table-reads";
 
 /// Tokens carrying `mcp`, active only, newest first.
 const TOKEN_LIMIT: i64 = 100;
+/// The newest calls.
+const CALL_LIMIT: i64 = 50;
 
 fn when(t: &chrono::DateTime<chrono::Utc>) -> String {
     esc(&t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
@@ -92,7 +96,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
         Err(r) => return r,
     };
     let tenant = admin.tenant.tenant_id.clone();
-    let activity = match crate::mcp_store::activity(&state, &tenant).await {
+    let activity = match recent_calls(&state, &tenant).await {
         Ok(a) => {
             let by_tool = html_table(
                 &[
@@ -160,7 +164,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
                 } else {
                     esc("0")
                 },
-                crate::mcp_store::ACTIVITY_LIMIT
+                CALL_LIMIT
             )
         }
         Err(e) => store_note(&e),
@@ -240,17 +244,7 @@ fn render_whole_table_reads_link_card() -> String {
     )
 }
 
-#[derive(sqlx::FromRow)]
-pub(super) struct McpTokenRow {
-    pub(super) jti: String,
-    pub(super) uid: String,
-    pub(super) scopes: Vec<String>,
-    pub(super) runbook_refs: Option<Vec<String>>,
-    pub(super) mcp_sets: Option<Vec<String>>,
-    pub(super) expires_at: chrono::DateTime<chrono::Utc>,
-}
-
-pub(super) fn render_mcp_tokens(admin: &super::AdminCtx, tokens: &[McpTokenRow]) -> String {
+pub(super) fn render_mcp_tokens(admin: &super::AdminCtx, tokens: &[McpToken]) -> String {
     let rows: Vec<Vec<String>> = tokens.iter().map(|row| {
         vec![
             format!("<code>{}</code>", esc(&row.jti)),
@@ -283,19 +277,13 @@ pub(super) fn render_mcp_tokens(admin: &super::AdminCtx, tokens: &[McpTokenRow])
     )
 }
 
-async fn mcp_tokens(state: &AppState, tenant: &str) -> munarium_core::Result<Vec<McpTokenRow>> {
+async fn recent_calls(state: &AppState, tenant: &str) -> munarium_core::Result<Activity> {
+    mcp_calls::activity(crate::runbooks_api::pool(state)?, tenant, CALL_LIMIT).await
+}
+
+async fn mcp_tokens(state: &AppState, tenant: &str) -> munarium_core::Result<Vec<McpToken>> {
     let pool = crate::runbooks_api::pool(state)?;
-    sqlx::query_as(
-        "SELECT jti, uid, scopes, runbook_refs, mcp_sets, expires_at FROM access_tokens
-          WHERE tenant_id = $1 AND 'mcp' = ANY(scopes) AND revoked_at IS NULL
-            AND expires_at > now()
-          ORDER BY issued_at DESC LIMIT $2",
-    )
-    .bind(tenant)
-    .bind(TOKEN_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| munarium_core::KernelError::Storage(e.to_string()))
+    access_tokens::for_mcp(pool, tenant, TOKEN_LIMIT).await
 }
 
 /// Render the tenant-scoped UX13 whole-table evidence read measurement card.

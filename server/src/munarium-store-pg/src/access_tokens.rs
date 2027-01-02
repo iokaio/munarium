@@ -4,7 +4,7 @@
 use crate::storage_err;
 use chrono::{DateTime, Utc};
 use munarium_core::Result;
-use sqlx::PgExecutor;
+use sqlx::{PgExecutor, PgPool};
 
 pub struct Issued<'a> {
     pub jti: &'a str,
@@ -43,4 +43,30 @@ pub async fn record(db: impl PgExecutor<'_>, tenant: &str, token: &Issued<'_>) -
     .await
     .map_err(storage_err)?;
     Ok(())
+}
+
+/// A valid token that may use MCP.
+#[derive(sqlx::FromRow)]
+pub struct McpToken {
+    pub jti: String,
+    pub uid: String,
+    pub scopes: Vec<String>,
+    pub runbook_refs: Option<Vec<String>>,
+    pub mcp_sets: Option<Vec<String>>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// The newest valid tokens with the scope `mcp`.
+pub async fn for_mcp(pool: &PgPool, tenant: &str, limit: i64) -> Result<Vec<McpToken>> {
+    sqlx::query_as(
+        "SELECT jti, uid, scopes, runbook_refs, mcp_sets, expires_at FROM access_tokens
+          WHERE tenant_id = $1 AND 'mcp' = ANY(scopes) AND revoked_at IS NULL
+            AND expires_at > now()
+          ORDER BY issued_at DESC LIMIT $2",
+    )
+    .bind(tenant)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)
 }

@@ -24,7 +24,7 @@
 
 use crate::error::CustomError;
 use crate::mcp::{Caller, McpService, Revision, RpcFailure, INVALID_PARAMS};
-use crate::mcp_store::{self, Admitted, Claim, OperationKey, OperationRow, Outcome};
+use crate::mcp_store::{self, Admitted, Claim, Operation, OperationKey, Outcome};
 use crate::mcp_tool_sets::ResolvedToolSet;
 use crate::state::AppState;
 use axum::body::Body;
@@ -327,7 +327,7 @@ fn key_schema() -> Value {
         "type": "object",
         "description": "Chosen and retained by the client BEFORE the call. Reuse it, alone, to recover an interrupted call; never extend it or mint a new one automatically.",
         "properties": {
-            "id": {"type": "string", "minLength": OperationKey::MIN_ID, "maxLength": OperationKey::MAX_ID, "pattern": "^[A-Za-z0-9_-]+$"},
+            "id": {"type": "string", "minLength": mcp_store::MIN_KEY_ID, "maxLength": mcp_store::MAX_KEY_ID, "pattern": "^[A-Za-z0-9_-]+$"},
             "expires_at": {"type": "string", "format": "date-time", "description": "Immutable RFC 3339 UTC expiry ending in Z, within the server's validity window."}
         },
         "required": ["id", "expires_at"],
@@ -1139,7 +1139,7 @@ fn classify(spec: &ToolSpec, a: &Args) -> Result<Form, CustomError> {
             spec.name
         ))
     })?;
-    let key = OperationKey::parse(key).map_err(bad)?;
+    let key = mcp_store::parse_key(key).map_err(bad)?;
     if a.len() == 1 {
         Ok(Form::Recover(key))
     } else {
@@ -1652,7 +1652,7 @@ async fn call_in_scope(
             )
             .await
         }
-        Admitted::Execute(Claim::Invalid(why)) => {
+        Admitted::Execute(Claim::Invalid(problem)) => {
             mcp_store::record_outcome(
                 state,
                 &invocation_id,
@@ -1666,7 +1666,9 @@ async fn call_in_scope(
             .await;
             rec.metric("key-invalid");
             rec.interaction(&invocation_id, 400, None).await;
-            problem_result(custom_problem(CustomError::mcp_operation_key_invalid(why)))
+            problem_result(custom_problem(CustomError::mcp_operation_key_invalid(
+                mcp_store::key_problem(problem),
+            )))
         }
         Admitted::Execute(Claim::Existing(row)) => {
             // A duplicate: never a second execution. Recheck authority before
@@ -2444,7 +2446,7 @@ async fn contributors(
 /// Before revealing a receipt's existence, a conflict or an outcome: the
 /// current credential must still hold the original resource authority, and
 /// retention must still allow it (§5.3).
-async fn recheck(state: &AppState, caller: &Caller, row: &OperationRow) -> bool {
+async fn recheck(state: &AppState, caller: &Caller, row: &Operation) -> bool {
     let access = &caller.access;
     let res = &row.resources;
     if let Some(session) = res.get("session_id").and_then(Value::as_str) {
@@ -2491,7 +2493,7 @@ async fn recheck(state: &AppState, caller: &Caller, row: &OperationRow) -> bool 
 
 /// The bounded receipt (§5.3). No request body, transcript, answer or
 /// evidence: identifiers, status and spend only.
-async fn receipt(state: &AppState, caller: &Caller, row: &OperationRow) -> Value {
+async fn receipt(state: &AppState, caller: &Caller, row: &Operation) -> Value {
     let status = match row.state.as_str() {
         "pending" if row.past_deadline => "unknown",
         "pending" => "pending",
