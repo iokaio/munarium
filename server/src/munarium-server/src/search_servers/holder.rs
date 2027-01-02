@@ -10,11 +10,11 @@ use axum::http::{Request, Response as HttpResponse};
 use munarium_limits::Limit;
 use munarium_retrieval::holders::{HeldIndexes, Unanswered};
 use munarium_search_wire::v1::search_server::{Search, SearchServer};
-use munarium_search_wire::v1::{QueryReply, QueryRequest};
+use munarium_search_wire::v1::{PartReply, PartRequest, QueryReply, QueryRequest};
 use munarium_search_wire::PROTOCOL;
 use prost::Message;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::{rustls, server::TlsStream, TlsAcceptor};
 use tonic::body::BoxBody;
@@ -157,6 +157,39 @@ struct Holder {
     most: usize,
 }
 
+impl Holder {
+    /// A free place, for a question that this release can read.
+    fn place(&self, protocol: u32) -> Result<OwnedSemaphorePermit, Status> {
+        if protocol != PROTOCOL {
+            return Err(Status::failed_precondition(format!(
+                "the question has protocol {protocol}, and this search Server knows {PROTOCOL}"
+            )));
+        }
+        Arc::clone(&self.places)
+            .try_acquire_owned()
+            .map_err(|_| CustomError::at_capacity(Limit::PlaneRequests, self.most).to_status())
+    }
+}
+
+fn status(why: Unanswered) -> Status {
+    match why {
+        Unanswered::Busy => Status::resource_exhausted("no place is free"),
+        Unanswered::NotHeld(why) => Status::failed_precondition(why),
+        Unanswered::Refused(why) => Status::invalid_argument(why),
+    }
+}
+
+fn sized<M: Message>(reply: M) -> Result<Response<M>, Status> {
+    let bytes = reply.encoded_len();
+    if bytes > REPLY_BYTES {
+        return Err(Status::out_of_range(format!(
+            "the hits have {bytes} bytes, and {REPLY_BYTES} is the most in one answer; ask for \
+             fewer hits"
+        )));
+    }
+    Ok(Response::new(reply))
+}
+
 #[tonic::async_trait]
 impl Search for Holder {
     async fn query(
@@ -164,35 +197,27 @@ impl Search for Holder {
         request: tonic::Request<QueryRequest>,
     ) -> Result<Response<QueryReply>, Status> {
         let asked = request.into_inner();
-        if asked.protocol != PROTOCOL {
-            return Err(Status::failed_precondition(format!(
-                "the question has protocol {}, and this search Server knows {PROTOCOL}",
-                asked.protocol
-            )));
-        }
-        let place = Arc::clone(&self.places)
-            .try_acquire_owned()
-            .map_err(|_| CustomError::at_capacity(Limit::PlaneRequests, self.most).to_status())?;
+        let place = self.place(asked.protocol)?;
         let query = super::wire::query(asked);
         let artifacts = query.artifacts.clone();
-        let found = self
-            .held
-            .search(query, place)
-            .await
-            .map_err(|why| match why {
-                Unanswered::Busy => Status::resource_exhausted("no place is free"),
-                Unanswered::NotHeld(why) => Status::failed_precondition(why),
-                Unanswered::Refused(why) => Status::invalid_argument(why),
-            })?;
-        let reply = super::wire::answer(&artifacts, found);
-        let bytes = reply.encoded_len();
-        if bytes > REPLY_BYTES {
-            return Err(Status::out_of_range(format!(
-                "the hits have {bytes} bytes, and {REPLY_BYTES} is the most in one answer; ask \
-                 for fewer hits"
-            )));
-        }
-        Ok(Response::new(reply))
+        let found = self.held.search(query, place).await.map_err(status)?;
+        sized(super::wire::answer(&artifacts, found))
+    }
+
+    async fn part(
+        &self,
+        request: tonic::Request<PartRequest>,
+    ) -> Result<Response<PartReply>, Status> {
+        let PartRequest { question, step } = request.into_inner();
+        let (Some(question), Some(step)) = (question, step) else {
+            return Err(Status::failed_precondition(
+                "this search Server does not know the question",
+            ));
+        };
+        let place = self.place(question.protocol)?;
+        let (query, step) = (super::wire::query(question), super::wire::step(step));
+        let found = self.held.part(query, step, place).await.map_err(status)?;
+        sized(super::wire::part_answer(found))
     }
 }
 

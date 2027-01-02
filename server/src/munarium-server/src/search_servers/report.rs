@@ -56,7 +56,7 @@ pub(crate) async fn read(state: &AppState, tenant: &str) -> Option<SearchServers
         Ok((live, waiting)) if live.is_empty() && waiting.is_empty() && listed.is_none() => None,
         Ok((live, waiting)) => Some(SearchServersReport {
             status: "observed".into(),
-            warnings: warnings(listed, &live),
+            warnings: [state.server_role().list_warnings(), warnings(listed, &live)].concat(),
             listed,
             live: live
                 .into_iter()

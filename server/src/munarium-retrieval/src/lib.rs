@@ -60,6 +60,7 @@ pub mod config;
 pub mod damage;
 pub mod direct;
 pub mod executor;
+pub mod groups;
 pub mod holders;
 pub mod inference;
 pub mod merge;

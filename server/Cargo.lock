@@ -2542,6 +2542,7 @@ name = "munarium-retrieval"
 version = "1.6.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "hex",
  "munarium-core",
  "munarium-datastore",

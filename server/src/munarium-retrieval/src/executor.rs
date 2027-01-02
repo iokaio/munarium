@@ -32,18 +32,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use munarium_core::retrieval::{PreparedSearchQuery, SearchHit};
+use munarium_core::retrieval::{LexicalQueryPlan, PreparedSearchQuery, SearchHit};
 use munarium_datastore::documents::DocumentRestriction;
-use munarium_datastore::fusion::FusionWeights;
+use munarium_datastore::fusion::{FusedHit, FusionWeights};
 use munarium_datastore::hydrate::{L1Cache, Residency};
 use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
-use munarium_datastore::parts::OpenParts;
+use munarium_datastore::parts::{IndexList, OpenParts, PartRows};
+use munarium_datastore::records::ChunkRecord;
 use munarium_datastore::shard::OpenShard;
 use munarium_datastore::store::{ArtifactStore, LocalFileStore};
+use munarium_datastore::vector::Candidate;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
 use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactRow, ArtifactState, BindingSlot};
 
+use crate::holders::NamedArtifact;
 use crate::mirror::ArtifactStoreFactory;
 use crate::shadow::PhaseLatency;
 
@@ -66,7 +69,7 @@ pub struct L0Cache {
 
 #[derive(Default)]
 struct L0State {
-    open: std::collections::HashMap<ArtifactCacheKey, OpenIndex>,
+    open: std::collections::HashMap<OpenKey, OpenIndex>,
     /// Counts every use, to tell which index was used longest ago.
     uses: u64,
     /// Artifacts that an open index still holds. Two versions of a collection
@@ -74,9 +77,13 @@ struct L0State {
     shards: std::collections::HashMap<ArtifactCacheKey, std::sync::Weak<OpenShard>>,
 }
 
+/// The first artifact of an index. If only some artifacts are open, also those.
+/// The first one counts then too, because it says what each part excludes.
+type OpenKey = (ArtifactCacheKey, Option<Vec<ArtifactCacheKey>>);
+
 struct OpenIndex {
     index: Arc<OpenParts>,
-    /// Every artifact of it, the first one included.
+    /// Every open artifact of it, in the order of the index.
     artifacts: Vec<ArtifactCacheKey>,
     last_use: u64,
 }
@@ -147,6 +154,19 @@ impl L0Cache {
 
     /// The open index whose first artifact is `key`.
     pub fn get(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenParts>> {
+        self.used(&(key.clone(), None))
+    }
+
+    /// Exactly these open artifacts of the index whose first one is `head`.
+    pub(crate) fn get_some(
+        &self,
+        head: &ArtifactCacheKey,
+        artifacts: &[ArtifactCacheKey],
+    ) -> Option<Arc<OpenParts>> {
+        self.used(&(head.clone(), Some(artifacts.to_vec())))
+    }
+
+    fn used(&self, key: &OpenKey) -> Option<Arc<OpenParts>> {
         let st = &mut *self.state();
         let open = st.open.get_mut(key)?;
         st.uses += 1;
@@ -158,21 +178,25 @@ impl L0Cache {
     pub(crate) fn get_exact(&self, keys: &[ArtifactCacheKey]) -> Option<Arc<OpenParts>> {
         let head = keys.first()?;
         let exact = |open: &OpenIndex| open.artifacts == keys;
-        if !self.state().open.get(head).is_some_and(exact) {
+        let key = (head.clone(), None);
+        if !self.state().open.get(&key).is_some_and(exact) {
             return None;
         }
-        self.get(head)
+        self.used(&key)
     }
 
     fn shard(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenShard>> {
         self.state().shards.get(key)?.upgrade()
     }
 
-    fn insert(&self, index: Arc<OpenParts>, shards: Vec<(ArtifactCacheKey, Arc<OpenShard>)>) {
+    fn insert(
+        &self,
+        head: ArtifactCacheKey,
+        index: Arc<OpenParts>,
+        shards: Vec<(ArtifactCacheKey, Arc<OpenShard>)>,
+    ) {
         let artifacts: Vec<_> = shards.iter().map(|(key, _)| key.clone()).collect();
-        let Some(key) = artifacts.first().cloned() else {
-            return;
-        };
+        let key = (head, (!index.is_whole()).then(|| artifacts.clone()));
         // Closed after the lock is released: that removes files.
         let mut closed = Vec::new();
         let mut st = self.state();
@@ -204,7 +228,8 @@ impl L0Cache {
     /// quarantine reaches L0 too.
     pub fn remove(&self, key: &ArtifactCacheKey) {
         let mut st = self.state();
-        st.open.retain(|_, open| !open.artifacts.contains(key));
+        st.open
+            .retain(|(head, _), open| head != key && !open.artifacts.contains(key));
         st.shards.remove(key);
     }
 
@@ -301,6 +326,11 @@ pub struct ArtifactExecution {
     /// needs corpus content, so nothing here can leak it.
     pub hits: Vec<SearchHit>,
     pub latency: PhaseLatency,
+    /// The artifacts of the index, the one that lists the others first.
+    pub artifacts: Vec<NamedArtifact>,
+    /// For each hit, the artifact that it comes from, by its place in
+    /// `artifacts`.
+    pub hit_parts: Vec<usize>,
     /// The pin generation of each artifact captured at admission, when damage
     /// handling is on. The serving plane passes them to the release fence
     /// before any of these hits leave the process.
@@ -415,13 +445,8 @@ impl ArtifactExecutor {
         if let Some(holders) = &self.holders {
             let query = crate::holders::IndexQuery {
                 isolation_domain: self.isolation_domain.clone(),
-                artifacts: sources
-                    .iter()
-                    .map(|s| crate::holders::NamedArtifact {
-                        index_version_id: s.index_version_id.clone(),
-                        artifact_id: s.artifact_id.clone(),
-                    })
-                    .collect(),
+                division: None,
+                artifacts: sources.iter().map(ArtifactSource::named).collect(),
                 prepared: Arc::clone(prepared),
                 facts: selection.facts,
             };
@@ -575,6 +600,13 @@ impl ArtifactSource {
             store: stores.store_for_prefix(&row.artifact_uri)?,
         })
     }
+
+    pub fn named(&self) -> NamedArtifact {
+        NamedArtifact {
+            index_version_id: self.index_version_id.clone(),
+            artifact_id: self.artifact_id.clone(),
+        }
+    }
 }
 
 /// The future that waits for a search. When it is dropped, the search on the
@@ -617,26 +649,77 @@ pub fn open_index(
     residency: Residency,
 ) -> std::result::Result<Arc<OpenParts>, OpenFailure> {
     use crate::damage::FailureSite;
+    let mut resident = Vec::with_capacity(sources.len());
+    for (at, source) in sources.iter().enumerate() {
+        resident.push(
+            hydrated(cache, source, reader, limits, residency).map_err(|error| OpenFailure {
+                error,
+                at: (at, FailureSite::Hydrate),
+            })?,
+        );
+    }
+    open_resident(l0, resident, reader, limits)
+}
+
+/// As [`open_index`], for the artifacts at `places` alone. What the index says
+/// about them is read from the store of the first one, unless `lists` has it.
+#[allow(clippy::too_many_arguments)]
+pub fn open_places(
+    cache: &L1Cache,
+    l0: &L0Cache,
+    lists: &crate::groups::IndexLists,
+    sources: &[ArtifactSource],
+    places: &[usize],
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+    residency: Residency,
+) -> std::result::Result<Arc<OpenParts>, OpenFailure> {
+    use crate::damage::FailureSite;
+    if places.len() == sources.len() {
+        return open_index(cache, l0, sources, reader, limits, residency);
+    }
     let failed = |at, site| {
         move |error| OpenFailure {
             error,
             at: (at, site),
         }
     };
-    let mut resident = Vec::with_capacity(sources.len());
-    for (at, source) in sources.iter().enumerate() {
-        let local = cache
-            .hydrate(
-                &source.key,
-                source.store.as_ref(),
-                reader,
-                limits,
-                residency,
-            )
-            .map_err(failed(at, FailureSite::Hydrate))?;
-        resident.push((source.key.clone(), local.path));
+    let none = || munarium_datastore::Error::Invalid("an index without an artifact".into());
+    let head = sources
+        .first()
+        .ok_or_else(none)
+        .map_err(failed(0, FailureSite::Open))?;
+    let list = match lists.get(&head.key) {
+        Some(list) => list,
+        None => {
+            let read = IndexList::read(head.store.as_ref(), &head.artifact_id, reader, limits);
+            let list = read.map_err(failed(0, FailureSite::Hydrate))?;
+            lists.insert(head.key.clone(), list)
+        }
+    };
+    let mut resident = Vec::with_capacity(places.len());
+    for &at in places {
+        let source = &sources[at];
+        let local = hydrated(cache, source, reader, limits, residency);
+        resident.push(local.map_err(failed(at, FailureSite::Hydrate))?);
     }
-    open_resident(l0, resident, reader, limits)
+    let opened = open_some_resident(l0, &head.key, &list, places, resident, reader, limits);
+    opened.map_err(|failure| OpenFailure {
+        at: (places[failure.at.0], failure.at.1),
+        ..failure
+    })
+}
+
+fn hydrated(
+    cache: &L1Cache,
+    source: &ArtifactSource,
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+    residency: Residency,
+) -> Result<(ArtifactCacheKey, PathBuf), munarium_datastore::Error> {
+    let store = source.store.as_ref();
+    let local = cache.hydrate(&source.key, store, reader, limits, residency)?;
+    Ok((source.key.clone(), local.path))
 }
 
 /// Open verified local artifacts together as one index. The first one lists
@@ -662,6 +745,46 @@ pub(crate) fn open_resident(
     if let Some(open) = l0.get(head) {
         return Ok(open);
     }
+    let head = head.clone();
+    let shards = open_shards(l0, artifacts, reader, limits)?;
+    let others = shards[1..].iter().map(|(_, shard)| Arc::clone(shard));
+    let open = OpenParts::open(Arc::clone(&shards[0].1), others.collect()).map_err(failed(0))?;
+    let open = Arc::new(open);
+    l0.insert(head, Arc::clone(&open), shards);
+    Ok(open)
+}
+
+/// As [`open_resident`], for some artifacts of an index, each with its place in
+/// `list`. `head` is the first artifact of that index.
+pub(crate) fn open_some_resident(
+    l0: &L0Cache,
+    head: &ArtifactCacheKey,
+    list: &IndexList,
+    places: &[usize],
+    artifacts: Vec<(ArtifactCacheKey, PathBuf)>,
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+) -> std::result::Result<Arc<OpenParts>, OpenFailure> {
+    let shards = open_shards(l0, artifacts, reader, limits)?;
+    let held = places.iter().copied();
+    let held = held.zip(shards.iter().map(|(_, shard)| Arc::clone(shard)));
+    let open = OpenParts::open_some(list, held.collect()).map_err(|error| OpenFailure {
+        error,
+        at: (0, crate::damage::FailureSite::Open),
+    })?;
+    let open = Arc::new(open);
+    l0.insert(head.clone(), Arc::clone(&open), shards);
+    Ok(open)
+}
+
+type Shards = Vec<(ArtifactCacheKey, Arc<OpenShard>)>;
+
+fn open_shards(
+    l0: &L0Cache,
+    artifacts: Vec<(ArtifactCacheKey, PathBuf)>,
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+) -> std::result::Result<Shards, OpenFailure> {
     let mut shards = Vec::with_capacity(artifacts.len());
     for (at, (key, path)) in artifacts.into_iter().enumerate() {
         let shard = match l0.shard(&key) {
@@ -669,16 +792,15 @@ pub(crate) fn open_resident(
             None => {
                 let opened = LocalFileStore::mapped(path)
                     .and_then(|local| OpenShard::open(&local, &key.artifact_id, reader, limits));
-                Arc::new(opened.map_err(failed(at))?)
+                Arc::new(opened.map_err(|error| OpenFailure {
+                    error,
+                    at: (at, crate::damage::FailureSite::Open),
+                })?)
             }
         };
         shards.push((key, shard));
     }
-    let others = shards[1..].iter().map(|(_, shard)| Arc::clone(shard));
-    let open = OpenParts::open(Arc::clone(&shards[0].1), others.collect()).map_err(failed(0))?;
-    let open = Arc::new(open);
-    l0.insert(Arc::clone(&open), shards);
-    Ok(open)
+    Ok(shards)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -729,6 +851,7 @@ fn run_blocking(
         Ok(execution) => ExecutionOutcome::Executed(ArtifactExecution {
             artifact_id,
             engine,
+            artifacts: sources.iter().map(ArtifactSource::named).collect(),
             ..execution
         }),
         Err(Halt::NoDocumentTable) => {
@@ -764,14 +887,7 @@ pub(crate) fn search_open(
     total: Instant,
     stop: &dyn Fn() -> bool,
 ) -> std::result::Result<ArtifactExecution, Halt> {
-    let allowed = match &selection.facts {
-        None => None,
-        Some(facts) => match (shard.select(facts), &selection.sources) {
-            (Some(rows), _) => Some(rows),
-            (None, Some(ids)) => Some(shard.rows_of(ids)),
-            (None, None) => return Err(Halt::NoDocumentTable),
-        },
-    };
+    let allowed = selected(shard, selection)?;
     // The lexical leg: plan terms come from analyzing the prepared EXPANDED
     // query through this artifact's own analyzer (module header). Selection
     // always uses the expanded formulation, mirroring the reference.
@@ -780,37 +896,7 @@ pub(crate) fn search_open(
     let lexical = match &prepared.lexical {
         None => Vec::new(),
         Some(plan) => {
-            let expanded_tokens = shard.analyze(&plan.expanded)?;
-            let original_tokens: std::collections::HashSet<String> =
-                shard.analyze(&plan.original)?.into_iter().collect();
-            let mut seen = std::collections::HashSet::new();
-            let terms: Vec<PlanTerm> = expanded_tokens
-                .into_iter()
-                .filter(|t| seen.insert(t.clone()))
-                .map(|t| {
-                    if original_tokens.contains(&t) {
-                        PlanTerm::user(t)
-                    } else {
-                        PlanTerm::expanded(t)
-                    }
-                })
-                .collect();
-            let ds_plan = LexicalPlan {
-                terms,
-                // No phrase groups: the reference's tsquery is OR (or the
-                // pairs prefilter), never a phrase query, and an extra clause
-                // on one side would measure the clause rather than the engine.
-                phrases: Vec::new(),
-                demotions: plan
-                    .demotions
-                    .iter()
-                    .map(|d| Demotion {
-                        contains: d.contains.clone(),
-                        multiplier: d.lexical_multiplier as f32,
-                    })
-                    .collect(),
-                minimum_should_match: plan.minimum_should_match,
-            };
+            let ds_plan = lexical_plan(plan, |text| shard.analyze(text))?;
             let batch = shard.lexical_candidates_in(
                 &ds_plan,
                 prepared.lexical_candidates.max(0) as usize,
@@ -842,33 +928,22 @@ pub(crate) fn search_open(
     };
     let vector_ms = vec_started.elapsed().as_secs_f64() * 1000.0;
 
-    tracing::debug!(target: "munarium_retrieval::work", engine = "datastore",
-        lexical = ?lexical_work, vector = ?vector_work, lexical_ms, vector_ms,
-        "retrieval candidate work");
-    let fuse_started = Instant::now();
-    let fused = munarium_datastore::fusion::fuse(
-        &lexical,
-        &vector,
-        &FusionWeights {
-            lexical: 1.0,
-            vector: 1.0,
-            rrf_k: prepared.rrf_k,
+    let legs = Legs {
+        lexical,
+        vector,
+        latency: PhaseLatency {
+            lexical_work: lexical_work.map(Box::new),
+            vector_work: vector_work.map(Box::new),
+            lexical_ms,
+            vector_ms,
+            ..PhaseLatency::default()
         },
-    );
-    let fusion_ms = fuse_started.elapsed().as_secs_f64() * 1000.0;
-
-    // `top_k == 0` means "the default of 10" on the PostgreSQL path
-    // (`search_collection_prepared`, `hybrid_search`); the same prepared query
-    // must mean the same answer size here, or a shadow comparison of such a
-    // query reports a spurious fused difference between the engines.
-    let top_k = if prepared.top_k == 0 {
-        10
-    } else {
-        prepared.top_k
     };
+    let (fused, mut latency) = legs.fuse(prepared);
     let mut hits = Vec::new();
-    for f in fused.into_iter().take(top_k) {
-        let Some(record) = shard.record(&f.chunk_id)? else {
+    let mut hit_parts = Vec::new();
+    for f in fused {
+        let Some((at, record)) = shard.find(&f.chunk_id)? else {
             // A fused id the records do not hold is an artifact contradicting
             // itself — §6.4 says reject the hit, and a shadow rejects the run.
             return Err(Halt::Contradiction(format!(
@@ -876,47 +951,149 @@ pub(crate) fn search_open(
                 f.chunk_id
             )));
         };
-        let metadata = record.metadata;
-        hits.push(SearchHit {
-            chunk_id: record.chunk_id,
-            source_id: record.source_id,
-            source_path: record.source_path,
-            source_content_hash: match payload {
-                TextPayload::Identity => record.text_sha256,
-                TextPayload::Served => metadata
-                    .get("source_content_hash")
-                    .cloned()
-                    .unwrap_or_default(),
-            },
-            text: match payload {
-                TextPayload::Identity => String::new(),
-                TextPayload::Served => record.text,
-            },
-            score: f.score,
-            lexical_rank: f.lexical_rank,
-            vector_rank: f.vector_rank,
-            lexical_score: f.lexical_score.map(f64::from),
-            vector_distance: f.vector_score.map(f64::from),
-            metadata: metadata
-                .get("provenance")
-                .and_then(|raw| serde_json::from_str(raw).ok()),
-        });
+        let mut hit = passage(record, payload);
+        rank(&mut hit, &f);
+        hits.push(hit);
+        hit_parts.push(at);
     }
-
+    latency.total_ms = total.elapsed().as_secs_f64() * 1000.0;
     Ok(ArtifactExecution {
         artifact_id: String::new(),
         engine: String::new(),
         hits,
-        latency: PhaseLatency {
-            lexical_work: lexical_work.map(Box::new),
-            vector_work: vector_work.map(Box::new),
-            lexical_ms,
-            vector_ms,
-            fusion_ms,
-            total_ms: total.elapsed().as_secs_f64() * 1000.0,
-        },
+        latency,
+        artifacts: Vec::new(),
+        hit_parts,
         admission: Vec::new(),
     })
+}
+
+/// The permitted rows. `None` if every document is.
+pub(crate) fn selected(
+    shard: &OpenParts,
+    selection: &Selection,
+) -> std::result::Result<Option<PartRows>, Halt> {
+    let Some(facts) = &selection.facts else {
+        return Ok(None);
+    };
+    match (shard.select(facts), &selection.sources) {
+        (Some(rows), _) => Ok(Some(rows)),
+        (None, Some(ids)) => Ok(Some(shard.rows_of(ids))),
+        (None, None) => Err(Halt::NoDocumentTable),
+    }
+}
+
+/// The plan for this engine, with the words that `analyze` makes of the texts.
+pub(crate) fn lexical_plan(
+    plan: &LexicalQueryPlan,
+    analyze: impl Fn(&str) -> std::result::Result<Vec<String>, munarium_datastore::Error>,
+) -> std::result::Result<LexicalPlan, munarium_datastore::Error> {
+    let expanded_tokens = analyze(&plan.expanded)?;
+    let original_tokens: std::collections::HashSet<String> =
+        analyze(&plan.original)?.into_iter().collect();
+    let mut seen = std::collections::HashSet::new();
+    let terms: Vec<PlanTerm> = expanded_tokens
+        .into_iter()
+        .filter(|t| seen.insert(t.clone()))
+        .map(|t| {
+            if original_tokens.contains(&t) {
+                PlanTerm::user(t)
+            } else {
+                PlanTerm::expanded(t)
+            }
+        })
+        .collect();
+    Ok(LexicalPlan {
+        terms,
+        // No phrase groups: the reference's tsquery is OR (or the
+        // pairs prefilter), never a phrase query, and an extra clause
+        // on one side would measure the clause rather than the engine.
+        phrases: Vec::new(),
+        demotions: plan
+            .demotions
+            .iter()
+            .map(|d| Demotion {
+                contains: d.contains.clone(),
+                multiplier: d.lexical_multiplier as f32,
+            })
+            .collect(),
+        minimum_should_match: plan.minimum_should_match,
+    })
+}
+
+/// What both kinds of search found, each in its own order.
+pub(crate) struct Legs {
+    pub lexical: Vec<Candidate>,
+    pub vector: Vec<Candidate>,
+    pub latency: PhaseLatency,
+}
+
+impl Legs {
+    /// The passages of the answer, the best first.
+    pub(crate) fn fuse(self, prepared: &PreparedSearchQuery) -> (Vec<FusedHit>, PhaseLatency) {
+        let mut latency = self.latency;
+        tracing::debug!(target: "munarium_retrieval::work", engine = "datastore",
+            lexical = ?latency.lexical_work, vector = ?latency.vector_work,
+            lexical_ms = latency.lexical_ms, vector_ms = latency.vector_ms,
+            "retrieval candidate work");
+        let started = Instant::now();
+        let mut fused = munarium_datastore::fusion::fuse(
+            &self.lexical,
+            &self.vector,
+            &FusionWeights {
+                lexical: 1.0,
+                vector: 1.0,
+                rrf_k: prepared.rrf_k,
+            },
+        );
+        latency.fusion_ms = started.elapsed().as_secs_f64() * 1000.0;
+        // `top_k == 0` means "the default of 10" on the PostgreSQL path
+        // (`search_collection_prepared`, `hybrid_search`); the same prepared query
+        // must mean the same answer size here, or a shadow comparison of such a
+        // query reports a spurious fused difference between the engines.
+        fused.truncate(match prepared.top_k {
+            0 => 10,
+            most => most,
+        });
+        (fused, latency)
+    }
+}
+
+/// A passage as a hit, without its place in an answer.
+pub(crate) fn passage(record: ChunkRecord, payload: TextPayload) -> SearchHit {
+    let metadata = record.metadata;
+    SearchHit {
+        chunk_id: record.chunk_id,
+        source_id: record.source_id,
+        source_path: record.source_path,
+        source_content_hash: match payload {
+            TextPayload::Identity => record.text_sha256,
+            TextPayload::Served => metadata
+                .get("source_content_hash")
+                .cloned()
+                .unwrap_or_default(),
+        },
+        text: match payload {
+            TextPayload::Identity => String::new(),
+            TextPayload::Served => record.text,
+        },
+        score: 0.0,
+        lexical_rank: None,
+        vector_rank: None,
+        lexical_score: None,
+        vector_distance: None,
+        metadata: metadata
+            .get("provenance")
+            .and_then(|raw| serde_json::from_str(raw).ok()),
+    }
+}
+
+pub(crate) fn rank(hit: &mut SearchHit, found: &FusedHit) {
+    hit.score = found.score;
+    hit.lexical_rank = found.lexical_rank;
+    hit.vector_rank = found.vector_rank;
+    hit.lexical_score = found.lexical_score.map(f64::from);
+    hit.vector_distance = found.vector_score.map(f64::from);
 }
 
 #[cfg(test)]

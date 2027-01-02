@@ -16,7 +16,8 @@ use munarium_datastore::hydrate::{CacheBudget, L1Cache, Residency};
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
 use munarium_retrieval::damage::{DamageContext, DamageGuard, DamageMode, FailureSite};
-use munarium_retrieval::executor::{open_index, ArtifactExecutor, L0Cache, OpenFailure};
+use munarium_retrieval::executor::{open_places, ArtifactExecutor, L0Cache, OpenFailure};
+use munarium_retrieval::groups::{IndexLists, Share};
 use munarium_retrieval::holders::{HeldIndexes, IndexHolders};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
@@ -55,6 +56,10 @@ pub struct DatastoreParts {
     /// The search Servers that hold the indexes. `None`: this process opens
     /// them itself.
     pub holders: Option<Arc<dyn IndexHolders>>,
+    /// The parts of each index that this process holds. `None`: all.
+    pub share: Option<Share>,
+    /// The lists of the indexes that it holds in part.
+    pub lists: Arc<IndexLists>,
 }
 
 impl std::fmt::Debug for DatastoreParts {
@@ -175,6 +180,7 @@ impl DatastoreParts {
                 }
             }),
             holders,
+            role.share(),
         ))
     }
 
@@ -241,6 +247,7 @@ impl DatastoreParts {
         l0: L0Cache,
         damage: Arc<DamageGuard>,
         holders: Option<Arc<dyn IndexHolders>>,
+        share: Option<Share>,
     ) -> Arc<Self> {
         Arc::new(Self {
             cache,
@@ -250,6 +257,8 @@ impl DatastoreParts {
             limits: Limits::default(),
             damage,
             holders,
+            share,
+            lists: Arc::default(),
         })
     }
 
@@ -260,7 +269,21 @@ impl DatastoreParts {
             l0: Arc::clone(&self.l0),
             reader: self.reader.clone(),
             limits: self.limits,
+            share: self.share.clone(),
+            lists: Arc::clone(&self.lists),
         })
+    }
+
+    /// The artifacts of an index that this process holds, by their places: one
+    /// entry for each different share.
+    fn places(&self, sources: &[ArtifactSource]) -> Vec<Vec<usize>> {
+        match &self.share {
+            None => vec![(0..sources.len()).collect()],
+            Some(share) => {
+                let named: Vec<_> = sources.iter().map(ArtifactSource::named).collect();
+                share.of(&named)
+            }
+        }
     }
 
     /// The tenant's damage handle, when damage handling is on.
@@ -403,6 +426,9 @@ impl Default for Warmer {
 
 struct Pending {
     sources: Arc<Vec<ArtifactSource>>,
+    places: Vec<Vec<usize>>,
+    /// The artifacts at these places, each once.
+    members: Vec<ArtifactCacheKey>,
     observation: Observation,
     gate: Option<String>,
     residency: Residency,
@@ -482,6 +508,7 @@ pub(crate) async fn warm_once(
     let mut observations = Observations::new();
     let mut pending = Vec::new();
     let mut proven = HashMap::new();
+    let mut heads = std::collections::HashSet::new();
     for scope in scopes {
         let tenant = &scope.tenant;
         let scope_hash = {
@@ -567,6 +594,7 @@ pub(crate) async fn warm_once(
                 }
             };
             let key = sources[0].key.clone();
+            heads.insert(key.clone());
             let mut observation = Observation {
                 tenant: tenant.clone(),
                 version: version.clone(),
@@ -587,9 +615,11 @@ pub(crate) async fn warm_once(
                     continue;
                 }
             }
-            let members: Vec<_> = sources.iter().map(|s| s.key.clone()).collect();
+            let places = parts.places(&sources);
+            let own: std::collections::BTreeSet<_> = places.iter().flatten().collect();
+            let members: Vec<_> = own.into_iter().map(|at| sources[*at].key.clone()).collect();
             if warmer.opened.get(&key) == Some(&members) {
-                if let Some(bytes) = resident_bytes(parts, sources.iter().map(|s| &s.key)) {
+                if let Some(bytes) = resident_bytes(parts, members.iter()) {
                     observation.bytes = Some(bytes);
                     observations.insert(key.clone(), observation);
                     proven.insert(key, members);
@@ -598,6 +628,8 @@ pub(crate) async fn warm_once(
             }
             pending.push(Pending {
                 sources: Arc::new(sources),
+                places,
+                members,
                 observation,
                 gate: gate.then(|| format!("{scope_hash}:{}", short(version))),
                 residency: if needed {
@@ -608,6 +640,7 @@ pub(crate) async fn warm_once(
             });
         }
     }
+    parts.lists.keep(&heads);
     if !pending.is_empty() {
         // A single slow hydration must not carry a missing artifact forward
         // as open, or age out the rest of the fleet's promotion evidence.
@@ -637,6 +670,8 @@ pub(crate) async fn warm_once(
     }
     for Pending {
         sources,
+        places,
+        members,
         mut observation,
         gate,
         residency,
@@ -653,10 +688,17 @@ pub(crate) async fn warm_once(
             .collect();
         let to_open = Arc::clone(&sources);
         let probe = parts.l0.probe();
+        let lists = Arc::clone(&parts.lists);
         let outcome = tokio::task::spawn_blocking(move || {
             // Openable is part of the admission bar (§9.2): hydrated
             // bytes that cannot open are not capacity.
-            open_index(&cache, &probe, &to_open, &reader, &limits, residency).map(|_| ())
+            places.iter().try_for_each(|places| {
+                let sources = to_open.as_slice();
+                open_places(
+                    &cache, &probe, &lists, sources, places, &reader, &limits, residency,
+                )
+                .map(|_| ())
+            })
         })
         .await;
         if let (
@@ -689,9 +731,9 @@ pub(crate) async fn warm_once(
 
         match outcome {
             Ok(Ok(())) => {
-                observation.bytes = resident_bytes(parts, sources.iter().map(|s| &s.key));
+                observation.bytes = resident_bytes(parts, members.iter());
                 if observation.bytes.is_some() {
-                    proven.insert(key.clone(), sources.iter().map(|s| s.key.clone()).collect());
+                    proven.insert(key.clone(), members);
                     observations.insert(key, observation);
                 } else if let Some(g) = gate {
                     blocking.push(format!("{g}:not-resident"));

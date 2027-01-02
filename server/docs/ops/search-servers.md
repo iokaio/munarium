@@ -15,10 +15,11 @@ Both kinds run the same image:
   no API, no console and no tokens. It answers only serving Servers, which show
   a certificate.
 
-Every search Server holds all indexes that searches use. Run at least two, on
-different machines and, where there are several, in different zones. Choose the
-size so that one alone can answer all searches of the busiest time. If one
-stops, the others answer.
+Every search Server holds all indexes that searches use, unless you divide them
+over [groups](#groups-of-search-servers). Run at least two, on different machines
+and, where there are several, in different zones. Choose the size so that one
+alone can answer all searches of the busiest time. If one stops, the others
+answer.
 
 ## Requirements
 
@@ -62,10 +63,62 @@ all indexes that searches use are on its disk, checked and open.
 | `MUNARIUM_SEARCH_CA_FILE` | The authority that issued the certificates of the search Servers |
 | `MUNARIUM_SEARCH_CERT_FILE`, `MUNARIUM_SEARCH_KEY_FILE` | Its own certificate chain and private key |
 
+With groups, `MUNARIUM_SEARCH_GROUPS` takes the place of
+`MUNARIUM_SEARCH_SERVERS`.
+
 It needs no `MUNARIUM_DATASTORE_LOCAL_ROOT`, unless it also builds indexes.
 
 A process with a missing or wrong setting does not start, and the message names
 the setting.
+
+## Groups of search Servers
+
+If all indexes together are too large for the disk or the memory of one machine,
+or if one search takes too long there, divide them. An index consists of
+[parts](../guides/datastore.md#indexes-in-parts), and each part belongs to one
+group. All search Servers of a group hold the same parts. A search asks every
+group that holds parts of the index at the same time and merges the answers. The
+hits, their scores and their order are the same as from one Server with all
+parts.
+
+Write one list and give the same text to every serving and every search Server:
+
+```text
+MUNARIUM_SEARCH_GROUPS="2027-02:
+  a=https://search-a1:50053 zone-1, https://search-a2:50053 zone-2;
+  b=https://search-b1:50053 zone-2, https://search-b2:50053 zone-3"
+```
+
+- First comes the name of the list, then a colon. Each group has a name, `=` and
+  its search Servers, separated by commas. Semicolons separate the groups. The
+  zone after an origin is optional.
+- Give each group at least two search Servers, in different zones. A group with
+  one search Server, or with all of them in one zone, is possible. The log at
+  the start and the scale report then warn.
+- A search Server also needs `MUNARIUM_SEARCH_GROUP` with the name of its group.
+- The name of a group and the digest of a part decide where the part is. With
+  more parts than groups, the groups get about the same number. A further group
+  takes its share from all others, and the other parts stay where they are.
+
+What to expect:
+
+- Without an answer from one of the groups there is no result, because it would
+  lack documents without saying so. The message names the group.
+- A search makes two rounds of calls, one for the best passages and one for
+  their texts. The first question with a word makes one more, for the number of
+  passages that have the word. A serving Server keeps these numbers for the next
+  questions, in at most `MUNARIUM_SEARCH_FIGURES_BYTES` (64 MiB).
+- An index whose parts are all in one group needs one call.
+- A large collection needs parts to be divided. `MUNARIUM_DATASTORE_PART_PASSAGES`
+  sets their largest size, and `off` prevents them.
+- Each search Server reads the list of parts of every index from the artifact
+  store when it starts, also if the files on its disk can be used again.
+
+A serving Server and a search Server with different lists never work together,
+also if the lists have the same name. Each list has a digest of its groups,
+origins and zones, and a search Server refuses a question with another one. Give
+a changed list a new name. A change of the list interrupts searches until every
+Server has the new one.
 
 ## Order of the start
 
@@ -97,7 +150,7 @@ time and wait until it is ready. If it takes too long:
 ## New versions of an index
 
 A new version becomes active only when every search Server that is running has
-it open. Until then the version in use answers. This also applies if a combined
+it open. With groups, each one needs only its own parts. Until then the version in use answers. This also applies if a combined
 Server of the same environment activates it, so that you can change from
 combined to separate Servers one by one.
 
@@ -169,7 +222,7 @@ searches comes first, and one that failed in the last five seconds comes last.
 |---|---|
 | A search Server is down or does not hold the index | The next one is asked |
 | Every one that could answer has no free place | 503 [`overloaded`](../api/errors.md#problem-overloaded) with `Retry-After` |
-| None holds the index, or none can be reached | 503 [`datastore-unavailable`](../api/errors.md#problem-datastore-unavailable) |
+| None holds the index, or none can be reached. With groups: none of one group | 503 [`datastore-unavailable`](../api/errors.md#problem-datastore-unavailable) |
 | The index was built without its table of documents and the request has a filter | 503 `datastore-unavailable`. The message names the build that is needed |
 
 A search Server fetches indexes in the background, never for a single search.

@@ -19,8 +19,10 @@ for registry availability, digests and public signing instructions. The detailed
   connection needs a certificate on both sides. Without the setting, one Server
   does both as before, without a network call. A new version of an index becomes
   active by itself as soon as every running search Server has it open, and the
-  Helm chart can run them with `searchServers.enabled`. See
-  [Search Servers](docs/ops/search-servers.md).
+  Helm chart can run them with `searchServers.enabled`. With
+  `MUNARIUM_SEARCH_GROUPS`, each group of search Servers holds only some parts of
+  every index, so an index can be larger than one machine. The results are the same
+  as from one Server. See [Search Servers](docs/ops/search-servers.md).
 
 - `MUNARIUM_REPLICA_URL` lets a [physical standby](docs/guides/replica-reads.md)
   serve word search candidates and direct fact reads with or without a limit.

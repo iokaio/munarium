@@ -16,7 +16,8 @@ use munarium_datastore::store::LocalFileStore;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::{ArtifactCacheKey, PreparedChunk};
 use munarium_retrieval::damage::{DamageGuard, DamageMode};
-use munarium_retrieval::executor::L0Cache;
+use munarium_retrieval::executor::{open_places, ArtifactSource, L0Cache};
+use munarium_retrieval::groups::Step;
 use munarium_retrieval::holders::{
     HeldIndexes, IndexHolders, IndexQuery, NamedArtifact, Unanswered,
 };
@@ -60,6 +61,7 @@ async fn start(
         addr: "127.0.0.1:0".parse().unwrap(),
         client: "127.0.0.1".try_into().unwrap(),
         files: files.clone(),
+        group: None,
     };
     let (addr, server) = listen(state, &listener, held, places, std::future::pending::<()>)
         .await
@@ -69,38 +71,82 @@ async fn start(
 }
 
 fn servers(files: &Files, origins: &[&String]) -> SearchServers {
+    divided(files, origins, None)
+}
+
+/// `origins` in the order of the groups of `list`, in place of those it names.
+fn divided(files: &Files, origins: &[&String], list: Option<list::List>) -> SearchServers {
     SearchServers::new(Calls {
         servers: origins.iter().map(|o| o.to_string()).collect(),
+        list,
+        figures_bytes: 1 << 20,
         files: files.clone(),
     })
 }
 
 fn nothing_held(dir: &Path) -> Arc<HeldIndexes> {
+    held_by(dir, None)
+}
+
+fn held_by(dir: &Path, share: Option<Share>) -> Arc<HeldIndexes> {
     let budget = CacheBudget::new(64 << 20, 32 << 20).unwrap();
     Arc::new(HeldIndexes {
         cache: Arc::new(L1Cache::new(dir, budget).unwrap()),
         l0: Arc::new(L0Cache::new(4)),
         reader: ReaderCapabilities::v1(),
         limits: Limits::default(),
+        share,
+        lists: Arc::default(),
     })
 }
 
 /// An index of four documents with vectors, verified in the cache of `held`.
 /// Two documents are in a part that an earlier version was built with.
 fn hold(held: &HeldIndexes, store: &Path, isolation_domain: &str) -> Vec<NamedArtifact> {
-    let store = LocalFileStore::new(store).unwrap();
+    let artifacts = publish(store);
+    fetch(held, store, isolation_domain, &artifacts);
+    artifacts
+}
+
+/// Bring the artifacts that `held` needs to its disk.
+fn fetch(held: &HeldIndexes, root: &Path, isolation_domain: &str, artifacts: &[NamedArtifact]) {
+    let sources: Vec<_> = artifacts
+        .iter()
+        .map(|artifact| ArtifactSource {
+            index_version_id: artifact.index_version_id.clone(),
+            artifact_id: artifact.artifact_id.clone(),
+            key: ArtifactCacheKey::new(
+                isolation_domain,
+                artifact.index_version_id.clone(),
+                artifact.artifact_id.clone(),
+            ),
+            store: Arc::new(LocalFileStore::new(root.join(&artifact.index_version_id)).unwrap()),
+        })
+        .collect();
+    let all = || vec![(0..artifacts.len()).collect()];
+    let shares = held.share.as_ref().map_or_else(all, |s| s.of(artifacts));
+    for places in shares {
+        let (reader, limits) = (&held.reader, &held.limits);
+        let needed = Residency::ServingRequired;
+        let open = open_places(
+            &held.cache,
+            &held.l0.probe(),
+            &held.lists,
+            &sources,
+            &places,
+            reader,
+            limits,
+            needed,
+        );
+        assert!(open.is_ok());
+    }
+}
+
+/// The index, with a directory for each version.
+fn publish(root: &Path) -> Vec<NamedArtifact> {
     let seal = |version: &str, numbers: Range<u32>, parts: Vec<PartRef>| {
+        let store = LocalFileStore::new(root.join(version)).unwrap();
         let (sealed, passages) = sealed(&store, numbers, parts);
-        let key = ArtifactCacheKey::new(isolation_domain, version, sealed.clone());
-        held.cache
-            .hydrate(
-                &key,
-                &store,
-                &held.reader,
-                &held.limits,
-                Residency::ServingRequired,
-            )
-            .unwrap();
         PartRef {
             index_version_id: version.into(),
             artifact_id: sealed,
@@ -178,6 +224,7 @@ fn sealed(store: &LocalFileStore, numbers: Range<u32>, parts: Vec<PartRef>) -> (
 fn query(isolation_domain: &str, artifacts: &[NamedArtifact]) -> IndexQuery {
     IndexQuery {
         isolation_domain: isolation_domain.into(),
+        division: None,
         artifacts: artifacts.to_vec(),
         prepared: Arc::new(PreparedSearchQuery {
             lexical: Some(LexicalQueryPlan {
@@ -219,9 +266,11 @@ fn a_question_keeps_every_value() {
     };
     let mut asked = query("tenant", &[named("idx-2", "head"), named("idx-1", "part")]);
     asked.facts.as_mut().unwrap().source = Some(("s1".into(), "1".repeat(64)));
+    asked.division = Some("digest".into());
     let received = wire::query(wire::question(&asked));
     assert_eq!(received.isolation_domain, asked.isolation_domain);
     assert_eq!(received.artifacts, asked.artifacts);
+    assert_eq!(received.division, asked.division);
     assert_eq!(received.facts, asked.facts);
     assert_eq!(
         format!("{:?}", received.prepared),
@@ -263,6 +312,7 @@ async fn search_servers_answer_as_the_index_itself() {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let remote = pair.search(asked).await.unwrap();
         assert_eq!(remote.hits, local.hits);
+        assert_eq!(remote.hit_parts, local.hit_parts);
         assert_eq!(
             remote.latency.vector_work.map(|work| work.fetched),
             local.latency.vector_work.map(|work| work.fetched)
@@ -275,6 +325,15 @@ async fn search_servers_answer_as_the_index_itself() {
         assert_eq!(denied, facts.is_none());
     }
     assert_eq!(empty.cache.used_bytes(), 0);
+    let wanted = vec![(1, "c0".to_string()), (0, "c3".into()), (0, "c9".into())];
+    let index = IndexQuery::only_read("tenant-a".into(), artifacts.clone());
+    let texts = servers(&files, &[&full])
+        .passages(index, wanted)
+        .await
+        .unwrap();
+    assert_eq!(texts.len(), 2);
+    assert_eq!((texts["c0"].0, texts["c3"].0), (1, 0));
+    assert!(texts["c3"].1.text.contains("record 3"));
 
     let nobody = servers(&files, &[&lacking]).search(asked.clone()).await;
     assert!(matches!(nobody, Err(Unanswered::NotHeld(_))), "{nobody:?}");
@@ -289,6 +348,270 @@ async fn search_servers_answer_as_the_index_itself() {
     let crowded = start(&state, &files, held, 0).await;
     let busy = servers(&files, &[&crowded, &lacking]).search(asked).await;
     assert!(matches!(busy, Err(Unanswered::Busy)), "{busy:?}");
+}
+
+/// A list of two groups that puts the two artifacts into `groups` of them.
+fn list_for(artifacts: &[NamedArtifact], groups: usize) -> list::List {
+    (0..)
+        .map(|n| format!("one: a{n}=https://a:1 x, https://a:2 y; b{n}=https://b:1 x"))
+        .map(|text| list::List::parse(&text).unwrap())
+        .find(|list| list.division.divide(artifacts).len() == groups)
+        .unwrap()
+}
+
+fn share(list: &list::List, group: usize) -> Option<Share> {
+    Some(Share {
+        group: list.groups[group].name.clone(),
+        divisions: vec![list.division.clone()],
+    })
+}
+
+#[tokio::test]
+async fn groups_of_search_servers_answer_as_the_index_itself() {
+    let (dir, pki, state) = (
+        tempfile::tempdir().unwrap(),
+        RunPki::generate(),
+        state().await,
+    );
+    let files = files(dir.path(), "node", &pki, pki.leaf(LeafFault::None));
+    let store = dir.path().join("store");
+    let whole = nothing_held(&dir.path().join("whole"));
+    let artifacts = hold(&whole, &store, "tenant-a");
+    let complete = start(&state, &files, whole.clone(), 4).await;
+    let asked = query("tenant-a", &artifacts);
+    let local = whole.search(asked.clone(), ()).await.unwrap();
+
+    for groups in [2, 1] {
+        let list = list_for(&artifacts, groups);
+        let mut origins = Vec::new();
+        // The second Server of the first group holds nothing.
+        for (name, group, fetched) in [("a", 0, true), ("lacks", 0, false), ("b", 1, true)] {
+            let held = held_by(
+                &dir.path().join(format!("{groups}-{name}")),
+                share(&list, group),
+            );
+            if fetched {
+                fetch(&held, &store, "tenant-a", &artifacts);
+            }
+            origins.push(start(&state, &files, held, 4).await);
+        }
+        let all: Vec<&String> = origins.iter().collect();
+        let fleet = divided(&files, &all, Some(list.clone()));
+        fleet.servers[0]
+            .open
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for facts in [asked.facts.clone(), None] {
+            let asked = IndexQuery {
+                facts,
+                ..asked.clone()
+            };
+            let local = whole.search(asked.clone(), ()).await.unwrap();
+            let remote = fleet.search(asked).await.unwrap();
+            assert_eq!(remote.hits, local.hits);
+            assert_eq!(remote.hit_parts, local.hit_parts);
+        }
+        let parts = local.hit_parts.iter().copied();
+        let wanted = parts.zip(local.hits.iter().map(|hit| hit.chunk_id.clone()));
+        let index = IndexQuery::only_read("tenant-a".into(), artifacts.clone());
+        let texts = fleet.passages(index, wanted.collect()).await.unwrap();
+        for hit in &local.hits {
+            assert_eq!(texts[&hit.chunk_id].1.text, hit.text);
+        }
+
+        // Another list, and no list on one of the two sides.
+        let text = "other: a=https://a:1, https://a:2; b=https://b:1";
+        let other = Some(list::List::parse(text).unwrap());
+        let plain = [&complete, &complete, &complete];
+        for (origins, list) in [
+            (&all[..], other),
+            (&all[..], None),
+            (&plain[..], Some(list.clone())),
+        ] {
+            let refused = divided(&files, origins, list).search(asked.clone()).await;
+            assert!(
+                matches!(refused, Err(Unanswered::NotHeld(_))),
+                "{refused:?}"
+            );
+        }
+        // A lost group is named.
+        let (lost, _) = list.division.divide(&artifacts)[0];
+        let mut left = all.clone();
+        let gone = [0..2, 2..3][lost].clone();
+        left[gone].fill(&origins[1]);
+        let fleet = divided(&files, &left, Some(list.clone()));
+        let Err(Unanswered::NotHeld(why)) = fleet.search(asked.clone()).await else {
+            panic!("a group is lost");
+        };
+        let name = format!("search group {}", list.groups[lost].name);
+        assert!(why.starts_with(&name), "{why}");
+    }
+}
+
+/// A search Server fetches its own parts, and reports an index as open when it
+/// has them.
+#[tokio::test]
+async fn the_warmer_fetches_only_the_share_of_its_group() {
+    use crate::datastore_serving::{warm_once, Warmer};
+    use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot, NewArtifact};
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fleet = Fleet::new(url, "search-groups").await;
+    let (pool, tenant) = (fleet.pool(), fleet.tenant.as_str());
+    let artifacts = publish(fleet.l2_root.path());
+    let catalog = ArtifactCatalog::new(pool.clone(), tenant);
+    let part = &artifacts[1];
+    for artifact in artifacts.iter().rev() {
+        let head = artifact != part;
+        sqlx::query(
+            "INSERT INTO index_versions(tenant_id,id,shape_ref,manifest,active,collection_id,activated_at)
+             VALUES($1,$2,'para','{}',$3,'divided',CASE WHEN $3 THEN now() END)",
+        )
+        .bind(tenant)
+        .bind(&artifact.index_version_id)
+        .bind(head)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let features = if head { vec![FEATURE_BIT] } else { vec![] };
+        catalog
+            .insert_sealed(&NewArtifact {
+                index_version_id: artifact.index_version_id.clone(),
+                artifact_id: artifact.artifact_id.clone(),
+                engine_id: "tantivy".into(),
+                format_version: 1,
+                artifact_uri: artifact.index_version_id.clone(),
+                artifact_plan: serde_json::json!({"envelope": {"feature_bits": features}}),
+                artifact_plan_sha256: "p".repeat(64),
+                artifact_manifest: serde_json::json!({}),
+                bytes_len: 1,
+                file_count: 1,
+                built_by: None,
+                attempt_id: None,
+                parts: head
+                    .then(|| (part.index_version_id.clone(), part.artifact_id.clone()))
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .unwrap();
+        catalog
+            .mark_verified(&artifact.index_version_id, &artifact.artifact_id, "test")
+            .await
+            .unwrap();
+    }
+    catalog
+        .bind_new(
+            VERSION,
+            BindingSlot::Serving,
+            &artifacts[0].artifact_id,
+            "test",
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO retrieval_rollout(tenant_id,scope_kind,scope_id,serving,changed_by)
+         VALUES($1,'collection','divided','datastore','test')",
+    )
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let domain = crate::datastore_builds::tenant_path_hash(tenant);
+    let key = |at: usize| {
+        let NamedArtifact {
+            index_version_id,
+            artifact_id,
+        } = artifacts[at].clone();
+        ArtifactCacheKey::new(domain.clone(), index_version_id, artifact_id)
+    };
+    // In one list both groups have a part, in the other one has both.
+    for groups in [2, 1] {
+        let list = list_for(&artifacts, groups);
+        for group in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let budget = CacheBudget::new(64 << 20, 32 << 20).unwrap();
+            let parts = DatastoreParts::from_parts(
+                Arc::new(L1Cache::new(dir.path(), budget).unwrap()),
+                Arc::new(LocalStoreFactory::new(fleet.l2_root.path())),
+                L0Cache::new(4),
+                Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+                None,
+                share(&list, group),
+            );
+            let mut warmer = Warmer::default();
+            for _ in 0..2 {
+                warm_once(&fleet.state, &parts, &mut warmer).await.unwrap();
+                let readiness = fleet.state.datastore_readiness();
+                assert!(readiness.admits(), "{:?}", readiness.blocking());
+            }
+            let shares = list.division.divide(&artifacts);
+            let own = shares.iter().find(|(of, _)| *of == group);
+            let own = own.map(|(_, places)| places.clone()).unwrap_or_default();
+            for at in [0, 1] {
+                let here = parts.cache.resident(&key(at)).is_some();
+                assert_eq!(here, own.contains(&at));
+            }
+            let (state, bytes): (String, i64) = sqlx::query_as(
+                "SELECT residency_state, local_bytes FROM index_artifact_residency_snapshots
+                  WHERE tenant_id=$1 AND index_version_id=$2",
+            )
+            .bind(tenant)
+            .bind(VERSION)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!((state.as_str(), bytes > 0), ("open", !own.is_empty()));
+            let asked = IndexQuery {
+                division: Some(list.division.digest().into()),
+                ..query(&domain, &artifacts)
+            };
+            let answer = parts.held().part(asked, Step::Figures, ()).await;
+            assert_eq!(answer.is_ok(), !own.is_empty(), "{answer:?}");
+        }
+    }
+}
+
+#[test]
+fn a_list_is_the_same_in_any_order() {
+    let read = |text: &str| list::List::parse(text);
+    let digest = |text: &str| read(text).unwrap().division.digest().to_owned();
+    let one = digest("n: a=https://a1:1 x, https://a2:1 y; b=https://b1:1 x, https://b2:1 y");
+    let same = "n:b = https://b2:1 y,https://b1:1  x ;\n a=https://a1:1 x,https://a2:1 y;";
+    assert_eq!(digest(same), one);
+    for other in [
+        "m: a=https://a1:1 x, https://a2:1 y; b=https://b1:1 x, https://b2:1 y",
+        "n: a=https://a1:1 x, https://a2:1 y; b=https://b1:1 x, https://b2:1 z",
+        "n: a=https://a1:1 x, https://b2:1 y; b=https://b1:1 x, https://a2:1 y",
+    ] {
+        assert_ne!(digest(other), one);
+    }
+    assert!(read(same).unwrap().warnings().is_empty());
+    let unsafe_list = read("n: a=https://a1:1 x, https://a2:1 x; b=https://b1:1").unwrap();
+    let warnings = unsafe_list.warnings();
+    assert!(
+        warnings[0].contains("group a names no two zones"),
+        "{warnings:?}"
+    );
+    assert!(warnings[1].contains("group b has only"), "{warnings:?}");
+    for (wrong, names) in [
+        ("a=https://a:1", "no name"),
+        ("n:", "no group"),
+        ("n: a=", "no search Server"),
+        ("n: a", "'a' is not"),
+        ("n: a=https://a:1; a=https://b:1", "group a is there twice"),
+        (
+            "n: a=https://a:1; b=https://a:1",
+            "https://a:1 is there twice",
+        ),
+        ("n: a=https://a:1 x y", "more than"),
+        ("n: a b=https://a:1", "not a name"),
+    ] {
+        let why = read(wrong).unwrap_err();
+        assert!(why.contains(names), "{wrong}: {why}");
+    }
 }
 
 #[tokio::test]
@@ -350,6 +673,13 @@ fn a_role_needs_its_settings() {
     assert!(serving.unwrap().searches_elsewhere());
     let search = with(&[(ROLE, "search"), (CLIENT, "munarium-serving")]).unwrap();
     assert!(matches!(&search, Role::Search(l) if l.addr.port() == 50053));
+    assert!(search.share().is_none());
+    let list = (GROUPS, "n: a=https://a:1, https://b:1; b=https://c:1");
+    let search = with(&[(ROLE, "search"), (CLIENT, "serving"), list, (GROUP, "b")]).unwrap();
+    assert_eq!(search.share().unwrap().group, "b");
+    assert_eq!(search.list_warnings().len(), 1);
+    let serving = with(&[(ROLE, "serving"), list]).unwrap();
+    assert_eq!(serving.gate("e".into()).listed, 3);
     for (wrong, names) in [
         (with(&[(ROLE, "serving")]), SERVERS),
         (with(&[(ROLE, "serving"), (SERVERS, "http://a:1")]), "HTTPS"),
@@ -364,6 +694,25 @@ fn a_role_needs_its_settings() {
         (with(&[(ROLE, "search")]), CLIENT),
         (with(&[(SERVERS, "https://a:1")]), ROLE),
         (with(&[(ROLE, "other")]), ROLE),
+        (with(&[list]), ROLE),
+        (
+            with(&[(ROLE, "serving"), list, (SERVERS, "https://a:1")]),
+            "not both",
+        ),
+        (
+            with(&[(ROLE, "serving"), (GROUPS, "n: a=http://a:1")]),
+            GROUPS,
+        ),
+        (with(&[(ROLE, "search"), (CLIENT, "serving"), list]), GROUP),
+        (
+            with(&[(ROLE, "search"), (CLIENT, "serving"), (GROUP, "a")]),
+            GROUPS,
+        ),
+        (
+            with(&[(ROLE, "search"), (CLIENT, "serving"), list, (GROUP, "c")]),
+            "no group 'c'",
+        ),
+        (with(&[(ROLE, "serving"), list, (FIGURES, "many")]), FIGURES),
     ] {
         let why = wrong.unwrap_err();
         assert!(why.contains(names), "{why}");
@@ -393,6 +742,7 @@ async fn a_serving_server_answers_through_a_search_server() {
             L0Cache::new(1),
             Arc::new(off()),
             Some(Arc::new(servers(&files, &[origin]))),
+            None,
         )
     };
     let ask = |parts: Arc<DatastoreParts>| {

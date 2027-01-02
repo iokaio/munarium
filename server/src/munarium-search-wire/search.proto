@@ -10,6 +10,9 @@ service Search {
   // the protocol. Another one can.
   // INVALID_ARGUMENT: no Server would answer this question.
   rpc Query(QueryRequest) returns (QueryReply);
+  // One step of a search for the parts that this Server holds, if the parts of
+  // an index are divided over groups of Servers. The errors are the same.
+  rpc Part(PartRequest) returns (PartReply);
 }
 
 message QueryRequest {
@@ -26,6 +29,9 @@ message QueryRequest {
   double rrf_k = 9;
   // Absent permits every document.
   Filter filter = 10;
+  // The digest of the list of groups that the other Server uses. Absent if
+  // every search Server holds every index.
+  optional string division = 11;
 }
 
 message Artifact {
@@ -94,6 +100,8 @@ message Hit {
   optional double vector_distance = 10;
   // JSON text.
   optional string metadata = 11;
+  // The place of its artifact in the list of the request.
+  uint32 part = 12;
 }
 
 // What one kind of search did, for the log of the Server that asked.
@@ -109,4 +117,100 @@ message Work {
   optional uint64 work_limit = 9;
   optional uint64 search_list = 10;
   optional bool exhausted = 11;
+}
+
+message PartRequest {
+  QueryRequest question = 1;
+  oneof step {
+    // Give the figures about the words of the question.
+    Nothing figures = 2;
+    // Give the best passages.
+    Find find = 3;
+    // Give these passages.
+    Read read = 4;
+  }
+}
+
+message Nothing {}
+
+message Find {
+  // Of the whole index. Absent if the question has no words.
+  Figures figures = 1;
+}
+
+message Read {
+  repeated string chunk_ids = 1;
+}
+
+message PartReply {
+  // The artifacts that were searched, by their place in the request.
+  repeated uint32 places = 1;
+  // Names how the texts were analyzed and embedded.
+  string reading = 2;
+  // The passages of the whole index.
+  uint64 passages = 3;
+  oneof given {
+    Figures figures = 4;
+    Found found = 5;
+    // The index makes other words of the question than the figures have.
+    Nothing other_words = 6;
+    Passages read = 7;
+  }
+}
+
+message Figures {
+  uint64 passages = 1;
+  uint64 tokens = 2;
+  map<string, uint64> doc_freq = 3;
+}
+
+message Found {
+  FoundWords words = 1;
+  Nearest nearest = 2;
+  double lexical_ms = 3;
+  double vector_ms = 4;
+}
+
+message FoundWords {
+  repeated Scored passages = 1;
+  uint64 asked = 2;
+  uint64 found = 3;
+}
+
+message Scored {
+  string chunk_id = 1;
+  float score = 2;
+  float factor = 3;
+}
+
+message Nearest {
+  repeated Near passages = 1;
+  Work work = 2;
+}
+
+message Near {
+  string chunk_id = 1;
+  float distance = 2;
+}
+
+// In the order of the request.
+message Passages {
+  repeated Passage passages = 1;
+}
+
+message Passage {
+  uint32 place = 1;
+  // Absent if the index has no such passage here.
+  Record record = 2;
+}
+
+message Record {
+  string chunk_id = 1;
+  string source_id = 2;
+  string source_path = 3;
+  optional string node_id = 4;
+  uint32 ordinal = 5;
+  string text = 6;
+  string text_sha256 = 7;
+  map<string, string> metadata = 8;
 }

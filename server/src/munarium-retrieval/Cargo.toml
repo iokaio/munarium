@@ -27,6 +27,7 @@ hex = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
 async-trait = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 

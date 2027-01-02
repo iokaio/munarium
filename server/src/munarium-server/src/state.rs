@@ -506,6 +506,9 @@ impl Retrieval {
     }
 
     fn start(&self, state: &Arc<AppState>) {
+        for warning in self.role.list_warnings() {
+            tracing::warn!("{warning}");
+        }
         // A PostgreSQL builder is independent of the serving mode.
         if let (Some(settings), Some(pool)) = (self.builder, state.pg_pool()) {
             let handle = crate::datastore_jobs::spawn_builder_with(state, pool.clone(), settings);

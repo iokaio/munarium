@@ -4,9 +4,14 @@
 use munarium_core::retrieval::{
     ContentDemotionRule, LexicalQueryPlan, PreparedSearchQuery, SearchHit,
 };
-use munarium_datastore::diagnostics::CandidateDiagnostics;
+use munarium_datastore::diagnostics::{CandidateBatch, CandidateDiagnostics};
 use munarium_datastore::documents::DocumentRestriction;
+use munarium_datastore::lexical::Statistics;
+use munarium_datastore::parts::{FoundWords, Scored};
+use munarium_datastore::records::ChunkRecord;
+use munarium_datastore::vector::Candidate;
 use munarium_retrieval::executor::ArtifactExecution;
+use munarium_retrieval::groups::{Found, Given, PartAnswer, Step};
 use munarium_retrieval::holders::{IndexQuery, NamedArtifact};
 use munarium_retrieval::shadow::PhaseLatency;
 use munarium_search_wire::{v1, PROTOCOL};
@@ -56,6 +61,7 @@ pub(super) fn question(query: &IndexQuery) -> v1::QueryRequest {
             date_from: facts.date_from.clone(),
             date_to: facts.date_to.clone(),
         }),
+        division: query.division.clone(),
     }
 }
 
@@ -88,6 +94,7 @@ pub(super) fn query(asked: v1::QueryRequest) -> IndexQuery {
     };
     IndexQuery {
         isolation_domain: asked.isolation_domain,
+        division: asked.division,
         artifacts: asked
             .artifacts
             .into_iter()
@@ -125,7 +132,8 @@ pub(super) fn answer(artifacts: &[NamedArtifact], found: ArtifactExecution) -> v
         hits: found
             .hits
             .into_iter()
-            .map(|hit| v1::Hit {
+            .zip(found.hit_parts)
+            .map(|(hit, part)| v1::Hit {
                 chunk_id: hit.chunk_id,
                 source_id: hit.source_id,
                 source_path: hit.source_path,
@@ -137,6 +145,7 @@ pub(super) fn answer(artifacts: &[NamedArtifact], found: ArtifactExecution) -> v
                 lexical_score: hit.lexical_score,
                 vector_distance: hit.vector_distance,
                 metadata: hit.metadata.map(|value| value.to_string()),
+                part: part as u32,
             })
             .collect(),
         lexical: found.latency.lexical_work.as_deref().map(work),
@@ -156,7 +165,9 @@ pub(super) fn execution(
         return None;
     }
     let mut hits = Vec::with_capacity(given.hits.len());
+    let mut hit_parts = Vec::with_capacity(given.hits.len());
     for hit in given.hits {
+        hit_parts.push(Some(hit.part as usize).filter(|at| *at < asked.len())?);
         let metadata = match hit.metadata {
             Some(text) => Some(serde_json::from_str(&text).ok()?),
             None => None,
@@ -187,8 +198,191 @@ pub(super) fn execution(
             fusion_ms: given.fusion_ms,
             total_ms: 0.0,
         },
+        artifacts: asked.to_vec(),
+        hit_parts,
         admission: Vec::new(),
     })
+}
+
+/// A step, with the values of the question that it needs.
+pub(super) fn part_question(query: &IndexQuery, step: &Step) -> v1::PartRequest {
+    use v1::part_request::Step as Wire;
+    let mut question = question(query);
+    let step = match step {
+        Step::Figures => {
+            (question.vector, question.filter) = (None, None);
+            Wire::Figures(v1::Nothing {})
+        }
+        Step::Find(known) => Wire::Find(v1::Find {
+            figures: known.clone().map(figures),
+        }),
+        Step::Read(ids) => {
+            (question.lexical, question.vector, question.filter) = (None, None, None);
+            Wire::Read(v1::Read {
+                chunk_ids: ids.clone(),
+            })
+        }
+    };
+    v1::PartRequest {
+        question: Some(question),
+        step: Some(step),
+    }
+}
+
+pub(super) fn step(asked: v1::part_request::Step) -> Step {
+    use v1::part_request::Step as Wire;
+    match asked {
+        Wire::Figures(_) => Step::Figures,
+        Wire::Find(find) => Step::Find(find.figures.map(statistics)),
+        Wire::Read(read) => Step::Read(read.chunk_ids),
+    }
+}
+
+pub(super) fn part_answer(answer: PartAnswer) -> v1::PartReply {
+    use v1::part_reply::Given as Wire;
+    let given = match answer.given {
+        Given::Figures(given) => Wire::Figures(figures(given)),
+        Given::OtherWords => Wire::OtherWords(v1::Nothing {}),
+        Given::Found(found) => Wire::Found(v1::Found {
+            words: found.words.map(|words| v1::FoundWords {
+                passages: words
+                    .passages
+                    .into_iter()
+                    .map(|one| v1::Scored {
+                        chunk_id: one.chunk_id,
+                        score: one.score,
+                        factor: one.factor,
+                    })
+                    .collect(),
+                asked: words.asked as u64,
+                found: words.found as u64,
+            }),
+            nearest: found.nearest.map(|near| v1::Nearest {
+                work: Some(work(&near.diagnostics)),
+                passages: near
+                    .candidates
+                    .into_iter()
+                    .map(|one| v1::Near {
+                        chunk_id: one.chunk_id,
+                        distance: one.score,
+                    })
+                    .collect(),
+            }),
+            lexical_ms: found.lexical_ms,
+            vector_ms: found.vector_ms,
+        }),
+        Given::Passages(passages) => Wire::Read(v1::Passages {
+            passages: passages
+                .into_iter()
+                .map(|found| match found {
+                    None => v1::Passage::default(),
+                    Some((place, record)) => v1::Passage {
+                        place: place as u32,
+                        record: Some(v1::Record {
+                            chunk_id: record.chunk_id,
+                            source_id: record.source_id,
+                            source_path: record.source_path,
+                            node_id: record.node_id,
+                            ordinal: record.ordinal,
+                            text: record.text,
+                            text_sha256: record.text_sha256,
+                            metadata: record.metadata.into_iter().collect(),
+                        }),
+                    },
+                })
+                .collect(),
+        }),
+    };
+    v1::PartReply {
+        places: answer.places.into_iter().map(|at| at as u32).collect(),
+        reading: answer.reading,
+        passages: answer.passages,
+        given: Some(given),
+    }
+}
+
+/// `None` if the answer cannot be read.
+pub(super) fn part(asked: &[NamedArtifact], given: v1::PartReply) -> Option<PartAnswer> {
+    use v1::part_reply::Given as Wire;
+    let place = |at: u32| Some(at as usize).filter(|at| *at < asked.len());
+    let places = given.places.into_iter().map(place).collect::<Option<_>>()?;
+    let answer = match given.given? {
+        Wire::Figures(given) => Given::Figures(statistics(given)),
+        Wire::OtherWords(_) => Given::OtherWords,
+        Wire::Found(found) => Given::Found(Found {
+            words: found.words.map(|words| FoundWords {
+                passages: words
+                    .passages
+                    .into_iter()
+                    .map(|one| Scored {
+                        chunk_id: one.chunk_id,
+                        score: one.score,
+                        factor: one.factor,
+                    })
+                    .collect(),
+                asked: size(words.asked),
+                found: size(words.found),
+            }),
+            nearest: match found.nearest {
+                None => None,
+                Some(near) => Some(CandidateBatch {
+                    diagnostics: diagnostics(near.work?),
+                    candidates: near
+                        .passages
+                        .into_iter()
+                        .map(|one| Candidate {
+                            chunk_id: one.chunk_id,
+                            score: one.distance,
+                        })
+                        .collect(),
+                }),
+            },
+            lexical_ms: found.lexical_ms,
+            vector_ms: found.vector_ms,
+        }),
+        Wire::Read(read) => {
+            let mut passages = Vec::with_capacity(read.passages.len());
+            for passage in read.passages {
+                let at = place(passage.place)?;
+                passages.push(passage.record.map(|record| {
+                    let record = ChunkRecord {
+                        chunk_id: record.chunk_id,
+                        source_id: record.source_id,
+                        source_path: record.source_path,
+                        node_id: record.node_id,
+                        ordinal: record.ordinal,
+                        text: record.text,
+                        text_sha256: record.text_sha256,
+                        metadata: record.metadata.into_iter().collect(),
+                    };
+                    (at, record)
+                }));
+            }
+            Given::Passages(passages)
+        }
+    };
+    Some(PartAnswer {
+        places,
+        reading: given.reading,
+        passages: given.passages,
+        given: answer,
+    })
+}
+
+fn figures(of: Statistics) -> v1::Figures {
+    v1::Figures {
+        passages: of.passages,
+        tokens: of.tokens,
+        doc_freq: of.doc_freq,
+    }
+}
+
+fn statistics(of: v1::Figures) -> Statistics {
+    Statistics {
+        passages: of.passages,
+        tokens: of.tokens,
+        doc_freq: of.doc_freq,
+    }
 }
 
 fn work(done: &CandidateDiagnostics) -> v1::Work {

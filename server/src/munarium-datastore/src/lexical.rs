@@ -139,9 +139,6 @@ fn munarium_en() -> TextAnalyzer {
         .build()
 }
 
-/// Register the analyzer on an index. Must be called on BOTH build and open:
-/// the schema stores the tokenizer's NAME, never its definition, so an index
-/// opened without registering it fails at query time rather than at open.
 /// The words that an index of this release makes of a text. An older index can
 /// make others: [`crate::parts::OpenParts::analyze`] asks the index itself.
 pub fn words_of(text: &str) -> Vec<String> {
@@ -157,6 +154,9 @@ fn tokens_of(analyzer: &mut TextAnalyzer, text: &str) -> Vec<String> {
     out
 }
 
+/// Register the analyzer on an index. Must be called on BOTH build and open:
+/// the schema stores the tokenizer's NAME, never its definition, so an index
+/// opened without registering it fails at query time rather than at open.
 fn register_tokenizer(index: &Index) {
     index.tokenizers().register(TOKENIZER_ID, munarium_en());
 }

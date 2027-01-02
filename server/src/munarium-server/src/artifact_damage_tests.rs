@@ -324,6 +324,7 @@ impl Fleet {
                 L0Cache::new(8),
                 Arc::new(guard),
                 None,
+                None,
             ),
             _l1: l1,
         }
