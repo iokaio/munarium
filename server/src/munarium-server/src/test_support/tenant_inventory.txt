@@ -1,5 +1,4 @@
 # file function table count: reason. See tenant_inventory.rs.
-munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_pins 1: joined on the tenant of each candidate
@@ -117,6 +116,7 @@ munarium-store-pg/src/original_switch/cleanup.rs report evidence_artifacts 2: op
 munarium-store-pg/src/original_switch/cleanup.rs report original_move_locations 2: operator totals of verified and pending locations for the entire catalog
 munarium-store-pg/src/original_switch/cleanup.rs report source_retention 3: operator totals of held and denied originals for the entire catalog
 munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
+munarium-store-pg/src/platform_authority.rs any_enrolled platform_authority 1: a start asks whether any tenant is enrolled
 munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
 munarium-store-pg/src/reports.rs usage sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant

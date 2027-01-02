@@ -162,10 +162,9 @@ async fn store_ready(pool: Option<&sqlx::PgPool>) -> bool {
     match pool {
         Some(pool) => tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            sqlx::query("SELECT 1").execute(pool),
+            munarium_store_pg::installation::answers(pool),
         )
         .await
-        .map(|r| r.is_ok())
         .unwrap_or(false),
         None => true,
     }
@@ -775,8 +774,7 @@ impl Ledger {
             None => {
                 if let StoreRegistry::Pg(pg) = &self.stores {
                     let enrolled: bool =
-                        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform_authority)")
-                            .fetch_one(pg.pool())
+                        munarium_store_pg::platform_authority::any_enrolled(pg.pool())
                             .await
                             .map_err(|_| {
                                 KernelError::Storage("authority profile check unavailable".into())

@@ -9,7 +9,7 @@ use crate::state::TOKEN_REVOKED_DETAIL;
 use munarium_access::{AccessClaims, AccessCtx, AccessError, CapabilityKeys};
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::access_tokens;
+use munarium_store_pg::access_tokens::{self, Revocation};
 
 pub(crate) struct CapabilityTokens {
     keys: CapabilityKeys,
@@ -174,18 +174,11 @@ async fn lookup<'a>(
     access: &AccessCtx,
     require_record: bool,
 ) -> Result<()> {
-    let revoked: Option<(Option<chrono::DateTime<chrono::Utc>>,)> =
-        sqlx::query_as("SELECT revoked_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2")
-            .bind(&access.tenant_id)
-            .bind(&access.jti)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-    match revoked {
-        None if require_record => Err(KernelError::Forbidden(
+    match access_tokens::revocation(db, &access.tenant_id, &access.jti).await? {
+        Revocation::Unknown if require_record => Err(KernelError::Forbidden(
             "The required token issuance record is missing.".into(),
         )),
-        Some((Some(_),)) => Err(KernelError::Unauthenticated(TOKEN_REVOKED_DETAIL.into())),
+        Revocation::Revoked => Err(KernelError::Unauthenticated(TOKEN_REVOKED_DETAIL.into())),
         _ => Ok(()),
     }
 }

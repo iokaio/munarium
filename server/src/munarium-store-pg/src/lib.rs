@@ -94,6 +94,7 @@ pub mod fleet;
 pub mod form_key;
 pub mod gate_reads;
 pub mod governance;
+pub mod idempotency;
 pub mod inference;
 pub mod installation;
 pub mod interaction_archive;

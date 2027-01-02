@@ -4,7 +4,7 @@ use crate::{storage_err, PgStore};
 use async_trait::async_trait;
 use munarium_core::{platform_authority::*, KernelError, Result};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 
 #[derive(Clone)]
 pub struct PgAuthorityStore {
@@ -147,4 +147,12 @@ pub async fn add_record_ledger(
     .await
     .map_err(storage_err)?;
     Ok(())
+}
+
+/// Whether any tenant of this database is enrolled.
+pub async fn any_enrolled(pool: &PgPool) -> Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform_authority)")
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)
 }

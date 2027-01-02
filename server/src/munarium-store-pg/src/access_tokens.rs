@@ -184,6 +184,29 @@ pub async fn find(pool: &PgPool, tenant: &str, jti: &str) -> Result<Option<Token
     .map_err(storage_err)
 }
 
+/// Whether a token is in the record, and whether it was revoked.
+pub enum Revocation {
+    Unknown,
+    Valid,
+    Revoked,
+}
+
+pub async fn revocation(db: impl PgExecutor<'_>, tenant: &str, jti: &str) -> Result<Revocation> {
+    let revoked: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        "SELECT revoked_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2",
+    )
+    .bind(tenant)
+    .bind(jti)
+    .fetch_optional(db)
+    .await
+    .map_err(storage_err)?;
+    Ok(match revoked {
+        None => Revocation::Unknown,
+        Some(None) => Revocation::Valid,
+        Some(Some(_)) => Revocation::Revoked,
+    })
+}
+
 /// Revoke a token. A token that was revoked keeps its time. False if there is
 /// no such token.
 pub async fn revoke(pool: &PgPool, tenant: &str, jti: &str) -> Result<bool> {

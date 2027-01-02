@@ -2,6 +2,7 @@
 //! Stored results of commands. A repeated command with the same key gets the
 //! result of the first one.
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::idempotency;
 use std::collections::HashMap;
 use tokio::sync::Mutex;
 
@@ -35,15 +36,7 @@ impl Records {
         request_hash: &str,
     ) -> Result<Option<String>> {
         if let Some(pool) = &self.pool {
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT request_hash, response_body FROM idempotency_keys
-                  WHERE tenant_id = $1 AND key = $2",
-            )
-            .bind(tenant)
-            .bind(key)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            let row = idempotency::find(pool, tenant, key).await?;
             return match row {
                 Some((stored_hash, body)) if stored_hash == request_hash => Ok(Some(body)),
                 Some(_) => Err(KernelError::IdempotencyMismatch),
@@ -64,17 +57,7 @@ impl Records {
         if let Some(pool) = &self.pool {
             // Recorded after the command completes (documented retry
             // contract); a concurrent duplicate keeps the first record.
-            let result = sqlx::query(
-                "INSERT INTO idempotency_keys (tenant_id, key, request_hash, response_body, status_code)
-                 VALUES ($1, $2, $3, $4, 200)
-                 ON CONFLICT (tenant_id, key) DO NOTHING",
-            )
-            .bind(tenant)
-            .bind(key)
-            .bind(request_hash)
-            .bind(response)
-            .execute(pool)
-            .await;
+            let result = idempotency::store(pool, tenant, key, request_hash, response).await;
             if let Err(e) = result {
                 tracing::warn!(error = %e, "idempotency record insert failed");
             }

@@ -5,6 +5,7 @@ use crate::{error::ApiError, state::AppState};
 use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
 use chrono::{DateTime, Utc};
 use munarium_core::KernelError;
+use munarium_store_pg::installation::{self, Heartbeats, Observation};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -194,46 +195,19 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 pub(crate) struct OmitReportBody;
 
-#[derive(Default, sqlx::FromRow)]
-struct Heartbeats {
-    different: Option<DateTime<Utc>>,
-    live: Option<DateTime<Utc>>,
-    expired: Option<DateTime<Utc>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct Snapshot {
-    installation_id: Uuid,
-    recovery_epoch: i64,
-    #[sqlx(flatten)]
-    heartbeats: Heartbeats,
-}
-
-impl Snapshot {
-    fn continuity(
-        &self,
-        witness: Option<crate::recovery_epoch::Witness>,
-    ) -> (Option<i64>, Continuity) {
-        if witness == Some((self.installation_id, self.recovery_epoch)) {
-            (Some(self.recovery_epoch), Continuity::Current)
-        } else {
-            (None, Continuity::Unknown)
-        }
+fn continuity(
+    snapshot: &Observation,
+    witness: Option<crate::recovery_epoch::Witness>,
+) -> (Option<i64>, Continuity) {
+    if witness == Some((snapshot.installation_id, snapshot.recovery_epoch)) {
+        (Some(snapshot.recovery_epoch), Continuity::Current)
+    } else {
+        (None, Continuity::Unknown)
     }
 }
 
-// A single snapshot of the singleton and a bounded result for this deployment.
-// No identities, addresses or peer configuration leave PostgreSQL.
-async fn snapshot(pool: &sqlx::PgPool, environment: &str) -> Result<Snapshot, KernelError> {
-    let read = sqlx::query_as(
-        "SELECT installation_id, recovery_epoch, different, live, expired
-         FROM server_installation CROSS JOIN (
-            SELECT max(last_seen_at) FILTER (WHERE expires_at > now() AND version <> $2) AS different,
-                   max(last_seen_at) FILTER (WHERE expires_at > now()) AS live,
-                   max(last_seen_at) FILTER (WHERE expires_at <= now()) AS expired
-            FROM server_replica_heartbeats WHERE environment_id = $1
-         ) observed")
-        .bind(environment).bind(SERVER_VERSION).fetch_one(pool);
+async fn snapshot(pool: &sqlx::PgPool, environment: &str) -> Result<Observation, KernelError> {
+    let read = installation::observe(pool, environment, SERVER_VERSION);
     tokio::time::timeout(crate::replica_fleet::READ_TIMEOUT, read)
         .await
         .ok()
@@ -317,7 +291,7 @@ async fn observe(state: &AppState, tenant_id: String) -> Result<CapabilityReport
                 .pg_pool()
                 .ok_or_else(|| KernelError::Storage("missing installation store".into()))?;
             let row = snapshot(pool, &state.fleet.environment()).await?;
-            let (epoch, continuity) = row.continuity(*witness);
+            let (epoch, continuity) = continuity(&row, *witness);
             (row.installation_id, epoch, continuity, row.heartbeats)
         }
     };
@@ -394,7 +368,7 @@ mod tests {
     #[test]
     fn only_the_same_installation_and_exact_external_epoch_confirm_continuity() {
         let id = Uuid::new_v4();
-        let restored = Snapshot {
+        let restored = Observation {
             installation_id: id,
             recovery_epoch: 5,
             heartbeats: Heartbeats::default(),
@@ -406,12 +380,12 @@ mod tests {
             Some((Uuid::new_v4(), 5)),
         ] {
             assert!(matches!(
-                restored.continuity(witness),
+                continuity(&restored, witness),
                 (None, Continuity::Unknown)
             ));
         }
         assert!(matches!(
-            restored.continuity(Some((id, 5))),
+            continuity(&restored, Some((id, 5))),
             (Some(5), Continuity::Current)
         ));
     }
