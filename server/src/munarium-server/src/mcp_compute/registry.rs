@@ -15,6 +15,8 @@ pub(crate) type ActiveOwner = tokio::sync::watch::Receiver<Option<Arc<Registry>>
 type WorkerSamples =
     std::collections::HashMap<Uuid, (munarium_compute_wire::v2::Capacity, Instant)>;
 
+const POOL_RETURN_TIMEOUT: Duration = Duration::from_millis(250);
+
 pub(super) struct LinkedWorker {
     pub(super) nonce: Uuid,
     pub(super) digest: String,
@@ -60,7 +62,20 @@ impl Drop for QueueClient {
     fn drop(&mut self) {
         if !self.finished {
             self.db.close_on_drop();
+            return;
         }
+
+        // SQLx owns the client and pool slot inside the return future. A
+        // timeout drops both if the return ping never gets a reply.
+        let returning = self.db.return_to_pool();
+        tokio::spawn(async move {
+            if tokio::time::timeout(POOL_RETURN_TIMEOUT, returning)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Code Mode PostgreSQL client return timed out");
+            }
+        });
     }
 }
 
@@ -361,6 +376,70 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
+    async fn finished_client_releases_pool_slot_when_return_stalls() -> sqlx::Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (_guard, url) = crate::quota_tests::isolated_database()
+            .await
+            .expect("isolated PostgreSQL");
+        let first_return = AtomicBool::new(true);
+        let return_started = Arc::new(tokio::sync::Notify::new());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_release({
+                let return_started = return_started.clone();
+                move |_, _| {
+                    let stalls = first_return.swap(false, Ordering::Relaxed);
+                    let return_started = return_started.clone();
+                    Box::pin(async move {
+                        if stalls {
+                            return_started.notify_one();
+                            // Hold the return at SQLx's release hook, before
+                            // it can put the client back on the idle list.
+                            std::future::pending::<()>().await;
+                        }
+                        Ok(true)
+                    })
+                }
+            })
+            .connect_lazy(&url)?;
+
+        let mut client = QueueClient::acquire(&pool).await?;
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *client.db)
+            .await?;
+        client.finished = true;
+        drop(client);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        tokio::time::timeout_at(deadline, return_started.notified())
+            .await
+            .expect("the finished client began returning to its pool");
+        let mut replacement = tokio::time::timeout_at(deadline, QueueClient::acquire(&pool))
+            .await
+            .expect("the unfinished return released the only pool slot")?;
+        let replacement_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *replacement.db)
+            .await?;
+        assert_ne!(pid, replacement_pid);
+        replacement.finished = true;
+        drop(replacement);
+
+        let mut reused = tokio::time::timeout(Duration::from_secs(2), QueueClient::acquire(&pool))
+            .await
+            .expect("the healthy return released the pool slot")?;
+        let reused_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *reused.db)
+            .await?;
+        assert_eq!(replacement_pid, reused_pid);
+        reused.finished = true;
+        drop(reused);
+        pool.close().await;
+        Ok(())
+    }
 
     async fn claim_with_busy_pool(pool: &PgPool, replace: bool) -> sqlx::Result<()> {
         use munarium_store_pg::compute::queue::{Admission, Enqueue, Reservation};
