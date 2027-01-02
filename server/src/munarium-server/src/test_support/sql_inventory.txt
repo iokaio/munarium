@@ -28,7 +28,6 @@ quotas.rs 4
 quotas/bytes.rs 20
 quotas/minute.rs 1
 recovery_epoch.rs 3
-reports_api.rs 6
 scale_diagnostics.rs 1
 sessions_api.rs 7
 state.rs 2

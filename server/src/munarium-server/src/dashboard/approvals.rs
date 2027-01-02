@@ -17,6 +17,7 @@ use axum::{
     Form, Router,
 };
 use munarium_retrieval::Activation;
+use munarium_store_pg::access_tokens;
 use munarium_store_pg::console_approvals::{self as store, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -294,7 +295,7 @@ impl Command {
                 secret = Some(issued.token);
             }
             Self::Revoke { jti } => {
-                if !crate::reports_api::revoke_in(tx, tenant, &jti)
+                if !access_tokens::revoke_once(&mut **tx, tenant, &jti)
                     .await
                     .map_err(failure)?
                 {

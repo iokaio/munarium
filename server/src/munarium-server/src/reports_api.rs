@@ -14,6 +14,7 @@ use munarium_api_types as dto;
 use munarium_core::budget::{reported_tokens, tokens_left, MAX_TOKEN_ALLOWANCE};
 use munarium_core::{KernelError, Result};
 use munarium_limits::Limit;
+use munarium_store_pg::access_tokens::{self, Token, Tokens};
 use munarium_store_pg::reports::{self, UsageBy};
 use munarium_store_pg::runbooks;
 use std::sync::Arc;
@@ -1066,7 +1067,6 @@ pub struct TokensQuery {
     params(("uid" = Option<String>, Query),
            ("active" = Option<bool>, Query, description = "true = unexpired + unrevoked only")),
     responses((status = 200, body = dto::TokensResponse)), tag = "access-tokens")]
-#[allow(clippy::type_complexity)]
 pub async fn list_tokens(
     State(state): State<Arc<AppState>>,
     Query(q): Query<TokensQuery>,
@@ -1079,8 +1079,23 @@ pub async fn list_tokens(
     Ok(Json(tokens))
 }
 
+fn token_info(row: Token) -> dto::TokenInfoDto {
+    dto::TokenInfoDto {
+        jti: row.jti,
+        uid: row.uid,
+        access_level: row.access_level,
+        compartments: row.compartments,
+        scopes: row.scopes,
+        runbook_refs: row.runbook_refs,
+        mcp_sets: row.mcp_sets,
+        issued_by: row.issued_by,
+        issued_at: row.issued_at,
+        expires_at: row.expires_at,
+        revoked_at: row.revoked_at,
+    }
+}
+
 /// The issuance-audit read, shared by both planes (never token material).
-#[allow(clippy::type_complexity)]
 pub async fn op_list_tokens(
     state: &AppState,
     tenant: &str,
@@ -1088,67 +1103,15 @@ pub async fn op_list_tokens(
     active: bool,
 ) -> std::result::Result<dto::TokensResponse, KernelError> {
     const MOST: usize = 500;
-    let mut rows: Vec<(
-        String,
-        String,
-        i32,
-        Vec<String>,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        String,
-        String,
-        String,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
-                issued_by, issued_at::text, expires_at::text, revoked_at::text
-           FROM access_tokens
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
-          ORDER BY issued_at DESC LIMIT $4",
-    )
-    .bind(tenant)
-    .bind(uid)
-    .bind(active)
-    .bind(MOST as i64 + 1)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let records = Tokens {
+        pool: pool(state)?,
+        tenant,
+        uid,
+        active,
+    };
+    let mut rows = records.list(MOST as i64 + 1).await?;
     let truncated = crate::report_page::cut(&mut rows, MOST);
-    let tokens = rows
-        .into_iter()
-        .map(
-            |(
-                jti,
-                uid,
-                lvl,
-                cmp,
-                scopes,
-                rb,
-                mcp_sets,
-                issued_by,
-                issued_at,
-                expires_at,
-                revoked_at,
-            )| {
-                dto::TokenInfoDto {
-                    jti,
-                    uid,
-                    access_level: lvl,
-                    compartments: cmp,
-                    scopes,
-                    runbook_refs: rb,
-                    mcp_sets,
-                    issued_by,
-                    issued_at,
-                    expires_at,
-                    revoked_at,
-                }
-            },
-        )
-        .collect();
+    let tokens = rows.into_iter().map(token_info).collect();
     Ok(dto::TokensResponse { tokens, truncated })
 }
 
@@ -1175,16 +1138,7 @@ pub async fn op_revoke_token(
     tenant: &str,
     jti: String,
 ) -> std::result::Result<dto::RevokeTokenResponse, KernelError> {
-    let updated = sqlx::query(
-        "UPDATE access_tokens SET revoked_at = COALESCE(revoked_at, now())
-          WHERE tenant_id = $1 AND jti = $2",
-    )
-    .bind(tenant)
-    .bind(&jti)
-    .execute(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    if updated.rows_affected() == 0 {
+    if !access_tokens::revoke(pool(state)?, tenant, &jti).await? {
         return Err(KernelError::NotFound {
             kind: "token",
             id: jti,
@@ -1201,53 +1155,18 @@ pub async fn op_revoke_token(
 
 /// One issued token's audit row, for the console's revocation review
 /// (ClearView U4). Tenant-scoped; an unknown jti is NotFound.
-#[allow(clippy::type_complexity)]
 pub async fn op_get_token(
     state: &AppState,
     tenant: &str,
     jti: &str,
 ) -> std::result::Result<dto::TokenInfoDto, KernelError> {
-    let row: Option<(
-        String,
-        String,
-        i32,
-        Vec<String>,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        String,
-        String,
-        String,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
-                issued_by, issued_at::text, expires_at::text, revoked_at::text
-           FROM access_tokens
-          WHERE tenant_id = $1 AND jti = $2",
-    )
-    .bind(tenant)
-    .bind(jti)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (jti, uid, lvl, cmp, scopes, rb, mcp_sets, issued_by, issued_at, expires_at, revoked_at) =
-        row.ok_or_else(|| KernelError::NotFound {
+    access_tokens::find(pool(state)?, tenant, jti)
+        .await?
+        .map(token_info)
+        .ok_or_else(|| KernelError::NotFound {
             kind: "token",
             id: jti.to_string(),
-        })?;
-    Ok(dto::TokenInfoDto {
-        jti,
-        uid,
-        access_level: lvl,
-        compartments: cmp,
-        scopes,
-        runbook_refs: rb,
-        mcp_sets,
-        issued_by,
-        issued_at,
-        expires_at,
-        revoked_at,
-    })
+        })
 }
 
 /// The console's confirmed revocation (ClearView U4): revokes only a token
@@ -1260,28 +1179,7 @@ pub async fn op_revoke_token_if_unrevoked(
     tenant: &str,
     jti: &str,
 ) -> std::result::Result<bool, KernelError> {
-    let mut db = pool(state)?
-        .acquire()
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    revoke_in(&mut db, tenant, jti).await
-}
-
-pub(crate) async fn revoke_in(
-    db: &mut sqlx::PgConnection,
-    tenant: &str,
-    jti: &str,
-) -> std::result::Result<bool, KernelError> {
-    let updated = sqlx::query(
-        "UPDATE access_tokens SET revoked_at = now()
-          WHERE tenant_id = $1 AND jti = $2 AND revoked_at IS NULL",
-    )
-    .bind(tenant)
-    .bind(jti)
-    .execute(db)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(updated.rows_affected() == 1)
+    access_tokens::revoke_once(pool(state)?, tenant, jti).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1367,7 +1265,6 @@ pub fn keyset_page<T>(mut rows: Vec<(T, String, String)>, limit: i64, total: i64
 /// The issuance audit for the console's tokens list: newest first, keyset
 /// paginated on `(issued_at, jti)`, with the filter's total. The `/v1` list
 /// keeps `op_list_tokens` and its v1.4 shape.
-#[allow(clippy::type_complexity)]
 pub async fn op_tokens_page(
     state: &AppState,
     tenant: &str,
@@ -1377,89 +1274,21 @@ pub async fn op_tokens_page(
     limit: i64,
 ) -> Result<ListPage<dto::TokenInfoDto>> {
     let cursor = parse_keyset(before)?;
-    let pool = pool(state)?;
-    let rows: Vec<(
-        String,
-        String,
-        i32,
-        Vec<String>,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(&format!(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
-                issued_by, issued_at::text, expires_at::text, revoked_at::text,
-                to_char(issued_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
-           FROM access_tokens
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
-            AND ($4::timestamptz IS NULL OR (issued_at, jti) < ($4, $5::text))
-          ORDER BY issued_at DESC, jti DESC LIMIT $6"
-    ))
-    .bind(tenant)
-    .bind(uid)
-    .bind(active)
-    .bind(cursor.as_ref().map(|c| c.0))
-    .bind(cursor.as_ref().map(|c| c.1.clone()))
-    .bind(limit + 1)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM access_tokens
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR uid = $2)
-            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))",
-    )
-    .bind(tenant)
-    .bind(uid)
-    .bind(active)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let records = Tokens {
+        pool: pool(state)?,
+        tenant,
+        uid,
+        active,
+    };
+    let before = cursor.as_ref().map(|(at, jti)| (*at, jti.as_str()));
+    let rows = records.page(before, limit + 1).await?;
+    let total = records.count().await?;
     let rows = rows
         .into_iter()
-        .map(
-            |(
-                jti,
-                uid,
-                lvl,
-                cmp,
-                scopes,
-                rb,
-                mcp_sets,
-                issued_by,
-                issued_at,
-                expires_at,
-                revoked_at,
-                ts,
-            )| {
-                let key = jti.clone();
-                (
-                    dto::TokenInfoDto {
-                        jti,
-                        uid,
-                        access_level: lvl,
-                        compartments: cmp,
-                        scopes,
-                        runbook_refs: rb,
-                        mcp_sets,
-                        issued_by,
-                        issued_at,
-                        expires_at,
-                        revoked_at,
-                    },
-                    ts,
-                    key,
-                )
-            },
-        )
+        .map(|(row, at)| {
+            let key = row.jti.clone();
+            (token_info(row), at, key)
+        })
         .collect();
     Ok(keyset_page(rows, limit, total))
 }
