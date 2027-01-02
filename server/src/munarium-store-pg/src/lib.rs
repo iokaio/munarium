@@ -77,6 +77,7 @@ pub mod console_approvals;
 pub mod console_audit;
 pub mod console_sessions;
 pub mod console_sign_in;
+pub mod curation;
 pub mod document_defaults;
 pub mod evidence;
 pub mod fleet;

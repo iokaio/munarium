@@ -9,6 +9,7 @@ pub(crate) mod review;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+use munarium_store_pg::curation::{self as records, Collection, CollectionKey};
 use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio::sync::MutexGuard;
@@ -28,25 +29,7 @@ struct Tenant {
     reviews: review::storage::Streams,
 }
 
-#[derive(Clone, sqlx::FromRow)]
-struct Collection {
-    id: String,
-    name: String,
-    access_level: i32,
-    compartments: Vec<String>,
-    status: String,
-    revision: i64,
-    withheld: bool,
-}
-
-#[derive(Clone, sqlx::FromRow)]
-struct Turn {
-    uid: String,
-    runbook_ref: String,
-    collections_searched: Vec<String>,
-    hits: sqlx::types::Json<Vec<CitationIdentity>>,
-    envelope: sqlx::types::Json<Vec<StoredEnvelope>>,
-}
+type Turn = records::Turn<Vec<CitationIdentity>, Vec<StoredEnvelope>>;
 
 #[derive(Clone, Deserialize)]
 struct StoredEnvelope {
@@ -65,72 +48,18 @@ pub(super) enum Store<'a> {
     Mem(MutexGuard<'a, Memory>),
 }
 
-// The shared problem mapper logs Storage once and returns a generic detail.
-// Driver messages and details can contain entire failed records.
-fn db(operation: &'static str) -> impl FnOnce(sqlx::Error) -> KernelError {
-    move |error| {
-        let class = match &error {
-            sqlx::Error::Database(e) => e.code().unwrap_or("database".into()),
-            sqlx::Error::PoolTimedOut => "pool_timeout".into(),
-            sqlx::Error::PoolClosed => "pool_closed".into(),
-            sqlx::Error::Io(_) => "io".into(),
-            sqlx::Error::Tls(_) => "tls".into(),
-            sqlx::Error::Protocol(_) => "protocol".into(),
-            sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => "decode".into(),
-            sqlx::Error::RowNotFound => "row_not_found".into(),
-            sqlx::Error::Encode(_) => "encode".into(),
-            sqlx::Error::ColumnNotFound(_)
-            | sqlx::Error::ColumnIndexOutOfBounds { .. }
-            | sqlx::Error::TypeNotFound { .. } => "schema".into(),
-            sqlx::Error::Configuration(_) => "configuration".into(),
-            sqlx::Error::InvalidArgument(_) => "invalid_argument".into(),
-            sqlx::Error::WorkerCrashed => "worker_crashed".into(),
-            sqlx::Error::BeginFailed | sqlx::Error::InvalidSavePointStatement => {
-                "transaction".into()
-            }
-            _ => "driver".into(),
-        };
-        KernelError::Storage(format!("curation operation={operation} class={class}"))
-    }
-}
-
 impl<'a> Store<'a> {
     pub(super) async fn open(records: &'a Records, tenant: &str, write: bool) -> Result<Self> {
         let Some(pool) = &records.pool else {
             return Ok(Self::Mem(records.memory.lock().await));
         };
-        let mut tx = pool.begin().await.map_err(db("begin"))?;
-        if write {
-            // A sequence alone can let a later id commit first. Allocate under
-            // this same tenant lock as the count check and idempotency claim.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('curation/' || $1,0))")
-                .bind(tenant)
-                .execute(&mut *tx)
-                .await
-                .map_err(db("lock_tenant"))?;
-        } else {
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                .execute(&mut *tx)
-                .await
-                .map_err(db("read_snapshot"))?;
-        }
+        let tx = records::begin(pool, tenant, write).await?;
         Ok(Self::Pg(tx))
     }
 
     async fn turn(&mut self, tenant: &str, input: &AnswerFeedback) -> Result<Turn> {
         let turn = match self {
-            Self::Pg(tx) => sqlx::query_as::<_, Turn>(
-                "SELECT s.uid, s.runbook_ref, t.collections_searched, t.hits, t.envelope
-                 FROM session_turns t JOIN sessions s
-                 ON (s.tenant_id,s.id,s.uid)=(t.tenant_id,t.session_id,t.uid)
-                 WHERE t.tenant_id=$1 AND t.session_id=$2 AND t.ordinal=$3 FOR SHARE OF s,t",
-            )
-            .bind(tenant)
-            .bind(&input.session_id)
-            .bind(input.ordinal)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db("load_turn"))?,
+            Self::Pg(tx) => records::turn(tx, tenant, &input.session_id, input.ordinal).await?,
             Self::Mem(mem) => mem
                 .tenants
                 .get(tenant)
@@ -158,43 +87,12 @@ impl<'a> Store<'a> {
                 })
                 .cloned()),
             Self::Pg(tx) => {
-                let mut sql = String::from(
-                    "SELECT c.id,c.name,c.access_level,c.compartments,c.status,
-                     0::bigint AS revision,
-                     collection_retention_denied(c.tenant_id,c.id,(SELECT manifest->'retention_exclusions'
-                       FROM index_versions WHERE tenant_id=c.tenant_id AND collection_id=c.id AND active)) AS withheld
-                     FROM collections c
-                     WHERE c.tenant_id=$1 AND ");
-                sql.push_str(if by_name { "c.name=$2" } else { "c.id=$2" });
-                if write {
-                    // Lock the parent before checking a proposal, including when
-                    // no vocabulary exists yet. Its FK prevents an initial PUT
-                    // racing the revision-zero case.
-                    sql.push_str(if by_name {
-                        " FOR SHARE OF c"
-                    } else {
-                        " FOR UPDATE OF c"
-                    });
-                }
-                let mut row = sqlx::query_as::<_, Collection>(&sql)
-                    .bind(tenant)
-                    .bind(key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(db("load_collection"))?;
-                if let Some(collection) = row.as_mut().filter(|_| write && !by_name) {
-                    collection.revision = sqlx::query_scalar(
-                        "SELECT revision FROM collection_vocabularies
-                         WHERE tenant_id=$1 AND collection_id=$2 FOR SHARE",
-                    )
-                    .bind(tenant)
-                    .bind(key)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(db("load_revision"))?
-                    .unwrap_or(0);
-                }
-                Ok(row)
+                let key = if by_name {
+                    CollectionKey::Name(key)
+                } else {
+                    CollectionKey::Id(key)
+                };
+                records::collection(tx, tenant, key, write).await
             }
         }
     }
@@ -205,15 +103,7 @@ impl<'a> Store<'a> {
                 .tenants
                 .get(tenant)
                 .is_some_and(|t| ids.iter().any(|id| t.denied.contains(id)))),
-            Self::Pg(tx) => sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM source_retention
-                 WHERE tenant_id=$1 AND source_id=ANY($2) AND denied)",
-            )
-            .bind(tenant)
-            .bind(ids)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db("check_retention")),
+            Self::Pg(tx) => records::denied(tx, tenant, ids).await,
         }
     }
 
@@ -224,15 +114,7 @@ impl<'a> Store<'a> {
                 .get(tenant)
                 .and_then(|t| t.records.get(&id))
                 .cloned(),
-            Self::Pg(tx) => sqlx::query_scalar::<_, sqlx::types::Json<CurationRecord>>(
-                "SELECT record FROM curation_records WHERE tenant_id=$1 AND id=$2",
-            )
-            .bind(tenant)
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db("find_record"))?
-            .map(|r| r.0),
+            Self::Pg(tx) => records::find(tx, tenant, id).await?,
         };
         record.ok_or_else(missing)
     }
@@ -263,29 +145,13 @@ impl<'a> Store<'a> {
                 .cloned()
                 .collect()),
             Self::Pg(tx) => {
-                let sql = if own_only {
-                    "SELECT record FROM curation_records
-                     WHERE tenant_id=$1 AND kind=$2 AND id>$3 AND author=$5
-                     ORDER BY id LIMIT $4"
-                } else {
-                    "SELECT record FROM curation_records
-                     WHERE tenant_id=$1 AND kind=$2 AND id>$3 ORDER BY id LIMIT $4"
+                let page = records::Batch {
+                    kind: scope,
+                    after,
+                    limit,
+                    author: own_only.then_some(a.uid.as_str()),
                 };
-                let mut query = sqlx::query_scalar::<_, sqlx::types::Json<CurationRecord>>(sql)
-                    .bind(tenant)
-                    .bind(scope)
-                    .bind(after)
-                    .bind(limit);
-                if own_only {
-                    query = query.bind(&a.uid);
-                }
-                Ok(query
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(db("list_records"))?
-                    .into_iter()
-                    .map(|r| r.0)
-                    .collect())
+                records::batch(tx, tenant, page).await
             }
         }
     }
@@ -299,33 +165,7 @@ impl<'a> Store<'a> {
     ) -> Result<Option<CurationRecord>> {
         let receipt = match self {
             Self::Mem(_) => records.idempotency.check(tenant, key, hash).await?,
-            Self::Pg(tx) => {
-                sqlx::query(
-                    "SELECT pg_advisory_xact_lock(
-                     hashtextextended('command-recovery/' || $1 || '/' || $2,0))",
-                )
-                .bind(tenant)
-                .bind(key)
-                .execute(&mut **tx)
-                .await
-                .map_err(db("lock_key"))?;
-                let row: Option<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT request_hash,response_body FROM command_receipts
-                     WHERE tenant_id=$1 AND key=$2
-                     UNION ALL SELECT request_hash,response_body FROM idempotency_keys
-                     WHERE tenant_id=$1 AND key=$2",
-                )
-                .bind(tenant)
-                .bind(key)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(db("load_receipt"))?;
-                match row {
-                    Some((h, Some(id))) if h == hash => Some(id),
-                    Some(_) => return Err(KernelError::IdempotencyMismatch),
-                    None => None,
-                }
-            }
+            Self::Pg(tx) => records::replay(tx, tenant, key, hash).await?,
         };
         match receipt {
             Some(id) => self
@@ -345,23 +185,9 @@ impl<'a> Store<'a> {
                 }
                 t.last_id.checked_add(1).ok_or_else(storage)
             }
-            Self::Pg(tx) => {
-                let n: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM curation_records WHERE tenant_id=$1 AND author=$2",
-                )
-                .bind(&a.tenant_id)
-                .bind(&a.uid)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(db("count_records"))?;
-                if n as usize >= max {
-                    return Err(full());
-                }
-                sqlx::query_scalar("SELECT nextval('curation_record_ids')")
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(db("allocate_id"))
-            }
+            Self::Pg(tx) => records::reserve(tx, &a.tenant_id, &a.uid, max)
+                .await?
+                .ok_or_else(full),
         }
     }
 
@@ -373,53 +199,32 @@ impl<'a> Store<'a> {
         hash: &str,
         r: &CurationRecord,
     ) -> Result<()> {
-        let id = r.id.to_string();
         match self {
             Self::Mem(mut mem) => {
+                let id = r.id.to_string();
                 let t = mem.tenants.get_mut(tenant).ok_or_else(storage)?;
                 records.idempotency.store(tenant, key, hash, &id).await;
                 t.last_id = r.id;
                 t.records.insert(r.id, r.clone());
             }
             Self::Pg(mut tx) => {
-                let (session, ordinal, collection) = match &r.content {
-                    RecordContent::Answer(f) => {
-                        (Some(&f.feedback.session_id), Some(f.feedback.ordinal), None)
-                    }
-                    RecordContent::Vocabulary(v) => (None, None, Some(&v.collection_id)),
+                let (turn, collection) = match &r.content {
+                    RecordContent::Answer(f) => (
+                        Some((f.feedback.session_id.as_str(), f.feedback.ordinal)),
+                        None,
+                    ),
+                    RecordContent::Vocabulary(v) => (None, Some(v.collection_id.as_str())),
                 };
-                sqlx::query(
-                    "INSERT INTO curation_records
-                    (tenant_id,id,author,kind,session_id,ordinal,collection_id,record)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-                )
-                .bind(tenant)
-                .bind(r.id)
-                .bind(&r.author)
-                .bind(r.content.scope())
-                .bind(session)
-                .bind(ordinal)
-                .bind(collection)
-                .bind(sqlx::types::Json(r))
-                .execute(&mut *tx)
-                .await
-                .map_err(db("insert_record"))?;
-                let inserted = sqlx::query(
-                    "INSERT INTO idempotency_keys
-                    (tenant_id,key,request_hash,response_body,status_code)
-                    VALUES($1,$2,$3,$4,200) ON CONFLICT DO NOTHING",
-                )
-                .bind(tenant)
-                .bind(key)
-                .bind(hash)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db("insert_receipt"))?;
-                if inserted.rows_affected() != 1 {
-                    return Err(KernelError::IdempotencyMismatch);
-                }
-                tx.commit().await.map_err(db("commit"))?;
+                let new = records::NewRecord {
+                    id: r.id,
+                    author: &r.author,
+                    kind: r.content.scope(),
+                    turn,
+                    collection,
+                    record: r,
+                };
+                records::save(&mut tx, tenant, key, hash, new).await?;
+                records::commit(tx, "commit").await?;
             }
         }
         Ok(())
@@ -467,7 +272,7 @@ impl Store<'_> {
                 }
                 let mut indexes = Vec::new();
                 let mut sources = Vec::new();
-                for e in t.envelope.0 {
+                for e in t.envelope {
                     if !t.collections_searched.contains(&e.collection) {
                         return Err(storage());
                     }
@@ -491,7 +296,7 @@ impl Store<'_> {
                     runbook_ref: t.runbook_ref,
                     collections_searched: t.collections_searched,
                     indexes,
-                    citations: t.hits.0,
+                    citations: t.hits,
                     source_ids: sources,
                 }))
             }
@@ -537,17 +342,17 @@ impl Store<'_> {
                             t.turns
                                 .contains_key(&(f.feedback.session_id.clone(), f.feedback.ordinal))
                         }),
-                        Self::Pg(tx) => sqlx::query_scalar(
-                            "SELECT EXISTS(SELECT 1 FROM session_turns
-                         WHERE tenant_id=$1 AND session_id=$2 AND ordinal=$3 AND uid=$4)",
-                        )
-                        .bind(tenant)
-                        .bind(&f.feedback.session_id)
-                        .bind(f.feedback.ordinal)
-                        .bind(&r.author)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(db("check_turn"))?,
+                        Self::Pg(tx) => {
+                            let turn = &f.feedback;
+                            records::has_turn(
+                                &mut *tx,
+                                tenant,
+                                &turn.session_id,
+                                turn.ordinal,
+                                &r.author,
+                            )
+                            .await?
+                        }
                     };
                     if !present {
                         return Ok(false);

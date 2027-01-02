@@ -117,8 +117,8 @@ impl Fixture {
                     uid: "pat".into(),
                     runbook_ref: "run@7".into(),
                     collections_searched: vec!["north".into(), "south".into()],
-                    hits: sqlx::types::Json(serde_json::from_value(hits).unwrap()),
-                    envelope: sqlx::types::Json(serde_json::from_value(envelopes).unwrap()),
+                    hits: serde_json::from_value(hits).unwrap(),
+                    envelope: serde_json::from_value(envelopes).unwrap(),
                 },
             );
             let mut second = t.turns[&("s".into(), 1)].clone();

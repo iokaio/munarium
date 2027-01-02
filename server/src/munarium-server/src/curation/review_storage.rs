@@ -5,6 +5,7 @@ use munarium_core::{
     types::{Claim, ClaimStatus},
 };
 use munarium_store_mem::MemStore;
+use munarium_store_pg::curation::reviews::{self, NewAction, Review, Reviews};
 use sqlx::types::Json as DbJson;
 use std::collections::HashMap;
 
@@ -20,65 +21,68 @@ pub(in crate::curation::store) struct Streams {
     receipts: HashMap<String, (String, ReviewAction)>,
 }
 
-#[derive(sqlx::FromRow, Default)]
-struct Row {
-    id: String,
-    kind: String,
-    author: Option<String>,
-    author_kind: Option<DbJson<IdentityKind>>,
-    version_id: Option<String>,
-    collections: Vec<String>,
-    ended_by: Option<String>,
-    subject: Option<Value>,
-    latest: Option<DbJson<ReviewAction>>,
-    verified: bool,
-}
-impl Row {
-    fn assigned_to(&self, r: &Reviewer) -> bool {
-        self.latest.as_deref().is_some_and(|a| {
-            a.input.action == "assign"
-                && a.actor == r.access.uid
-                && a.asserted == r.asserted
-                && a.issuer == r.issuer
-        })
-    }
+type Row = Review<IdentityKind, ReviewAction>;
 
-    fn into_detail(self) -> ReviewDetail {
-        let last = self.latest.as_deref();
-        let head = last.map_or(0, |a| a.head);
-        let assignee = last
-            .filter(|a| a.input.action == "assign")
-            .map(|a| a.actor.clone());
-        let decided = last.is_some_and(|a| a.input.action == "decide");
-        let state = if self.ended_by.is_some() {
-            "ended"
-        } else if decided {
-            "decided"
-        } else if assignee.is_some() {
-            "assigned"
-        } else {
-            "unassigned"
-        };
-        let item = ReviewItem {
-            id: self.id,
-            kind: self.kind,
-            version_id: self.version_id,
-            collections: self.collections,
-            author_unknown: self.author.is_none(),
-            author_kind: self.author_kind.map(|v| v.0).unwrap_or_default(),
-            separation_checked: last.is_some_and(|a| a.separation_checked),
-            author: self.author,
-            state: state.into(),
-            ended_by: self.ended_by,
-            assignee,
-            head,
-        };
-        ReviewDetail {
-            item,
-            subject: self.subject,
-            history: vec![],
-            next_before: None,
-        }
+/// An item without author, collections or actions.
+fn bare(id: String, kind: &str) -> Row {
+    Row {
+        id,
+        kind: kind.into(),
+        author: None,
+        author_kind: None,
+        version_id: None,
+        collections: Vec::new(),
+        ended_by: None,
+        subject: None,
+        latest: None,
+        verified: false,
+    }
+}
+
+fn assigned_to(row: &Row, r: &Reviewer) -> bool {
+    row.latest.as_deref().is_some_and(|a| {
+        a.input.action == "assign"
+            && a.actor == r.access.uid
+            && a.asserted == r.asserted
+            && a.issuer == r.issuer
+    })
+}
+
+fn into_detail(row: Row) -> ReviewDetail {
+    let last = row.latest.as_deref();
+    let head = last.map_or(0, |a| a.head);
+    let assignee = last
+        .filter(|a| a.input.action == "assign")
+        .map(|a| a.actor.clone());
+    let decided = last.is_some_and(|a| a.input.action == "decide");
+    let state = if row.ended_by.is_some() {
+        "ended"
+    } else if decided {
+        "decided"
+    } else if assignee.is_some() {
+        "assigned"
+    } else {
+        "unassigned"
+    };
+    let item = ReviewItem {
+        id: row.id,
+        kind: row.kind,
+        version_id: row.version_id,
+        collections: row.collections,
+        author_unknown: row.author.is_none(),
+        author_kind: row.author_kind.map(|v| v.0).unwrap_or_default(),
+        separation_checked: last.is_some_and(|a| a.separation_checked),
+        author: row.author,
+        state: state.into(),
+        ended_by: row.ended_by,
+        assignee,
+        head,
+    };
+    ReviewDetail {
+        item,
+        subject: row.subject,
+        history: vec![],
+        next_before: None,
     }
 }
 
@@ -119,10 +123,23 @@ async fn select(
     q: &Selection<'_>,
     w: Option<&Write<'_>>,
 ) -> Result<Vec<Row>> {
-    let r = q.reviewer;
-    let a = &r.access;
-    let tenant = &a.tenant_id;
+    let a = &q.reviewer.access;
     let f = &q.filters;
+    let wanted = Reviews {
+        tenant: &a.tenant_id,
+        lineage: q.reviewer.lineage,
+        level: a.level,
+        compartments: &a.compartments,
+        runbooks: a.runbooks.as_deref(),
+        kind: f.kind.as_deref(),
+        collection: f.collection.as_deref(),
+        state: f.state.as_deref(),
+        assignee: f.assignee.as_deref(),
+        id: q.id,
+        superseding_claim: w.and_then(|v| v.change.superseding_claim.as_deref()),
+        vocabulary_revision: w.and_then(|v| v.change.vocabulary_revision),
+        idle_secs: session_idle_ttl_secs as f64,
+    };
     let step = Limit::ReviewPage.max() as usize;
     let mut result = Vec::new();
     let (kind, number, claim) = key(&q.after).unwrap_or_default();
@@ -132,58 +149,12 @@ async fn select(
             let (kind, number, claim) = key(id).ok_or_else(missing_item)?;
             vec![(kind.to_owned(), number, claim.to_owned())]
         } else {
-            sqlx::query_as::<_, (String, i64, String)>(include_str!("review_batch.sql"))
-                .bind(tenant)
-                .bind(r.lineage)
-                .bind(&f.kind)
-                .bind(&after.0)
-                .bind(after.1)
-                .bind(&after.2)
-                .bind(step as i64)
-                .bind(f.collection.is_none())
-                .bind(&f.state)
-                .bind(&f.assignee)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(db("review_batch"))?
+            reviews::batch(tx, &wanted, &after, step as i64).await?
         };
         let Some(last) = batch.last() else { break };
         after = last.clone();
-        let mut claims = Vec::new();
-        let mut findings = Vec::new();
-        let mut records = Vec::new();
-        let mut certifications = Vec::new();
-        for (kind, number, claim) in &batch {
-            match kind.as_str() {
-                "certification" => certifications.push(*number),
-                "dispute" => claims.push(claim.as_str()),
-                "finding" => findings.push(*number),
-                "flag" | "proposal" => records.push(*number),
-                _ => return Err(storage()),
-            }
-        }
-        let rows = sqlx::query_as::<_, Row>(include_str!("review.sql"))
-            .bind(tenant)
-            .bind(r.lineage)
-            .bind(a.level)
-            .bind(&a.compartments)
-            .bind(&a.runbooks)
-            .bind(&claims)
-            .bind(q.id)
-            .bind((q.limit - result.len()) as i64)
-            .bind(&f.kind)
-            .bind(&f.collection)
-            .bind(&f.state)
-            .bind(&f.assignee)
-            .bind(w.and_then(|v| v.change.superseding_claim.as_deref()))
-            .bind(w.and_then(|v| v.change.vocabulary_revision))
-            .bind(session_idle_ttl_secs as f64)
-            .bind(&findings)
-            .bind(&records)
-            .bind(&certifications)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(db("select_reviews"))?;
+        let limit = (q.limit - result.len()) as i64;
+        let rows = reviews::select(tx, &wanted, &batch, limit).await?;
         result.extend(rows);
         if q.id.is_some() || result.len() >= q.limit || batch.len() < step {
             break;
@@ -217,59 +188,35 @@ pub(super) async fn run(
             let mut out = Outcome::default();
             for row in rows {
                 let verified = row.verified;
-                let own = row.assigned_to(r);
-                let mut d = row.into_detail();
+                let own = assigned_to(&row, r);
+                let mut d = into_detail(row);
                 let id = &d.item.id;
                 if let Some(w) = w {
-                    let prior = sqlx::query_as::<_, (String, DbJson<ReviewAction>)>(
-                        "SELECT request_hash, record FROM review_actions
-                         WHERE tenant_id=$1 AND operation_key=$2",
-                    )
-                    .bind(tenant)
-                    .bind(w.key)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(db("replay_review"))?;
-                    if let Some((hash, action)) = prior {
-                        out.saved = Some(replay(&hash, action.0, w)?);
+                    if let Some((hash, action)) = reviews::replay(&mut tx, tenant, w.key).await? {
+                        out.saved = Some(replay(&hash, action, w)?);
                     } else {
                         let action = transition(r, &d, &w.change, verified, own)?;
-                        sqlx::query(
-                            "INSERT INTO review_actions
-                                (tenant_id,item,head,operation_key,request_hash,record)
-                             VALUES ($1,$2,$3,$4,$5,$6)",
-                        )
-                        .bind(tenant)
-                        .bind(id)
-                        .bind(action.head)
-                        .bind(w.key)
-                        .bind(&w.hash)
-                        .bind(DbJson(&action))
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(db("append_review"))?;
+                        let new = NewAction {
+                            item: id,
+                            head: action.head,
+                            key: w.key,
+                            hash: &w.hash,
+                            action: &action,
+                        };
+                        reviews::append(&mut tx, tenant, new).await?;
                         out.saved = Some(action);
                     }
                 } else if q.id.is_some() {
-                    let history = sqlx::query_scalar::<_, DbJson<ReviewAction>>(
-                        "SELECT record FROM review_actions
-                         WHERE tenant_id=$1 AND item=$2 AND head<$3 ORDER BY head DESC LIMIT $4",
-                    )
-                    .bind(tenant)
-                    .bind(id)
-                    .bind(q.before)
-                    .bind(Limit::ReviewPage.default_value() as i64 + 1)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(db("review_history"))?;
-                    attach_history(&mut d, history.into_iter().map(|v| v.0).collect());
+                    let limit = Limit::ReviewPage.default_value() as i64 + 1;
+                    let history = reviews::history(&mut tx, tenant, id, q.before, limit).await?;
+                    attach_history(&mut d, history);
                 }
                 out.rows.push(d);
             }
             if q.id.is_some() && out.rows.is_empty() {
                 return Err(missing_item());
             }
-            tx.commit().await.map_err(db("finish_review"))?;
+            records::commit(tx, "finish_review").await?;
             Ok(out)
         }
     }
@@ -299,9 +246,9 @@ fn memory(
             .map(DbJson);
         let link = row.verified;
         if q.id.is_some() {
-            own = row.assigned_to(q.reviewer);
+            own = assigned_to(&row, q.reviewer);
         }
-        let d = row.into_detail();
+        let d = into_detail(row);
         let i = &d.item;
         if q.id.is_none()
             && (f.kind.as_ref().is_some_and(|k| *k != i.kind)
@@ -340,8 +287,6 @@ fn memory(
             continue;
         }
         add(Row {
-            id,
-            kind: "dispute".into(),
             version_id: Some(claim.version_id.clone()),
             ended_by: successors
                 .contains(claim.id.as_str())
@@ -358,7 +303,7 @@ fn memory(
                         .flatten()
                         .any(|c| c.id == l && c.supersedes_id.as_ref() == Some(&claim.id))
                 }),
-            ..Default::default()
+            ..bare(id, "dispute")
         });
     }
     for (version, rows) in findings {
@@ -368,12 +313,10 @@ fn memory(
                 continue;
             }
             add(Row {
-                id,
-                kind: "finding".into(),
                 version_id: Some(version.clone()),
                 subject: direct
                     .then(|| serde_json::json!({"seq":finding.seq,"finding":finding.finding})),
-                ..Default::default()
+                ..bare(id, "finding")
             });
         }
     }
@@ -440,8 +383,6 @@ fn memory(
         };
         let ended_by = ends.get(&record.id).map(|s| s.to_string());
         add(Row {
-            id: format!("{kind}-{}", record.id),
-            kind: kind.into(),
             collections,
             author: Some(record.author.clone()),
             author_kind: Some(DbJson(record.author_kind)),
@@ -452,7 +393,7 @@ fn memory(
             },
             ended_by,
             verified: linked,
-            ..Default::default()
+            ..bare(format!("{kind}-{}", record.id), kind)
         });
     }
     out.rows
