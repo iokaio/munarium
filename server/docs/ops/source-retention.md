@@ -95,7 +95,14 @@ operator responsibility, not an automatic cascade. Failed transactions remain
 pending and are retried; `storage-error` identifies a failed sweep without
 publishing database error text.
 
-Deleting `source_blobs` bytes and linked extraction cache entries and marking
+A write pause or outstanding original location sets `cleanup_blocked` to
+`move-cleanup-pending` when no hold or shared owner already blocks removal.
+Once denial takes effect, linked extraction cache entries can be removed
+independently under the same hold and ownership checks. Evidence byte
+purges also wait for the pause to end. A purge request records work to do.
+Retirement must check holds and owners again before deleting bytes.
+
+Deleting `source_blobs` bytes and marking
 `completed` share one transaction and the same path lock used by holds and
 cache access. A hold that wins the race protects the bytes;
 a hold after deletion is refused. A failed delete commits neither completion

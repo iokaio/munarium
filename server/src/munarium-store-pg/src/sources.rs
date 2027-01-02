@@ -49,6 +49,8 @@ fn blob_query<'a>(
 #[async_trait]
 impl SourceStore for PgSourceStore {
     async fn put(&self, key: &SourceKey, _media_type: &str, bytes: &[u8]) -> Result<String> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
         let blob_name = key.blob_name();
         sqlx::query(
             "INSERT INTO source_blobs (tenant_id, blob_name, bytes)
@@ -58,9 +60,10 @@ impl SourceStore for PgSourceStore {
         .bind(&key.tenant)
         .bind(&blob_name)
         .bind(bytes)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(format!("pg://source_blobs/{blob_name}"))
     }
 
@@ -160,11 +163,14 @@ impl SourceStore for PgSourceStore {
     }
 
     async fn delete(&self, key: &SourceKey) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
         blob_query("DELETE FROM source_blobs", key)
             .build()
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(())
     }
 

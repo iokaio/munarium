@@ -83,6 +83,7 @@ pub mod job_failure;
 pub mod jobs;
 pub mod max_tokens;
 pub mod money;
+pub mod original_writers;
 pub mod partitions;
 pub mod platform_authority;
 pub mod position;

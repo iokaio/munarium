@@ -4752,6 +4752,32 @@
       "origins": [
         "src/munarium-store-pg/migrations/0162_cleanup_turns.sql"
       ]
+    },
+    "original_write_gate": {
+      "columns": {
+        "singleton": "boolean",
+        "pause_id": "uuid"
+      },
+      "content": "Current operator pause identifier for original and evidence writes.",
+      "json_content": {},
+      "owner": "Storage operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0163_original_writers.sql"
+      ]
+    },
+    "original_writers": {
+      "columns": {
+        "writer_id": "uuid",
+        "expires_at": "timestamptz"
+      },
+      "content": "Temporary write permits removed at completion or after expiration.",
+      "json_content": {},
+      "owner": "Storage operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0163_original_writers.sql"
+      ]
     }
   },
   "artifacts": {

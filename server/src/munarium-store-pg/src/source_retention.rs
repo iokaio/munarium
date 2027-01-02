@@ -157,10 +157,14 @@ impl GuardedSources {
 #[async_trait]
 impl SourceStore for GuardedSources {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
-        self.check(key).await?;
-        let result = self.inner.put(key, media_type, bytes).await?;
-        self.check(key).await?;
-        Ok(result)
+        crate::original_writers::run(Some(&self.pool), async {
+            self.check(key).await?;
+            crate::original_writers::before_io(Some(&self.pool)).await?;
+            let result = self.inner.put(key, media_type, bytes).await?;
+            self.check(key).await?;
+            Ok(result)
+        })
+        .await
     }
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
         self.check(key).await?;
@@ -205,8 +209,12 @@ impl SourceStore for GuardedSources {
         self.inner.exists(key).await
     }
     async fn delete(&self, key: &SourceKey) -> Result<()> {
-        self.check(key).await?;
-        self.inner.delete(key).await
+        crate::original_writers::run(Some(&self.pool), async {
+            self.check(key).await?;
+            crate::original_writers::before_io(Some(&self.pool)).await?;
+            self.inner.delete(key).await
+        })
+        .await
     }
     fn backend_id(&self) -> &'static str {
         self.inner.backend_id()
@@ -303,7 +311,22 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
     .map_err(storage_err)?
     .rows_affected()
         > 0;
-    if hold || owners > 1 || pending {
+    // The denied text can leave the cache before the last copy of
+    // the original is retired. Keep the existing hold and owner checks.
+    if !hold && owners <= 1 {
+        sqlx::query(
+            "DELETE FROM extraction_cache c USING extraction_cache_sources s
+         WHERE s.tenant_id=$1 AND s.source_id=$2
+           AND (c.tenant_id,c.collection_id,c.content_sha256,c.descriptor_sha256) =
+               (s.tenant_id,s.collection_id,s.content_sha256,s.descriptor_sha256)",
+        )
+        .bind(tenant)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+    }
+    if hold || owners > 1 || pending || !crate::original_writers::open(&mut tx).await? {
         sqlx::query("UPDATE source_retention SET cleanup_blocked=$3, updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
             .bind(tenant).bind(id).bind(if hold {"hold"} else if owners>1 {"shared-source"} else {"move-cleanup-pending"}).execute(&mut *tx).await.map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
@@ -315,17 +338,6 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
-    sqlx::query(
-        "DELETE FROM extraction_cache c USING extraction_cache_sources s
-         WHERE s.tenant_id=$1 AND s.source_id=$2
-           AND (c.tenant_id,c.collection_id,c.content_sha256,c.descriptor_sha256) =
-               (s.tenant_id,s.collection_id,s.content_sha256,s.descriptor_sha256)",
-    )
-    .bind(tenant)
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage_err)?;
     crate::quota::forget(&mut tx, tenant, "source", id).await?;
     sqlx::query("UPDATE source_retention SET cleanup_state='completed',cleanup_blocked=NULL,updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
         .bind(tenant).bind(id).execute(&mut *tx).await.map_err(storage_err)?;

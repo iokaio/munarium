@@ -210,6 +210,18 @@ pub async fn op_ingest_batch(
     access: &AccessCtx,
     files: &[dto::IngestFileRequest],
 ) -> ApiResult<Vec<dto::IngestResultDto>> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        ingest_batch_admitted(state, access, files),
+    )
+    .await
+}
+
+async fn ingest_batch_admitted(
+    state: &AppState,
+    access: &AccessCtx,
+    files: &[dto::IngestFileRequest],
+) -> ApiResult<Vec<dto::IngestResultDto>> {
     munarium_limits::Limit::BatchFiles
         .check(files.len() as u64)
         .map_err(invalid)?;
@@ -625,6 +637,19 @@ pub async fn op_bulk_open(
 }
 
 pub async fn op_bulk_chunk(
+    state: &AppState,
+    access: &AccessCtx,
+    bulk_id: &str,
+    files: &[dto::IngestFileRequest],
+) -> ApiResult<dto::BulkChunkResponse> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        bulk_chunk_admitted(state, access, bulk_id, files),
+    )
+    .await
+}
+
+async fn bulk_chunk_admitted(
     state: &AppState,
     access: &AccessCtx,
     bulk_id: &str,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Offline rehearsal only. No AppState, migrations, serving switch or deletion.
+//! Offline rehearsal and operator-controlled write drain. No serving switch.
 mod catalog;
 mod config;
 use config::Request;
@@ -14,6 +14,18 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(crate) async fn run(args: &[String]) -> i32 {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("pause" | "status" | "resume")
+    ) {
+        return match gate(args).await {
+            Ok(code) => code,
+            Err(reason) => {
+                eprintln!("originals: {reason}");
+                1
+            }
+        };
+    }
     let Some(req) = Request::parse(args) else {
         eprintln!("originals copy|verify --isolated yes --move UUID --parallelism N --memory-bytes N --bytes-per-second N\nOnly on an offline catalog copy with exclusive stores. Requires migration 0155. No switch or deletion.");
         return 2;
@@ -36,7 +48,52 @@ struct Pass {
     target: ObjectSourceStore,
 }
 
-async fn execute(req: Request) -> Result<()> {
+async fn gate(args: &[String]) -> Result<i32> {
+    use munarium_store_pg::original_writers::{control, Action};
+    const HELP:&str="use originals pause --move UUID --older-writers-fenced yes, originals status or originals resume --move UUID";
+    let mut flags = crate::replica_fleet::flags(&args[1..]).map_err(|_| HELP)?;
+    let id = flags.remove("move");
+    let uuid = || {
+        id.as_deref()
+            .and_then(|s| s.parse::<Uuid>().ok())
+            .filter(|u| !u.is_nil())
+            .ok_or(HELP)
+    };
+    let action = match args[0].as_str() {
+        "pause" if flags.remove("older-writers-fenced").as_deref() == Some("yes") => {
+            Action::Pause(uuid()?)
+        }
+        "resume" => Action::Resume(uuid()?),
+        "status" if id.is_none() => Action::Status,
+        _ => return Err(HELP),
+    };
+    if !flags.is_empty() {
+        return Err(HELP);
+    }
+    let pool = connect(1).await?;
+    let (paused, n) = control(&pool, action).await.map_err(|e| match e {
+        munarium_core::KernelError::InvalidInput(_) => {
+            "check pause ID and upgrade or confirm stopped all older Servers"
+        }
+        _ => "cannot check the write gate or migration 0163 is missing",
+    })?;
+    match paused {
+        None => {
+            println!("open writers={n}");
+            Ok(0)
+        }
+        Some(id) if n == 0 => {
+            println!("paused move={id} writers=0");
+            Ok(0)
+        }
+        Some(id) => {
+            println!("draining move={id} writers={n}");
+            Ok(3)
+        }
+    }
+}
+
+async fn connect(connections: u32) -> Result<PgPool> {
     let url = crate::settings::DATABASE_URL.text();
     if crate::settings::STORE.text() != "postgres"
         || url == crate::settings::UNSET
@@ -44,10 +101,21 @@ async fn execute(req: Request) -> Result<()> {
     {
         return Err("set MUNARIUM_STORE=postgres and MUNARIUM_DATABASE_URL");
     }
-    let pool = munarium_store_pg::session::pool_options()
+    munarium_store_pg::session::pool_options()
+        .max_connections(connections)
         .connect(&url)
         .await
-        .map_err(|_| "database unavailable")?;
+        .map_err(|_| "database unavailable")
+}
+
+async fn execute(req: Request) -> Result<()> {
+    // Leave room for the catalog lock and the page reader beside all jobs.
+    let connections = u32::try_from(req.jobs)
+        .ok()
+        .and_then(|n| n.checked_add(2))
+        .filter(|n| *n as usize <= tokio::sync::Semaphore::MAX_PERMITS)
+        .ok_or("parallelism exceeds pool capacity")?;
+    let pool = connect(connections).await?;
     let (source, from) = config::source(&pool)?;
     let (target, to) = config::target()?;
     rehearse(req, pool, source, target, from, to).await
@@ -378,6 +446,79 @@ impl Totals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn pause_drains_writers_and_fences_expired_leases() {
+        use axum::response::IntoResponse;
+        use munarium_core::KernelError;
+        use munarium_store_pg::original_writers::{control, pin, run, Action};
+
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let db = munarium_store_pg::PgStore::connect(cfg.database_url.as_deref().unwrap(), "demo")
+            .await
+            .unwrap();
+        let pool = db.pool();
+        let id = Uuid::new_v4();
+        // The first renewal fails. Sequence advancement survives rollback.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE renewals;
+          CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF nextval('renewals')=1 THEN RAISE EXCEPTION 'transient'; END IF;
+            RETURN NEW;
+          END; $$;
+          CREATE TRIGGER first_renewal BEFORE UPDATE ON original_writers
+          FOR EACH ROW EXECUTE FUNCTION fail_once()",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        run(Some(pool), async {
+            assert_eq!(control(pool, Action::Pause(id)).await?, (Some(id), 1));
+            tokio::time::timeout(Duration::from_secs(45), async {
+                while sqlx::query_scalar::<_, i64>("SELECT last_value FROM renewals")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap()
+                    < 2
+                {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            pin(&mut tx).await?;
+            tx.commit().await.unwrap();
+            Ok::<_, KernelError>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(control(pool, Action::Status).await.unwrap(), (Some(id), 0));
+        let refused = run::<(), KernelError>(Some(pool), async { panic!("paused writer got in") })
+            .await
+            .unwrap_err();
+        let response = crate::error::ApiError::Mesh(refused).into_response();
+        assert_eq!(response.status(), 503);
+        assert_eq!(response.headers()["retry-after"], "5");
+        assert!(control(pool, Action::Resume(Uuid::new_v4())).await.is_err());
+        control(pool, Action::Resume(id)).await.unwrap();
+        run(Some(pool), async {
+            sqlx::query("UPDATE original_writers SET expires_at=clock_timestamp()")
+                .execute(pool)
+                .await
+                .unwrap();
+            assert_eq!(control(pool, Action::Pause(id)).await?, (Some(id), 0));
+            let mut tx = pool.begin().await.unwrap();
+            assert!(pin(&mut tx).await.is_err());
+            Ok::<_, KernelError>(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]

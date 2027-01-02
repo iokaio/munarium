@@ -139,6 +139,7 @@ impl EvidenceStore for PgEvidenceStore {
         let legal_hold = m.retention.as_ref().map(|r| r.legal_hold).unwrap_or(false);
 
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
 
         // The whole idempotency decision is this ON CONFLICT. `DO NOTHING`
         // plus `RETURNING` means the insert returns a row only when it won, so
@@ -261,6 +262,8 @@ impl EvidenceStore for PgEvidenceStore {
         // `pending` specifically, not "anything but committed": a purged
         // artifact whose bytes happened to survive a raced blob delete must
         // not be revived by a late commit.
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
         let updated = sqlx::query(
             "UPDATE evidence_artifacts
                 SET state = 'committed', committed_at = $3::timestamptz
@@ -269,9 +272,10 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(tenant)
         .bind(evidence_id)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         if updated.rows_affected() > 0 {
             return Ok(true);
         }
@@ -335,13 +339,13 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(grant_id)
         .bind(evidence_id)
         .bind(now);
-        let row = if let Some(ticket) = crate::quota::current() {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
+        let Some(row) = spend.fetch_optional(&mut *tx).await.map_err(storage_err)? else {
+            return Ok(None);
+        };
+        if let Some(ticket) = crate::quota::current() {
             // Publish the recovery marker and spend the grant atomically.
-            // A lost lease must leave the grant available.
-            let mut tx = self.pool.begin().await.map_err(storage_err)?;
-            let Some(row) = spend.fetch_optional(&mut *tx).await.map_err(storage_err)? else {
-                return Ok(None);
-            };
             let marker=sqlx::query("UPDATE quota_holds h SET evidence_id=$3,expires_at=clock_timestamp()+interval '10 minutes'
                 FROM evidence_artifacts e WHERE h.tenant_id=$1 AND h.ticket=$2 AND h.expires_at>clock_timestamp()
                 AND e.tenant_id=h.tenant_id AND e.evidence_id=$3 AND e.purged_at IS NULL AND h.remaining>=e.bytes_len")
@@ -349,18 +353,8 @@ impl EvidenceStore for PgEvidenceStore {
             if marker.rows_affected() != 1 {
                 return Err(KernelError::Storage("upload reservation expired".into()));
             }
-            tx.commit().await.map_err(storage_err)?;
-            row
-        } else {
-            let Some(row) = spend
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?
-            else {
-                return Ok(None);
-            };
-            row
-        };
+        }
+        tx.commit().await.map_err(storage_err)?;
         let expires_at: chrono::DateTime<chrono::Utc> = row.get("expires_at");
         let used_at: Option<chrono::DateTime<chrono::Utc>> = row.get("used_at");
         Ok(Some(EvidenceGrant {
@@ -468,6 +462,7 @@ impl EvidenceStore for PgEvidenceStore {
         // byte delete that precedes this is idempotent, so duplicated work is
         // wasted effort rather than a correctness problem.
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::original_writers::pin(&mut tx).await?;
         crate::quota::lock(&mut tx, tenant).await?;
         let updated = sqlx::query(
             "UPDATE evidence_artifacts

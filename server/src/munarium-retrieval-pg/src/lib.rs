@@ -935,6 +935,30 @@ impl PgRetrieval {
         document_date: Option<&str>,
         bytes: &[u8],
     ) -> Result<StoredSource> {
+        munarium_store_pg::original_writers::run(
+            Some(&self.pool),
+            Self::put_admitted_source(
+                self,
+                declared_sha256,
+                media_type,
+                filename,
+                shape_ref,
+                document_date,
+                bytes,
+            ),
+        )
+        .await
+    }
+
+    async fn put_admitted_source(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<StoredSource> {
         munarium_core::sources::validate_document_date(document_date)?;
         let actual = hex::encode(sha2::Sha256::digest(bytes));
         if !declared_sha256.is_empty() && declared_sha256.to_lowercase() != actual {
@@ -1008,8 +1032,9 @@ impl PgRetrieval {
         .bind(self.sources.backend_id())
         .bind(bytes.len() as i64)
         .bind(document_date);
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        munarium_store_pg::original_writers::pin(&mut tx).await?;
         if let Some(ticket) = munarium_store_pg::quota::current() {
-            let mut tx = self.pool.begin().await.map_err(storage_err)?;
             munarium_store_pg::quota::record(
                 &mut tx,
                 &self.tenant_id,
@@ -1020,11 +1045,9 @@ impl PgRetrieval {
                 ticket,
             )
             .await?;
-            metadata.execute(&mut *tx).await.map_err(storage_err)?;
-            tx.commit().await.map_err(storage_err)?;
-        } else {
-            metadata.execute(&self.pool).await.map_err(storage_err)?;
         }
+        metadata.execute(&mut *tx).await.map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(StoredSource {
             source_id,
             content_hash: actual,

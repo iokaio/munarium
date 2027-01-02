@@ -47,6 +47,7 @@ pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
         | "daily-cap-reached"
         | "run-locked"
         | "issuer-keys-unavailable"
+        | "originals-paused"
         | "database-busy"
         | "datastore-unavailable"
         | "inference-stage-unavailable"
@@ -710,7 +711,7 @@ fn daily_cap_detail(e: &KernelError) -> Option<&str> {
 fn retry_after(slug: &str) -> Option<u64> {
     match slug {
         "overloaded" => Some(1),
-        "database-busy" => Some(5),
+        "database-busy" | "originals-paused" => Some(5),
         "daily-cap-reached" => Some(seconds_to_next_utc_midnight(chrono::Utc::now())),
         "rate-limited" | "extraction-deferred" | "mcp-allowance-exhausted" => Some(60),
         _ => None,
@@ -766,6 +767,11 @@ pub fn slug(e: &KernelError) -> &'static str {
         KernelError::RateLimited(_) => "rate-limited",
         KernelError::ExtractionDeferred(_) => "extraction-deferred",
         KernelError::Storage(_) => "storage-error",
+        KernelError::DatastoreUnavailable(reason)
+            if reason == munarium_store_pg::original_writers::PAUSED =>
+        {
+            "originals-paused"
+        }
         KernelError::DatastoreUnavailable(_) => "datastore-unavailable",
         KernelError::ArtifactBlocked(_) => "artifact-blocked",
         KernelError::Provider(_) => "provider-error",
@@ -844,6 +850,14 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         // help (a warming replica, a re-verified artifact) -- and rollback to
         // PostgreSQL is an operator action, deliberately not a request-path
         // one.
+        KernelError::DatastoreUnavailable(reason)
+            if reason == munarium_store_pg::original_writers::PAUSED =>
+        {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "original and evidence writes paused",
+            )
+        }
         KernelError::DatastoreUnavailable(_) => {
             (StatusCode::SERVICE_UNAVAILABLE, "datastore unavailable")
         }

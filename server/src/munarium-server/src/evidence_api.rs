@@ -155,6 +155,7 @@ async fn stage_bytes<'a>(
         SourceWriteError::Digest(digest) => hash_mismatch(manifest, &digest),
         SourceWriteError::Store(error) => ApiError::Mesh(error),
     };
+    munarium_store_pg::original_writers::before_io(state.pg_pool()).await?;
     let mut stage = state
         .source_store()
         .begin_write(
@@ -171,6 +172,19 @@ async fn stage_bytes<'a>(
 
 /// `POST /v1/evidence` — inline seal, or issue an upload grant.
 pub async fn op_seal(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    raw_manifest: &serde_json::Value,
+    bytes_base64: Option<&str>,
+) -> ApiResult<munarium_api_types::SealEvidenceResponse> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        seal_admitted(state, access, raw_manifest, bytes_base64),
+    )
+    .await
+}
+
+async fn seal_admitted(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     raw_manifest: &serde_json::Value,
@@ -235,6 +249,7 @@ pub async fn op_seal(
             if let Some(pool) = state.pg_pool() {
                 munarium_store_pg::quota::renew(pool, &tenant, len).await?;
             }
+            munarium_store_pg::original_writers::before_io(state.pg_pool()).await?;
             ready.finish().await?;
 
             let SealOutcome {
@@ -342,6 +357,20 @@ pub async fn op_put_bytes(
     grant_id: &str,
     bytes: bytes::Bytes,
 ) -> ApiResult<()> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        put_admitted(state, access, evidence_id, grant_id, bytes),
+    )
+    .await
+}
+
+async fn put_admitted(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+    grant_id: &str,
+    bytes: bytes::Bytes,
+) -> ApiResult<()> {
     let tenant = &access.tenant_id;
     let evidence = state.evidence();
     let Some(artifact) = evidence.get(tenant, evidence_id).await? else {
@@ -379,6 +408,7 @@ pub async fn op_put_bytes(
     }
 
     let ticket = munarium_store_pg::quota::current();
+    munarium_store_pg::original_writers::before_io(state.pg_pool()).await?;
     ready.finish().await?;
     if let Some(ticket) = ticket {
         state
@@ -397,6 +427,18 @@ pub async fn op_put_bytes(
 
 /// `POST /v1/evidence/{id}/commit` — the grant flow's final step.
 pub async fn op_commit(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+) -> ApiResult<munarium_api_types::CommitEvidenceResponse> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        commit_admitted(state, access, evidence_id),
+    )
+    .await
+}
+
+async fn commit_admitted(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
@@ -709,6 +751,13 @@ pub async fn op_accesses(
 pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
     let now = now_rfc3339();
     let due = state.evidence().purge_due(&now, limit).await?;
+    if due.is_empty() {
+        return Ok(0);
+    }
+    munarium_store_pg::original_writers::run(state.pg_pool(), purge_due(state, due, now)).await
+}
+
+async fn purge_due(state: &AppState, due: Vec<EvidenceArtifact>, now: String) -> ApiResult<usize> {
     let mut purged = 0usize;
     for artifact in due {
         let key = match SourceKey::new(
@@ -740,6 +789,7 @@ pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
                 continue;
             }
         }
+        munarium_store_pg::original_writers::before_io(state.pg_pool()).await?;
         if let Err(e) = state.source_store().delete(&key).await {
             tracing::warn!(
                 evidence_id = %artifact.evidence_id,
@@ -782,6 +832,14 @@ pub const PURGE_BATCH: usize = 500;
 /// retention, rather than `not-found`, which would read as though the citation
 /// had been fabricated.
 pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiResult<bool> {
+    munarium_store_pg::original_writers::run(
+        state.pg_pool(),
+        purge_admitted(state, tenant, evidence_id),
+    )
+    .await
+}
+
+async fn purge_admitted(state: &AppState, tenant: &str, evidence_id: &str) -> ApiResult<bool> {
     let Some(artifact) = state.evidence().get(tenant, evidence_id).await? else {
         return Err(ApiError::Mesh(KernelError::NotFound {
             kind: "evidence",
@@ -812,6 +870,7 @@ pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiR
             )));
         }
     }
+    munarium_store_pg::original_writers::before_io(state.pg_pool()).await?;
     state.source_store().delete(&key).await?;
     state.evidence_tables.discard(&key);
     Ok(state

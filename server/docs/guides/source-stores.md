@@ -124,7 +124,7 @@ air-gapped evaluation and the wrong answer the moment a second replica exists.
 
 ## Rehearse a copy to object storage
 
-Use `munarium-server originals` **only on an isolated database copy and
+Use `munarium-server originals copy` and `originals verify` **only on an isolated database copy and
 exclusive test stores**. Restore the source files with the catalog if you
 use a file store. Apply migrations through 0155 to that copy first. Use
 data authorized for the rehearsal. Never attach the rehearsal target to
@@ -182,7 +182,10 @@ held bytes must match. Pending uploads with bytes are included. An
 unspent grant without bytes is counted as unstaged. A spent grant
 without bytes, any unexpected object, inconsistent revision, backend
 mismatch or pending purge blocks verification. Reported errors omit
-filenames and contents.
+filenames and contents. An open denial blocks verification even if its
+source row is gone. So does any expired, unpurged evidence without a legal
+hold, including a pending upload. Budget two PostgreSQL connections beyond
+`--parallelism` for the catalog lock and page reader.
 
 Even successful verification **does not authorize removal of the
 old store**. Before writing, the command records both locations in
@@ -194,6 +197,37 @@ offers no retirement or live switch. In particular, never change a
 cloud account or endpoint under a cloud index artifact store. That
 client reuses the source account. The rehearsal leaves the index
 configuration unchanged.
+
+## Pausing original and evidence writes
+
+Migration 0163 leaves writes open. To drain a live PostgreSQL catalog,
+upgrade every Server and stop all older and external writers. Prevent
+their restart and revoke their write access before confirming the fence.
+A heartbeat alone cannot rule out a disconnected writer. The pause command
+also refuses older replicas until their heartbeats have expired and the
+ten-minute uncertainty interval has passed. Older replicas cannot register
+while paused.
+
+With the serving database settings, use a fresh UUID for each pause.
+
+```sh
+munarium-server originals pause --move "$move_id" --older-writers-fenced yes
+munarium-server originals status
+munarium-server originals resume --move "$move_id"
+```
+
+Poll status until it reports `paused` with zero writers. Exit 3 means
+the pause is active and writers are draining. Check the move ID before
+resuming. Each admitted operation renews a 60-second lease every 15
+seconds. A lost lease prevents publication. Transaction pooling works
+because leases are database rows. Wait for outstanding provider operations
+from a failed process to settle before relying on a drain.
+
+New uploads and evidence purges return 503 with `Retry-After: 5`.
+Byte cleanup waits. Denials, holds, reads and unrelated writes continue.
+A pause survives restarts. It neither authorizes live copying nor switches
+stores. Keep the old store through the recovery window and while any open
+denial or location obligation remains.
 
 ## Deleting data
 
