@@ -140,6 +140,135 @@ Until the outside value matches, a missing, invalid or different witness
 produces `unknown` continuity and a null current epoch. Server continues
 to answer requests. The operator controls isolation and cutover.
 
+## Plan by level
+
+The steps are the same at every level. The tools, the number of copies and the
+time differ. None of them needs a public cloud or a connection to the internet:
+use object storage on your own hardware or a directory, and keep the PostgreSQL,
+Server and backup images in a private registry.
+
+| Level | Installation | What to back up | What is lost |
+|---|---|---|---|
+| Small | One machine. PostgreSQL, one Server, files in a directory or in PostgreSQL | Base backup and WAL archive on another machine, snapshots of the directories | Without an archive, everything since the last backup. With it, the log that was not archived yet |
+| Medium | PostgreSQL on its own machine with a standby, several Servers, object store with versions | The same from the primary or the standby, versions in the object store | Loss of the primary: no acknowledged write with a synchronous standby and `synchronous_commit` at `on` or `remote_apply`, otherwise the log that the standby had not received. Restore: the log that was not archived yet |
+| Large and extra large | Several PostgreSQL machines, separate search Servers, object store on several machines or zones | A parallel backup from a standby, versions and a second copy of the object store | As for medium. The loss of a zone costs nothing that was acknowledged if a synchronous standby and a copy of each object are in another zone |
+
+A standby and a store that keeps several copies protect against a lost machine.
+They repeat a wrong deletion at once. The base backup with its WAL archive, and the
+object versions or snapshots, lead back to an earlier time. A standby that replays
+with a delay does so too, but only until its delay has passed.
+
+### What to back up, and in which order
+
+1. **Settings and secrets**, outside the database: the Server settings, the token
+   signing keys, provider credentials, certificates, and the
+   [recovery witness](#installation-identity-and-recovery-epoch). A restored
+   database without its signing key refuses every token that was issued.
+2. **The WAL archive**, all the time. Archive to another machine. Set
+   `archive_timeout` to the time that you can afford to lose on a quiet
+   installation, and watch `pg_stat_archiver` for failures. PostgreSQL keeps
+   every segment that it cannot archive, until its disk is full.
+3. **The database**, as a physical base backup. Verify it with `pg_verifybackup`
+   or the check of your backup tool.
+4. **The object store, after the base backup**: a snapshot or copy of the
+   directories, or object versions that are always on. Server stores an object
+   before the row that names it counts as complete, so a copy that is made after
+   the base backup is late enough for every object of the backup. It can lack what
+   changed in between: an original that was replaced, and evidence that was erased
+   or expired. A later restore time needs a later copy. Only versions or frequent
+   snapshots cover every time.
+5. **Exports of denials, holds and command claims**, as in
+   [source retention](source-retention.md#restore-upgrade-and-rollback), at an
+   interval that you can afford to reconcile by hand.
+
+Keep base backups, their WAL archive and the object versions for the same time,
+and set the [recovery window](#recovery-window) to at least this time. The audit
+records are in the same database and come back with it. If you use
+`MUNARIUM_AUDIT_EXPORT_FILE`, back up that file as well.
+
+**Known limit.** Server does not remove search index files that no index uses any
+more. They stay in the artifact store, and each rebuild of an index can add to them.
+Plan the space of this store and of its backups for this growth, and do not remove
+the files by hand: a file can be part of more than one index.
+
+### How long a restore takes
+
+Add these parts. Use throughput that you measured on your own hardware, with the
+tool and the parallelism that you will use:
+
+| Part | Time |
+|---|---|
+| Copy the base backup | size of the database ÷ the lowest throughput of the backup store, the network and the target disk |
+| Replay the log | log written since the base backup ÷ the replay rate of one processor core. More frequent base backups shorten it |
+| Check every object, presence mode | objects ÷ the requests per second that the store answers |
+| Check every object, digest mode | size of all objects ÷ the throughput of the store |
+| Restore lost object versions | only the objects that the check names |
+| Warm search | size of the index files that each search Server fetches ÷ its throughput, and the time to open them |
+| Steps by people | recovery epoch, denials and holds, decision to open |
+
+For example, 400 GB at a throughput of 500 MB a second takes 13 minutes and 20
+seconds for the copy alone. This is a calculation, not a measurement. Only a
+[drill](#rehearse-a-restore) with your own sizes gives a time that you can promise.
+
+### Small: one machine
+
+1. Use [continuous archiving](https://www.postgresql.org/docs/16/continuous-archiving.html)
+   to a directory on another machine, and run `pg_basebackup` on a schedule. Then
+   take a snapshot or a copy of `MUNARIUM_FILE_ROOT` and, if you use Datastore,
+   of its artifact root. With `MUNARIUM_SOURCE_STORE=pg` the originals are in the
+   base backup.
+2. To restore, stop Server and keep the old data directory. Copy the base backup
+   into a new directory, name the archive in `restore_command`, set
+   `recovery_target_time` and `recovery_target_action=promote`, create
+   `recovery.signal` and start PostgreSQL. Turn off `archive_mode`, or give the
+   restored database a new archive, before its first start.
+3. Restore the directories from the first copy after the restore time, or from
+   the live ones if they are intact. Then follow [the procedure](#the-procedure)
+   from step 3.
+
+### Medium: a standby and an object store
+
+1. Take over with the standby if only the primary is lost. Stop the former primary
+   for certain before the standby accepts writes. Otherwise two writers give out
+   the same numbers. If the standby can have missed an acknowledged write, treat
+   the takeover like a restore and
+   [advance the recovery epoch](#installation-identity-and-recovery-epoch). If
+   nothing was lost, the epoch stays.
+2. Restore from the backup if data was deleted or damaged, because the standby has
+   the same damage. Restore into a new data directory beside the old one.
+3. Turn on object versions for the buckets of originals, evidence and search
+   artifacts. Keep earlier versions for at least the recovery window.
+4. Point one isolated Server at the restored database and a store that it cannot
+   change, until the checks are done. Then start the other Servers.
+
+### Large and extra large: parallel copies
+
+1. `pg_basebackup` copies the data directory over one connection, beside a second
+   one for the log. Use a tool that copies, compresses
+   and restores with several processes and takes the backup from a standby, such as
+   pgBackRest, Barman or WAL-G, or consistent snapshots of the storage. Check that
+   the release you choose supports your PostgreSQL version and is maintained.
+   Incremental backups are quicker to take, so you can take them more often. The
+   replay then starts later and is shorter. A restore still needs the full backup.
+2. Keep a standby that replays with a delay (`recovery_min_apply_delay`) if the
+   calculated restore time is too long. A wrong deletion can then be undone by
+   replaying this standby to the time before it. This needs no copy.
+3. Restore one PostgreSQL machine and check it. Then build its standbys from it,
+   also with a parallel copy, before you return to full load. Without a synchronous
+   standby, the next loss costs acknowledged writes.
+4. Run `object-check` from a machine near the object store. Begin with presence
+   mode, which finds absent objects and other sizes. Then run digest mode. At
+   many terabytes it can take longer than you can stay closed. Opening before it
+   has finished is your decision: Server compares the digest when it delivers an
+   original or evidence and when it fetches an index file, so a damaged object
+   gives an error and not wrong content. Use a lower `--parallelism` beside the
+   load, and build no index from originals before the check has ended.
+5. Start the search Servers before the Servers that callers reach. Each fetches
+   and opens its index files before `/readyz` answers `ok`. Start them in
+   groups if the object store or the network is the limit.
+6. Open to callers in steps, and watch the waits for database connections and the
+   lag of the standbys.
+
 ## Prepare to verify originals
 
 Record the originals you expect to retain **before the backup**. Keep this
