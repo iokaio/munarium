@@ -71,9 +71,24 @@ division of the table `claims`, the ranges of session turns, the partitions of t
 ledger and of the audit and the commands above use the owner's role. Requests never
 do.
 
-One thing still needs a Server role that owns the table `collection_chunks`:
-creating a collection, which adds its partition inside the request. Without it,
-Server warns at start and a new collection is refused.
+A Server role that does not own the database needs these rights, and no others.
+Run this as the owner, after the first start or `migrate`, with your schema and
+your role in place of `public` and `munarium`:
+
+```sql
+GRANT USAGE ON SCHEMA public TO munarium;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO munarium;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO munarium;
+GRANT EXECUTE ON FUNCTION create_collection_partition(text) TO munarium;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO munarium;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO munarium;
+```
+
+The function `create_collection_partition` runs with the owner's rights. It adds
+the partition of a new collection and nothing else. Server warns at start if the
+right on it is missing. After an index build, PostgreSQL skips the `VACUUM` of the
+collection's partition for a role that does not own it, with a warning in its log;
+autovacuum does that work.
 
 Server compares the two addresses and not what they lead to. If they name one
 PostgreSQL in two ways, such as by name and by IP address, it takes it that there

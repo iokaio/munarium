@@ -6,7 +6,7 @@
 
 use crate::metrics::Metrics;
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::partitions::may_add_partitions;
+use munarium_store_pg::partitions::{may_add_partitions, may_create_collections};
 use sqlx::PgPool;
 
 const GUIDE: &str = "server/docs/ops/connection-pooler.md#the-owners-address-without-a-pooler";
@@ -65,7 +65,7 @@ pub(crate) async fn start_audit(requests: &PgPool, metrics: &Metrics) -> Result<
     retention
 }
 
-/// One warning if a role does not own the tables that it has to change.
+/// One warning if a role lacks a right that Server needs for its tables.
 pub(crate) async fn warn_of_missing_ownership(tables: &PgPool, requests: &PgPool) -> Result<()> {
     let mut lacks = Vec::new();
     if !may_add_partitions(tables, &["ledger_events", "interactions"]).await? {
@@ -74,18 +74,19 @@ pub(crate) async fn warn_of_missing_ownership(tables: &PgPool, requests: &PgPool
              MUNARIUM_DATABASE_DIRECT_URL with the role that owns the tables",
         );
     }
-    // A collection gets its partition inside the request that creates it.
-    if !may_add_partitions(requests, &["collection_chunks"]).await? {
+    // A collection gets its partition inside the request that creates it,
+    // from a function of the owner.
+    if !may_create_collections(requests).await? {
         lacks.push(
-            "new collections cannot be created; the role of MUNARIUM_DATABASE_URL does not own \
-             the table collection_chunks",
+            "new collections cannot be created; as the owner of the tables, run GRANT EXECUTE ON \
+             FUNCTION create_collection_partition(text) TO the role of MUNARIUM_DATABASE_URL",
         );
     }
     if !lacks.is_empty() {
         tracing::warn!(
             reason = lacks.join(". "),
             guide = GUIDE,
-            "the database role does not own the tables"
+            "the database role lacks a right"
         );
     }
     Ok(())

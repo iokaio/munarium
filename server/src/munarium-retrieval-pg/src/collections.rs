@@ -591,6 +591,10 @@ fn row_to_listed(row: &sqlx::postgres::PgRow) -> ListedCollection {
 
 /// Partition ident derived from the server-generated collection id
 /// (`col-<hex>`). Defense in depth: reject anything outside [a-z0-9-].
+const NOT_GRANTED: &str = "the role of MUNARIUM_DATABASE_URL may not create collections; as \
+    the owner of the tables, run GRANT EXECUTE ON FUNCTION create_collection_partition(text) TO \
+    that role";
+
 pub(crate) fn partition_name(collection_id: &str) -> Result<String> {
     if collection_id.is_empty()
         || !collection_id
@@ -702,32 +706,32 @@ impl PgRetrieval {
             }
         };
 
-        // One partition per collection. CREATE ... PARTITION OF would lock the
-        // parent exclusively: it waits for the running searches of all
-        // collections, and all later ones wait for it. Attaching a prepared table does not block them,
-        // and it creates the parent's indexes on the partition.
-        // DDL identifier is derived from the server-generated id (validated).
+        // One partition per collection. Only the owner of collection_chunks may
+        // attach one, and this role need not be it: the function of migration
+        // 0183 does that one thing. It attaches a prepared table, which does not
+        // block the searches of other collections, and in this transaction, so
+        // that a refusal leaves no half-made collection.
         let partition = partition_name(&id)?;
-        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(&partition)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage_err)?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_inherits WHERE inhrelid = to_regclass($1)
+                              AND inhparent = 'collection_chunks'::regclass)",
+        )
+        .bind(&partition)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage_err)?;
         if !exists {
-            for ddl in [
-                format!(
-                    "CREATE TABLE {partition} (LIKE collection_chunks INCLUDING ALL
-                     EXCLUDING INDEXES EXCLUDING STATISTICS EXCLUDING COMMENTS)"
-                ),
-                format!(
-                    "ALTER TABLE collection_chunks ATTACH PARTITION {partition} FOR VALUES IN ('{id}')"
-                ),
-            ] {
-                sqlx::query(&ddl)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
-            }
+            sqlx::query("SELECT create_collection_partition($1)")
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| {
+                    let code = error.as_database_error().and_then(|e| e.code());
+                    match code.as_deref() {
+                        Some("42501") => KernelError::Storage(NOT_GRANTED.into()),
+                        _ => storage_err(error),
+                    }
+                })?;
         }
         tx.commit().await.map_err(storage_err)?;
 

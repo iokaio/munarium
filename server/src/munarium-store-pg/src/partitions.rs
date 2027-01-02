@@ -143,6 +143,17 @@ pub async fn may_add_partitions(pool: &PgPool, tables: &[&str]) -> Result<bool> 
     .map_err(storage_err)
 }
 
+/// Whether the role of `pool` may create a collection: whether it may call the
+/// function of migration 0183.
+pub async fn may_create_collections(pool: &PgPool) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT has_function_privilege('create_collection_partition(text)', 'EXECUTE')",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err)
+}
+
 pub async fn prepare_audit(
     pool: &PgPool,
     at: chrono::DateTime<chrono::Utc>,
