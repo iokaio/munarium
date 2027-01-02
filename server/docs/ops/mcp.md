@@ -592,8 +592,9 @@ After a possibly committed but unacknowledged claim, the server marks the key
 `withheld` when the store returns, so its receipt says the work never ran.
 
 Discovery, `initialize` and `tools/list` are protocol operations and execute no
-tool. Each audited tool call writes one content-free interaction on the
-`mcp` plane with `method = "tools/call <tool>"` and a bounded action in the
+tool. If audit admission itself fails, the call stops without an interaction.
+Once audit admission succeeds, each tool call writes one content-free
+interaction on the `mcp` plane with `method = "tools/call <tool>"` and a bounded action in the
 request metadata. If the server refuses the call before admission commits,
 the interaction records status 503 and there is no invocation. Admitted
 calls also have a durable record in `mcp_invocations`. Native `rest` and

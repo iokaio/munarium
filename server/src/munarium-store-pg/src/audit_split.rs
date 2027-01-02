@@ -117,6 +117,23 @@ pub struct Entry {
     pub data: serde_json::Value,
 }
 
+type Window = (Vec<i64>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+// The catalog returns newest first. Adjacent copies can have different
+// digests but still require the same query. Never read through an unowned
+// gap or change the generation predicate on either side of a boundary.
+fn merge_adjacent(windows: &mut Vec<Window>) {
+    windows.dedup_by(|older, newer| {
+        if older.2 != newer.1 || older.0 != newer.0 {
+            return false;
+        }
+        newer.1 = older.1;
+        true
+    });
+}
+
+// Compute the gaps once from the small transfer catalog. A site that
+// transferred years of data must not walk those rows looking for one page.
 async fn read(
     tx: &mut Snapshot,
     site: Uuid,
@@ -124,61 +141,164 @@ async fn read(
     after: Option<&Key>,
     limit: i64,
 ) -> sqlx::Result<Vec<Entry>> {
-    type Row = (DateTime<Utc>, String, i64, serde_json::Value);
-    // Select the authoritative copy before taking the lookahead row.
-    // The pending and completed views of a key share a single snapshot.
-    let rows: Vec<Row> = sqlx::query_as(
-        "WITH events AS (
-          SELECT id,uid,session_id,request_id,plane,method,runbook_ref,token_jti,
-                 status,latency_ms,created_at,audit_generation,
-                 CASE WHEN $8 THEN request END AS request,
-                 CASE WHEN $8 THEN response END AS response,
-                 CASE WHEN $8 THEN body_links END AS body_links
-            FROM interactions WHERE tenant_id=$1
-          UNION ALL
-          SELECT id,uid,NULL,request_id,plane,method,NULL,NULL,
-                 NULL,NULL,created_at,audit_generation,NULL,NULL,NULL
-            FROM interaction_admissions WHERE tenant_id=$1
-        )
-        SELECT e.created_at,e.id,e.audit_generation,to_jsonb(e)
-          FROM events e
-          JOIN audit_generations g ON g.generation=e.audit_generation
-         WHERE ($2::text IS NULL OR e.uid=$2)
-           AND ($3::text IS NULL OR e.session_id=$3)
-           AND ($4::text IS NULL OR e.runbook_ref=$4)
-           AND ($5::timestamptz IS NULL OR e.created_at >= $5)
-           AND ($6::timestamptz IS NULL OR e.created_at < $6)
-           AND (NOT $7 OR e.status>=400)
-           AND ($9::timestamptz IS NULL OR (e.created_at,e.id COLLATE \"C\")<($9,$10))
-           AND coalesce((SELECT c.target_site FROM audit_copies c
-                     WHERE c.generation=g.generation AND c.transferred
-                       AND e.created_at>=c.lower_at AND e.created_at<c.upper_at),
-                     g.owner_site)=$11
-         ORDER BY e.created_at DESC,e.id COLLATE \"C\" DESC LIMIT $12",
+    let mut windows: Vec<Window> = sqlx::query_as(
+        "WITH bounds AS (
+            SELECT coalesce($2::timestamptz,'-infinity') AS lo,
+                   coalesce($3::timestamptz,'infinity') AS hi
+         ), edges AS (
+            SELECT lo AS at FROM bounds UNION SELECT hi FROM bounds
+            UNION SELECT lower_at FROM audit_copies,bounds
+                  WHERE transferred AND lower_at>lo AND lower_at<hi
+            UNION SELECT upper_at FROM audit_copies,bounds
+                  WHERE transferred AND upper_at>lo AND upper_at<hi
+         ), spans AS (
+            SELECT at AS lo,lead(at) OVER (ORDER BY at) AS hi FROM edges
+         )
+         SELECT array_agg(g.generation ORDER BY g.generation),
+                nullif(lo,'-infinity'), nullif(hi,'infinity')
+           FROM spans CROSS JOIN audit_generations g
+           LEFT JOIN audit_copies c ON c.generation=g.generation AND c.transferred
+                 AND c.lower_at<=lo AND lo<c.upper_at
+          WHERE hi IS NOT NULL AND coalesce(c.target_site,g.owner_site)=$1
+            AND ($4::timestamptz IS NULL OR lo<=$4)
+          GROUP BY lo,hi ORDER BY lo DESC",
     )
-    .bind(filter.tenant)
-    .bind(filter.uid)
-    .bind(filter.session)
-    .bind(filter.runbook)
+    .bind(site)
     .bind(filter.from)
     .bind(filter.until)
-    .bind(filter.errors_only)
-    .bind(filter.bodies)
     .bind(after.map(|k| k.0))
-    .bind(after.map(|k| &k.1))
-    .bind(site)
-    .bind(limit)
     .fetch_all(&mut **tx)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(at, id, generation, data)| Entry {
+    merge_adjacent(&mut windows);
+    let mut result: Vec<Entry> = Vec::new();
+    for (generations, lo, hi) in windows {
+        if result.len() == limit as usize {
+            break;
+        }
+        let rows: Vec<(DateTime<Utc>, String, i64, serde_json::Value)> = sqlx::query_as(PAGE_SQL)
+            .bind(filter.tenant)
+            .bind(filter.uid)
+            .bind(filter.session)
+            .bind(filter.runbook)
+            .bind(lo)
+            .bind(hi)
+            .bind(filter.errors_only)
+            .bind(filter.bodies)
+            .bind(after.map(|k| k.0))
+            .bind(after.map(|k| &k.1))
+            .bind(generations)
+            .bind(limit - result.len() as i64)
+            .persistent(crate::session::named())
+            .fetch_all(&mut **tx)
+            .await?;
+        result.extend(rows.into_iter().map(|(at, id, generation, data)| Entry {
             key: (at, id),
             generation,
             site,
             data,
+        }));
+
+        if result.windows(2).any(|r| r[0].key == r[1].key) {
+            return Err(unavailable());
+        }
+    }
+    Ok(result)
+}
+
+// Each arm applies the keyset bound before the union. The final merge
+// sees at most one page of admissions and one page of results.
+const PAGE_SQL: &str = r#"
+  SELECT e.created_at,e.id,e.audit_generation,
+         to_jsonb(e) - array_remove(ARRAY[CASE WHEN e.request IS NULL THEN 'request' END,
+                                        CASE WHEN e.response IS NULL THEN 'response' END],NULL)
+    FROM (
+    (SELECT audit_generation,id,uid,session_id,request_id,plane,method,runbook_ref,token_jti,
+            status,latency_ms,created_at,
+            CASE WHEN $8 THEN request END AS request,
+            CASE WHEN $8 THEN response END AS response,
+            CASE WHEN $8 THEN body_links END AS body_links
+       FROM interactions
+      WHERE tenant_id=$1 AND audit_generation=ANY($11)
+        AND ($2::text IS NULL OR uid=$2)
+        AND ($3::text IS NULL OR session_id=$3)
+        AND ($4::text IS NULL OR runbook_ref=$4)
+        AND created_at>=coalesce($5::timestamptz,'-infinity')
+        AND created_at<coalesce($6::timestamptz,'infinity')
+        AND (NOT $7 OR status>=400)
+        AND ($9::timestamptz IS NULL OR (created_at,id COLLATE "C")<($9,$10))
+      ORDER BY created_at DESC,id COLLATE "C" DESC LIMIT $12)
+    UNION ALL
+    (SELECT audit_generation,id,uid,NULL,request_id,plane,method,NULL,NULL,NULL,NULL,created_at,NULL,NULL,NULL
+       FROM interaction_admissions
+      WHERE tenant_id=$1 AND audit_generation=ANY($11)
+        AND ($2::text IS NULL OR uid=$2) AND $3 IS NULL AND $4 IS NULL AND NOT $7
+        AND created_at>=coalesce($5::timestamptz,'-infinity')
+        AND created_at<coalesce($6::timestamptz,'infinity')
+        AND ($9::timestamptz IS NULL OR (created_at,id COLLATE "C")<($9,$10))
+      ORDER BY created_at DESC,id COLLATE "C" DESC LIMIT $12)
+   ) e ORDER BY e.created_at DESC,e.id COLLATE "C" DESC LIMIT $12"#;
+
+/// Publish one verified interval under the generation lock. No second
+/// transfer can pass the overlap check before this transaction commits.
+/// The same manifest must be published on both sites before readers proceed.
+pub async fn transfer(
+    pool: &PgPool,
+    generation: i64,
+    lower: DateTime<Utc>,
+    manifest: Uuid,
+) -> sqlx::Result<()> {
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await?;
+    sqlx::query(
+        "SELECT generation FROM audit_generations WHERE generation=$1 AND sealed FOR UPDATE",
+    )
+    .bind(generation)
+    .fetch_one(&mut *tx)
+    .await?;
+    let changed = sqlx::query(
+        "UPDATE audit_copies c SET transferred=true
+          WHERE c.generation=$1 AND c.lower_at=$2 AND c.verified
+            AND EXISTS(SELECT FROM audit_site WHERE c.target_site IN (work_site,audit_site))
+            AND NOT EXISTS(SELECT FROM audit_copies x WHERE x.generation=c.generation
+                 AND x.transferred AND x.lower_at<>c.lower_at
+                 AND x.lower_at<c.upper_at AND c.lower_at<x.upper_at)",
+    )
+    .bind(generation)
+    .bind(lower)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(unavailable());
+    }
+    sqlx::query("UPDATE audit_site SET manifest=$1")
+        .bind(manifest)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+pub struct Reader {
+    work: Snapshot,
+    audit: Snapshot,
+    pub coverage: Coverage,
+}
+
+impl Pair {
+    pub async fn reader(&self) -> sqlx::Result<Reader> {
+        let (mut w, mut a) = tokio::try_join!(snapshot(&self.work), snapshot(&self.audit))?;
+        let (coverage, other) = tokio::try_join!(identify(&mut w, true), identify(&mut a, false))?;
+        if coverage != other {
+            return Err(unavailable());
+        }
+        same_owners(&mut w, &mut a).await?;
+
+        Ok(Reader {
+            work: w,
+            audit: a,
+            coverage,
         })
-        .collect())
+    }
 }
 
 impl Pair {
@@ -194,18 +314,39 @@ impl Pair {
         if count == 0 || (after.is_some() && manifest.is_none()) {
             return Err(unavailable());
         }
-        let limit = i64::try_from(count).map_err(|_| unavailable())?;
-        let (mut w, mut a) = tokio::try_join!(snapshot(&self.work), snapshot(&self.audit))?;
-        let (coverage, other) = tokio::try_join!(identify(&mut w, true), identify(&mut a, false))?;
-        if coverage != other || manifest.is_some_and(|m| m != coverage.manifest) {
+
+        let mut reader = self.reader().await?;
+        if manifest.is_some_and(|m| m != reader.coverage.manifest) {
             return Err(unavailable());
         }
-        same_owners(&mut w, &mut a).await?;
+        let rows = reader.next(filter, after, count).await?;
+        let coverage = reader.finish().await?;
+        Ok((coverage, rows))
+    }
+}
+impl Reader {
+    pub async fn finish(self) -> sqlx::Result<Coverage> {
+        tokio::try_join!(self.work.commit(), self.audit.commit())?;
+        Ok(self.coverage)
+    }
+    pub async fn next(
+        &mut self,
+        filter: &Filter<'_>,
+        after: Option<&Key>,
+        count: usize,
+    ) -> sqlx::Result<Vec<Entry>> {
+        if count == 0 {
+            return Err(unavailable());
+        }
+        let limit = i64::try_from(count).map_err(|_| unavailable())?;
+        if matches!((filter.from,filter.until),(Some(x),Some(y)) if x>=y) {
+            return Ok(Vec::new());
+        }
         let (mut rows, more) = tokio::try_join!(
-            read(&mut w, coverage.work, filter, after, limit),
-            read(&mut a, coverage.audit, filter, after, limit)
+            read(&mut self.work, self.coverage.work, filter, after, limit),
+            read(&mut self.audit, self.coverage.audit, filter, after, limit)
         )?;
-        tokio::try_join!(w.commit(), a.commit())?;
+
         rows.extend(more);
         rows.sort_unstable_by(|x, y| y.key.cmp(&x.key));
         // A retained duplicate is filtered by ownership in SQL. Two live
@@ -214,6 +355,6 @@ impl Pair {
             return Err(unavailable());
         }
         rows.truncate(count);
-        Ok((coverage, rows))
+        Ok(rows)
     }
 }

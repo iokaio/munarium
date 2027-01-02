@@ -354,30 +354,69 @@ async fn audit_page(
     let to = parse_ts(&q.to, "to")?;
     let before = parse_cursor(&q.before)?;
     let bound = Limit::ReportRows;
-    let page = query.bind::<(String, String)>(
-        tenant,
-        "audit",
-        "created_desc_id_desc",
-        (
-            &q.uid,
-            &q.session_id,
-            &q.runbook,
-            from,
-            to,
-            before,
-            q.bodies,
-            q.errors_only,
-        ),
-        bound,
-        Some(bound.default_value()),
-    )?;
+    let missing = || KernelError::Overloaded("paired audit history unavailable".into());
+    let route = state.interactions_tx.route.as_ref();
+    let mut reader = match route {
+        Some(r) => {
+            let reader = r.pair.reader().await.map_err(|_| missing())?;
+            let c = &reader.coverage;
+            if (
+                c.installation,
+                c.epoch,
+                c.work,
+                c.audit,
+                c.writer,
+                c.generation,
+            ) != (
+                r.active.installation,
+                r.active.epoch,
+                r.active.work,
+                r.active.audit,
+                r.active.writer,
+                r.active.generation,
+            ) {
+                return Err(missing());
+            }
+            Some(reader)
+        }
+        None => None,
+    };
+    let filters = (
+        &q.uid,
+        &q.session_id,
+        &q.runbook,
+        from,
+        to,
+        before,
+        q.bodies,
+        q.errors_only,
+    );
+    let page = if let Some(r) = reader.as_ref() {
+        query.bind::<(String, String)>(
+            tenant,
+            "audit",
+            "created_desc_id_desc",
+            (filters, r.coverage.installation, r.coverage.manifest),
+            bound,
+            Some(bound.default_value()),
+        )?
+    } else {
+        query.bind::<(String, String)>(
+            tenant,
+            "audit",
+            "created_desc_id_desc",
+            filters,
+            bound,
+            Some(bound.default_value()),
+        )?
+    };
     let size = page.size.unwrap_or(bound.default_value() as usize);
     // One snapshot keeps a concurrent capture or retention pass from
     // moving the boundary while a body page is being assembled.
     let db = pool(state)?;
     let mut external = Vec::new();
     let unavailable = || KernelError::Overloaded("audit body unavailable".into());
-    let mut snapshot = if q.bodies {
+    let mut snapshot = if q.bodies && reader.is_none() {
         Some(reports::read_only(db).await?)
     } else {
         None
@@ -400,49 +439,91 @@ async fn audit_page(
             remaining
         };
         // The database omits unrequested bodies, including the lookahead.
-        let read = reports::Interactions {
-            uid: q.uid.as_deref(),
-            session_id: q.session_id.as_deref(),
-            runbook: q.runbook.as_deref(),
-            span: (from, to),
-            before,
-            errors_only: q.errors_only,
-            after: match &after {
-                Some((at, id)) => parse_cursor(&Some(at.clone()))
-                    .map_err(|_| crate::report_page::invalid())?
-                    .map(|at| (at, id.as_str())),
+        let items: Vec<_> = if let Some(reader) = reader.as_mut() {
+            let until = match (to, before) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let filter = munarium_store_pg::audit_split::Filter {
+                tenant,
+                uid: q.uid.as_deref(),
+                session: q.session_id.as_deref(),
+                runbook: q.runbook.as_deref(),
+                from,
+                until,
+                errors_only: q.errors_only,
+                bodies: q.bodies,
+            };
+            let key = match after.as_ref() {
+                Some((stamp, id)) => Some((
+                    parse_cursor(&Some(stamp.clone()))?.ok_or_else(crate::report_page::invalid)?,
+                    id.clone(),
+                )),
                 None => None,
-            },
-            bodies: q.bodies,
-            limit: (batch + 1) as i64,
-        };
-        let rows = match snapshot.as_mut() {
-            Some(tx) => reports::interactions(&mut **tx, tenant, &read).await,
-            None => reports::interactions(db, tenant, &read).await,
-        }?;
-        let count = rows.len();
-        let items = rows.into_iter().map(|row| {
-            (
-                dto::AuditEntryDto {
-                    id: row.id,
-                    uid: row.uid,
-                    session_id: row.session_id,
-                    request_id: row.request_id,
-                    plane: row.plane,
-                    method: row.method,
-                    runbook_ref: row.runbook_ref,
-                    token_jti: row.token_jti,
-                    status: row.status,
-                    latency_ms: row.latency_ms,
-                    request: row.request,
-                    response: row.response,
-                    created_at: row.created_at,
+            };
+            let rows = reader
+                .next(&filter, key.as_ref(), batch + 1)
+                .await
+                .map_err(|_| missing())?;
+            let mut items = Vec::with_capacity(rows.len());
+            for mut row in rows {
+                let obj = row.data.as_object_mut().ok_or_else(missing)?;
+                obj.remove("audit_generation");
+                let links = obj.remove("body_links").filter(|v| !v.is_null());
+                let entry: dto::AuditEntryDto =
+                    serde_json::from_value(row.data).map_err(|_| missing())?;
+                items.push((entry, links, Some(row.site)));
+            }
+            items
+        } else {
+            let read = reports::Interactions {
+                uid: q.uid.as_deref(),
+                session_id: q.session_id.as_deref(),
+                runbook: q.runbook.as_deref(),
+                span: (from, to),
+                before,
+                errors_only: q.errors_only,
+                after: match &after {
+                    Some((at, id)) => parse_cursor(&Some(at.clone()))
+                        .map_err(|_| crate::report_page::invalid())?
+                        .map(|at| (at, id.as_str())),
+                    None => None,
                 },
-                row.body_links,
-            )
-        });
+                bodies: q.bodies,
+                limit: (batch + 1) as i64,
+            };
+            let rows = match snapshot.as_mut() {
+                Some(tx) => reports::interactions(&mut **tx, tenant, &read).await,
+                None => reports::interactions(db, tenant, &read).await,
+            }?;
+            rows.into_iter()
+                .map(|row| {
+                    (
+                        dto::AuditEntryDto {
+                            id: row.id,
+                            uid: row.uid,
+                            session_id: row.session_id,
+                            request_id: row.request_id,
+                            plane: row.plane,
+                            method: row.method,
+                            runbook_ref: row.runbook_ref,
+                            token_jti: row.token_jti,
+                            status: row.status,
+                            latency_ms: row.latency_ms,
+                            request: row.request,
+                            response: row.response,
+                            created_at: row.created_at,
+                        },
+                        row.body_links,
+                        None,
+                    )
+                })
+                .collect()
+        };
+        let count = items.len();
+        let items = items.into_iter();
         if !q.bodies {
-            entries.extend(items.map(|(entry, _)| entry));
+            entries.extend(items.map(|(entry, _, _)| entry));
             result.next_cursor =
                 page.finish(&mut entries, |row| (row.created_at.clone(), row.id.clone()))?;
             if entries.len() == size {
@@ -450,7 +531,7 @@ async fn audit_page(
             }
             break;
         }
-        for (i, (entry, links)) in items.take(batch).enumerate() {
+        for (i, (entry, links, site)) in items.take(batch).enumerate() {
             let more = i + 1 < count;
             let key = (entry.created_at.clone(), entry.id.clone());
             let envelope = dto::AuditResponse {
@@ -480,7 +561,7 @@ async fn audit_page(
                 break 'batches;
             }
             if let Some(links) = links {
-                external.push((entries.len(), links));
+                external.push((entries.len(), links, site));
             }
             entries.push(entry);
             after = Some(key);
@@ -489,6 +570,9 @@ async fn audit_page(
         if count <= batch || entries.len() == size {
             break;
         }
+    }
+    if let Some(r) = reader {
+        r.finish().await.map_err(|_| missing())?;
     }
     if let Some(tx) = snapshot {
         tx.commit()
@@ -501,17 +585,33 @@ async fn audit_page(
         let store = state.audit_bodies.as_ref().ok_or_else(unavailable)?;
         tokio::time::timeout(store.settings().read_timeout, async {
             let mut ranges = Vec::new();
-            for (index, links) in external {
+            let mut paired = Vec::new();
+            for (index, links, site) in external {
                 let entry = &mut entries[index];
                 links
                     .hydrate(store, tenant, &mut entry.request, &mut entry.response)
                     .await
                     .map_err(|_| unavailable())?;
-                ranges.push(links.range);
+                if route.is_some_and(|r| Some(r.active.audit) == site) {
+                    paired.push(links.range)
+                } else {
+                    ranges.push(links.range)
+                }
             }
-            let valid: bool = munarium_store_pg::interaction_bodies::attached(db, &ranges)
+            if !paired.is_empty()
+                && !munarium_store_pg::interaction_bodies::attached(
+                    &route.ok_or_else(missing)?.pair.audit,
+                    &paired,
+                )
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|_| missing())?
+            {
+                return Err(unavailable());
+            }
+            let valid: bool = ranges.is_empty()
+                || munarium_store_pg::interaction_bodies::attached(db, &ranges)
+                    .await
+                    .map_err(|_| unavailable())?;
             if !valid {
                 return Err(unavailable());
             }

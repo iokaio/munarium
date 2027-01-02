@@ -146,7 +146,7 @@ struct Inputs {
 }
 
 pub struct InteractionQueue {
-    route: Option<Route>,
+    pub(crate) route: Option<Route>,
     // Absent without PostgreSQL, where no record is stored.
     admission: Option<durable::Admission>,
     // All handles share the only sender. Taking it closes admission even
