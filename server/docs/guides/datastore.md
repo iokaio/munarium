@@ -190,7 +190,8 @@ the dependent checks are `not_run`, never inferred passes.
 | `MUNARIUM_DATASTORE_L0_BYTES` | One quarter of `MUNARIUM_REQUEST_MEMORY_BYTES`, at least 256 MiB | Memory for the open indexes, see [memory of open indexes](#memory-of-open-indexes). The index used longest ago is closed first. One index that is larger alone stays open |
 | `MUNARIUM_DATASTORE_PIN_HORIZON` | Derived | Seconds a deactivated version remains serving-required; the derived minimum is `max(session_idle_ttl_secs, 1) + 21600` today |
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | `false` | Only case-insensitive `true` bypasses the minimum-horizon check; accepts the possibility that a supported session outlives artifact retention |
-| `MUNARIUM_DATASTORE_RETIRED_RETENTION` | Twice the **derived** horizon | Seconds; validation requires it to be at least the configured pin horizon. Raising an explicit horizon does not automatically raise this default |
+| `MUNARIUM_DATASTORE_RETIRED_RETENTION` | Twice the **derived** horizon | Seconds that a version which is not in use stays searchable before its [files are given up](#removal-of-unused-index-files); validation requires it to be at least the configured pin horizon. Raising an explicit horizon does not automatically raise this default |
+| `MUNARIUM_DATASTORE_REMOVALS` | One per processor | Unused artifacts whose files one Server removes at the same time |
 
 There is no separately configurable runbook TTL or recovery-margin variable in
 this code; the derivation uses the session TTL for both lifetimes and adds six
@@ -1344,7 +1345,8 @@ Consequences for operation:
 - **Keep the objects of every part.** An index of today can need an artifact
   that was built for a version retired long ago. The table
   `index_artifact_members` lists the parts of each head. Do not delete
-  artifacts from storage by the age of their version.
+  artifacts from storage by the age of their version. Server can
+  [remove what nothing uses](#removal-of-unused-index-files).
 - **Updates.** A build makes parts only while every live Server of the
   deployment reports that it can search them. During a rolling update from
   1.6.0 each build therefore still makes one complete artifact, and the log
@@ -1363,6 +1365,72 @@ Consequences for operation:
 
 - **Bounded sealing** (`MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES`) always makes one
   complete artifact.
+
+### Removal of unused index files
+
+Every new version of a collection adds files to the artifact store. Server
+removes the files that nothing uses any more, if you set
+`MUNARIUM_RECOVERY_WINDOW_DAYS`. If sessions never expire
+(`MUNARIUM_SESSION_IDLE_TTL_SECS=0`, the default), you must also set
+`MUNARIUM_DATASTORE_RETIRED_RETENTION`, because a session keeps using the version
+with which it began. Without these settings Server removes nothing, the
+store grows with every version, and every old version stays searchable. With a
+daily change of 1%, the store then grows by about 6% of the index each day
+(calculated, not measured).
+
+The removal has two parts:
+
+1. **An old version is given up.** This happens when it has not been active, and
+   no operator has bound or promoted one of its artifacts, for
+   `MUNARIUM_DATASTORE_RETIRED_RETENTION`. A search that names the version is
+   then refused with the answer that it is no longer kept. If you must search old
+   versions for years, set the retention to years.
+2. **Its files go** when the recovery window has passed after that. So a
+   database that you restore to a time inside the window still finds them. One
+   more window later Server looks at each place again, in case a build that had
+   stood still wrote there.
+
+These versions stay, whatever their age:
+
+- the active version, and the last active version before it, so that you can go
+  back. The last active version goes too if it has passages of a document whose
+  erasure was ordered;
+- a version with an artifact in the slot `shadow`, and one that an inference
+  binding names or that waits for the search Servers;
+- the newest version with a given content of a document that has a hold;
+- each artifact that a version in use lists as a part, whatever its age.
+
+[`munarium-server erased-index-files`](../ops/source-retention.md#index-files-with-erased-passages)
+names the files that still have passages of an erased document.
+
+An open build of a version keeps that version. If you need a version again after
+it was given up and PostgreSQL still has its passages, build its artifact again.
+It gets a new ID.
+
+**Some versions cannot be built again.** PostgreSQL does not have the passages of
+a version that keeps them
+[only in the parts of its index](#passages-only-in-the-parts-of-an-index), and
+the `retireOld` step removes the passages of old versions. The files of such a
+version can be the only copy that Server has of its passages. Server still gives
+it up. It then logs a warning that names the version, and for a version that was
+bound it records this in the `retire` event of `index_artifact_binding_events`.
+Searches and activation of the version tell you to build a new version from the
+originals: give the build a `watermark_seq` that no version of the collection
+has, and activate the new version. It has the documents that the collection has
+now, not those of the old version. If you must search old versions of this kind,
+set the retention to years before you set the recovery window.
+
+Nothing is given up while an older Server is running, or was seen lately and did
+not report this ability. All Servers except search Servers share the removal. Each one
+removes as many artifacts at the same time as `MUNARIUM_DATASTORE_REMOVALS`
+says. The Servers need the right to list and delete objects in the artifact
+store. Mode `postgres` removes nothing.
+
+`munarium_index_artifacts_waiting` and `munarium_index_artifacts_waiting_bytes`
+show what waits for the end of the window. The table `index_artifact_removals`
+has one row for each artifact, with the times. If the object store keeps earlier
+versions of objects, a rule of the bucket must remove them. An incomplete upload
+also needs a rule of the bucket.
 
 ### Changed passages in PostgreSQL
 
@@ -1464,6 +1532,9 @@ PostgreSQL. Otherwise Server extracts it again, which costs only time.
 - **Backup.** The artifact store then holds the only copy of these passages that
   Server uses. Protect it like the database. Without a part, the collection has
   to be built again from its originals, as a new version.
+- **Old versions.** With
+  [removal of unused index files](#removal-of-unused-index-files), an old version
+  of this kind cannot be built again after it is given up.
 - **Search.** Only the parts can answer. A search that would read PostgreSQL gets
   `datastore-unavailable` and never an empty answer. Server activates such a
   version only if the selector says `datastore` and a verified artifact has the

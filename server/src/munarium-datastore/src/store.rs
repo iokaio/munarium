@@ -81,6 +81,15 @@ pub trait ArtifactStore: Send + Sync {
             generation: None,
         })
     }
+
+    /// Remove every file of this artifact, also one that its manifest does
+    /// not list, and return their number. Without any file this succeeds.
+    /// The caller has made sure that nothing uses the artifact any more.
+    fn remove_all(&self) -> Result<u64, Error> {
+        Err(Error::Unsupported(
+            "this artifact store does not remove artifacts".into(),
+        ))
+    }
 }
 
 /// The bytes of one component, in memory or mapped from a file.
@@ -316,11 +325,48 @@ impl ArtifactStore for LocalFileStore {
     fn exists(&self, path: &str) -> Result<bool, Error> {
         Ok(self.resolve(path)?.exists())
     }
+
+    fn remove_all(&self) -> Result<u64, Error> {
+        fn files(directory: &Path) -> std::io::Result<u64> {
+            let mut found = 0;
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                found += match entry.file_type()?.is_dir() {
+                    true => files(&entry.path())?,
+                    false => 1,
+                };
+            }
+            Ok(found)
+        }
+        let removed = files(&self.root).and_then(|found| {
+            fs::remove_dir_all(&self.root)?;
+            Ok(found)
+        });
+        match removed {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            removed => Ok(removed?),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_artifact_goes_with_all_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = |id: &str| LocalFileStore::new(dir.path().join(id)).unwrap();
+        let (gone, other) = (store("art-1"), store("art-10"));
+        for s in [&gone, &other] {
+            s.put_component("manifest.json", b"{}").unwrap();
+            s.put_component("records/chunks.bin", b"hello").unwrap();
+        }
+        assert_eq!(gone.remove_all().unwrap(), 2);
+        assert_eq!(gone.remove_all().unwrap(), 0);
+        assert!(!dir.path().join("art-1").exists());
+        assert!(other.exists("records/chunks.bin").unwrap());
+    }
 
     #[test]
     fn round_trips_a_component() {

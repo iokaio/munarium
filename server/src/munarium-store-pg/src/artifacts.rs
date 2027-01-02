@@ -16,7 +16,7 @@ use sqlx::{PgPool, Row};
 
 use munarium_core::{KernelError, Result};
 
-use crate::index_removals::lock_version;
+use crate::index_removals::{lock_version, BOUND, GIVEN_UP};
 use crate::jobs::{lock_generation, JobFence};
 use crate::storage_err;
 
@@ -459,6 +459,24 @@ impl ArtifactCatalog {
     }
 
     // -- bindings ------------------------------------------------------------
+
+    /// See [`crate::index_removals::passages_in_postgres`].
+    pub async fn passages_in_postgres(&self, index_version_id: &str) -> Result<bool> {
+        let mut conn = self.pool.acquire().await.map_err(storage_err)?;
+        let tenant = &self.tenant_id;
+        crate::index_removals::passages_in_postgres(&mut conn, tenant, index_version_id).await
+    }
+
+    /// Whether the files of this version were given up, so that no search can
+    /// use it any more.
+    pub async fn is_given_up(&self, index_version_id: &str) -> Result<bool> {
+        sqlx::query_scalar(&format!("SELECT {GIVEN_UP} AND NOT {BOUND}"))
+            .bind(&self.tenant_id)
+            .bind(index_version_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage_err)
+    }
 
     pub async fn binding(
         &self,

@@ -988,10 +988,15 @@ async fn a_given_up_version_without_passages_is_not_built_again() {
     };
     let again = "build its artifact again";
     let anew = munarium_store_pg::index_removals::BUILD_A_NEW_VERSION;
+    let rebuild = "build the artifact of this version again";
     let told = refusal(in_parts.clone()).await;
     assert!(told.contains(anew) && !told.contains(again), "{told}");
+    let told = f.search(&in_parts, "orchid").await.unwrap_err();
+    assert!(told.contains(anew) && !told.contains(rebuild), "{told}");
     let told = refusal(in_rows.clone()).await;
     assert!(told.contains(again), "{told}");
+    let told = f.search(&in_rows, "orchid").await.unwrap_err();
+    assert!(told.contains(rebuild), "{told}");
     // `retireOld` takes the passages of old versions, and then the same holds.
     // Server asks for the serving binding before it comes to the refusal above.
     let served = async |version: &str| {
@@ -1010,4 +1015,6 @@ async fn a_given_up_version_without_passages_is_not_built_again() {
     assert!(told.contains(anew) && !told.contains(bind), "{told}");
     let told = refusal(in_rows.clone()).await;
     assert!(told.contains(anew) && !told.contains(again), "{told}");
+    let told = f.search(&in_rows, "orchid").await.unwrap_err();
+    assert!(told.contains(anew) && !told.contains(rebuild), "{told}");
 }

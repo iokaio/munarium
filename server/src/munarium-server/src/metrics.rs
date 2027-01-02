@@ -193,6 +193,26 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Age of the oldest pending durable build job across all tenants; 0 when none is pending.",
     ),
     (
+        "munarium_index_artifacts_waiting",
+        "gauge",
+        "Index artifacts that nothing uses any more and whose files wait for the end of the recovery window.",
+    ),
+    (
+        "munarium_index_artifacts_waiting_bytes",
+        "gauge",
+        "Bytes of the index artifacts whose files wait for their removal.",
+    ),
+    (
+        "munarium_index_artifacts_removed_total",
+        "counter",
+        "Index artifacts whose files this replica removed after the recovery window.",
+    ),
+    (
+        "munarium_index_artifact_removal_failures_total",
+        "counter",
+        "Index artifacts whose files this replica could not remove. Each one is tried again.",
+    ),
+    (
         "munarium_audit_retention_retries_total","counter","Audit maintenance passes deferred after errors, including lock timeouts.",
     ),
     (
@@ -370,6 +390,7 @@ pub struct Metrics {
     pub(crate) audit_retries: AtomicU64,
     pub(crate) audit_overdue: AtomicU64,
     pub(crate) audit_horizon: AtomicU64,
+    pub(crate) removals: crate::index_removal::Counts,
     pub(crate) export: crate::audit_export::Monitor,
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
@@ -808,6 +829,22 @@ pub fn render_with(
             (
                 "munarium_audit_oldest_overdue_range_end_timestamp_seconds",
                 &state.metrics.audit_overdue,
+            ),
+            (
+                "munarium_index_artifacts_waiting",
+                &state.metrics.removals.waiting,
+            ),
+            (
+                "munarium_index_artifacts_waiting_bytes",
+                &state.metrics.removals.waiting_bytes,
+            ),
+            (
+                "munarium_index_artifacts_removed_total",
+                &state.metrics.removals.removed,
+            ),
+            (
+                "munarium_index_artifact_removal_failures_total",
+                &state.metrics.removals.failed,
             ),
         ] {
             help_type_once(&mut out, key, &mut emitted);

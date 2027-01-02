@@ -420,6 +420,8 @@ struct Retrieval {
     shadow: Option<Arc<crate::shadow_plane::ShadowPlane>>,
     readiness: Arc<crate::datastore_serving::DatastoreReadiness>,
     builder: Option<crate::datastore_jobs::BuilderSettings>,
+    /// Unused artifacts whose files this Server removes at the same time.
+    removals: std::num::NonZeroUsize,
     role: crate::search_servers::Role,
 }
 
@@ -501,6 +503,7 @@ impl Retrieval {
             shadow,
             readiness: Default::default(),
             builder,
+            removals: crate::index_removal::at_once().map_err(KernelError::InvalidInput)?,
             role,
         })
     }
@@ -513,6 +516,12 @@ impl Retrieval {
         if let (Some(settings), Some(pool)) = (self.builder, state.pg_pool()) {
             let handle = crate::datastore_jobs::spawn_builder_with(state, pool.clone(), settings);
             state.workers.register_builder(handle);
+        }
+        // A search Server only reads the store.
+        if self.capabilities.effective_mode != munarium_retrieval::RetrievalMode::Postgres
+            && !matches!(self.role, crate::search_servers::Role::Search(_))
+        {
+            crate::index_removal::start(state, self.capabilities.retired_retention, self.removals);
         }
         // The readiness warmer. Datastore mode only: it is what
         // holds /readyz false until every selected scope's serving-required

@@ -99,6 +99,18 @@ for registry availability, digests and public signing instructions. The detailed
   `MUNARIUM_RECOVERY_WINDOW_DAYS` and an object store for the parts. See
   [Passages only in the parts of an index](docs/guides/datastore.md#passages-only-in-the-parts-of-an-index).
 
+- Server can now remove index files that nothing uses any more from the artifact
+  store. Until now they stayed for ever. It does so only if
+  `MUNARIUM_RECOVERY_WINDOW_DAYS` is set and, if sessions never expire,
+  `MUNARIUM_DATASTORE_RETIRED_RETENTION` too. Old versions of an index then stop
+  being searchable after `MUNARIUM_DATASTORE_RETIRED_RETENTION`, a setting that had
+  no effect before. Read
+  [what to decide first](docs/guides/server-1.7.md#files-of-old-index-versions). The new command
+  `munarium-server erased-index-files` names the files that still have passages
+  of an erased document, and what each one waits for. A version whose passages
+  are not in PostgreSQL cannot be built again once it is given up. A warning,
+  the answer to a search and the refusal to activate it say so.
+
 - Separate Servers can now hold the search indexes. Set
   `MUNARIUM_SERVER_ROLE=search` on them and `serving` on the Servers that answer
   requests. Rights are decided and checked only by the serving Servers, and the

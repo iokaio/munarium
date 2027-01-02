@@ -4,7 +4,7 @@ use munarium_core::KernelError;
 use munarium_retrieval_pg::{PgRetrieval, Scope};
 use munarium_store_pg::{
     artifacts::{ArtifactCatalog, ArtifactState, BindingSlot, NewArtifact},
-    index_removals::{release, retire, versions_after},
+    index_removals::{erased_files, release, retire, versions_after, Stays},
     search_servers::Gate,
     PgStore,
 };
@@ -268,6 +268,29 @@ async fn a_part_stays_while_an_index_in_use_lists_it() {
 }
 
 #[tokio::test]
+async fn a_part_of_a_held_version_waits_for_its_hold() {
+    let Some(f) = fixture().await else { return };
+    f.version("older", 40, 30, &[]).await;
+    f.version("held", 30, 20, &["older-a"]).await;
+    for version in ["older", "held"] {
+        f.sql(&format!(
+            "INSERT INTO index_filter_sources (tenant_id, index_version_id, source_id, source_path, media_type, source_hash)
+             VALUES ($tenant, '{version}', 'doc', 'p', 'm', 'a')"
+        ))
+        .await;
+    }
+    f.sql(
+        "INSERT INTO source_retention (tenant_id, source_id, path, hold, denied, cleanup_state)
+         VALUES ($tenant, 'doc', 'notes/doc', true, true, 'pending')",
+    )
+    .await;
+    // The newer version keeps this content, but it lists the file of `older`.
+    assert_eq!(f.retire("older").await, 0);
+    let files = erased_files(&f.pool, &f.tenant, "older").await.unwrap();
+    assert_eq!(files[0].stays, Stays::Hold, "{files:?}");
+}
+
+#[tokio::test]
 async fn a_hold_keeps_each_content_once_and_an_erasure_ends_the_way_back() {
     let Some(f) = fixture().await else { return };
     // `changed` and `same` recorded their documents, the older ones did not.
@@ -300,6 +323,22 @@ async fn a_hold_keeps_each_content_once_and_an_erasure_ends_the_way_back() {
     )
     .await;
     // `gone` can have had the document. Nothing says it any more.
+    f.sql("UPDATE index_versions SET active = true WHERE tenant_id = $tenant AND id = 'last'")
+        .await;
+    let stays = async |version: &str| {
+        let files = erased_files(&f.pool, &f.tenant, version).await.unwrap();
+        let [file] = &files[..] else {
+            panic!("{version}: {files:?}")
+        };
+        let known = (version != "gone").then(|| vec!["doc".to_owned()]);
+        assert_eq!(file.documents, known, "{version}");
+        file.stays
+    };
+    // No newer version has the content of `last` or the unknown one of `gone`.
+    for version in ["gone", "second", "same", "last"] {
+        assert_eq!(stays(version).await, Stays::Hold, "{version}");
+    }
+    assert_eq!(stays("first").await, Stays::Old);
     for (version, given_up) in [
         ("gone", 0),
         ("first", 1),
@@ -311,7 +350,11 @@ async fn a_hold_keeps_each_content_once_and_an_erasure_ends_the_way_back() {
         assert_eq!(f.retire(version).await, given_up, "{version}");
     }
     // Without the hold the erasure counts, also for the last active version.
+    assert_eq!(stays("first").await, Stays::GivenUp);
     f.sql("UPDATE source_retention SET hold = false WHERE tenant_id = $tenant")
+        .await;
+    assert_eq!(stays("last").await, Stays::Active);
+    f.sql("UPDATE index_versions SET active = false WHERE tenant_id = $tenant")
         .await;
     for version in ["gone", "second", "same", "last"] {
         assert_eq!(f.retire(version).await, 1, "{version}");

@@ -80,7 +80,8 @@ to pass its retention and artifact checks.
 In an [index in parts](../guides/datastore.md#indexes-in-parts), the next
 version after a denial keeps no part that holds the denied document. Its other
 documents are written again without it. The older artifact stays in storage,
-and no permitted version reads it.
+and no permitted version reads it. See
+[index files with erased passages](#index-files-with-erased-passages).
 
 The check reads durable state outside artifact caches. Warm L0, reopened L1,
 cold hydration and historical/retired pins cannot bypass it. Source reads,
@@ -133,6 +134,38 @@ Trusted management audit views may retain historical session/interaction content
 retention is not permission for a data-plane read. No all-copy erasure or
 regulatory retention claim is made. Existing sealed-evidence holds/purge ordering
 are unchanged; source controls cannot target its reserved namespace.
+
+## Index files with erased passages
+
+An index file in the artifact store is never changed. So after
+`deny-and-erase-pg-original` the passages of the document stay in the files of
+each index version that has the document, until
+[Server removes these files](../guides/datastore.md#removal-of-unused-index-files).
+They wait for the recovery window, because a restored database still needs them.
+
+To see what is left, run this command with the same environment variables as a
+Server. It only reads:
+
+```console
+munarium-server erased-index-files
+```
+
+It writes one line of JSON for each artifact, with its version, its size, the IDs
+of the documents and what it waits for. The exit status is 0 if there is none and 3 if
+there are some.
+
+| `stays` | What ends it |
+|---|---|
+| `hold` | The end of the hold on the document |
+| `active` | A new index version. Server does not start the build by itself, because embeddings can cost money |
+| `old` | The end of `MUNARIUM_DATASTORE_RETIRED_RETENTION`, then of the recovery window. Without a recovery window the files stay. They also stay if sessions never expire and the retention is not set |
+| `given-up` | The end of the recovery window, with its day in `waits_for` |
+
+The report names every artifact that can have such passages. In an index in parts
+the document is in one artifact only, and the database does not know in which one.
+`documents` is null for a version of which nothing tells any more which
+documents it had. Copies that the object store keeps as earlier versions, caches
+of Servers and backups are not in the report.
 
 ## Restore, upgrade and rollback
 

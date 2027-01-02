@@ -45,8 +45,13 @@ munarium-store-pg/src/evaluations.rs take evaluation_runs 1: any Server continue
 munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scans expiry and declared erasures across tenants
 munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID
+munarium-store-pg/src/index_removals.rs claim index_artifact_removals 2: takes the given up index files of all tenants whose recovery window has ended, each is removed under its own address
 munarium-store-pg/src/index_removals.rs release index_artifact_removals 2: dates the given up index files of all tenants, whoever gave them up
 munarium-store-pg/src/index_removals.rs versions_after index_artifacts 1: lists the versions of all tenants that have index files, each is looked at under its own tenant
+munarium-store-pg/src/index_removals.rs versions_with_files_after index_artifact_removals 1: joined to the artifact of the same tenant
+munarium-store-pg/src/index_removals.rs versions_with_files_after index_artifacts 1: lists the versions of all tenants with index files for the erasure report, each is looked at under its own tenant
+munarium-store-pg/src/index_removals.rs versions_with_files_after source_retention 1: joined to the artifact of the same tenant
+munarium-store-pg/src/index_removals.rs waiting index_artifact_removals 2: counts the index files that wait for their removal over all tenants for a metric, and returns only two numbers
 munarium-store-pg/src/interaction_archive.rs page {} 1: the verified export copies one whole expired range of every tenant, in the order of tenant and record
 munarium-store-pg/src/interaction_bodies.rs confirm interaction_admissions 1: any pending admission in the detached range blocks removal for the whole range
 munarium-store-pg/src/interaction_bodies.rs confirm interaction_holds 1: any hold in the detached range blocks removal for the whole range

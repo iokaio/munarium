@@ -362,6 +362,7 @@ pub(crate) mod values {
         CURATION_MAX_RECORDS: usize,
         CURATION_MAX_TEXT_BYTES: usize,
         CURATION_MAX_RECORD_BYTES: usize,
+        DATASTORE_REMOVALS: std::num::NonZeroUsize,
         DB_MAX_CONNS: u32,
         DOCUMENT_BYTES: u64,
         DOCINTEL_MAX_BYTES: usize,

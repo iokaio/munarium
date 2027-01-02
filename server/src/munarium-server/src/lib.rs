@@ -101,6 +101,7 @@ mod grpc_body;
 mod grpc_data;
 mod grpc_platform;
 mod idempotency;
+mod index_removal;
 mod inference;
 #[cfg(test)]
 mod inference_tests;
@@ -340,9 +341,15 @@ async fn serve() {
         std::process::exit(object_check::run(&args).await);
     }
 
+    // Read only, like object-check.
+    if std::env::args().nth(1).as_deref() == Some("erased-index-files") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(index_removal::erased::run(&args).await);
+    }
+
     if let Some(name) = std::env::args().nth(1) {
         if !ONE_SHOT_SUBCOMMANDS.contains(&name.as_str()) {
-            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, migrate, audit-bodies, originals, document-defaults, recovery-epoch, object-check, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
+            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, migrate, audit-bodies, originals, document-defaults, recovery-epoch, object-check, erased-index-files, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
             std::process::exit(2);
         }
     }

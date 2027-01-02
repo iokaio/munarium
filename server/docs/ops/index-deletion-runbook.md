@@ -1,7 +1,9 @@
 # DBA runbook: physically deleting a collection's index data
 
 **Policy:** no munarium-server API can delete index data — anywhere, under any
-role. Runbook removal is soft (visibility only); `retireOld` reclaims only
+role. Server itself only
+[removes index files that nothing uses](../guides/datastore.md#removal-of-unused-index-files)
+from the artifact store, if the deployer has set a recovery window. Runbook removal is soft (visibility only); `retireOld` reclaims only
 *inactive* index versions' chunks that no other version
 [still reads](../guides/datastore.md#changed-passages-in-postgresql), and keeps
 manifests. This document is the

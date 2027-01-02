@@ -74,6 +74,12 @@ shorter only after you have given up the older backups. The value counts at the
 moment of removal, and the smallest value on any Server decides for all. A backup
 that is older than the window can name objects that are already gone.
 
+With a Datastore, the window also turns on the
+[removal of unused index files](../guides/datastore.md#removal-of-unused-index-files).
+Old versions of an index then stop being searchable after
+`MUNARIUM_DATASTORE_RETIRED_RETENTION`, and their files go when the window has passed
+after that.
+
 The window does not protect everything:
 
 - **An erasure does not wait.** Deleting sealed evidence, the expiry of evidence
@@ -190,10 +196,11 @@ and set the [recovery window](#recovery-window) to at least this time. The audit
 records are in the same database and come back with it. If you use
 `MUNARIUM_AUDIT_EXPORT_FILE`, back up that file as well.
 
-**Known limit.** Server does not remove search index files that no index uses any
-more. They stay in the artifact store, and each rebuild of an index can add to them.
-Plan the space of this store and of its backups for this growth, and do not remove
-the files by hand: a file can be part of more than one index.
+**Growth of the artifact store.** Server removes search index files that nothing
+uses only if removal is on, see above. Without it they stay in the store, and each
+rebuild of an index can add to them. Plan the space of this store and of its backups
+for what stays, and do not remove files by hand: a file can be part of more than one
+index.
 
 ### How long a restore takes
 

@@ -16,7 +16,7 @@ pub(crate) async fn remove_now(pool: &PgPool, records: Records, keep: Duration) 
             break turn;
         }
     };
-    turn.remove(pool, keep).await.unwrap()
+    turn.remove(pool, records, keep).await.unwrap()
 }
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
@@ -114,9 +114,19 @@ async fn one_server_at_a_time_removes_old_records() {
     let lost = cleanup::take(&pool, plan.records).await.unwrap().unwrap();
     sqlx::query(due).execute(&pool).await.unwrap();
     let next = cleanup::take(&pool, plan.records).await.unwrap().unwrap();
-    assert_eq!(lost.remove(&pool, Duration::ZERO).await.unwrap(), 0);
+    assert_eq!(
+        lost.remove(&pool, plan.records, Duration::ZERO)
+            .await
+            .unwrap(),
+        0
+    );
     lost.finish(&pool, Duration::ZERO).await.unwrap();
-    assert_eq!(next.remove(&pool, Duration::ZERO).await.unwrap(), 3);
+    assert_eq!(
+        next.remove(&pool, plan.records, Duration::ZERO)
+            .await
+            .unwrap(),
+        3
+    );
 }
 
 /// A token keeps its record until it has expired and the time has passed,

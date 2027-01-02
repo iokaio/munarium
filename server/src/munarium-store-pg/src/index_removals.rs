@@ -2,7 +2,9 @@
 //! Index files that nothing uses any more.
 //!
 //! [`retire`] takes the bindings of a version that is not needed and gives up
-//! its artifacts that nothing else uses. [`release`] then dates them. Every
+//! its artifacts that nothing else uses. [`release`] then dates them. After
+//! the recovery window [`claim`] gives them to a Server that removes the
+//! files and records it with [`finish`]. Every
 //! transaction that gives an artifact a name locks the row of its version
 //! first ([`lock_version`]), then artifacts, then bindings. So whoever comes
 //! second sees what the first one did.
@@ -43,7 +45,7 @@ pub async fn is_bound(
         .map_err(storage_err)
 }
 
-const BOUND: &str = "EXISTS (
+pub(crate) const BOUND: &str = "EXISTS (
     SELECT FROM index_artifact_bindings b
       JOIN index_artifacts a USING (tenant_id, index_version_id, artifact_id)
      WHERE b.tenant_id = $1 AND b.index_version_id = $2
@@ -51,7 +53,7 @@ const BOUND: &str = "EXISTS (
 
 /// Whether [`retire`] gave up a version. Its own artifact can still be there
 /// as a part of a newer one, so the event counts as well as the state.
-const GIVEN_UP: &str = "(EXISTS (
+pub(crate) const GIVEN_UP: &str = "(EXISTS (
     SELECT FROM index_artifacts
      WHERE tenant_id = $1 AND index_version_id = $2 AND state = 'retired')
  OR EXISTS (
@@ -285,6 +287,249 @@ pub async fn release(pool: &PgPool, limit: i64) -> Result<u64> {
     .await
     .map(|done| done.rows_affected())
     .map_err(storage_err)
+}
+
+/// An artifact whose files this Server removes.
+#[derive(Debug, Clone)]
+pub struct Removal {
+    pub tenant_id: String,
+    pub index_version_id: String,
+    pub artifact_id: String,
+    pub artifact_uri: String,
+    /// The files were removed one window ago. What is there now was written
+    /// by a build that had stood still.
+    pub again: bool,
+}
+
+/// Up to `limit` artifacts that were given up at least `window` seconds ago,
+/// then those whose files were removed at least as long ago. They belong to
+/// `node` for `lease`. After that another Server can take them.
+pub async fn claim(
+    pool: &PgPool,
+    node: &str,
+    window: f64,
+    lease: Duration,
+    limit: usize,
+) -> Result<Vec<Removal>> {
+    let mut claimed = Vec::new();
+    for (again, since, open) in [
+        (
+            false,
+            "released_at",
+            "released_at IS NOT NULL AND removed_at IS NULL",
+        ),
+        (
+            true,
+            "removed_at",
+            "removed_at IS NOT NULL AND closed_at IS NULL",
+        ),
+    ] {
+        let rows = sqlx::query(&format!(
+            "UPDATE index_artifact_removals
+                SET claimed_by = $1, claimed_until = now() + make_interval(secs => $3)
+              WHERE ctid = ANY (ARRAY (
+                  SELECT ctid FROM index_artifact_removals
+                   WHERE {open} AND {since} <= now() - make_interval(secs => $2)
+                     AND (claimed_until IS NULL OR claimed_until < now())
+                   ORDER BY {since} LIMIT $4 FOR UPDATE SKIP LOCKED))
+          RETURNING tenant_id, index_version_id, artifact_id, artifact_uri"
+        ))
+        .bind(node)
+        .bind(window)
+        .bind(lease.as_secs_f64())
+        .bind((limit - claimed.len()) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(storage_err)?;
+        claimed.extend(rows.into_iter().map(|row| Removal {
+            tenant_id: row.get("tenant_id"),
+            index_version_id: row.get("index_version_id"),
+            artifact_id: row.get("artifact_id"),
+            artifact_uri: row.get("artifact_uri"),
+            again,
+        }));
+    }
+    Ok(claimed)
+}
+
+/// Records that the files of `removal` are gone. Changes nothing after the
+/// claim has passed to another Server, which then records it.
+pub async fn finish(pool: &PgPool, node: &str, removal: &Removal) -> Result<()> {
+    sqlx::query(
+        "UPDATE index_artifact_removals
+            SET removed_at = coalesce(removed_at, now()),
+                closed_at = CASE WHEN $5 THEN now() END,
+                claimed_by = NULL, claimed_until = NULL
+          WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3 AND claimed_by = $4",
+    )
+    .bind(&removal.tenant_id)
+    .bind(&removal.index_version_id)
+    .bind(&removal.artifact_id)
+    .bind(node)
+    .bind(removal.again)
+    .execute(pool)
+    .await
+    .map_err(storage_err)?;
+    Ok(())
+}
+
+/// How many artifacts wait for the removal of their files, and their bytes.
+pub async fn waiting(pool: &PgPool) -> Result<(u64, u64)> {
+    // One part for each of the two partial indexes.
+    let (artifacts, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), coalesce(sum(bytes_len), 0)::bigint FROM (
+             SELECT bytes_len FROM index_artifact_removals WHERE released_at IS NULL
+             UNION ALL
+             SELECT bytes_len FROM index_artifact_removals
+              WHERE released_at IS NOT NULL AND removed_at IS NULL) w",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err)?;
+    Ok((artifacts.unsigned_abs(), bytes.unsigned_abs()))
+}
+
+/// Why the files of an artifact are still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stays {
+    /// A hold needs the version. The erasure waits for its end, as for the
+    /// original.
+    Hold,
+    /// An active index reads it. The collection needs a new version.
+    Active,
+    /// Nothing active reads it. It is given up after the retention.
+    Old,
+    /// Given up. The files go at the end of the recovery window.
+    GivenUp,
+}
+
+/// An artifact whose files can still have passages of an erased document.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ErasedFile {
+    pub tenant_id: String,
+    pub index_version_id: String,
+    pub artifact_id: String,
+    pub bytes: i64,
+    pub stays: Stays,
+    /// The erased documents of its version. `None` if nothing tells any more
+    /// which documents it had.
+    pub documents: Option<Vec<String>>,
+    /// When it was given up.
+    pub given_up_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Versions with files in the store, of all tenants, in the order of their
+/// keys, if their tenant has an erased document.
+pub async fn versions_with_files_after(
+    pool: &PgPool,
+    after: (&str, &str),
+    limit: i64,
+) -> Result<Vec<(String, String)>> {
+    sqlx::query_as(&format!(
+        "SELECT DISTINCT a.tenant_id, a.index_version_id FROM index_artifacts a
+          WHERE (a.tenant_id, a.index_version_id) > ($1, $2)
+            AND (a.state <> 'retired' OR EXISTS (
+                SELECT FROM index_artifact_removals w
+                 WHERE w.tenant_id = a.tenant_id AND w.index_version_id = a.index_version_id
+                   AND w.artifact_id = a.artifact_id AND w.removed_at IS NULL))
+            AND EXISTS (
+                SELECT FROM source_retention r WHERE r.tenant_id = a.tenant_id AND {ERASED})
+          ORDER BY a.tenant_id, a.index_version_id LIMIT $3"
+    ))
+    .bind(after.0)
+    .bind(after.1)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)
+}
+
+/// The artifacts of one version whose files can have passages of an erased
+/// document. Which artifact has a passage is only known from the files, so a
+/// version whose documents came from parts of older ones names its own, too.
+pub async fn erased_files(pool: &PgPool, tenant: &str, version: &str) -> Result<Vec<ErasedFile>> {
+    let mut conn = pool.acquire().await.map_err(storage_err)?;
+    let Some(read) = Version::read(&mut conn, tenant, version, "").await? else {
+        return Ok(Vec::new());
+    };
+    let documents = match read.documents(&mut conn, ERASED).await? {
+        Documents::Known(erased) if erased.is_empty() => return Ok(Vec::new()),
+        Documents::Known(erased) => Some(erased.into_iter().map(|(id, _)| id).collect::<Vec<_>>()),
+        Documents::Unknown => None,
+    };
+    let held = read.held(&mut conn).await?;
+    let rows = sqlx::query(
+        "SELECT a.artifact_id, a.bytes_len, coalesce(w.released_at, w.added_at) AS given_up_at,
+                v.active OR EXISTS (
+                    SELECT FROM index_artifact_members m
+                      JOIN index_artifact_bindings b USING (tenant_id, index_version_id, artifact_id)
+                      JOIN index_versions o ON o.tenant_id = m.tenant_id AND o.id = m.index_version_id
+                     WHERE m.tenant_id = $1 AND m.part_index_version_id = $2
+                       AND m.part_artifact_id = a.artifact_id AND o.active) AS active
+           FROM index_artifacts a
+           JOIN index_versions v ON v.tenant_id = a.tenant_id AND v.id = a.index_version_id
+           LEFT JOIN index_artifact_removals w
+             ON w.tenant_id = a.tenant_id AND w.index_version_id = a.index_version_id
+            AND w.artifact_id = a.artifact_id
+          WHERE a.tenant_id = $1 AND a.index_version_id = $2 AND w.removed_at IS NULL
+          ORDER BY a.artifact_id",
+    )
+    .bind(tenant)
+    .bind(version)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(storage_err)?;
+    let mut files = Vec::with_capacity(rows.len());
+    for row in rows {
+        let given_up_at: Option<_> = row.get("given_up_at");
+        let artifact_id: String = row.get("artifact_id");
+        let stays = match (given_up_at.is_some(), row.get("active")) {
+            (true, _) => Stays::GivenUp,
+            _ if held => Stays::Hold,
+            (_, true) => Stays::Active,
+            _ if held_by_a_user(&mut conn, tenant, version, &artifact_id).await? => Stays::Hold,
+            _ => Stays::Old,
+        };
+        files.push(ErasedFile {
+            tenant_id: tenant.to_owned(),
+            index_version_id: version.to_owned(),
+            artifact_id,
+            bytes: row.get("bytes_len"),
+            stays,
+            documents: documents.clone(),
+            given_up_at,
+        });
+    }
+    Ok(files)
+}
+
+/// Whether a hold keeps a version whose bound artifact lists this one as a part.
+async fn held_by_a_user(
+    conn: &mut PgConnection,
+    tenant: &str,
+    version: &str,
+    artifact: &str,
+) -> Result<bool> {
+    let users: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT m.index_version_id FROM index_artifact_members m
+           JOIN index_artifact_bindings b USING (tenant_id, index_version_id, artifact_id)
+          WHERE m.tenant_id = $1 AND m.part_index_version_id = $2 AND m.part_artifact_id = $3",
+    )
+    .bind(tenant)
+    .bind(version)
+    .bind(artifact)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(storage_err)?;
+    for user in users {
+        if let Some(read) = Version::read(conn, tenant, &user, "").await? {
+            if read.held(conn).await? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A version and the collection, or the shape without one, that it belongs to.

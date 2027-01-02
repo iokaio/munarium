@@ -135,6 +135,8 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_pg_index_build_goodput_chunks_total` | Newly committed chunks from complete PostgreSQL builds, by kind | Goodput here measures construction. Measure verification, approval and searchability separately |
 | `munarium_pg_extraction_cache_total` | Extraction-cache events by bounded reason | Scope denials and hash mismatches are counted separately from hits and misses |
 | `munarium_artifact_publication_blocked_total` | Builds whose result was a fleet-blocked artifact, by damage `mode` (`observe`/`enforce`) and `action` (`published`/`refused`) ([artifact damage](../ops/artifact-damage.md#builds-of-a-blocked-artifact)) | Counted only when damage handling is on; the artifact and incident ids are in the log, never in a label |
+| `munarium_index_artifacts_waiting`, `munarium_index_artifacts_waiting_bytes` | Unused index artifacts and their bytes that [wait for their removal](datastore.md#removal-of-unused-index-files) | Counted by each replica every five minutes for the whole installation. Do not add the replicas |
+| `munarium_index_artifacts_removed_total`, `munarium_index_artifact_removal_failures_total` | Artifacts whose files this replica removed, and attempts that failed | A failed one is tried again after 15 minutes |
 
 Counters and histograms live in process memory and reset on restart. Gauges are
 read from current state when rendered. Persist scrapes externally. Series may

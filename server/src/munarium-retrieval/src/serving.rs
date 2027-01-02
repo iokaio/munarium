@@ -172,7 +172,23 @@ impl ServingPlane {
         let mut execution = match outcome {
             Some(ExecutionOutcome::Executed(e)) => e,
             Some(ExecutionOutcome::Refused(reason) | ExecutionOutcome::Failed(reason)) => {
-                return Err(unavailable(&reason))
+                let given_up = self.executor.catalog.is_given_up(index_version_id).await;
+                if given_up.unwrap_or(false) {
+                    // A longer way is better advice than one that is impossible.
+                    let kept = self.executor.catalog.passages_in_postgres(index_version_id);
+                    let advice = match kept.await.unwrap_or(false) {
+                        true => ", or build the artifact of this version again".to_owned(),
+                        false => format!(
+                            "; {}",
+                            munarium_store_pg::index_removals::BUILD_A_NEW_VERSION
+                        ),
+                    };
+                    return Err(KernelError::InvalidInput(format!(
+                        "version {index_version_id} of {} {} is no longer kept, because it was not in use for longer than MUNARIUM_DATASTORE_RETIRED_RETENTION; search the active version{advice}",
+                        scope.0, scope.1
+                    )));
+                }
+                return Err(unavailable(&reason));
             }
             Some(ExecutionOutcome::Busy) => {
                 return Err(KernelError::Overloaded(

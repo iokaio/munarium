@@ -227,7 +227,8 @@ settings! {
         DATASTORE_QUERY_TIMEOUT_MS: Milliseconds, "5000", Value, "Deadline for a shadow Datastore query.";
         DATASTORE_PIN_HORIZON: Seconds, "derived from session and runbook lifetimes", Value, "Minimum time a retired index remains available to pinned sessions.", console = UNSET;
         DATASTORE_ALLOW_SHORT_PIN_HORIZON: Boolean, "false", Value, "Allows the configured pin horizon to be shorter than the derived requirement.";
-        DATASTORE_RETIRED_RETENTION: Seconds, "twice the derived pin horizon", Value, "Retention period for retired artifacts.", console = UNSET;
+        DATASTORE_RETIRED_RETENTION: Seconds, "twice the derived pin horizon", Value, "How long an index version that is not in use stays searchable. Afterwards its files are given up, if MUNARIUM_RECOVERY_WINDOW_DAYS is set.", console = UNSET;
+        DATASTORE_REMOVALS: UnsignedInteger, "one per processor", Value, "Unused index artifacts whose files one Server removes at the same time.";
         DATASTORE_RECONCILE_INTERVAL_SECS: Seconds, "60", Value, "Interval between checks for interrupted Datastore builds and publication.";
         DATASTORE_L1_HIGH_WATERMARK: Bytes, "8589934592", Value, "Disk usage threshold that starts local artifact eviction.";
         DATASTORE_L1_LOW_WATERMARK: Bytes, "6442450944", Value, "Disk usage target for local artifact eviction.";

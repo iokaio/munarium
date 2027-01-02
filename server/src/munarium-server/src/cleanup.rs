@@ -112,7 +112,7 @@ async fn pass(pool: &PgPool, plan: &Plan) -> sqlx::Result<u64> {
     let mut removed = 0;
     loop {
         let start = tokio::time::Instant::now();
-        let batch = turn.remove(pool, plan.keep).await?;
+        let batch = turn.remove(pool, plan.records, plan.keep).await?;
         removed += batch;
         if batch < BATCH {
             break;

@@ -252,7 +252,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_DATASTORE_QUERY_TIMEOUT_MS` | milliseconds | 5000 | no | yes | Deadline for a shadow Datastore query. |
 | `MUNARIUM_DATASTORE_PIN_HORIZON` | seconds | derived from session and runbook lifetimes | no | yes | Minimum time a retired index remains available to pinned sessions. |
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | boolean | false | no | yes | Allows the configured pin horizon to be shorter than the derived requirement. |
-| `MUNARIUM_DATASTORE_RETIRED_RETENTION` | seconds | twice the derived pin horizon | no | yes | Retention period for retired artifacts. |
+| `MUNARIUM_DATASTORE_RETIRED_RETENTION` | seconds | twice the derived pin horizon | no | yes | How long an index version that is not in use stays searchable. Afterwards its files are given up, if MUNARIUM_RECOVERY_WINDOW_DAYS is set. |
+| `MUNARIUM_DATASTORE_REMOVALS` | unsigned integer | one per processor | no | yes | Unused index artifacts whose files one Server removes at the same time. |
 | `MUNARIUM_DATASTORE_RECONCILE_INTERVAL_SECS` | seconds | 60 | no | yes | Interval between checks for interrupted Datastore builds and publication. |
 | `MUNARIUM_DATASTORE_L1_HIGH_WATERMARK` | bytes | 8589934592 | no | yes | Disk usage threshold that starts local artifact eviction. |
 | `MUNARIUM_DATASTORE_L1_LOW_WATERMARK` | bytes | 6442450944 | no | yes | Disk usage target for local artifact eviction. |

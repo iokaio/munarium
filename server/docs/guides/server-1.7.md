@@ -349,6 +349,22 @@ turns are removed, a hold is refused with `session-turns-removed`.
 Server without `MUNARIUM_SESSION_RETENTION_DAYS`, set those holds again, and then set the retention. Backups keep
 removed turns for as long as you keep the backups.
 
+## Files of old index versions
+
+Before 1.7 no index file was ever removed from the artifact store. Server 1.7
+removes the files that nothing uses, if `MUNARIUM_RECOVERY_WINDOW_DAYS` is set.
+Before you set it, decide how long old versions must stay searchable: a version
+that has not been in use for `MUNARIUM_DATASTORE_RETIRED_RETENTION` is given up, by
+default after twice the sum of the session time and six hours. If sessions never
+expire, which is the default, there is no default for the retention, and
+nothing is given up until you set it. A session, a report or a person that uses an older
+version by its ID is then refused. A version whose passages are not in PostgreSQL,
+because they are only in the parts of its index or because `retireOld` removed
+them, cannot be built again after that. The first search for unused files looks at all versions since
+the first one, so an old installation can give up many at once. Nothing is given up before the
+last older Server has stopped, and the files stay for the whole window after
+that. See [Removal of unused index files](datastore.md#removal-of-unused-index-files).
+
 ## Going back to 1.6
 
 Once migration 0104 has been applied, a fresh 1.6 process refuses to

@@ -395,6 +395,13 @@ pub(crate) async fn vocabulary_fingerprint_2(state: &AppState) -> Result<bool> {
     Ok(known.all_have(&state.fleet.replica_id, CAP_VOCABULARY_FINGERPRINT))
 }
 
+/// Whether the files of unused indexes may be given up. An older Server could
+/// name one in the same moment.
+pub(crate) async fn index_removal_possible(state: &AppState) -> Result<bool> {
+    let known = known(state).await?;
+    Ok(known.all_have(&state.fleet.replica_id, CAP_INDEX_REMOVAL))
+}
+
 /// The replicas sharing this replica's database and environment. The
 /// memory store is a single replica by validation and reports itself.
 pub async fn known(state: &AppState) -> Result<KnownReplicas> {

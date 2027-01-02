@@ -140,6 +140,9 @@ pub struct DatastoreCapabilities {
     /// them computing it separately is how a version becomes evictable while a
     /// session still holds it.
     pub pin_horizon_secs: u64,
+    /// How long an index version that is not in use keeps its files. Never
+    /// shorter than the pin horizon.
+    pub retired_retention: std::time::Duration,
 }
 
 impl DatastoreCapabilities {
@@ -268,6 +271,7 @@ impl DatastoreCapabilities {
             capabilities: caps,
             blocking,
             pin_horizon_secs: config.pin_horizon.as_duration().as_secs(),
+            retired_retention: config.retired_retention,
         }
     }
 }
