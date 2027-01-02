@@ -112,7 +112,9 @@ async fn a_part_of_the_facts_in_sql_equals_the_resolved_slice() {
                                     .any(|(id, last)| *id == c.version_id && c.seq <= *last)
                             });
                             let expected = resolve_slice(seen, &q);
-                            let read = facts_up_to(&mut db, tenant, &chain, &q).await.unwrap();
+                            let read = facts_up_to(&mut db, tenant, "claims", &chain, &q)
+                                .await
+                                .unwrap();
                             let answers = ready || !in_sql;
                             assert_eq!(read, answers.then_some(expected), "{chain:?} {q:?}");
                         }
@@ -459,7 +461,7 @@ async fn a_role_without_the_table_reads_in_full_until_the_owner_has_added_the_co
     assert_eq!(prepare(own.pool(), None).await.unwrap(), Check::Done);
     let mut db = own.pool().acquire().await.unwrap();
     let chain = [(version.clone(), Seq::MAX)];
-    let part = part_of_claims(&mut db, &own.tenant_id, &chain, &newest).await;
+    let part = part_of_claims(&mut db, &own.tenant_id, "claims", &chain, &newest).await;
     assert_eq!(part.unwrap().unwrap().len(), 1);
     drop(db);
     own.pool().close().await;

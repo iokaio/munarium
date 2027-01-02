@@ -1192,7 +1192,8 @@
         "tenant_id": "text",
         "lineage_root_id": "text",
         "current_seq": "bigint",
-        "other_seq": "bigint"
+        "other_seq": "bigint",
+        "in_bucket_0": "boolean"
       },
       "content": "Lineage identity and sequence watermarks; no raw document, but necessary to rebuild history.",
       "json_content": {},
@@ -1200,7 +1201,8 @@
       "policy": "ledger",
       "origins": [
         "src/munarium-store-pg/migrations/0002_ledger.sql",
-        "src/munarium-store-pg/migrations/0145_lineage_numbers.sql"
+        "src/munarium-store-pg/migrations/0145_lineage_numbers.sql",
+        "src/munarium-store-pg/migrations/0176_claim_buckets.sql"
       ]
     },
     "ledger_events": {
@@ -1289,7 +1291,8 @@
         "shape_ref": "text",
         "created_at": "timestamptz",
         "origin": "jsonb",
-        "governance_revision": "text"
+        "governance_revision": "text",
+        "bucket": "integer"
       },
       "content": "Subject, key, value, scope, entity, provenance, evidence and origin carry governed content; ledger replay can recreate it.",
       "json_content": {
@@ -1301,7 +1304,8 @@
       "origins": [
         "src/munarium-store-pg/migrations/0003_claims.sql",
         "src/munarium-store-pg/migrations/0022_claim_origin.sql",
-        "src/munarium-store-pg/migrations/0036_governance_profiles.sql"
+        "src/munarium-store-pg/migrations/0036_governance_profiles.sql",
+        "src/munarium-store-pg/migrations/0176_claim_buckets.sql"
       ]
     },
     "anchors": {

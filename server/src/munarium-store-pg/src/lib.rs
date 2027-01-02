@@ -76,6 +76,8 @@ pub mod capacity;
 pub mod certified_answers;
 pub mod certified_notices;
 pub mod chronology_rules;
+mod claim_buckets;
+pub mod claim_parts;
 pub mod claim_values;
 pub mod cleanup;
 pub mod collections;
@@ -244,6 +246,7 @@ pub struct PgStore {
     tenant_id: String,
     gate_reads: gate_reads::GateReads,
     replicas: Option<std::sync::Arc<position::ReplicaReads>>,
+    claims: std::sync::Arc<claim_buckets::ClaimParts>,
 }
 
 impl PgStore {
@@ -341,11 +344,14 @@ impl PgStore {
             .execute(&pool)
             .await
             .map_err(storage_err)?;
+        let claims = claim_buckets::ClaimParts::default();
+        claims.learn(&pool).await?;
         Ok(Self {
             pool,
             tenant_id: tenant_id.to_string(),
             gate_reads: Default::default(),
             replicas: None,
+            claims: claims.into(),
         })
     }
 
@@ -371,7 +377,15 @@ impl PgStore {
             tenant_id: tenant_id.to_string(),
             gate_reads: self.gate_reads,
             replicas: self.replicas.clone(),
+            claims: self.claims.clone(),
         }
+    }
+
+    /// Where the claims of a version are. Ask before a transaction begins.
+    async fn place(&self, version_id: &str) -> Result<claim_buckets::Place> {
+        self.claims
+            .of_version(&self.pool, &self.tenant_id, version_id)
+            .await
     }
 
     /// Append under the ordinary lineage lock without committing. The caller may
@@ -389,7 +403,7 @@ impl PgStore {
             .await
     }
 
-    /// The whole batch in one call under the lineage lock (migration 0150):
+    /// The whole batch in one call under the lineage lock (migration 0176):
     /// every claim lands or none does, with consecutive seqs above every
     /// number given in the lineage. `findings` belong to gates that ran at
     /// `expected_head`.
@@ -409,17 +423,18 @@ impl PgStore {
         let chain_pairs = self.lineage_chain(version_id).await?;
         let root = &chain_pairs[0].1;
         let chain: Vec<&str> = chain_pairs.iter().map(|(id, _)| id.as_str()).collect();
-        let ids: Vec<String> = claims
-            .iter()
-            .map(|_| format!("claim-{}", uuid::Uuid::new_v4().simple()))
-            .collect();
         let origins = claims
             .iter()
             .map(|c| c.origin.as_ref().map(serde_json::to_value).transpose())
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| KernelError::Storage(format!("claim origin did not serialize: {e}")))?;
-        for _ in 0..POLICY_READS {
+        for _ in 0..ATTEMPTS {
             let stored = self.stored_policy(version_id).await?;
+            let place = self.place(version_id).await?;
+            let ids: Vec<String> = claims
+                .iter()
+                .map(|_| claim_buckets::new_id(place.bucket))
+                .collect();
             let bodies = event_bodies(stored.as_deref(), &ids, &claims, &origins)?;
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             let text = |field: fn(&NewClaim) -> &str| claims.iter().map(field).collect::<Vec<_>>();
@@ -427,9 +442,9 @@ impl PgStore {
                 |field: fn(&NewClaim) -> Option<&str>| claims.iter().map(field).collect::<Vec<_>>();
             let found = findings.unwrap_or_default();
             let result: Appended = sqlx::query_as(
-                "SELECT outcome, head, first_seq, missing_id FROM append_claims(
+                "SELECT outcome, head, first_seq, missing_id FROM append_claims_in_parts(
                      $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)",
+                     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
             )
             .bind(&self.tenant_id)
             .bind(version_id)
@@ -438,6 +453,7 @@ impl PgStore {
             // No head is negative, so a value above BIGINT is a conflict.
             .bind(expected_head.map(|head| i64::try_from(head).unwrap_or(-1)))
             .bind(&stored)
+            .bind(&place.tables)
             .bind(&ids)
             .bind(&bodies)
             .bind(text(|c| claim_type_str(c.claim_type)))
@@ -520,6 +536,8 @@ impl PgStore {
                     })
                 }
                 "policy" => {}
+                // The next attempt makes IDs and events of the new form.
+                "parts" => self.claims.learn(&self.pool).await?,
                 other => {
                     return Err(KernelError::Storage(format!(
                         "unknown append outcome '{other}'"
@@ -528,7 +546,7 @@ impl PgStore {
             }
         }
         Err(KernelError::Storage(
-            "the governance policy changed during the append".into(),
+            "the governance policy or the table changed during the append".into(),
         ))
     }
 
@@ -607,13 +625,15 @@ impl PgStore {
     async fn chain_head_tx(
         tx: &mut Transaction<'_, Postgres>,
         tenant_id: &str,
+        claims: &str,
         chain: &[String],
     ) -> Result<Seq> {
-        let row = sqlx::query(
+        let row = sqlx::query(&format!(
             r#"
             SELECT GREATEST(
-                COALESCE((SELECT MAX(seq) FROM claims
-                           WHERE tenant_id = $1 AND version_id = ANY($2)), 0),
+                COALESCE((SELECT MAX(n.seq) FROM unnest($2) AS v(id) CROSS JOIN LATERAL (
+                              SELECT MAX(c.seq) AS seq FROM {claims} AS c
+                               WHERE c.tenant_id = $1 AND c.version_id = v.id) AS n), 0),
                 COALESCE((SELECT MAX(seq) FROM anchors
                            WHERE tenant_id = $1 AND version_id = ANY($2)), 0),
                 COALESCE((SELECT MAX(GREATEST(seq, COALESCE(fulfilled_seq, 0))) FROM promises
@@ -621,8 +641,8 @@ impl PgStore {
                 COALESCE((SELECT MAX(seq) FROM mesh_counters
                            WHERE tenant_id = $1 AND version_id = ANY($2)), 0)
             ) AS head
-            "#,
-        )
+            "#
+        ))
         .bind(tenant_id)
         .bind(chain)
         .fetch_one(&mut **tx)
@@ -639,6 +659,7 @@ impl PgStore {
         let chain_pairs = self.lineage_chain(version_id).await?;
         let root = chain_pairs[0].1.clone();
         let chain: Vec<String> = chain_pairs.into_iter().map(|(id, _)| id).collect();
+        let claims = self.place(version_id).await?.source();
 
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
         let given: i64 = sqlx::query_scalar(
@@ -650,7 +671,7 @@ impl PgStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(storage_err)?;
-        let head = Self::chain_head_tx(&mut tx, &self.tenant_id, &chain).await?;
+        let head = Self::chain_head_tx(&mut tx, &self.tenant_id, &claims, &chain).await?;
         sqlx::query("SELECT set_config('munarium.governance_writer', '1', true)")
             .execute(&mut *tx)
             .await
@@ -658,6 +679,7 @@ impl PgStore {
         let last = head.max(unsigned_bigint(given, "current_seq")?);
         Ok(Locked {
             tx,
+            claims,
             chain,
             root,
             head,
@@ -666,10 +688,11 @@ impl PgStore {
     }
 }
 
-/// How often an append without findings reads a policy that changes meanwhile.
-const POLICY_READS: usize = 3;
+/// How often an append is tried whose policy changes meanwhile, or whose table is
+/// divided.
+const ATTEMPTS: usize = 4;
 
-/// The result of the database function `append_claims`.
+/// The result of the database function `append_claims_in_parts`.
 #[derive(sqlx::FromRow)]
 struct Appended {
     outcome: String,
@@ -750,6 +773,8 @@ fn stored_claim(version_id: &str, seq: Seq, id: String, claim: NewClaim) -> Clai
 /// A lineage under its lock.
 struct Locked {
     tx: Transaction<'static, Postgres>,
+    /// The tables with its claims.
+    claims: String,
     /// Version ids, root to leaf.
     chain: Vec<String>,
     root: String,
@@ -761,26 +786,29 @@ struct Locked {
     last: Seq,
 }
 
-/// The facts of a checked chain that `q` asks for.
+/// The facts of a checked chain that `q` asks for. `claims` are the tables with
+/// its claims, here and below.
 pub(crate) async fn visible_claims(
     db: &mut sqlx::PgConnection,
     tenant: &str,
+    claims: &str,
     chain: &[String],
     q: &FactQuery,
 ) -> Result<Vec<Claim>> {
     let chain: Vec<_> = chain.iter().map(|id| (id.clone(), Seq::MAX)).collect();
-    primary_claims(db, tenant, &chain, q).await
+    primary_claims(db, tenant, claims, &chain, q).await
 }
 
 async fn primary_claims(
     db: &mut sqlx::PgConnection,
     tenant: &str,
+    claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
 ) -> Result<Vec<Claim>> {
-    match facts_up_to(db, tenant, chain, q).await? {
-        Some(claims) => Ok(claims),
-        None => Ok(all_claims(db, tenant, chain, q).await?),
+    match facts_up_to(db, tenant, claims, chain, q).await? {
+        Some(facts) => Ok(facts),
+        None => Ok(all_claims(db, tenant, claims, chain, q).await?),
     }
 }
 
@@ -817,6 +845,7 @@ impl From<FactError> for KernelError {
 pub(crate) async fn facts_up_to(
     db: &mut sqlx::PgConnection,
     tenant: &str,
+    claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
 ) -> std::result::Result<Option<Vec<Claim>>, FactError> {
@@ -826,23 +855,24 @@ pub(crate) async fn facts_up_to(
         None => q.limit.is_some(),
     };
     if in_sql {
-        part_of_claims(db, tenant, chain, q).await
+        part_of_claims(db, tenant, claims, chain, q).await
     } else {
-        all_claims(db, tenant, chain, q).await.map(Some)
+        all_claims(db, tenant, claims, chain, q).await.map(Some)
     }
 }
 
 async fn all_claims(
     db: &mut sqlx::PgConnection,
     tenant: &str,
+    claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
 ) -> std::result::Result<Vec<Claim>, FactError> {
     let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
-    let rows = sqlx::query(
-        "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)
-          ORDER BY seq, id",
-    )
+    let rows = sqlx::query(&format!(
+        "SELECT * FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)
+          ORDER BY seq, id"
+    ))
     .bind(tenant)
     .bind(ids)
     .fetch_all(db)
@@ -870,6 +900,7 @@ async fn all_claims(
 async fn part_of_claims(
     db: &mut sqlx::PgConnection,
     tenant: &str,
+    claims: &str,
     chain: &[(String, Seq)],
     q: &FactQuery,
 ) -> std::result::Result<Option<Vec<Claim>>, FactError> {
@@ -880,7 +911,7 @@ async fn part_of_claims(
     let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
     let pin = q.as_of_seq.unwrap_or(Seq::MAX);
     let last: Vec<Option<i64>> = chain.iter().map(|c| pg_pin(Some(c.1.min(pin)))).collect();
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT checked.ready, c.* FROM (
              SELECT EXISTS (SELECT FROM pg_constraint
                              WHERE conrelid = 'claims'::regclass
@@ -890,20 +921,20 @@ async fn part_of_claims(
            LEFT JOIN LATERAL (
              SELECT c.* FROM unnest($2::text[], $3::bigint[]) AS v(id, last)
               CROSS JOIN LATERAL (
-                 SELECT * FROM claims c
+                 SELECT * FROM {claims} AS c
                   WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= v.last
                     AND c.status = ANY($4)
                     AND ($5::text IS NULL OR c.scope_path = $5
                          OR starts_with(c.scope_path, $5 || '.'))
                     AND NOT EXISTS (
-                        SELECT FROM claims s
+                        SELECT FROM {claims} AS s
                          WHERE s.tenant_id = $1 AND s.supersedes_id = c.id
                            AND s.seq <= ($3)[array_position($2, s.version_id)])
                   ORDER BY c.seq DESC LIMIT $6) c
               WHERE checked.ready
               ORDER BY c.seq DESC, c.id DESC LIMIT $6) c ON true
-          ORDER BY c.seq, c.id",
-    )
+          ORDER BY c.seq, c.id"
+    ))
     .bind(tenant)
     .bind(ids)
     .bind(last)
@@ -1056,6 +1087,7 @@ impl StorageBackend for PgStore {
         let (mut tx, root, parent_metadata, parent_snapshot) = if let Some(p) = parent_id {
             let Locked {
                 mut tx,
+                claims,
                 chain,
                 root,
                 head,
@@ -1072,9 +1104,9 @@ impl StorageBackend for PgStore {
             let meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
                 row.get("metadata");
             let (facts, anchors) = if assess {
-                let rows = sqlx::query(
-                    "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)",
-                )
+                let rows = sqlx::query(&format!(
+                    "SELECT * FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)"
+                ))
                 .bind(&self.tenant_id)
                 .bind(&chain)
                 .fetch_all(&mut *tx)
@@ -1149,8 +1181,10 @@ impl StorageBackend for PgStore {
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        // Once the table is divided, a new root has no claim in bucket 0.
         sqlx::query(
-            "INSERT INTO lineage_heads (tenant_id, lineage_root_id) VALUES ($1, $2)
+            "INSERT INTO lineage_heads (tenant_id, lineage_root_id, in_bucket_0)
+             SELECT $1, $2, relkind <> 'p' FROM pg_class WHERE oid = 'claims'::regclass
              ON CONFLICT DO NOTHING",
         )
         .bind(&self.tenant_id)
@@ -1184,7 +1218,9 @@ impl StorageBackend for PgStore {
     }
 
     async fn head(&self, version_id: &str) -> Result<Seq> {
-        let (_, head) = snapshot::chain_and_head(&self.pool, &self.tenant_id, version_id).await?;
+        let claims = self.place(version_id).await?.source();
+        let (_, head) =
+            snapshot::chain_and_head(&self.pool, &self.tenant_id, &claims, version_id).await?;
         Ok(head)
     }
 
@@ -1238,8 +1274,9 @@ impl StorageBackend for PgStore {
 
     async fn slice_facts(&self, version_id: &str, q: &FactQuery) -> Result<Vec<Claim>> {
         let chain = self.lineage(version_id).await?;
+        let claims = self.place(version_id).await?.source();
         let mut db = self.pool.acquire().await.map_err(storage_err)?;
-        visible_claims(&mut db, &self.tenant_id, &chain, q).await
+        visible_claims(&mut db, &self.tenant_id, &claims, &chain, q).await
     }
 
     async fn gate_view(
@@ -1266,12 +1303,15 @@ impl StorageBackend for PgStore {
     }
 
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>> {
-        let row = sqlx::query("SELECT * FROM claims WHERE tenant_id = $1 AND id = $2")
-            .bind(&self.tenant_id)
-            .bind(claim_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(storage_err)?;
+        let claims = self.claims.table_of(claim_id);
+        let row = sqlx::query(&format!(
+            "SELECT * FROM {claims} WHERE tenant_id = $1 AND id = $2"
+        ))
+        .bind(&self.tenant_id)
+        .bind(claim_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
         let claim = row.as_ref().map(row_to_claim).transpose()?;
         if let Some(c) = &claim {
             self.lineage_chain(&c.version_id).await?;
@@ -1280,6 +1320,7 @@ impl StorageBackend for PgStore {
     }
 
     async fn superseded_by(&self, claim_id: &str) -> Result<Option<String>> {
+        // In every part: a claim of bucket 0 can be replaced by one of another.
         let row = sqlx::query(
             "SELECT id FROM claims WHERE tenant_id = $1 AND supersedes_id = $2
               ORDER BY seq LIMIT 1",

@@ -325,14 +325,15 @@ async fn limit_statement(conn: &mut PgConnection, millis: i32) -> sqlx::Result<(
     Ok(())
 }
 
-/// Whether this connection has the work on the ranges, which one Server does
-/// at a time.
-pub(crate) async fn take_work(conn: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('munarium:session-ranges', 0))",
-    )
-    .fetch_one(conn)
-    .await
+/// The work on the ranges.
+pub(crate) const WORK: &str = "munarium:session-ranges";
+
+/// Whether this connection has a work that one Server does at a time.
+pub(crate) async fn take_work(conn: &mut PgConnection, work: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+        .bind(work)
+        .fetch_one(conn)
+        .await
 }
 
 async fn prepare_on(
@@ -340,7 +341,7 @@ async fn prepare_on(
     width: Width,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Ranges> {
-    if !take_work(conn).await? {
+    if !take_work(conn, WORK).await? {
         return Ok(Ranges::Elsewhere);
     }
     limit_lock(conn, "250ms").await?;
@@ -526,7 +527,10 @@ async fn cut(
             let lock = "LOCK TABLE session_turns IN ACCESS EXCLUSIVE MODE";
             run(&mut tx, lock.to_owned()).await?;
             // Something may have been added during the validation.
-            if additions(&mut tx).await?.is_some() {
+            if additions(&mut tx, "session_turns", &ours())
+                .await?
+                .is_some()
+            {
                 tx.rollback().await?;
                 return Ok(false);
             }
@@ -601,45 +605,53 @@ async fn make_parent(conn: &mut PgConnection, first: &str) -> sqlx::Result<()> {
     ] {
         run(conn, statement).await?;
     }
+    copy_rights(conn, first, "session_turns").await
+}
+
+/// Gives a table the owner and the rights of another one.
+pub(crate) async fn copy_rights(conn: &mut PgConnection, from: &str, to: &str) -> sqlx::Result<()> {
     let rights: Vec<String> = sqlx::query_scalar(
-        "SELECT format('GRANT %s ON session_turns TO %s%s', r.privilege_type,
+        "SELECT format('GRANT %s ON %s TO %s%s', r.privilege_type, $2::text,
                        CASE WHEN r.grantee = 0 THEN 'PUBLIC'
                             ELSE quote_ident(pg_get_userbyid(r.grantee)) END,
                        CASE WHEN r.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
            FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) r
           WHERE c.oid = $1::text::regclass AND r.grantee <> c.relowner",
     )
-    .bind(first)
+    .bind(from)
+    .bind(to)
     .fetch_all(&mut *conn)
     .await?;
     for statement in rights {
         run(conn, statement).await?;
     }
-    let owner = owner(conn, first).await?;
-    run(conn, format!("ALTER TABLE session_turns OWNER TO {owner}")).await
+    let owner = owner(conn, from).await?;
+    run(conn, format!("ALTER TABLE {to} OWNER TO {owner}")).await
 }
 
 /// Why the table must not be converted now.
 async fn obstacle(conn: &mut PgConnection) -> sqlx::Result<Option<Ranges>> {
     // If every Server of this version stopped in the middle of the conversion,
     // an older one would not remove the check in time.
-    if older_server(conn).await? {
+    if older_server(conn, CAPABILITY).await? {
         return Ok(Some(Ranges::OlderServer));
     }
     if !time_order(conn).await? {
         return Ok(Some(Ranges::OtherOrder));
     }
-    Ok(additions(conn).await?.map(Ranges::Additions))
+    Ok(additions(conn, "session_turns", &ours())
+        .await?
+        .map(Ranges::Additions))
 }
 
-/// Whether a Server that does not know the ranges is running, or was not long ago.
-pub(crate) async fn older_server(conn: &mut PgConnection) -> sqlx::Result<bool> {
+/// Whether a Server without this capability is running, or was not long ago.
+pub(crate) async fn older_server(conn: &mut PgConnection, capability: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM server_replica_heartbeats
           WHERE NOT capabilities @> ARRAY[$1::text]
             AND expires_at > now() - make_interval(secs => $2::double precision))",
     )
-    .bind(CAPABILITY)
+    .bind(capability)
     .bind(crate::fleet::UNCONFIRMED_SECS as f64)
     .fetch_one(conn)
     .await
@@ -699,18 +711,37 @@ async fn time_order(conn: &mut PgConnection) -> sqlx::Result<bool> {
     .await
 }
 
-/// Anything on the table that Server did not make and the conversion would
-/// leave behind on the first range.
-async fn additions(conn: &mut PgConnection) -> sqlx::Result<Option<String>> {
+/// What Server itself has on a table: names, and for constraints how they begin.
+pub(crate) struct Ours {
+    pub(crate) triggers: Vec<&'static str>,
+    pub(crate) constraints: Vec<&'static str>,
+    pub(crate) indexes: Vec<&'static str>,
+}
+
+fn ours() -> Ours {
+    Ours {
+        triggers: vec!["certified_turn_changed"],
+        constraints: vec![CHECK],
+        indexes: Vec::new(),
+    }
+}
+
+/// Anything on a table that Server did not make and that would stay behind on
+/// its first range or part.
+pub(crate) async fn additions(
+    conn: &mut PgConnection,
+    table: &str,
+    ours: &Ours,
+) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
-        "WITH t AS (SELECT oid, relrowsecurity FROM pg_class WHERE oid = 'session_turns'::regclass)
+        "WITH t AS (SELECT oid, relrowsecurity FROM pg_class WHERE oid = $1::text::regclass)
          SELECT string_agg(name, ', ' ORDER BY name) FROM (
              SELECT 'trigger ' || tgname FROM pg_trigger, t
-              WHERE tgrelid = t.oid AND NOT tgisinternal AND tgname <> 'certified_turn_changed'
+              WHERE tgrelid = t.oid AND NOT tgisinternal AND tgname <> ALL($2)
              UNION ALL
              SELECT 'constraint ' || conname FROM pg_constraint, t
               WHERE (conrelid = t.oid OR confrelid = t.oid) AND contype NOT IN ('p', 'n')
-                AND NOT starts_with(conname::text, $1)
+                AND NOT EXISTS (SELECT FROM unnest($3) AS o(name) WHERE starts_with(conname::text, o.name))
              UNION ALL
              SELECT DISTINCT 'view ' || r.ev_class::regclass FROM pg_depend d
                JOIN pg_rewrite r ON r.oid = d.objid, t
@@ -726,13 +757,16 @@ async fn additions(conn: &mut PgConnection) -> sqlx::Result<Option<String>> {
              UNION ALL
              SELECT 'policy ' || polname FROM pg_policy, t WHERE polrelid = t.oid
              UNION ALL
-             SELECT 'index ' || indexrelid::regclass FROM pg_index, t
-              WHERE indrelid = t.oid AND NOT indisprimary
+             SELECT 'index ' || relname FROM pg_index JOIN pg_class i ON i.oid = indexrelid, t
+              WHERE indrelid = t.oid AND NOT indisprimary AND relname <> ALL($4)
              UNION ALL
              SELECT 'statistics ' || stxname FROM pg_statistic_ext, t WHERE stxrelid = t.oid
          ) a(name)",
     )
-    .bind(CHECK)
+    .bind(table)
+    .bind(&ours.triggers)
+    .bind(&ours.constraints)
+    .bind(&ours.indexes)
     .fetch_one(conn)
     .await
 }

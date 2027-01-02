@@ -9,6 +9,7 @@
 use crate::{
     session_ranges::{
         closed_ranges, connect, id_at, limit_lock, older_server, outcome, run, take_work, Ranges,
+        CAPABILITY, WORK,
     },
     storage_err,
 };
@@ -230,12 +231,12 @@ async fn look(
     wait: Duration,
     found: &mut Vec<Found>,
 ) -> sqlx::Result<()> {
-    if !take_work(conn).await? {
+    if !take_work(conn, WORK).await? {
         found.push(Found::Stopped(Ranges::Elsewhere));
         return Ok(());
     }
     // It would show a session with removed turns as an empty one.
-    if older_server(conn).await? {
+    if older_server(conn, CAPABILITY).await? {
         found.push(Found::Stopped(Ranges::OlderServer));
         return Ok(());
     }

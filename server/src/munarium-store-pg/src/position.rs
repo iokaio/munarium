@@ -118,7 +118,8 @@ const FACT_EVENTS: [&str; 13] = [
 
 enum Statement<'a> {
     Words(Query<'a, Postgres, PgArguments>),
-    Facts(&'a str, &'a [(String, Seq)], &'a FactQuery),
+    /// Tenant, tables with the claims, chain and question.
+    Facts(&'a str, &'a str, &'a [(String, Seq)], &'a FactQuery),
 }
 
 // Tenant, leaf version and whether the query is scoped. Never retain a scope.
@@ -127,7 +128,7 @@ type Version = (String, String, bool);
 impl Statement<'_> {
     fn unlimited_version(&self) -> Option<Version> {
         match self {
-            Self::Facts(tenant, bounds, q) if q.limit.is_none() => bounds
+            Self::Facts(tenant, _, bounds, q) if q.limit.is_none() => bounds
                 .last()
                 .map(|(leaf, _)| ((*tenant).to_owned(), leaf.clone(), q.scope_prefix.is_some())),
             _ => None,
@@ -551,11 +552,12 @@ impl ReplicaReads {
         &self,
         position: Option<&LogPosition>,
         tenant: &str,
+        claims: &str,
         chain: &[(String, Seq)],
         q: &FactQuery,
     ) -> Option<Vec<Claim>> {
         match self
-            .execute(position, Statement::Facts(tenant, chain, q))
+            .execute(position, Statement::Facts(tenant, claims, chain, q))
             .await?
         {
             Answer::Facts(rows) => Some(rows),
@@ -696,8 +698,8 @@ impl ReplicaReads {
                 Statement::Words(query) => {
                     Answer::Words(query.fetch_all(&mut *tx).await.map_err(data_error)?)
                 }
-                Statement::Facts(tenant, bounds, q) => {
-                    let claims = crate::facts_up_to(&mut tx, tenant, bounds, q)
+                Statement::Facts(tenant, claims, bounds, q) => {
+                    let claims = crate::facts_up_to(&mut tx, tenant, claims, bounds, q)
                         .await
                         .map_err(|error| match error {
                             crate::FactError::Decode(_) => Event::Decode,
@@ -821,17 +823,17 @@ mod tests {
     fn slow_versions_expire_and_do_not_cross_tenants_or_limits() {
         let chain = vec![("root".into(), 5), ("leaf".into(), 10)];
         let q = FactQuery::default();
-        let key = Statement::Facts("a", &chain, &q)
+        let key = Statement::Facts("a", "claims", &chain, &q)
             .unlimited_version()
             .unwrap();
-        let other = Statement::Facts("b", &chain, &q)
+        let other = Statement::Facts("b", "claims", &chain, &q)
             .unlimited_version()
             .unwrap();
         let limited = FactQuery {
             limit: Some(1),
             ..Default::default()
         };
-        assert!(Statement::Facts("a", &chain, &limited)
+        assert!(Statement::Facts("a", "claims", &chain, &limited)
             .unlimited_version()
             .is_none());
         let mut slow = SlowVersions {
@@ -847,7 +849,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!slow.contains(
-            &Statement::Facts("a", &chain, &scoped)
+            &Statement::Facts("a", "claims", &chain, &scoped)
                 .unlimited_version()
                 .unwrap(),
             now

@@ -11,13 +11,15 @@ use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
 use sqlx::{PgExecutor, Row};
 
-/// The chain of a version, root first, and the highest number in it.
+/// The chain of a version, root first, and the highest number in it. `claims`
+/// are the tables with its claims.
 pub(crate) async fn chain_and_head(
     db: impl PgExecutor<'_>,
     tenant_id: &str,
+    claims: &str,
     version_id: &str,
 ) -> Result<(Vec<String>, Seq)> {
-    let rows = chain_rows(db, tenant_id, version_id, false)
+    let rows = chain_rows(db, tenant_id, claims, version_id, false)
         .await
         .map_err(storage_err)?;
     let (bounds, head) = checked_chain(rows, version_id)?;
@@ -27,11 +29,13 @@ pub(crate) async fn chain_and_head(
 async fn chain_rows(
     db: impl PgExecutor<'_>,
     tenant_id: &str,
+    claims: &str,
     version_id: &str,
     project: bool,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
     // Each version looks its own highest numbers up at the end of an index.
-    const SQL: &str = "WITH RECURSIVE chain AS (
+    let mut sql = format!(
+        "WITH RECURSIVE chain AS (
              SELECT id, parent_id, metadata, 0 AS depth
                FROM memory_versions
               WHERE tenant_id = $1 AND id = $2
@@ -41,7 +45,7 @@ async fn chain_rows(
                JOIN chain ON v.id = chain.parent_id AND v.tenant_id = $1
          )
          SELECT id, metadata, GREATEST(
-                    COALESCE((SELECT MAX(seq) FROM claims
+                    COALESCE((SELECT MAX(seq) FROM {claims} AS c
                                WHERE tenant_id = $1 AND version_id = chain.id), 0),
                     COALESCE((SELECT MAX(seq) FROM anchors
                                WHERE tenant_id = $1 AND version_id = chain.id), 0),
@@ -50,15 +54,12 @@ async fn chain_rows(
                     COALESCE((SELECT MAX(seq) FROM mesh_counters
                                WHERE tenant_id = $1 AND version_id = chain.id), 0)
                 ) AS head
-           FROM chain ORDER BY depth DESC";
-    let extended;
-    let sql: &str = if project {
-        extended = SQL.replace("AS head", &format!("AS head, {}", position::ADMISSION));
-        &extended
-    } else {
-        SQL
-    };
-    sqlx::query(sql)
+           FROM chain ORDER BY depth DESC"
+    );
+    if project {
+        sql = sql.replace("AS head", &format!("AS head, {}", position::ADMISSION));
+    }
+    sqlx::query(&sql)
         .bind(tenant_id)
         .bind(version_id)
         .fetch_all(db)
@@ -100,12 +101,13 @@ async fn routed_facts(
     reads: &ReplicaReads,
 ) -> Result<(Vec<Claim>, Seq)> {
     let tenant = &store.tenant_id;
+    let claims = store.place(version).await?.source();
     // Borrow only for admission. A replay wait holds no primary connection.
     let project = reads.enabled();
-    let rows = match chain_rows(&store.pool, tenant, version, project).await {
+    let rows = match chain_rows(&store.pool, tenant, &claims, version, project).await {
         Err(e) if project && position::proof_unavailable(&e) => {
             reads.disable();
-            chain_rows(&store.pool, tenant, version, false)
+            chain_rows(&store.pool, tenant, &claims, version, false)
                 .await
                 .map_err(storage_err)?
         }
@@ -117,7 +119,7 @@ async fn routed_facts(
         .and_then(|row| reads.position(row));
     let (bounds, head) = checked_chain(rows, version)?;
     if let Some(facts) = reads
-        .fetch_facts(position.as_ref(), tenant, &bounds, q)
+        .fetch_facts(position.as_ref(), tenant, &claims, &bounds, q)
         .await
     {
         return Ok((facts, head));
@@ -125,7 +127,7 @@ async fn routed_facts(
     // Never decide again. Even a later correction on a parent below the
     // leaf's head must stay outside the admitted view.
     let mut db = store.pool.acquire().await.map_err(storage_err)?;
-    let facts = crate::primary_claims(&mut db, tenant, &bounds, q).await?;
+    let facts = crate::primary_claims(&mut db, tenant, &claims, &bounds, q).await?;
     Ok((facts, head))
 }
 
@@ -139,13 +141,14 @@ pub(crate) async fn facts_and_head(
     if let Some(reads) = store.replicas.as_ref().filter(|_| eligible(q)) {
         return routed_facts(store, version_id, q, reads).await;
     }
+    let claims = store.place(version_id).await?.source();
     let mut db = store.pool.acquire().await.map_err(storage_err)?;
-    let (chain, head) = chain_and_head(&mut *db, &store.tenant_id, version_id).await?;
+    let (chain, head) = chain_and_head(&mut *db, &store.tenant_id, &claims, version_id).await?;
     let q = FactQuery {
         as_of_seq: Some(q.as_of_seq.map_or(head, |pin| pin.min(head))),
         ..q.clone()
     };
-    let facts = visible_claims(&mut db, &store.tenant_id, &chain, &q).await?;
+    let facts = visible_claims(&mut db, &store.tenant_id, &claims, &chain, &q).await?;
     Ok((facts, head))
 }
 
@@ -158,12 +161,13 @@ pub(crate) async fn read(
     as_of_seq: Option<Seq>,
 ) -> Result<MeshSnapshot> {
     let tenant_id = &store.tenant_id;
+    let claims = store.place(version_id).await?.source();
     let mut tx = store
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(storage_err)?;
-    let (chain, _) = chain_and_head(&mut *tx, tenant_id, version_id).await?;
+    let (chain, _) = chain_and_head(&mut *tx, tenant_id, &claims, version_id).await?;
     let asked = FactQuery {
         scope_prefix: scope_prefix.map(String::from),
         as_of_seq,
@@ -180,11 +184,11 @@ pub(crate) async fn read(
             as_of_seq,
             ..Default::default()
         };
-        let all = visible_claims(&mut tx, tenant_id, &chain, &every).await?;
+        let all = visible_claims(&mut tx, tenant_id, &claims, &chain, &every).await?;
         let built = munarium_core::digests::build_ladder(version_id, &all);
         (resolve_slice(all, &asked), built)
     } else {
-        let facts = visible_claims(&mut tx, tenant_id, &chain, &asked).await?;
+        let facts = visible_claims(&mut tx, tenant_id, &claims, &chain, &asked).await?;
         (facts, stored)
     };
     let snapshot = MeshSnapshot {

@@ -27,6 +27,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_REPLICA_MAX_CONNS` | unsigned integer | unset | no | yes | Separate standby pool limit per Server. Defaults to the primary pool limit. |
 | `MUNARIUM_RECOVERY_WITNESS` | text | unset | yes | yes | Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown. |
 | `MUNARIUM_DB_MAX_CONNS` | unsigned integer | 10. Four per processor if MUNARIUM_REPLICA_COUNT is set. Less if the database permits less | no | yes | Database connections for requests per Server process. A value that was set is never changed. |
+| `MUNARIUM_CLAIM_PARTS` | unsigned integer | 16 | no | yes | Number of parts that the table of claims is divided into, 1 to 65535. Server reads it once, when it divides the table. Claims from before have one part more. Set it before the first start, or before an upgrade from 1.6. |
 | `MUNARIUM_GATE_READS` | choice | full | no | yes | How the checks of an append read the lineage: full reads every claim, keyed reads only the claims of the proposed keys, compare does both and lets full decide. With compare or keyed, Server builds three indexes and checks the stored claims in the background. It reads every claim until that is done. |
 | `MUNARIUM_PG_INDEX_BUILD_METRICS` | boolean | false | no | yes | Enables PostgreSQL index-build phase metrics. |
 

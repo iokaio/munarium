@@ -14,6 +14,8 @@ munarium-store-pg/src/audit_export.rs register audit_export_events 1: the record
 munarium-store-pg/src/audit_export.rs sweep audit_export_events 2: removes sent records of all tenants by age
 munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
 munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
+munarium-store-pg/src/claim_buckets.rs source {table} 1: puts the parts of the table together, and each caller adds the tenant
+munarium-store-pg/src/claim_parts.rs check claims 1: looks in the whole table for one ID with the reserved form
 munarium-store-pg/src/cleanup.rs remove sessions 1: closes idle sessions of all tenants by age
 munarium-store-pg/src/cleanup.rs remove {table} 2: removes old records of all tenants by age
 munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion

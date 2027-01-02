@@ -13,6 +13,7 @@ fn offline_store() -> PgStore {
         tenant_id: "integer-boundary".into(),
         gate_reads: Default::default(),
         replicas: None,
+        claims: Default::default(),
     }
 }
 

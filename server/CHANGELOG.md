@@ -16,6 +16,13 @@ for registry availability, digests and public signing instructions. The detailed
   It also expires sessions that are idle for this time. `POST /v1/session-holds` keeps
   the turns of one session beyond it. Unset, Server keeps all turns as before.
 
+- The table of claims is now divided into parts by lineage, so that its indexes
+  stay small when it grows large. After the upgrade, one Server
+  [divides the table](docs/guides/server-1.7.md#claims-in-parts) in the background while
+  requests go on. It begins when no older Server is left. `MUNARIUM_CLAIM_PARTS`
+  sets the number of parts, 16 if unset. With very many claims, choose it before the
+  upgrade, because it cannot be changed later. IDs of new claims have the same length and form as before.
+
 - The turns of sessions are now stored in ranges by time, which prepares
   the removal of old turns without deleting single rows. Nothing is removed by this. After the
   upgrade, one Server [converts the table](docs/guides/server-1.7.md#session-turns-in-ranges)

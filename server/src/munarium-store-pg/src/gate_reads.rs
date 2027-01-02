@@ -9,7 +9,11 @@
 //! cannot be read, and a read by key does not see the others. Until all of
 //! this is there, the gates read all claims.
 use crate::{
-    claim_values::DEFINITION, locked_anchors, row_to_claim, storage_err, visible_claims, PgStore,
+    claim_parts::part_index,
+    claim_values::DEFINITION,
+    locked_anchors, row_to_claim,
+    session_ranges::{limit_lock, run},
+    storage_err, visible_claims, PgStore,
 };
 use munarium_core::{
     gates::GateNeed, ledger::FactQuery, storage::GateView, storage::StorageBackend, types::*,
@@ -44,31 +48,28 @@ impl FromStr for GateReads {
 
 /// The text columns are unbounded and an index entry is not, so the indexes
 /// hold a hash and the statements compare the text again.
-const INDEXES: [(&str, &str); 3] = [
-    (
-        "claims_newest_of_key",
-        "CREATE INDEX CONCURRENTLY claims_newest_of_key ON claims
-             (tenant_id, version_id, hashtextextended(subject || '.' || key, 0), seq)",
-    ),
-    (
-        "claims_newest_of_subject",
-        "CREATE INDEX CONCURRENTLY claims_newest_of_subject ON claims
-             (tenant_id, version_id, hashtextextended(subject, 0), seq)",
-    ),
-    (
-        "anchors_of_key",
-        "CREATE INDEX CONCURRENTLY anchors_of_key ON anchors
-             (tenant_id, version_id, hashtextextended(detail_key, 0), seq)",
-    ),
-];
-const DROP_INDEXES: [&str; 3] = [
-    "DROP INDEX CONCURRENTLY IF EXISTS claims_newest_of_key",
-    "DROP INDEX CONCURRENTLY IF EXISTS claims_newest_of_subject",
-    "DROP INDEX CONCURRENTLY IF EXISTS anchors_of_key",
+pub(crate) const CLAIMS_OF_KEY: (&str, &str) = (
+    "claims_newest_of_key",
+    "(tenant_id, version_id, hashtextextended(subject || '.' || key, 0), seq)",
+);
+pub(crate) const CLAIMS_OF_SUBJECT: (&str, &str) = (
+    "claims_newest_of_subject",
+    "(tenant_id, version_id, hashtextextended(subject, 0), seq)",
+);
+const ANCHORS_OF_KEY: (&str, &str) = (
+    "anchors_of_key",
+    "(tenant_id, version_id, hashtextextended(detail_key, 0), seq)",
+);
+const INDEXES: [(&str, &str, &str); 3] = [
+    (CLAIMS_OF_KEY.0, "claims", CLAIMS_OF_KEY.1),
+    (CLAIMS_OF_SUBJECT.0, "claims", CLAIMS_OF_SUBJECT.1),
+    (ANCHORS_OF_KEY.0, "anchors", ANCHORS_OF_KEY.1),
 ];
 
 /// Builds the indexes and returns whether all of them are there. Safe at any
 /// time and from several Servers: one of them works, the others return at once.
+/// On divided claims it builds an index for each part and goes on where an
+/// earlier build stopped.
 /// It builds an index again whose build was interrupted. Reads and writes go on
 /// meanwhile. `direct` is as for [`crate::claim_values::prepare`].
 pub async fn prepare(pool: &PgPool, direct: Option<&PgConnectOptions>) -> Result<bool> {
@@ -88,7 +89,13 @@ pub async fn prepare(pool: &PgPool, direct: Option<&PgConnectOptions>) -> Result
     let done = prepare_on(&mut conn).await;
     // Its lock and its settings end with the session.
     conn.close().await.map_err(storage_err)?;
-    done.map_err(storage_err)
+    match done {
+        // A transaction was in the way for a moment of this. The next call goes on.
+        Err(e) if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03") => {
+            Ok(false)
+        }
+        done => done.map_err(storage_err),
+    }
 }
 
 async fn prepare_on(conn: &mut PgConnection) -> sqlx::Result<bool> {
@@ -101,27 +108,101 @@ async fn prepare_on(conn: &mut PgConnection) -> sqlx::Result<bool> {
     if !mine {
         return Ok(false);
     }
-    sqlx::query(
-        "SELECT set_config('statement_timeout', '0', false), set_config('lock_timeout', '0', false)",
-    )
-    .execute(&mut *conn)
-    .await?;
+    limit_lock(conn, "0").await?;
     let valid = valid_indexes(conn).await?;
-    for ((name, create), drop) in INDEXES.into_iter().zip(DROP_INDEXES) {
-        if !valid.iter().any(|v| v == name) {
-            sqlx::query(drop).execute(&mut *conn).await?;
-            sqlx::query(create).execute(&mut *conn).await?;
+    for (name, table, columns) in INDEXES {
+        if valid.iter().any(|v| v == name) {
+            continue;
+        }
+        let parts = parts(conn, table, name).await?;
+        if parts.is_empty() {
+            build(conn, name, table, columns).await?;
+        } else {
+            build_parts(conn, name, table, columns, parts).await?;
         }
     }
     Ok(valid_indexes(conn).await?.len() == INDEXES.len())
 }
 
+/// Reads and writes go on, so this may wait long for its locks.
+async fn build(
+    conn: &mut PgConnection,
+    name: &str,
+    table: &str,
+    columns: &str,
+) -> sqlx::Result<()> {
+    let drop = format!("DROP INDEX CONCURRENTLY IF EXISTS {name}");
+    run(conn, drop).await?;
+    let create = format!("CREATE INDEX CONCURRENTLY {name} ON {table} {columns}");
+    run(conn, create).await
+}
+
+/// The parts of a table without a part of this index. For each one: whether its
+/// own index is valid, if it has one. No row if the table has no parts.
+async fn parts(
+    conn: &mut PgConnection,
+    table: &str,
+    index: &str,
+) -> sqlx::Result<Vec<(String, Option<bool>)>> {
+    let parts: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+          WHERE i.inhparent = $1::text::regclass
+            AND NOT EXISTS (SELECT FROM pg_inherits a JOIN pg_index x ON x.indexrelid = a.inhrelid
+                             WHERE a.inhparent = to_regclass($2) AND x.indrelid = c.oid)
+          ORDER BY 1",
+    )
+    .bind(table)
+    .bind(index)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut found = Vec::new();
+    for part in parts {
+        let valid = sqlx::query_scalar(
+            "SELECT indisvalid FROM pg_index
+              WHERE indexrelid = to_regclass($1) AND indrelid = $2::text::regclass",
+        )
+        .bind(part_index(&part, index))
+        .bind(&part)
+        .fetch_optional(&mut *conn)
+        .await?;
+        found.push((part, valid));
+    }
+    Ok(found)
+}
+
+/// The index of the whole table becomes valid with the index of its last part.
+/// PostgreSQL refuses a part whose index has another definition.
+async fn build_parts(
+    conn: &mut PgConnection,
+    name: &str,
+    table: &str,
+    columns: &str,
+    parts: Vec<(String, Option<bool>)>,
+) -> sqlx::Result<()> {
+    // Writes wait behind this one, so it does not wait long.
+    limit_lock(conn, "250ms").await?;
+    let whole = format!("CREATE INDEX IF NOT EXISTS {name} ON ONLY {table} {columns}");
+    run(conn, whole).await?;
+    for (part, valid) in parts {
+        let own = part_index(&part, name);
+        if valid != Some(true) {
+            limit_lock(conn, "0").await?;
+            build(conn, &own, &part, columns).await?;
+            limit_lock(conn, "250ms").await?;
+        }
+        run(conn, format!("ALTER INDEX {name} ATTACH PARTITION {own}")).await?;
+    }
+    limit_lock(conn, "0").await
+}
+
 async fn valid_indexes(conn: &mut PgConnection) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT name FROM unnest($1::text[]) AS n(name)
-           JOIN pg_index ON indexrelid = to_regclass(name) AND indisvalid",
+        "SELECT name FROM unnest($1::text[], $2::text[]) AS n(name, tab)
+           JOIN pg_index ON indexrelid = to_regclass(name) AND indrelid = to_regclass(tab)
+                        AND indisvalid",
     )
-    .bind(INDEXES.map(|(name, _)| name))
+    .bind(INDEXES.map(|(name, ..)| name))
+    .bind(INDEXES.map(|(_, table, _)| table))
     .fetch_all(conn)
     .await
 }
@@ -130,15 +211,17 @@ async fn valid_indexes(conn: &mut PgConnection) -> sqlx::Result<Vec<String>> {
 /// snapshot of the transaction.
 async fn ready(conn: &mut PgConnection) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT (SELECT count(*) = cardinality($1) FROM unnest($1::text[]) AS n(name)
-                   JOIN pg_index ON indexrelid = to_regclass(name) AND indisvalid)
+        "SELECT (SELECT count(*) = cardinality($1) FROM unnest($1::text[], $3::text[]) AS n(name, tab)
+                   JOIN pg_index ON indexrelid = to_regclass(name) AND indrelid = to_regclass(tab)
+                                AND indisvalid)
             AND EXISTS (SELECT FROM pg_constraint
                          WHERE conrelid = 'claims'::regclass
                            AND conname = 'claims_readable_1' AND convalidated
                            AND pg_get_constraintdef(oid) = $2)",
     )
-    .bind(INDEXES.map(|(name, _)| name))
+    .bind(INDEXES.map(|(name, ..)| name))
     .bind(DEFINITION.as_str())
+    .bind(INDEXES.map(|(_, table, _)| table))
     .fetch_one(conn)
     .await
 }
@@ -149,6 +232,7 @@ async fn ready(conn: &mut PgConnection) -> sqlx::Result<bool> {
 async fn by_key(
     conn: &mut PgConnection,
     tenant: &str,
+    claims: &str,
     chain: &[String],
     pin: Seq,
     need: &GateNeed,
@@ -158,33 +242,33 @@ async fn by_key(
     let seq = i64::try_from(pin).unwrap_or(i64::MAX);
     // For each version and each name the newest visible fact. The rule is the
     // one of `resolve_slice`.
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT c.* FROM unnest($2::text[]) AS v(id) CROSS JOIN LATERAL (
              SELECT f.* FROM unnest($4::text[]) AS w(name) CROSS JOIN LATERAL (
-                 SELECT * FROM claims c
+                 SELECT * FROM {claims} AS c
                   WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= $3
                     AND hashtextextended(c.subject || '.' || c.key, 0) = hashtextextended(w.name, 0)
                     AND c.subject || '.' || c.key = w.name
                     AND c.status = 'accepted'
                     AND NOT EXISTS (
-                        SELECT FROM claims s
+                        SELECT FROM {claims} AS s
                          WHERE s.tenant_id = $1 AND s.supersedes_id = c.id
                            AND s.version_id = ANY($2) AND s.seq <= $3)
                   ORDER BY c.seq DESC LIMIT 1) f
              UNION ALL
              SELECT f.* FROM unnest($5::text[]) AS w(name) CROSS JOIN LATERAL (
-                 SELECT * FROM claims c
+                 SELECT * FROM {claims} AS c
                   WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= $3
                     AND hashtextextended(c.subject, 0) = hashtextextended(w.name, 0)
                     AND c.subject = w.name
                     AND c.status = 'accepted'
                     AND NOT EXISTS (
-                        SELECT FROM claims s
+                        SELECT FROM {claims} AS s
                          WHERE s.tenant_id = $1 AND s.supersedes_id = c.id
                            AND s.version_id = ANY($2) AND s.seq <= $3)
                   ORDER BY c.seq DESC LIMIT 1) f) c
-          ORDER BY c.seq, c.id",
-    )
+          ORDER BY c.seq, c.id"
+    ))
     .bind(tenant)
     .bind(chain)
     .bind(seq)
@@ -221,6 +305,7 @@ pub(crate) async fn gate_view(
         return Ok(None);
     }
     let chain = store.lineage(version_id).await?;
+    let claims = store.place(version_id).await?.source();
     let mut tx = store
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -231,7 +316,7 @@ pub(crate) async fn gate_view(
         return Ok(None);
     }
     if store.gate_reads == GateReads::Keyed {
-        let part = by_key(&mut tx, tenant, &chain, pin, need).await?;
+        let part = by_key(&mut tx, tenant, &claims, &chain, pin, need).await?;
         tx.commit().await.map_err(storage_err)?;
         return Ok(part.map(|snapshot| GateView {
             snapshot: Ok(snapshot),
@@ -244,14 +329,14 @@ pub(crate) async fn gate_view(
             ..Default::default()
         };
         Ok::<_, KernelError>(MeshSnapshot {
-            facts: visible_claims(&mut tx, tenant, &chain, &q).await?,
+            facts: visible_claims(&mut tx, tenant, &claims, &chain, &q).await?,
             anchors: locked_anchors(&mut *tx, tenant, &chain, Some(pin), None).await?,
             as_of_seq: Some(pin),
             ..Default::default()
         })
     }
     .await;
-    let part = by_key(&mut tx, tenant, &chain, pin, need).await;
+    let part = by_key(&mut tx, tenant, &claims, &chain, pin, need).await;
     // Before the next reads take a connection.
     drop(tx);
     // The whole view has these parts too, and a row in them can make it fail.

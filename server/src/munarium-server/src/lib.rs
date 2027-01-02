@@ -56,6 +56,7 @@ mod certified;
 mod certified_tests;
 mod charts;
 mod chronology_api;
+mod claim_parts;
 mod cleanup;
 mod collections_api;
 mod command_recovery;
@@ -692,9 +693,12 @@ impl Listeners {
                             .map_err(|_| "invalid MUNARIUM_DATABASE_DIRECT_URL")
                     })
                     .transpose()?;
-                state
-                    .workers
-                    .start(check_claim_values(pool.clone(), direct.clone(), indexes));
+                state.workers.start(check_claim_values(
+                    pool.clone(),
+                    direct.clone(),
+                    claim_parts::Division::into(settings::values::CLAIM_PARTS.read()?),
+                    indexes,
+                ));
                 session_ranges::before_serving(pool, direct.as_ref()).await;
                 let width = settings::values::SESSION_TURN_RANGE.read()?;
                 let days = cleanup::retention_days(settings::SESSION_RETENTION_DAYS)
@@ -918,12 +922,13 @@ impl Listeners {
     }
 }
 
-/// Lets reads of a part of the facts be fast, and with `indexes` also the checks
-/// of an append, once for each database. It looks again every ten minutes, and
-/// logs only what has changed.
+/// Lets reads of a part of the facts be fast, divides the claims, and with
+/// `indexes` also makes the checks of an append fast, once for each database. It
+/// looks again every ten minutes, and logs only what has changed.
 async fn check_claim_values(
     pool: sqlx::PgPool,
     direct: Option<sqlx::postgres::PgConnectOptions>,
+    mut division: claim_parts::Division,
     indexes: bool,
 ) {
     use munarium_store_pg::{
@@ -939,11 +944,7 @@ async fn check_claim_values(
             .map_err(|error| error.to_string());
         let done = found == Ok(Check::Done);
         metrics::CLAIMS_CHECKED.store(done, std::sync::atomic::Ordering::Relaxed);
-        let wait = if found == Ok(Check::Elsewhere) {
-            30
-        } else {
-            600
-        };
+        let mut soon = found == Ok(Check::Elsewhere);
         if before.as_ref() != Some(&found) {
             match &found {
                 Ok(Check::Done) => tracing::info!(
@@ -965,17 +966,21 @@ async fn check_claim_values(
             }
             before = Some(found);
         }
+        if done {
+            soon |= division.look(&pool, direct.as_ref()).await;
+        }
         // This can take hours on large tables.
         if indexes {
             let built = gate_reads::prepare(&pool, direct.as_ref())
                 .await
                 .map_err(|e| e.to_string());
+            soon |= built == Ok(false);
             if built_before.as_ref() != Some(&built) {
                 match &built {
                     Ok(true) => tracing::info!("the indexes for append checks by key are ready"),
-                    Ok(false) => {
-                        tracing::info!("another Server builds the indexes for append checks by key")
-                    }
+                    Ok(false) => tracing::info!(
+                        "the indexes for append checks by key are not ready yet; this or another Server goes on with them"
+                    ),
                     Err(error) => tracing::warn!(
                         %error,
                         guide = "server/docs/api/rest.md#append-checks-on-large-versions",
@@ -985,6 +990,7 @@ async fn check_claim_values(
                 built_before = Some(built);
             }
         }
+        let wait = if soon { 30 } else { 600 };
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
 }

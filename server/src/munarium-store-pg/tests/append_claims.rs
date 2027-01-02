@@ -8,13 +8,19 @@ use munarium_core::types::{
     ClaimOrigin, ClaimStatus, ClaimType, GateFinding, Provenance, Severity,
 };
 use munarium_core::KernelError;
-use munarium_store_pg::PgStore;
+use munarium_store_pg::{claim_parts, claim_values, PgStore};
 use serde_json::{json, Value};
 use sqlx::{migrate::Migrator, postgres::PgConnectOptions, PgPool};
 use std::time::Duration;
 
 #[tokio::test]
 async fn one_call_keeps_the_rules_of_the_ledger() {
+    tokio::join!(on_own_database(false), on_own_database(true));
+}
+
+/// With `parts`, the claims are divided and only the one from before is in the
+/// old part.
+async fn on_own_database(parts: bool) {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
         return;
@@ -30,7 +36,7 @@ async fn one_call_keeps_the_rules_of_the_ledger() {
     let store_url = format!("{server}/{name}");
     let tasks = tokio::task::LocalSet::new();
     let result = tasks
-        .run_until(async { tokio::task::spawn_local(check(options, store_url)).await })
+        .run_until(async { tokio::task::spawn_local(check(options, store_url, parts)).await })
         .await;
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .execute(&admin)
@@ -60,7 +66,7 @@ fn finding(message: &str) -> GateFinding {
     }
 }
 
-async fn check(options: PgConnectOptions, url: String) {
+async fn check(options: PgConnectOptions, url: String, parts: bool) {
     let pool = PgPool::connect_with(options).await.unwrap();
     let mut before: Migrator = sqlx::migrate!("./migrations");
     before.migrations.to_mut().retain(|m| m.version < 150);
@@ -76,6 +82,13 @@ async fn check(options: PgConnectOptions, url: String) {
     .await
     .unwrap();
     let store = PgStore::connect(&url, "lake").await.unwrap();
+    if parts {
+        claim_values::prepare(&pool, None).await.unwrap();
+        assert_eq!(
+            claim_parts::prepare(&pool, None, 3).await.unwrap(),
+            claim_parts::Parts::Ready(4)
+        );
+    }
 
     // Refused batches write nothing.
     let start = rows(&pool).await;

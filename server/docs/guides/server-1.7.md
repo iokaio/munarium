@@ -217,6 +217,45 @@ Do not change the text: Server compares it. A later version that can read more
 values replaces the constraint in a migration before it writes one. During such a
 rolling upgrade, older Servers go back to slow reads.
 
+## Claims in parts
+
+Server 1.7.0 divides the table `claims` by lineage: every version that descends from one first
+version has its new claims in one part. Each part has its own indexes, so they stay small and their upkeep can run
+side by side. Requests and responses do not change.
+
+**Before the upgrade, choose the number of parts.** `MUNARIUM_CLAIM_PARTS` is 16 if unset, and the
+table has one part more for the claims that it has now. Server reads the setting once, when it divides the table. A later
+change has no effect and gives a warning. As a starting point, which we have
+not measured at this size, keep each part below about 100 million claims: 16 parts are then enough for more than a
+thousand million claims. Set the same value on every Server before the first
+start of 1.7.0. A few reads, such as a search for disputes over all lineages, visit every part, so
+do not choose far more than you need.
+
+One Server divides the table in the background after the last Server of an older version has been gone
+for ten minutes, and after the [stored claims are checked](#check-that-stored-claims-can-be-read). It reads the table once.
+No row is written again, and reads and writes go on, except for a moment at the end. The present table
+becomes the part `claims_00000`. Lineages that exist by then keep their present claims there, and their new claims
+go to another part. When it is done, the log has `the table claims is in parts`, and the
+metric `munarium_claim_parts` gives their number.
+
+After that:
+
+- Name the parts too when you dump or copy single tables, for example `pg_dump -t 'claims*'`. A dump of
+  the whole database needs no change.
+- The parts get the rights that roles have on `claims` at the time of the division. Give a role that you add later, for example for
+  [reads from a standby](replica-reads.md), `SELECT` on `claims` and on every `claims_*` table.
+- Select from `claims` in your own statements. It has every claim.
+- A 1.6 Server cannot append to lineages that were made after the division.
+
+If the table stays as it is, a warning gives the reason. Everything works as before:
+
+- `the database role may not change the table claims`: set `MUNARIUM_DATABASE_DIRECT_URL` with the role of
+  its owner.
+- `the ID of claim ... has the form that is reserved`: a program wrote its own claim with an ID that looks like one
+  of a new part. Nothing was changed. Server looks again after six hours, or when it starts.
+- `claims has additions`: your own indexes, statistics, views, triggers, publications, policies or rights on
+  columns refer to the table. Remove them and create them again after the division.
+
 ## Session turns in ranges
 
 Server 1.7.0 divides the table `session_turns` by the time at which a session started.

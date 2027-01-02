@@ -306,6 +306,10 @@ pub(crate) mod values {
         spec: catalog::GATE_READS,
         parse: parse_number,
     };
+    pub(crate) const CLAIM_PARTS: Setting<std::num::NonZeroU16> = Setting {
+        spec: catalog::CLAIM_PARTS,
+        parse: parse_number,
+    };
     pub(crate) const VOCABULARY_CHANGE_PERCENT: Setting<f64> = Setting {
         spec: catalog::VOCABULARY_CHANGE_PERCENT,
         parse: parse_percent,
