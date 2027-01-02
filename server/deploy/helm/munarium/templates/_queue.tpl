@@ -69,7 +69,7 @@ division so a large connection count cannot overflow the product. */}}
 {{- end -}}
 {{- $large := include "munarium.computeLarge" . -}}
 {{- $disk := ternary 536870912 67108864 (ne $large "") -}}
-{{- if and (empty .Values.sourceStore.account) (lt (include "munarium.downloadDiskBytes" . | int64) (int64 $disk)) -}}
+{{- if and (empty .Values.sourceStore.account) (empty (.Values.sourceStore.s3 | default dict).bucket) (lt (include "munarium.downloadDiskBytes" . | int64) (int64 $disk)) -}}
   {{- fail (printf "PostgreSQL originals need downloadDiskBytes of at least %d for this queue" $disk) -}}
 {{- end -}}
 {{- $cpu := include "munarium.milliCpu" $limits.cpu | int64 -}}

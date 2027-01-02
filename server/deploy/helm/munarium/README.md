@@ -139,7 +139,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `searchServers.replicas` | `2` | search Servers. Each one holds all indexes. With groups, the number in each group |
 | `searchServers.groups` | `null` | `{ name, members: [{ name, replicas }] }` divides the parts of every index over [groups](#groups-of-search-servers), one StatefulSet `munarium-search-<name>` each. `replicas` is optional |
 | `searchServers.groupsBefore` | `null` | the groups that the release runs now, while `groups` has others, or `{ all: true }` if it has none |
-| `searchServers.artifactStore` | _(required)_ | `MUNARIUM_DATASTORE_ARTIFACT_STORE`: the container that keeps the indexes, in the storage account of `sourceStore.account` |
+| `searchServers.artifactStore` | _(required)_ | `MUNARIUM_DATASTORE_ARTIFACT_CONTAINER`: the container or bucket that keeps the indexes, in the store of `sourceStore.account` or `sourceStore.s3` |
 | `searchServers.disk.size` / `searchServers.disk.storageClassName` | _(required)_ / `""` | disk of each search Server. It stays when the pod is replaced |
 | `searchServers.resources` / `searchServers.concurrency` | `{}` / `null` | resources of each one, rendered verbatim, and its `MUNARIUM_MAX_CONCURRENCY` |
 | `searchServers.tls.secretName` / `searchServers.tls.clientSecretName` | `munarium-search-tls` / `munarium-search-client-tls` | Secrets with `ca.crt`, `tls.crt` and `tls.key`: the pair of the search Servers, and the pair with which the other pods identify themselves |
@@ -158,8 +158,11 @@ digest value; use a Helm post-renderer to replace the image with
 | `tls.backend.caConfigMap` / `tls.backend.hostname` | `munarium-server-ca` / `munarium-server` | with the gateway and TLS enabled, a Gateway API `BackendTLSPolicy` makes the gateway re-encrypt to Server and verify its certificate: the ConfigMap's `ca.crt` is the CA that signed it, and the host name is one the certificate lists. Empty fails the render; there is no skip-verification value |
 | `staticTokens` | `demo-rw-token:demo:rw,demo-ro-token:demo:ro` | `MUNARIUM_STATIC_TOKENS` — demo literals; replace them |
 | `workloadIdentity.clientId` | `""` | Azure workload-identity UAMI client id. Set: pods get the `azure.workload.identity/use` label + a `munarium` ServiceAccount annotated for federation. Empty: no annotation, so the chart still installs on a non-Azure cluster |
-| `sourceStore.account` | `""` | Azure storage account for document bytes. Set: `MUNARIUM_SOURCE_STORE=az` via workload identity. Empty: `MUNARIUM_SOURCE_STORE=pg` (bytes in Postgres), which is what keeps a plain `helm install` working with no Azure at all |
+| `sourceStore.account` | `""` | Azure storage account for document bytes. Set: `MUNARIUM_SOURCE_STORE=az` via workload identity. Empty, and no `sourceStore.s3.bucket`: `MUNARIUM_SOURCE_STORE=pg` (bytes in Postgres), which is what keeps a plain `helm install` working with no Azure at all |
 | `sourceStore.container` | `"sources"` | blob container |
+| `sourceStore.s3.bucket` | `""` | bucket for document bytes in S3 or a compatible store. Set: `MUNARIUM_SOURCE_STORE=s3`. Not together with `sourceStore.account` |
+| `sourceStore.s3.region` / `sourceStore.s3.endpoint` | `""` / `""` | `MUNARIUM_S3_REGION` and `MUNARIUM_S3_ENDPOINT`. One of them is required |
+| `sourceStore.s3.secretName` | `""` | Secret with the keys `access-key-id` and `secret-access-key`. Empty: the AWS credential chain of the pod |
 | `docIntel.provider` / `docIntel.endpoint` | `""` / `""` | document-intelligence escalation; empty = OFF, the product default — it is paid and egresses ([guide](../../../docs/guides/document-intelligence.md)) |
 | `matrix.baseUrl` | `""` | Sets `MUNARIUM_MATRIX_BASE_URL` to the Matrix query Service. Install Matrix as a separate release. [Matrix chart](../../../../matrix/deploy/helm/munarium-matrix/README.md) |
 | `cell.instances` | `2` | CNPG cluster size (1 primary + 1 replica) |
@@ -1014,10 +1017,16 @@ kubectl -n munarium set env deployment/munarium-server \
 
 ## Source-store selection
 
-`sourceStore.account` is the only first-class switch, and it selects **az**
-(workload identity against Blob) or the **pg** fallback. The `s3` / `gcs` /
-`file` backends exist in the server (`munarium-store-objects`) but have no
-chart values yet — set `MUNARIUM_SOURCE_STORE` and the matching `MUNARIUM_S3_*` /
+`sourceStore.account` selects **az** (workload identity against Blob) and
+`sourceStore.s3.bucket` selects **s3**. With neither, the chart uses the **pg**
+fallback. [Search Servers](#search-servers) need **az** or **s3**.
+
+With **s3** the pods read their keys from the Secret `sourceStore.s3.secretName`.
+Without it they use the AWS credential chain, for example the role of the node.
+The chart creates no service account for IAM roles for service accounts.
+
+The `gcs` and `file` backends exist in the server (`munarium-store-objects`) but
+have no chart values yet — set `MUNARIUM_SOURCE_STORE` and the matching
 `MUNARIUM_GCS_*` / `MUNARIUM_FILE_ROOT` vars via the same raw-env override as
 above. Per-backend semantics and credentials:
 [../../../docs/guides/source-stores.md](../../../docs/guides/source-stores.md).

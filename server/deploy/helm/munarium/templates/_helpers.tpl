@@ -316,23 +316,51 @@ failureThreshold: {{ $probe.failureThreshold | default 120 | int64 }}
 {{- define "munarium.sourceEnv" -}}
 # The most Server processes that may share the database.
 - { name: MUNARIUM_REPLICA_COUNT, value: {{ include "munarium.providerReplicaCount" . | quote }} }
+{{- /* Values carried from an earlier release have no `s3` key. */}}
+{{- $s3 := .Values.sourceStore.s3 | default dict }}
+{{- if and .Values.sourceStore.account $s3.bucket }}
+{{- fail "set sourceStore.account or sourceStore.s3.bucket, not both: one store keeps the documents" }}
+{{- end }}
 {{- if .Values.sourceStore.account }}
 - { name: MUNARIUM_SOURCE_STORE, value: az }
 - { name: MUNARIUM_AZURE_STORAGE_ACCOUNT, value: {{ .Values.sourceStore.account | quote }} }
 - { name: MUNARIUM_AZURE_BLOB_CONTAINER, value: {{ .Values.sourceStore.container | quote }} }
 - { name: MUNARIUM_BLOB_AUTH, value: managed_identity }
 - { name: MUNARIUM_AZURE_CLIENT_ID, value: {{ .Values.workloadIdentity.clientId | quote }} }
+{{- else if $s3.bucket }}
+{{- if not (or $s3.region $s3.endpoint) }}
+{{- fail "sourceStore.s3.region is required with sourceStore.s3.bucket, unless sourceStore.s3.endpoint is set" }}
+{{- end }}
+- { name: MUNARIUM_SOURCE_STORE, value: s3 }
+- { name: MUNARIUM_S3_BUCKET, value: {{ $s3.bucket | quote }} }
+{{- with $s3.region }}
+- { name: MUNARIUM_S3_REGION, value: {{ . | quote }} }
+{{- end }}
+{{- with $s3.endpoint }}
+- { name: MUNARIUM_S3_ENDPOINT, value: {{ . | quote }} }
+{{- end }}
+{{- with $s3.secretName }}
+- name: MUNARIUM_S3_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef: { name: {{ . | quote }}, key: access-key-id }
+# The name of the variable that holds the secret key, not the key.
+- { name: MUNARIUM_S3_SECRET_KEY_REF, value: S3_SECRET_ACCESS_KEY }
+- name: S3_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef: { name: {{ . | quote }}, key: secret-access-key }
+{{- end }}
 {{- else }}
 # No blob account configured: keep document bytes in Postgres so a
 # plain `helm install` works with no Azure.
 - { name: MUNARIUM_SOURCE_STORE, value: pg }
 {{- end }}
 {{- if include "munarium.searchEnabled" . }}
-{{- if empty .Values.sourceStore.account }}
-{{- fail "searchServers.enabled needs sourceStore.account: the indexes stay in the same storage account" }}
+{{- if not (or .Values.sourceStore.account $s3.bucket) }}
+{{- fail "searchServers.enabled needs sourceStore.account or sourceStore.s3.bucket: the indexes stay in the same store" }}
 {{- end }}
 - { name: MUNARIUM_RETRIEVAL_MODE, value: datastore }
-- { name: MUNARIUM_DATASTORE_ARTIFACT_STORE, value: {{ required "searchServers.artifactStore is required with searchServers.enabled: the container or bucket that keeps the indexes" .Values.searchServers.artifactStore | quote }} }
+- { name: MUNARIUM_DATASTORE_ARTIFACT_STORE, value: {{ ternary "az" "s3" (not (empty .Values.sourceStore.account)) }} }
+- { name: MUNARIUM_DATASTORE_ARTIFACT_CONTAINER, value: {{ required "searchServers.artifactStore is required with searchServers.enabled: the container or bucket that keeps the indexes" .Values.searchServers.artifactStore | quote }} }
 {{- end }}
 {{- end -}}
 

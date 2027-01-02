@@ -633,8 +633,47 @@ class SearchServerTests(unittest.TestCase):
                          "MUNARIUM_RETRIEVAL_MODE, value: datastore",
                          'secretName: "munarium-search-client-tls"', "fsGroup: 65532"):
                 self.assertIn(text, doc)
+        # The first setting is the kind of store, the second the container. Server
+        # does not start with the name of a container in the first.
+        for doc in (holder, named(docs, "Deployment", "munarium-server"),
+                    named(docs, "Deployment", "munarium-builder")):
+            self.assertIn("MUNARIUM_DATASTORE_ARTIFACT_STORE, value: az }", doc)
+            self.assertIn('MUNARIUM_DATASTORE_ARTIFACT_CONTAINER, value: "indexes" }', doc)
         # Every process has connections to the database.
         self.assertEqual({n for d in docs for n in replica_env(d)}, {"6"})
+
+    def test_an_s3_store_keeps_the_documents_and_the_indexes(self):
+        s3 = ["--set", "sourceStore.s3.bucket=docs,sourceStore.s3.endpoint=http://store:9000",
+              "--set", "sourceStore.s3.secretName=store-keys"]
+        on = ["--set", "searchServers.enabled=true,searchServers.artifactStore=indexes",
+              "--set", "searchServers.disk.size=10Gi", *s3]
+        docs = documents(*on)
+        for doc in (named(docs, "StatefulSet", "munarium-search"),
+                    named(docs, "Deployment", "munarium-server")):
+            for text in ("MUNARIUM_SOURCE_STORE, value: s3 }",
+                         'MUNARIUM_S3_BUCKET, value: "docs" }',
+                         'MUNARIUM_S3_ENDPOINT, value: "http://store:9000" }',
+                         'secretKeyRef: { name: "store-keys", key: access-key-id }',
+                         "MUNARIUM_S3_SECRET_KEY_REF, value: S3_SECRET_ACCESS_KEY }",
+                         'secretKeyRef: { name: "store-keys", key: secret-access-key }',
+                         "MUNARIUM_DATASTORE_ARTIFACT_STORE, value: s3 }",
+                         'MUNARIUM_DATASTORE_ARTIFACT_CONTAINER, value: "indexes" }'):
+                self.assertIn(text, doc)
+            self.assertNotIn("AZURE", doc)
+        # Without a Secret the pods use the AWS chain, for example the role of the node.
+        node = named(documents("--set", "sourceStore.s3.bucket=docs,sourceStore.s3.region=eu-1"),
+                     "Deployment", "munarium-server")
+        self.assertIn('MUNARIUM_S3_REGION, value: "eu-1" }', node)
+        for text in ("secretKeyRef: { name: \"store-keys\"", "MUNARIUM_S3_ACCESS_KEY_ID",
+                     "MUNARIUM_DATASTORE_ARTIFACT"):
+            self.assertNotIn(text, node)
+        for args, said in (
+            (["--set", "sourceStore.account=acc"], "not both"),
+            (["--set", "sourceStore.s3.endpoint="], "sourceStore.s3.region"),
+        ):
+            out = render(*on, *args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn(said, out.stderr)
 
     def groups(self, key, name, *members):
         out = [f"searchServers.{key}.name={name}"]

@@ -246,7 +246,7 @@ searchServers:
   # the new groups have every part open.
   groupsBefore: null
   # Container or bucket that keeps the indexes, next to the one of
-  # sourceStore (MUNARIUM_DATASTORE_ARTIFACT_STORE). Required.
+  # sourceStore (MUNARIUM_DATASTORE_ARTIFACT_CONTAINER). Required.
   artifactStore: ""
   # Disk of each one. Required: room for every index that searches use, and
   # for the new version of an index beside the old one.
@@ -332,12 +332,22 @@ workloadIdentity:
 # Where raw document bytes live. With an account set, the pod uses workload
 # identity against Blob; without one it falls back to bytes-in-Postgres, which
 # is what keeps a plain `helm install` working with no Azure at all.
-# s3 | gcs | file backends also exist (munarium-store-objects) but have no
-# first-class values yet — set MUNARIUM_SOURCE_STORE and its MUNARIUM_S3_*/
+# For S3 or a compatible store set s3.bucket and leave account empty.
+# gcs | file backends also exist (munarium-store-objects) but have no
+# first-class values yet — set MUNARIUM_SOURCE_STORE and its
 # MUNARIUM_GCS_*/MUNARIUM_FILE_ROOT vars via extra env overrides (README table).
 sourceStore:
   account: ""
   container: "sources"
+  s3:
+    bucket: ""
+    # Required unless endpoint is set.
+    region: ""
+    # An S3-compatible store, for example https://minio.example:9000.
+    endpoint: ""
+    # Secret with the keys access-key-id and secret-access-key. Empty: the
+    # AWS credential chain of the pod, for example the role of the node.
+    secretName: ""
 
 # Document-intelligence escalation for scans local extraction cannot read.
 # Empty provider = OFF, which is the product default: it is a paid,
