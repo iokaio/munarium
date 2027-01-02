@@ -2684,13 +2684,7 @@ async fn list_runbooks(
         .map(|l| l as usize)
         .unwrap_or(DEFAULT_PAGE);
     let pool = crate::runbooks_api::pool(state)?;
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT runbook_ref, yaml FROM runbooks WHERE tenant_id = $1 AND status != 'removed'",
-    )
-    .bind(&access.tenant_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let rows = munarium_store_pg::runbooks::available(pool, &access.tenant_id).await?;
     let mut latest: std::collections::BTreeMap<
         String,
         (u32, String, munarium_runbooks::RunbookDoc),

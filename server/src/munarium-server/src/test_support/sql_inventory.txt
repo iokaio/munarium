@@ -26,14 +26,12 @@ datastore_builds.rs 3
 evidence_reads.rs 3
 idempotency.rs 2
 inference.rs 11
-ingest_api.rs 17
 interactions.rs 1
 mcp_generation.rs 8
 mcp_operator.rs 1
 mcp_set_policy.rs 1
 mcp_store.rs 18
-mcp_tools.rs 4
-original_api.rs 3
+mcp_tools.rs 3
 platform_records.rs 3
 quotas.rs 4
 quotas/bytes.rs 20

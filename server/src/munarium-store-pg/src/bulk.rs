@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Multipart bulk manifests. Session rows are separate from bulk_uploads,
 //! where a pre-manifest server would mistake a partial list for a sealed one.
+pub mod single_manifest;
+
 use crate::storage_err;
 use munarium_core::{KernelError, Result};
 use sqlx::{PgConnection, PgPool};
@@ -526,23 +528,29 @@ pub async fn mark(
     Ok(())
 }
 
-/// (label, status, total, created_at, expires_at, completed_at, lapsed)
-pub type BulkSessionTuple = (
-    Option<String>,
-    String,
-    i64,
-    String,
-    String,
-    Option<String>,
-    bool,
-);
+/// A session of either protocol.
+#[derive(sqlx::FromRow)]
+pub struct Session {
+    pub label: Option<String>,
+    pub status: String,
+    pub total: i64,
+    pub created_at: String,
+    pub expires_at: String,
+    pub completed_at: Option<String>,
+}
 
-/// Expire lazily. The legacy caller does not need to run any further UPDATE.
-pub async fn lookup(pool: &PgPool, tenant: &str, id: &str) -> Result<Option<BulkSessionTuple>> {
+/// Ends the session first if its time is over.
+pub async fn lookup(pool: &PgPool, tenant: &str, id: &str) -> Result<Option<Session>> {
     expire(pool, tenant, Some(id)).await?;
-    sqlx::query_as("SELECT label,status,total::bigint,created_at::text,expires_at::text,completed_at::text,false
-        FROM bulk_manifests WHERE tenant_id=$1 AND bulk_id=$2")
-        .bind(tenant).bind(id).fetch_optional(pool).await.map_err(storage_err)
+    sqlx::query_as(
+        "SELECT label,status,total::bigint,created_at::text,expires_at::text,completed_at::text
+        FROM bulk_manifests WHERE tenant_id=$1 AND bulk_id=$2",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(storage_err)
 }
 
 /// Recent sessions across both upload protocols for the collections view.

@@ -16,6 +16,7 @@ use axum::{
     Extension,
 };
 use munarium_core::{retrieval::SourceInfo, sources::SourceKey, KernelError};
+use munarium_store_pg::original_reads::{self, Cited};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -78,6 +79,14 @@ struct Authority {
 // policy even for withdrawn publications. Never retry as an ordinary read
 // when a publication is ineligible or when more than one pin matches.
 impl Pin {
+    fn cited(&self) -> Cited<'_> {
+        Cited {
+            index_version: &self.query.index_version,
+            source_id: &self.source,
+            source_hash: &self.hash,
+        }
+    }
+
     async fn authorize(
         &self,
         state: &Arc<AppState>,
@@ -90,24 +99,13 @@ impl Pin {
         // A policy on the member may govern other documents. Count only
         // matching publications. Keep nonmatching pins behind exact matches
         // so a different index cannot turn a governed file into a direct read.
-        let parents: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT collection_id,
-                    bool_or(p->>'index_version'=$5 AND ($6::text IS NULL OR p->>'id'=$6)) AS exact
-             FROM (
-                SELECT DISTINCT ON(collection_id) collection_id, policy
-                FROM collection_governance WHERE tenant_id=$1 ORDER BY collection_id, revision DESC
-             ) latest CROSS JOIN LATERAL jsonb_array_elements(policy->'publications') p
-             WHERE (collection_id=$2 OR p->>'collection'=$2)
-               AND p->>'source_id'=$3 AND p->>'source_content_hash'=$4
-             GROUP BY collection_id ORDER BY exact DESC LIMIT 2",
+        let parents = original_reads::publishers(
+            pool,
+            tenant,
+            &self.collection,
+            self.cited(),
+            self.query.publication_id.as_deref(),
         )
-        .bind(tenant)
-        .bind(&self.collection)
-        .bind(&self.source)
-        .bind(&self.hash)
-        .bind(&self.query.index_version)
-        .bind(&self.query.publication_id)
-        .fetch_all(pool)
         .await
         .map_err(|_| unavailable())?;
         let parent = match parents.as_slice() {
@@ -184,24 +182,9 @@ impl Pin {
             return Err(hidden());
         }
         // Never use a current path binding or a digest alone as index proof.
-        let indexed: bool = sqlx::query_scalar(
-          "SELECT EXISTS(SELECT 1 FROM index_versions i WHERE i.tenant_id=$1 AND i.collection_id=$2
-           AND i.id=$3 AND i.activated_at IS NOT NULL AND (
-              EXISTS(SELECT 1 FROM collection_chunks c WHERE c.tenant_id=$1 AND c.collection_id=$2
-                 AND c.index_version_id=ANY(ARRAY[$3,(SELECT passage_base($1,$3))])
-                 AND c.source_id=$4 AND c.source_hash=$5
-                 AND (c.index_version_id=$3 OR NOT EXISTS(SELECT 1 FROM index_version_replaced r
-                    WHERE r.tenant_id=$1 AND r.index_version_id=$3 AND r.source_id=$4)))
-              OR EXISTS(SELECT 1 FROM index_source_outcomes WHERE tenant_id=$1
-                 AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)))")
-        .persistent(munarium_store_pg::session::named()).bind(tenant)
-        .bind(&authority.member)
-        .bind(&self.query.index_version)
-        .bind(&self.source)
-        .bind(&self.hash)
-        .fetch_one(pool)
-        .await
-        .map_err(|_| unavailable())?;
+        let indexed = original_reads::is_indexed(pool, tenant, &authority.member, self.cited())
+            .await
+            .map_err(|_| unavailable())?;
         if !indexed {
             return Err(hidden());
         }
@@ -388,19 +371,15 @@ pub async fn download_original(
         .range
         .as_deref()
         .or_else(|| headers.get("range")?.to_str().ok());
-    sqlx::query("INSERT INTO original_reads
-         (tenant_id,uid,collection_id,index_version,source_id,source_hash,publication_id,requested_range,outcome)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-        .bind(&access.tenant_id)
-        .bind(&access.uid)
-        .bind(authority.map_or(&pin.collection, |a| &a.parent))
-        .bind(&pin.query.index_version)
-        .bind(&pin.source)
-        .bind(&pin.hash)
-        .bind(authority.and_then(|a| a.publication.as_ref()))
-        .bind(range)
-        .bind(outcome)
-        .execute(crate::runbooks_api::pool(&state)?)
+    let read = original_reads::Read {
+        uid: &access.uid,
+        collection: authority.map_or(&pin.collection, |a| &a.parent),
+        cited: pin.cited(),
+        publication: authority.and_then(|a| a.publication.as_deref()),
+        range,
+        outcome,
+    };
+    original_reads::record(crate::runbooks_api::pool(&state)?, &access.tenant_id, read)
         .await
         .map_err(|_| unavailable())?;
     result
