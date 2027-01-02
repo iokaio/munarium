@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use munarium_core::retrieval::{ContentDemotionRule, LexicalQueryPlan, PreparedSearchQuery};
 use munarium_core::KernelError;
@@ -12,7 +13,7 @@ use munarium_datastore::hydrate::{CacheBudget, L1Cache, Residency};
 use munarium_datastore::model::{Embedder, Metric, Normalization, VectorEngine, VectorKind};
 use munarium_datastore::parts::{PartRef, FEATURE_BIT};
 use munarium_datastore::shard::ShardWriter;
-use munarium_datastore::store::LocalFileStore;
+use munarium_datastore::store::{ArtifactStore, ByteRange, LocalFileStore};
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::{ArtifactCacheKey, PreparedChunk};
 use munarium_retrieval::damage::{DamageGuard, DamageMode};
@@ -21,7 +22,7 @@ use munarium_retrieval::groups::Step;
 use munarium_retrieval::holders::{
     HeldIndexes, IndexHolders, IndexQuery, NamedArtifact, Unanswered,
 };
-use munarium_retrieval::mirror::LocalStoreFactory;
+use munarium_retrieval::mirror::{ArtifactStoreFactory, LocalStoreFactory};
 use sha2::Digest as _;
 
 use super::*;
@@ -618,6 +619,152 @@ async fn a_list_is_complete_when_the_servers_that_it_names_say_so() {
         said.contains("another list with the name new is on a1, a2, b1"),
         "{said}"
     );
+}
+
+/// The object store does not answer for one index. This must not hold up another.
+#[derive(Debug)]
+struct OneUnanswered(LocalStoreFactory);
+
+struct Unanswering;
+
+impl Unanswering {
+    fn fail<T>(&self) -> Result<T, munarium_datastore::Error> {
+        std::thread::sleep(TURN + Duration::from_millis(500));
+        Err(munarium_datastore::Error::Unsupported("no answer".into()))
+    }
+}
+
+const TURN: Duration = Duration::from_secs(2);
+
+impl ArtifactStore for Unanswering {
+    fn put_component(&self, _: &str, _: &[u8]) -> Result<(), munarium_datastore::Error> {
+        self.fail()
+    }
+    fn get_component(
+        &self,
+        _: &str,
+        _: Option<ByteRange>,
+    ) -> Result<Vec<u8>, munarium_datastore::Error> {
+        self.fail()
+    }
+    fn head_component(&self, _: &str) -> Result<u64, munarium_datastore::Error> {
+        self.fail()
+    }
+    fn exists(&self, _: &str) -> Result<bool, munarium_datastore::Error> {
+        self.fail()
+    }
+}
+
+impl ArtifactStoreFactory for OneUnanswered {
+    fn store_for_prefix(&self, prefix: &str) -> Result<Arc<dyn ArtifactStore>, KernelError> {
+        if prefix == "unanswered" {
+            return Ok(Arc::new(Unanswering));
+        }
+        self.0.store_for_prefix(prefix)
+    }
+}
+
+/// A version that waits comes first. When it fails, it comes last.
+#[tokio::test]
+async fn the_warmer_tries_what_failed_after_all_others() {
+    use crate::datastore_serving::{warm_once, Warmer};
+    use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot, NewArtifact};
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fleet = Fleet::new(url, "retry-order").await;
+    let (pool, tenant) = (fleet.pool(), fleet.tenant.as_str());
+    let (waits, artifact) = ("idx2-waits", "e".repeat(64));
+    // By name the collection of the version that waits is the last one.
+    for (collection, version, active) in [
+        ("first", fleet.version.as_str(), true),
+        ("second", waits, false),
+    ] {
+        sqlx::query(
+            "INSERT INTO index_versions(tenant_id,id,shape_ref,manifest,active,collection_id,activated_at)
+             VALUES($1,$2,'notes@1','{}',$3,$4,CASE WHEN $3 THEN now() END)",
+        )
+        .bind(tenant)
+        .bind(version)
+        .bind(active)
+        .bind(collection)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO retrieval_rollout(tenant_id,scope_kind,scope_id,serving,changed_by)
+             VALUES($1,'collection',$2,'datastore','test')",
+        )
+        .bind(tenant)
+        .bind(collection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let catalog = ArtifactCatalog::new(pool.clone(), tenant);
+    catalog
+        .insert_sealed(&NewArtifact {
+            index_version_id: waits.into(),
+            artifact_id: artifact.clone(),
+            engine_id: "tantivy".into(),
+            format_version: 1,
+            artifact_uri: "unanswered".into(),
+            artifact_plan: serde_json::json!({}),
+            artifact_plan_sha256: "p".repeat(64),
+            artifact_manifest: serde_json::json!({}),
+            bytes_len: 1,
+            file_count: 1,
+            built_by: None,
+            attempt_id: None,
+            parts: vec![],
+        })
+        .await
+        .unwrap();
+    catalog
+        .mark_verified(waits, &artifact, "test")
+        .await
+        .unwrap();
+    catalog
+        .bind_new(waits, BindingSlot::Serving, &artifact, "test", None)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO index_version_waits
+             (tenant_id,scope_kind,scope_id,environment_id,index_version_id,activate,listed)
+         VALUES($1,'collection','second','test',$2,true,1)",
+    )
+    .bind(tenant)
+    .bind(waits)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let budget = CacheBudget::new(64 << 20, 32 << 20).unwrap();
+    let parts = DatastoreParts::from_parts(
+        Arc::new(L1Cache::new(dir.path(), budget).unwrap()),
+        Arc::new(OneUnanswered(LocalStoreFactory::new(fleet.l2_root.path()))),
+        L0Cache::new(4),
+        Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+        None,
+        None,
+    );
+    let open = ArtifactCacheKey::new(
+        crate::datastore_builds::tenant_path_hash(tenant),
+        fleet.version.clone(),
+        fleet.artifact.clone(),
+    );
+    let mut warmer = Warmer::default();
+    warmer.turn = TURN;
+    // The time of the first pass goes to the version that waits. The second
+    // pass opens the other index before it tries that version again.
+    for opened in [false, true] {
+        let left = warm_once(&fleet.state, &parts, &mut warmer).await.unwrap();
+        assert_eq!(left, !opened);
+        assert_eq!(parts.cache.resident(&open).is_some(), opened);
+    }
+    let readiness = fleet.state.datastore_readiness();
+    assert!(readiness.admits(), "{:?}", readiness.blocking());
 }
 
 /// A search Server fetches its own parts, and reports an index as open when it

@@ -430,6 +430,8 @@ pub(crate) struct Warmer {
     completed: bool,
     /// What did not open since the last complete look at all indexes.
     failed: HashMap<ArtifactCacheKey, String>,
+    /// After this time a pass starts no other index.
+    pub(crate) turn: std::time::Duration,
 }
 
 impl Default for Warmer {
@@ -440,6 +442,7 @@ impl Default for Warmer {
             published: None,
             completed: false,
             failed: HashMap::new(),
+            turn: refresh_interval(),
         }
     }
 }
@@ -723,7 +726,7 @@ pub(crate) async fn warm_once(
         ..
     } in pending
     {
-        if started.elapsed() > refresh_interval() {
+        if started.elapsed() > warmer.turn {
             let failed = warmer.failed.get(&sources[0].key);
             left |= failed.is_none();
             let why = failed.map_or("hydrating", String::as_str);
