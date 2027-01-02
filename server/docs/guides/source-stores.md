@@ -510,6 +510,87 @@ If whole-store retirement cannot read a directory such as `lost+found`,
 the final check names it. Grant the verification account read and traversal
 access there and repeat the check. Closed entries stay closed.
 
+### Recovering an interrupted move or restore
+
+Use `--abandon` only while writes have never resumed on the target.
+The command refuses phase `active`. That store may have the only copy
+of later uploads. Restore the current store or make a new live move.
+
+First isolate every Server, advance the recovery epoch after restoring
+a catalog and stop all jobs as above. For a replica that stopped without
+signing off, confirm its shutdown before running
+`munarium-server replicas confirm-stopped "$replica_id" --actor "$operator"`. Wait for any
+copy lease to expire. Set the normal source settings to the intact
+source or its restored copy of the same backend type. Include its marker.
+Keep it isolated throughout the comparison.
+
+**Catalog backup taken during a live move.** Use the interrupted move ID
+from the backup. Pause it if it was copying. Keep the existing pause if
+already prepared or reconciling. Choose a fresh recovery UUID and save it.
+For example, with the original PostgreSQL store restored alongside the
+catalog, configure PostgreSQL and run
+
+```sh
+munarium-server originals pause --move "$move_id" --older-writers-fenced yes
+munarium-server originals status
+munarium-server originals restore --abandon "$move_id" --move "$recovery_id" --parallelism 8
+munarium-server object-check --mode presence --report "$report_directory"
+```
+
+**New store lost during a restore.** Return to the original file root or
+a faithful replacement. Use the interrupted restore UUID and a fresh
+recovery UUID. Leave the restore pause in place. A restore commits its lists
+with its final store address. If that commit did not happen, supply the
+holds file again. Include exceptions for objects still missing from the
+recovery store and omit any empty file option.
+
+```sh
+munarium-server originals status
+munarium-server originals restore --abandon "$restore_id" --move "$recovery_id" --parallelism 8 \
+  --declared-by "$operator" --holds holds.tsv --exceptions missing.tsv
+munarium-server object-check --mode presence --report "$report_directory"
+```
+
+Both procedures check the entire store, even when the address is unchanged.
+Only the original PostgreSQL store or the unchanged external store with its
+matching marker can have unreferenced uploads. The command lists their
+names and byte counts. It refuses any such object on a replacement store
+and any conflict with a recorded path or identity. For nonempty uploads,
+a digest matching a denial, purge, hold, loss, erasure or open DELETE also
+blocks recovery, even if a readable original has the same bytes. A match
+only to a readable original at another path in the same tenant appears
+in the report and allows recovery. Empty uploads match only by path.
+A later live move checks for extra objects only at its destination.
+A database
+restored to an earlier time cannot tell whether someone uploaded those
+bytes after the restore point and then lawfully erased them. Compare the
+list with every erasure since that point before admitting traffic. The
+command removes nothing.
+Holds, denials, authorized deletions and loss or erasure declarations
+already committed by a Server or a completed restore still apply.
+Leave those records out of the new lists. For any additional missing bytes, repair the store or
+supply the documented holds and exceptions after verifying each listed ID.
+A failed comparison leaves registration, reads and writes blocked. Repeat
+with both saved IDs, the same destination and the same holds and exceptions
+files after any interruption. For an external source without a marker,
+the store owner must first check and clear any reported leftovers using
+the owner procedure.
+If the recovery destination was wrong or is itself lost, configure an
+intact copy. Run the same command using the interrupted recovery ID as
+the argument to `--abandon` and a new UUID for `--move`. Use the new
+UUID for resume. This replaces the open recovery and preserves every
+outstanding obligation.
+Once the report is checked, resume with
+`munarium-server originals resume --move "$recovery_id"` and complete
+step 4 above before serving traffic.
+
+`originals status` lists the abandoned target and its outstanding copies.
+The count covers the pages recorded before interruption. Account for the
+whole abandoned copy, including any unrecorded pages and partial uploads.
+Abandonment removes no bytes and closes no obligation. Use the retirement
+procedure for those copies. If a store is permanently lost, only an
+explicit recorded declaration of loss can close its obligations.
+
 ## Deleting data
 
 There is no delete API, deliberately. Physical removal of index data is the

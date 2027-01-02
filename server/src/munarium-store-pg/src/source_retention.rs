@@ -145,13 +145,31 @@ impl GuardedSources {
         Self { pool, inner }
     }
     async fn check(&self, key: &SourceKey) -> Result<()> {
-        if key
+        // A stopped heartbeat does not prove that no reader remains.
+        // Check the restore fence together with the ordinary denial check.
+        let source = (!key
             .path
-            .starts_with(munarium_core::evidence::EVIDENCE_PATH_PREFIX)
-        {
-            return Ok(());
+            .starts_with(munarium_core::evidence::EVIDENCE_PATH_PREFIX))
+        .then(|| key.source_id());
+        let (offline, blocked): (bool, bool) = sqlx::query_as(
+            "SELECT restore_owner IS NOT NULL, EXISTS(SELECT FROM source_retention
+             WHERE tenant_id=$1 AND source_id=$2 AND denied)
+             FROM original_write_gate WHERE singleton",
+        )
+        .bind(&key.tenant)
+        .bind(source)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        if offline {
+            return Err(KernelError::Storage(
+                "original store restore in progress".into(),
+            ));
         }
-        assert_sources(&self.pool, &key.tenant, &[key.source_id()]).await
+        if blocked {
+            return Err(denied());
+        }
+        Ok(())
     }
 }
 #[async_trait]

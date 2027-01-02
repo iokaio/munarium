@@ -410,6 +410,11 @@ impl Movement<'_> {
 }
 
 pub(super) async fn status(pool: &PgPool) -> Result<()> {
+    for (prior, replacement, store, open) in
+        munarium_store_pg::original_restore::abandoned_targets(pool).await?
+    {
+        println!("abandoned={prior} replacement={replacement} location=target store={store} outstanding={open}");
+    }
     println!(
         "unresolved_losses={}",
         munarium_store_pg::original_restore::losses(pool).await?

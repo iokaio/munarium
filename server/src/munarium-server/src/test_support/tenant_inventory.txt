@@ -67,19 +67,29 @@ munarium-store-pg/src/original_moves.rs page evidence_artifacts 1: operator comp
 munarium-store-pg/src/original_moves.rs page evidence_grants 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs page source_retention 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs page sources 1: operator comparison covers all tenants in the selected catalog
+munarium-store-pg/src/original_restore.rs abandoned_targets original_move_locations 1: operator status totals open target obligations per abandoned move across tenants
+munarium-store-pg/src/original_restore.rs authorized_delete original_delete_retries 1: only the named tenant and artifact can reuse a recorded DELETE
 munarium-store-pg/src/original_restore.rs compatible original_move_locations 2: compare open locations by tenant and object across two physical stores during recovery
 munarium-store-pg/src/original_restore.rs compatible original_restore_records 1: a return can recover a declared loss of the same tenant and object
 munarium-store-pg/src/original_restore.rs extras evidence_artifacts 1: match restored keys to unpurged artifacts by tenant and path
 munarium-store-pg/src/original_restore.rs extras original_restore_records 1: reject restored bytes of an erased artifact by tenant and ID
 munarium-store-pg/src/original_restore.rs extras source_retention 1: exclude completed purges by tenant and source
 munarium-store-pg/src/original_restore.rs extras sources 1: match the full restored listing to source paths in each tenant
+munarium-store-pg/src/original_restore.rs finish original_restore_records 1: resolve only the verified losses of this offline comparison on publication
 munarium-store-pg/src/original_restore.rs invalid evidence_artifacts 1: validate each declared artifact against its tenant and ID before comparison
 munarium-store-pg/src/original_restore.rs invalid source_retention 1: reject declared erasures on hold by tenant and source
 munarium-store-pg/src/original_restore.rs invalid sources 1: validate each declared source against its tenant and ID before comparison
 munarium-store-pg/src/original_restore.rs losses original_restore_records 1: operator status counts unresolved losses across the catalog
-munarium-store-pg/src/original_restore.rs record_page original_restore_records 1: resolve losses by tenant and object only for verified restored bytes
+munarium-store-pg/src/original_restore.rs pg_keys source_blobs 1: offline recovery checks every tenant and blob name against the catalog
+munarium-store-pg/src/original_restore.rs record_page original_restore_records 1: stage verified losses by tenant and object for this restore pass
 munarium-store-pg/src/original_restore.rs record_page source_retention 1: preserve denial by tenant and source during offline recovery
 munarium-store-pg/src/original_restore.rs record_page sources 1: update the URI of the checked tenant and revision after full comparison
+munarium-store-pg/src/original_restore.rs referenced evidence_artifacts 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced original_delete_retries 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced original_move_locations 1: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced original_restore_records 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced source_retention 2: exclude named or retained uploads from same-store leftovers by tenant and object
+munarium-store-pg/src/original_restore.rs referenced sources 1: exclude named or retained uploads from same-store leftovers by tenant and object
 munarium-store-pg/src/original_retirement.rs page original_move_locations 1: operator retirement pages through all tenants for one location of one move
 munarium-store-pg/src/original_retirement.rs pending original_move_locations 1: match outstanding obligations to each tenant and source in operator status
 munarium-store-pg/src/original_retirement.rs pending source_retention 1: operator status counts denied sources across the catalog

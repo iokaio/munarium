@@ -4880,6 +4880,23 @@
         "src/munarium-store-pg/migrations/0166_original_switch.sql"
       ]
     },
+    "original_abandonments": {
+      "columns": {
+        "interrupted_id": "uuid",
+        "replacement_id": "uuid",
+        "destination": "text",
+        "started_at": "timestamptz",
+        "completed_at": "timestamptz",
+        "successor_id": "uuid"
+      },
+      "content": "Interrupted move and replacement IDs, destination identity and database times for an offline recovery.",
+      "json_content": {},
+      "owner": "Storage operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0172_original_abandonments.sql"
+      ]
+    },
     "original_restore_records": {
       "columns": {
         "move_id": "uuid",
@@ -4889,14 +4906,16 @@
         "reason": "text",
         "declared_by": "text",
         "declared_at": "timestamptz",
-        "resolved_at": "timestamptz"
+        "resolved_at": "timestamptz",
+        "found_by": "uuid"
       },
       "content": "Operator declarations of holds, losses and authorized erasures during recovery. Retain the actor and database time for audit.",
       "json_content": {},
       "owner": "Storage operator and tenant retention owner.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0171_original_restore.sql"
+        "src/munarium-store-pg/migrations/0171_original_restore.sql",
+        "src/munarium-store-pg/migrations/0172_original_abandonments.sql"
       ]
     },
     "original_switches": {

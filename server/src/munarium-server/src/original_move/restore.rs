@@ -6,20 +6,23 @@ use crate::config::{source_store_from_env, StoreKind};
 use munarium_core::sources::SourceDigest;
 use munarium_store_pg::{original_restore as db, original_switch::required_marker};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use switch::Destination;
 
-const HELP: &str = "originals restore --move UUID --parallelism N [--declared-by NAME --holds FILE --exceptions FILE]";
+const HELP: &str = "originals restore --move UUID [--abandon INTERRUPTED_UUID] --parallelism N [--declared-by NAME --holds FILE --exceptions FILE]";
 const DIFFERENT: &str =
     "restore comparison failed. Repair the listed objects and repeat with the same pause ID";
 
 type Id = (String, String, String);
 
 struct Plan {
+    abandon: Option<Uuid>,
     actor: String,
     parallelism: usize,
     records: Vec<db::Declaration>,
     holds: std::collections::HashSet<Id>,
     exceptions: std::collections::HashMap<Id, String>,
     absent: std::collections::HashSet<Id>,
+    protected: std::collections::HashSet<(String, String)>,
 }
 
 fn identity(i: &Item) -> Id {
@@ -28,12 +31,14 @@ fn identity(i: &Item) -> Id {
 impl Plan {
     fn new(actor: String, parallelism: usize) -> Self {
         Self {
+            abandon: None,
             actor,
             parallelism,
             records: Vec::new(),
             holds: Default::default(),
             exceptions: Default::default(),
             absent: Default::default(),
+            protected: Default::default(),
         }
     }
     fn read(&mut self, file: &str, holds: bool) -> Result<()> {
@@ -125,6 +130,14 @@ pub(super) async fn execute(args: &[String]) -> Result<()> {
         .filter(|n| *n > 0)
         .ok_or(HELP)?;
     let mut plan = Plan::new(flags.remove("declared-by").unwrap_or_default(), jobs);
+    if let Some(id) = flags.remove("abandon") {
+        plan.abandon = Some(
+            id.parse::<Uuid>()
+                .ok()
+                .filter(|v| !v.is_nil())
+                .ok_or(HELP)?,
+        );
+    }
     if let Some(file) = flags.remove("holds") {
         plan.read(&file, true)?
     }
@@ -139,8 +152,9 @@ pub(super) async fn execute(args: &[String]) -> Result<()> {
     if let crate::config::SourceStoreConfig::File { root } = &cfg {
         inspect_root(std::path::Path::new(root))?;
     }
-    let pool = connect(2).await?;
-    let switch::Destination::Objects(store) = switch::open(&cfg, &pool)? else {
+    let pool = connect(connections(jobs)?).await?;
+    let store = switch::open(&cfg, &pool)?;
+    if plan.abandon.is_none() && matches!(store, Destination::Pg(_)) {
         return Err("PostgreSQL has no external store address");
     };
     run_restore(
@@ -156,9 +170,17 @@ pub(super) async fn execute(args: &[String]) -> Result<()> {
     .await
 }
 
-async fn run_restore(c: &Catalog, store: &Arc<ObjectSourceStore>, mut plan: Plan) -> Result<()> {
+async fn run_restore(c: &Catalog, store: &Arc<Destination>, mut plan: Plan) -> Result<()> {
     let new = store.store_identity();
-    let old = db::start(c, new, store.backend_id()).await?;
+    let old = if let Some(prior) = plan.abandon {
+        let Some(old) = db::abandon(c, prior, new, store.backend_id()).await? else {
+            println!("recovery={} already committed", c.id);
+            return Ok(());
+        };
+        old
+    } else {
+        db::start(c, new, store.backend_id()).await?
+    };
     let result = async {
         let mut incorrect = false;
         for chunk in plan.records.chunks(256) {
@@ -180,12 +202,14 @@ async fn run_restore(c: &Catalog, store: &Arc<ObjectSourceStore>, mut plan: Plan
         db::compatible(c, &old, new).await?;
         compare(c, store, marker.as_deref(), &old, &mut plan).await?;
         db::prepare(c, &old, new, store.backend_id(), marker.as_deref()).await?;
-        record(c, store, &plan).await?;
+        record(c, store, &plan, old != new).await?;
         db::finish(c, &old, new, &plan.actor, &plan.records).await
     }
     .await;
     if let Err(reason) = result {
-        db::cancel(c).await?;
+        if plan.abandon.is_none() {
+            db::cancel(c).await?;
+        }
         return Err(reason);
     }
     println!(
@@ -195,18 +219,143 @@ async fn run_restore(c: &Catalog, store: &Arc<ObjectSourceStore>, mut plan: Plan
     Ok(())
 }
 
+#[derive(Default)]
+struct Listing {
+    objects: AtomicU64,
+    leftovers: AtomicU64,
+    bytes: AtomicU64,
+    blocked: AtomicU64,
+}
+
+impl Listing {
+    async fn page(
+        &self,
+        c: &Catalog,
+        store: &Destination,
+        names: Vec<String>,
+        unchanged: bool,
+        plan: &Plan,
+    ) -> Result<()> {
+        self.objects.fetch_add(names.len() as u64, Relaxed);
+        let mut keys = Vec::new();
+        let mut lengths = Vec::new();
+        for name in db::extras(c, names).await? {
+            if let Some((mut key, bytes_len, sha256)) =
+                inspect_leftover(store, &name, unchanged).await
+            {
+                // Empty objects match only by path.
+                key.content_hash = if bytes_len == 0 {
+                    String::new()
+                } else {
+                    sha256
+                };
+                if bytes_len != 0
+                    && plan
+                        .protected
+                        .contains(&(key.tenant.clone(), key.content_hash.clone()))
+                {
+                    self.refuse(&name);
+                    continue;
+                }
+                keys.push(key);
+                lengths.push(bytes_len);
+                continue;
+            }
+            self.refuse(&name);
+        }
+        if !keys.is_empty() {
+            let named = db::referenced(c, &keys)
+                .await?
+                .into_iter()
+                .map(|(name, blocked, readable)| (name, (blocked, readable)))
+                .collect::<std::collections::HashMap<_, _>>();
+            for (key, len) in keys.iter().zip(lengths) {
+                let name = key.blob_name();
+                let (blocked, readable) = named.get(&name).copied().unwrap_or_default();
+                if blocked {
+                    self.refuse(&name);
+                } else {
+                    let detail = if readable {
+                        " bytes equal a readable original"
+                    } else {
+                        ""
+                    };
+                    eprintln!("unreferenced object {name:?} bytes={len}{detail}");
+                    self.leftovers.fetch_add(1, Relaxed);
+                    self.bytes.fetch_add(len, Relaxed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse(&self, name: &str) {
+        eprintln!("unexpected or referenced object {name:?}");
+        self.blocked.fetch_add(1, Relaxed);
+    }
+
+    fn finish(&self, expected: Option<u64>) -> Result<()> {
+        let unreferenced = self.leftovers.load(Relaxed);
+        if unreferenced != 0 {
+            eprintln!("unreferenced={unreferenced} bytes={} Compare this list with erasures after the restore point. Nothing was deleted.",self.bytes.load(Relaxed));
+        }
+        if self.blocked.load(Relaxed) != 0
+            || expected != Some(self.objects.load(Relaxed) - unreferenced)
+        {
+            return Err(DIFFERENT);
+        }
+        Ok(())
+    }
+}
+
+async fn inspect_leftover(
+    store: &Destination,
+    name: &str,
+    unchanged: bool,
+) -> Option<(SourceKey, u64, String)> {
+    if !unchanged {
+        return None;
+    }
+    let (tenant, path) = name.split_once('/')?;
+    let key = SourceKey::new(tenant, path, "").ok()?;
+    let SourceDigest::Complete { bytes_len, sha256 } = store.digest(&key).await.ok()? else {
+        return None;
+    };
+    Some((key, bytes_len, sha256))
+}
 async fn compare(
     c: &Catalog,
-    store: &Arc<ObjectSourceStore>,
+    store: &Arc<Destination>,
     marker: Option<&str>,
     old: &str,
     plan: &mut Plan,
 ) -> Result<()> {
+    let listing = &Listing::default();
+    let same = plan.abandon.is_some() && old == store.store_identity();
+    let Destination::Objects(objects) = store.as_ref() else {
+        let expected = verify(c, store, old, plan).await?;
+        let mut after = (String::new(), String::new());
+        loop {
+            let keys = db::pg_keys(&c.pool, &after).await?;
+            let Some(last) = keys.last() else { break };
+            after = last.clone();
+            let mut names = Vec::new();
+            for (tenant, name) in keys {
+                if name.split_once('/').map(|pair| pair.0) != Some(tenant.as_str()) {
+                    listing.refuse(&name);
+                } else {
+                    names.push(name);
+                }
+            }
+            listing.page(c, store, names, same, plan).await?;
+        }
+        return listing.finish(expected);
+    };
     match marker {
-        Some(value) => store.check_move_target(value, false).await.map_err(|_| {
+        Some(value) => objects.check_move_target(value, false).await.map_err(|_| {
             "missing or different munarium-original-move marker. Restore the matching marker"
         })?,
-        None if store
+        None if objects
             .has_move_marker()
             .await
             .map_err(|_| "cannot inspect move marker")? =>
@@ -216,9 +365,9 @@ async fn compare(
         None => {}
     }
     let expected = verify(c, store, old, plan).await?;
-    let count = &AtomicU64::new(0);
-    let extras = &AtomicU64::new(0);
-    store
+    let proven = same && marker.is_some();
+    let plan = &*plan;
+    objects
         .visit_move_keys(|mut names| async move {
             if store.backend_id() == "file" {
                 names.retain(|n| {
@@ -226,22 +375,11 @@ async fn compare(
                         .is_some_and(|id| id.len() == 32 && Uuid::parse_str(id).is_ok())
                 });
             }
-            count.fetch_add(names.len() as u64, Relaxed);
-            let Ok(extra) = db::extras(c, names).await else {
-                return false;
-            };
-            for name in extra {
-                eprintln!("unexpected object {name:?}");
-                extras.fetch_add(1, Relaxed);
-            }
-            true
+            listing.page(c, store, names, proven, plan).await.is_ok()
         })
         .await
         .map_err(|_| "cannot compare restored listing with catalog")?;
-    if extras.load(Relaxed) != 0 || expected != Some(count.load(Relaxed)) {
-        return Err(DIFFERENT);
-    }
-    Ok(())
+    listing.finish(expected)
 }
 
 enum Finding {
@@ -249,7 +387,7 @@ enum Finding {
     Missing,
     Different,
 }
-async fn inspect(store: Arc<ObjectSourceStore>, i: Item) -> Result<(Item, Finding)> {
+async fn inspect(store: Arc<Destination>, i: Item) -> Result<(Item, Finding)> {
     let key = i.key(store.backend_id())?;
     let found = match store.digest(&key).await {
         Ok(SourceDigest::Complete { bytes_len, sha256 })
@@ -265,7 +403,7 @@ async fn inspect(store: Arc<ObjectSourceStore>, i: Item) -> Result<(Item, Findin
 
 async fn verify(
     c: &Catalog,
-    store: &Arc<ObjectSourceStore>,
+    store: &Arc<Destination>,
     old: &str,
     plan: &mut Plan,
 ) -> Result<Option<u64>> {
@@ -293,9 +431,13 @@ async fn verify(
                 let id = identity(&i);
                 let reason = plan.exceptions.get(&id).map(String::as_str);
                 let new_hold = plan.holds.contains(&id);
+                // Declarations become visible in the catalog only at publication.
+                if i.len > 0 && (new_hold || reason.is_some()) {
+                    plan.protected.insert((i.tenant.clone(), i.hash.clone()));
+                }
                 let held = i.held || new_hold;
                 matched += usize::from(new_hold) + usize::from(reason.is_some());
-                if !i.denied && i.backend != store.backend_id() {
+                if plan.abandon.is_none() && !i.denied && i.backend != store.backend_id() {
                     eprintln!("different backend {:?} {:?}", i.tenant, i.path);
                     valid = false;
                 }
@@ -316,20 +458,29 @@ async fn verify(
                     }
                     Finding::Missing => {
                         let prior = if reason.is_none() && !i.pending {
-                            db::unavailable(&c.pool, &i.tenant, &i.kind, &i.id)
+                            db::prior(c, &i)
                                 .await
                                 .map_err(|_| "cannot check earlier declaration")?
                         } else {
                             None
                         };
-                        let reason = reason.or(prior.as_deref());
+                        let mut reason = reason.or(prior.as_deref());
+                        if plan.abandon.is_some()
+                            && reason.is_none()
+                            && !held
+                            && i.kind == "evidence"
+                            && db::authorized_delete(c, &i).await?
+                        {
+                            reason = Some("authorized DELETE");
+                        }
                         let permitted = match reason {
-                            Some("erased") => !held,
+                            Some("erased" | "authorized DELETE") => !held,
                             Some("lost") => true,
                             _ if i.denied => {
                                 !held || db::elsewhere(c, &i, old, store.store_identity()).await?
                             }
                             _ if i.pending => !i.spent && !held,
+                            _ if plan.abandon.is_some() => false,
                             _ if i.expired && !held => {
                                 expired += 1;
                                 true
@@ -377,7 +528,7 @@ async fn verify(
     Ok(valid.then_some(seen))
 }
 
-async fn record(c: &Catalog, store: &ObjectSourceStore, plan: &Plan) -> Result<()> {
+async fn record(c: &Catalog, store: &Destination, plan: &Plan, changed_store: bool) -> Result<()> {
     for kind in ["source", "evidence"] {
         let mut after = (String::new(), String::new());
         loop {
@@ -395,11 +546,14 @@ async fn record(c: &Catalog, store: &ObjectSourceStore, plan: &Plan) -> Result<(
                     if i.denied {
                         String::new()
                     } else {
-                        store.recorded_uri(&key)
+                        match store {
+                            Destination::Pg(_) => format!("pg://source_blobs/{}", key.blob_name()),
+                            Destination::Objects(s) => s.recorded_uri(&key),
+                        }
                     },
                 ));
             }
-            db::record_page(c, &batch).await?
+            db::record_page(c, &batch, store.backend_id(), changed_store).await?
         }
     }
     Ok(())
@@ -437,8 +591,8 @@ mod tests {
                     root: root.into(),
                 }))
         };
-        let new = Arc::new(open(&second));
-        let original = Arc::new(open(&first));
+        let new = Arc::new(Destination::Objects(open(&second)));
+        let original = Arc::new(Destination::Objects(open(&first)));
         let prior = Uuid::new_v4();
         let marker = Uuid::new_v4();
         let token = format!("{prior}:{marker}");
@@ -481,7 +635,7 @@ mod tests {
         assert!(run_restore(&attempt(id), &new, Plan::new(String::new(), 4))
             .await
             .is_err());
-        new.check_move_target(&token, true).await.unwrap();
+        new.marker(&token, true).await.unwrap();
         assert_eq!(
             run_restore(&attempt(id), &new, Plan::new(String::new(), 4)).await,
             Err(DIFFERENT)
@@ -662,5 +816,279 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(db::losses(pool).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn abandon_refuses_an_active_move() {
+        let (_db, config) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let app = AppState::new(config).await.unwrap();
+        let pool = app.pg_pool().unwrap();
+        let prior = Uuid::new_v4();
+        sqlx::query("INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,'file-old','pg')")
+            .bind(prior).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO original_switches(move_id,source_backend,target_backend,phase,recovery_seconds,closed_at)
+            VALUES($1,'file','pg','active',3600,now())").bind(prior).execute(pool).await.unwrap();
+        let c = Catalog {
+            id: Uuid::new_v4(),
+            pass: Uuid::new_v4(),
+            pool: pool.clone(),
+            copy: false,
+        };
+        assert!(db::abandon(&c, prior, "file-old", "file")
+            .await
+            .unwrap_err()
+            .contains("phase active"));
+        assert_eq!(control(pool, Action::Status).await.unwrap().0, None);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn abandon_retries_the_same_ids_after_partial_address_pages() {
+        let (_db, mut config) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        config.source_store = SourceStoreConfig::File {
+            root: dir.path().to_str().unwrap().to_owned(),
+        };
+        let app = AppState::new(config).await.unwrap();
+        let pool = app.pg_pool().unwrap();
+        let store = Arc::new(switch::open(&app.config.source_store, pool).unwrap());
+        let old = store.store_identity();
+        let prior = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO original_moves(move_id,source_identity,target_identity)
+            VALUES($1,'pg',$2)",
+        )
+        .bind(prior)
+        .bind(old)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO original_switches(move_id,source_backend,target_backend,phase,recovery_seconds,closed_at)
+            VALUES($1,'pg','file','active',3600,now())").bind(prior).execute(pool).await.unwrap();
+        sqlx::query("UPDATE original_write_gate SET active_store=$1")
+            .bind(old)
+            .execute(pool)
+            .await
+            .unwrap();
+        let hash = format!("{:x}", Sha256::digest(b"hello"));
+        for name in ["one", "two"] {
+            let key = SourceKey::new("demo", name, &hash).unwrap();
+            store.put(&key, "text/plain", b"hello").await.unwrap();
+            sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+                VALUES('demo',$1,$2,$3,'text/plain','file:original','file',5)")
+                .bind(key.source_id()).bind(name).bind(&hash).execute(pool).await.unwrap();
+        }
+        let attempt = |id| Catalog {
+            id,
+            pass: Uuid::new_v4(),
+            pool: pool.clone(),
+            copy: false,
+        };
+        let interrupted = attempt(Uuid::new_v4());
+        control(pool, Action::Pause(interrupted.id)).await.unwrap();
+        db::start(&interrupted, "lost-region", "file")
+            .await
+            .unwrap();
+        db::prepare(&interrupted, old, "lost-region", "file", None)
+            .await
+            .unwrap();
+        let items = interrupted
+            .page("source", &(String::new(), String::new()), "file")
+            .await
+            .unwrap();
+        let page = [(&items[0], "file:lost".to_owned())];
+        db::record_page(&interrupted, &page, "file", true)
+            .await
+            .unwrap();
+        let id = Uuid::new_v4();
+        let wrong = attempt(Uuid::new_v4());
+        let wrong_root = tempfile::tempdir().unwrap();
+        let empty = Arc::new(
+            switch::open(
+                &SourceStoreConfig::File {
+                    root: wrong_root.path().to_str().unwrap().to_owned(),
+                },
+                pool,
+            )
+            .unwrap(),
+        );
+        let mut failed = Plan::new(String::new(), 2);
+        failed.abandon = Some(interrupted.id);
+        assert_eq!(run_restore(&wrong, &empty, failed).await, Err(DIFFERENT));
+        let first = attempt(id);
+        db::abandon(&first, wrong.id, old, "file").await.unwrap();
+        assert!(db::record_page(&interrupted, &page, "file", true)
+            .await
+            .is_err());
+        assert!(
+            db::abandon(&attempt(Uuid::new_v4()), interrupted.id, old, "file")
+                .await
+                .is_err()
+        );
+        assert!(control(pool, Action::Resume(id)).await.is_err());
+        assert!(join(&app).await.is_err());
+        assert!(
+            db::abandon(&wrong, interrupted.id, empty.store_identity(), "file")
+                .await
+                .is_err()
+        );
+        let key = SourceKey::new("demo", "one", &hash).unwrap();
+        assert!(db::unavailable(pool, "demo", "source", &key.source_id())
+            .await
+            .is_err());
+        assert!(db::unavailable(pool, "demo", "evidence", "example")
+            .await
+            .is_err());
+        let guarded = munarium_store_pg::source_retention::GuardedSources::new(
+            pool.clone(),
+            app.source_store().clone(),
+        );
+        assert!(guarded.get(&key).await.is_err());
+        assert!(guarded.put(&key, "text/plain", b"hello").await.is_err());
+        db::prepare(&first, old, old, "file", None).await.unwrap();
+        db::record_page(
+            &first,
+            &[(&items[0], "file:partial".to_owned())],
+            "file",
+            false,
+        )
+        .await
+        .unwrap();
+        // Simulate losing the client after one committed recovery page.
+        for _ in 0..2 {
+            let mut plan = Plan::new(String::new(), 2);
+            plan.abandon = Some(wrong.id);
+            run_restore(&attempt(id), &store, plan).await.unwrap();
+        }
+        assert_eq!(control(pool, Action::Status).await.unwrap().0, Some(id));
+        assert_eq!(
+            db::abandoned_targets(pool).await.unwrap(),
+            vec![(interrupted.id, wrong.id, "lost-region".to_owned(), 1)]
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM sources
+            WHERE tenant_id='demo' AND blob_uri IN ('file:original','file:partial','file:lost')"
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            0
+        );
+        control(pool, Action::Resume(id)).await.unwrap();
+        join(&app).await.unwrap();
+        assert_eq!(guarded.get(&key).await.unwrap(), b"hello");
+        sign_off(&app).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn abandon_checks_unreferenced_bytes_and_authorized_deletes() {
+        let (_db, mut config) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        config.source_store = SourceStoreConfig::Pg;
+        let app = AppState::new(config).await.unwrap();
+        let pool = app.pg_pool().unwrap();
+        let store = Arc::new(switch::open(&SourceStoreConfig::Pg, pool).unwrap());
+        let hash = format!("{:x}", Sha256::digest(b"extra"));
+        let key = SourceKey::new("demo", "stray", &hash).unwrap();
+        store.put(&key, "text/plain", b"extra").await.unwrap();
+        let mut m = crate::evidence_routes::tests::manifest(0, &[]);
+        m["tenant"] = "demo".into();
+        let digest = format!("{:x}", Sha256::digest(b"other"));
+        sqlx::query("INSERT INTO evidence_artifacts(tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,
+            artifact_hash,bytes_len,media_type,kind,access_level,blob_path)
+            VALUES('demo','removed','committed',$1,'removed','b',$2,5,'text/plain','table',0,'evidence/removed')")
+            .bind(m).bind(format!("sha256:{digest}")).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO original_delete_retries(tenant_id,evidence_id) VALUES('demo','removed')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let id = Uuid::new_v4();
+        let c = Catalog {
+            id,
+            pass: Uuid::new_v4(),
+            pool: pool.clone(),
+            copy: false,
+        };
+        let check = || async {
+            let mut plan = Plan::new(String::new(), 2);
+            plan.abandon = Some(id);
+            compare(&c, &store, None, "pg", &mut plan).await
+        };
+        check().await.unwrap();
+        assert_eq!(store.get(&key).await.unwrap(), b"extra");
+        sqlx::query("UPDATE evidence_artifacts SET legal_hold=true WHERE tenant_id='demo' AND evidence_id='removed'").execute(pool).await.unwrap();
+        assert_eq!(check().await, Err(DIFFERENT));
+        sqlx::query("UPDATE evidence_artifacts SET legal_hold=false WHERE tenant_id='demo' AND evidence_id='removed'").execute(pool).await.unwrap();
+        let zero_hash = format!("{:x}", Sha256::digest(b""));
+        let empty = SourceKey::new("demo", "empty", &zero_hash).unwrap();
+        store.put(&empty, "text/plain", b"").await.unwrap();
+        let zero = SourceKey::new("demo", "denied-empty", &zero_hash).unwrap();
+        store.put(&zero, "text/plain", b"").await.unwrap();
+        sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+            VALUES('demo',$1,'denied-empty',$2,'text/plain','pg:original','pg',0)")
+            .bind(zero.source_id()).bind(&zero_hash).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO source_retention(tenant_id,source_id,path,denied) VALUES('demo',$1,'denied-empty',true)")
+            .bind(zero.source_id()).execute(pool).await.unwrap();
+        check().await.unwrap();
+        for (name, denied) in [("readable", false), ("denied", true)] {
+            let other = SourceKey::new("demo", name, &hash).unwrap();
+            store.put(&other, "text/plain", b"extra").await.unwrap();
+            sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+                VALUES('demo',$1,$2,$3,'text/plain','pg:original','pg',5)")
+                .bind(other.source_id()).bind(name).bind(&hash).execute(pool).await.unwrap();
+            if denied {
+                sqlx::query("INSERT INTO source_retention(tenant_id,source_id,path,denied) VALUES('demo',$1,$2,true)")
+                    .bind(other.source_id()).bind(name).execute(pool).await.unwrap();
+            }
+            assert_eq!(
+                db::referenced(&c, std::slice::from_ref(&key))
+                    .await
+                    .unwrap(),
+                vec![(key.blob_name(), denied, true)]
+            );
+            if denied {
+                assert_eq!(check().await, Err(DIFFERENT));
+            } else {
+                check().await.unwrap();
+                let mut held = Plan::new("operator".into(), 2);
+                held.abandon = Some(id);
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("holds.tsv");
+                std::fs::write(&file, format!("demo\tsource\t{}\n", other.source_id())).unwrap();
+                held.read(file.to_str().unwrap(), true).unwrap();
+                assert_eq!(
+                    compare(&c, &store, None, "pg", &mut held).await,
+                    Err(DIFFERENT)
+                );
+            }
+        }
+        let empty = SourceKey::new("demo", "empty", "").unwrap();
+
+        sqlx::query(
+            "INSERT INTO source_retention(tenant_id,source_id,path,denied,cleanup_state)
+            VALUES('demo',$1,'empty',true,'completed')",
+        )
+        .bind(empty.source_id())
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            db::referenced(&c, std::slice::from_ref(&empty))
+                .await
+                .unwrap(),
+            vec![(empty.blob_name(), true, false)]
+        );
+        assert_eq!(check().await, Err(DIFFERENT));
+        assert_eq!(store.get(&key).await.unwrap(), b"extra");
     }
 }
