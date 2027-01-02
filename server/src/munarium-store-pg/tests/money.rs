@@ -280,24 +280,31 @@ async fn money_upgrade_preserves_legacy_records_and_report_boundaries() {
         return;
     };
     let admin = sqlx::PgPool::connect(&url).await.unwrap();
-    // Unique test-owned schema; never reset the supplied database's schema.
-    let schema = format!("money_upgrade_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    // A database of its own: never reset the supplied one. In a schema beside
+    // its installation, the migrations would find the installation's indexes.
+    let name = format!("money_upgrade_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
         .execute(&admin)
         .await
         .unwrap();
-    let search = format!("SET search_path TO {schema},public");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .after_connect(move |c, _| {
-            let sql = search.clone();
-            Box::pin(async move {
-                sqlx::query(&sql).execute(c).await?;
-                Ok(())
-            })
-        })
-        .connect(&url)
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .database(&name);
+    let tasks = tokio::task::LocalSet::new();
+    let result = tasks
+        .run_until(async { tokio::task::spawn_local(upgrade_money(options)).await })
+        .await;
+    // Only the database created above belongs to this test.
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
         .await
         .unwrap();
+    result.unwrap();
+}
+
+async fn upgrade_money(options: sqlx::postgres::PgConnectOptions) {
+    let pool = sqlx::PgPool::connect_with(options).await.unwrap();
     let migrations = sqlx::migrate!("./migrations");
     let old = sqlx::migrate::Migrator {
         migrations: std::borrow::Cow::Owned(
@@ -357,11 +364,6 @@ async fn money_upgrade_preserves_legacy_records_and_report_boundaries() {
         .unwrap();
     assert!(store.report("legacy", from, to).await.is_err());
     pool.close().await;
-    // Only the schema created above belongs to this test.
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
 }
 
 /// Many calls of one tenant start at once. None of them waits for another or
