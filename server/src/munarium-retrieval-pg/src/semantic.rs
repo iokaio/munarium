@@ -22,6 +22,7 @@ use std::collections::HashMap;
 
 use munarium_core::retrieval::{IndexVersion, PreparedSearchQuery, SearchResult};
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::search_deadline::reader;
 use pgvector::Vector;
 use sqlx::Row;
 
@@ -167,7 +168,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(index_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         Ok(row.and_then(|r| {
@@ -185,7 +186,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?
         .flatten();
@@ -516,7 +517,7 @@ impl PgRetrieval {
             if let Some(filter) = sources {
                 statement = statement.bind(&filter.0);
             }
-            statement.fetch_all(&self.pool).await
+            statement.fetch_all(&mut *reader(&self.pool).await?).await
         };
         // Without a filter the nearest vectors are chosen first, and then each
         // one's passage is read by its key. That costs about half as much as

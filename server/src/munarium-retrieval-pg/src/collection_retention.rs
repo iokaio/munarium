@@ -119,7 +119,7 @@ impl PgRetrieval {
         version: &str,
     ) -> Result<()> {
         source_retention::assert_collection_version(
-            self.pool(),
+            &mut *self.reader().await?,
             &self.tenant_id,
             collection,
             version,

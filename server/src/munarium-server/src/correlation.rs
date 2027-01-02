@@ -2,6 +2,7 @@
 //! Start correlation before admission, including the ops and console routers.
 use axum::{extract::Request, middleware::Next, response::Response};
 use munarium_providers::request_context::{self, Context};
+use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 pub(crate) fn incoming(headers: &axum::http::HeaderMap) -> Context {
@@ -71,9 +72,19 @@ where
     fn call(&mut self, mut req: axum::http::Request<B>) -> Self::Future {
         let context = incoming(req.headers());
         context.write(req.headers_mut());
+        let deadline = grpc_timeout(req.headers()).and_then(|t| Instant::now().checked_add(t));
         let call = self.0.call(req);
         Box::pin(async move {
             let run = request_context::scope(context.clone(), call.instrument(span(&context)));
+            let run = async move {
+                match deadline {
+                    // The caller's deadline ends the search statements too.
+                    Some(deadline) => {
+                        munarium_store_pg::search_deadline::within(deadline, run).await
+                    }
+                    None => run.await,
+                }
+            };
             let (response, notices) = crate::limit_notice::scope(run).await;
             let mut response = response?;
             crate::limit_notice::write(response.headers_mut(), notices);
@@ -82,6 +93,25 @@ where
                 link.trace_id=context.link.as_deref()},"RPC dispatched");
             Ok(response)
         })
+    }
+}
+
+/// The deadline that a gRPC caller sent: up to eight digits and a unit.
+fn grpc_timeout(headers: &axum::http::HeaderMap) -> Option<Duration> {
+    let value = headers.get("grpc-timeout")?.to_str().ok()?;
+    let (digits, unit) = value.split_at_checked(value.len().checked_sub(1)?)?;
+    if digits.is_empty() || digits.len() > 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number: u64 = digits.parse().ok()?;
+    match unit {
+        "H" => Some(Duration::from_secs(number * 3600)),
+        "M" => Some(Duration::from_secs(number * 60)),
+        "S" => Some(Duration::from_secs(number)),
+        "m" => Some(Duration::from_millis(number)),
+        "u" => Some(Duration::from_micros(number)),
+        "n" => Some(Duration::from_nanos(number)),
+        _ => None,
     }
 }
 
@@ -99,4 +129,24 @@ pub(crate) fn configure() -> Result<(), &'static str> {
 
 pub(crate) fn trust_inbound() -> bool {
     TRUST.get().copied().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grpc_caller_deadline_is_read_with_its_unit() {
+        let read = |value: &str| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("grpc-timeout", value.parse().unwrap());
+            grpc_timeout(&headers)
+        };
+        assert_eq!(read("5S"), Some(Duration::from_secs(5)));
+        assert_eq!(read("250m"), Some(Duration::from_millis(250)));
+        assert_eq!(read("1M"), Some(Duration::from_secs(60)));
+        for refused in ["", "S", "-1S", "123456789S", "5x"] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+    }
 }

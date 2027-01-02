@@ -65,6 +65,7 @@ pub mod decisions;
 pub mod direct;
 pub mod export;
 mod extraction_cache;
+mod fill;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
 pub mod in_parts;
@@ -100,6 +101,16 @@ pub const EXACT_CHUNKER_VERSION: &str = munarium_shapes::EXACT_SPAN_CHUNKER;
 pub const REUSE_RECIPE_VERSION: &str = "reuse@1";
 pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
+
+/// The connection for a statement of a search; see
+/// [`munarium_store_pg::search_deadline`].
+impl PgRetrieval {
+    pub(crate) async fn reader(&self) -> Result<munarium_store_pg::search_deadline::Reader> {
+        munarium_store_pg::search_deadline::reader(&self.pool)
+            .await
+            .map_err(storage_err)
+    }
+}
 
 pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
     munarium_store_pg::source_retention::storage_or_denied(e)
@@ -582,8 +593,13 @@ impl PgRetrieval {
     }
 
     pub async fn assert_scope_readable(&self, kind: &str, id: &str) -> Result<()> {
-        munarium_store_pg::source_retention::assert_scope(&self.pool, &self.tenant_id, kind, id)
-            .await
+        munarium_store_pg::source_retention::assert_scope(
+            &mut *self.reader().await?,
+            &self.tenant_id,
+            kind,
+            id,
+        )
+        .await
     }
 
     /// The extractor-set version, which joins the index identity so an
@@ -1267,7 +1283,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(source_ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         Ok(rows.into_iter().collect())
@@ -1695,7 +1711,7 @@ impl PgRetrieval {
             )
             .bind(&self.tenant_id)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?,
             // Legacy shape-scoped resolution: the collection-scoped active
@@ -1708,7 +1724,7 @@ impl PgRetrieval {
             )
             .bind(&self.tenant_id)
             .bind(shape_ref)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?,
         };
@@ -1747,7 +1763,7 @@ impl PgRetrieval {
         .bind(&index_id)
         .bind(&q.query)
         .bind(candidate_n)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
 
@@ -1763,7 +1779,7 @@ impl PgRetrieval {
         .bind(&index_id)
         .bind(&qvec)
         .bind(candidate_n)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
 

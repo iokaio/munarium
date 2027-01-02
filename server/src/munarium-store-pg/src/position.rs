@@ -25,7 +25,11 @@ use std::{
 };
 use uuid::Uuid;
 
-const ATTEMPT: Duration = Duration::from_millis(250);
+/// The longest that a read on a standby may take.
+pub const ATTEMPT: Duration = Duration::from_millis(250);
+/// The cap that `attempt` puts on each statement. One that was sent at the end
+/// of an attempt runs on for up to this long.
+pub const STATEMENT_CAP: Duration = Duration::from_millis(200);
 const PAUSE: Duration = Duration::from_secs(1);
 
 /// Uncorrelated subquery, evaluated under the decision snapshot. The

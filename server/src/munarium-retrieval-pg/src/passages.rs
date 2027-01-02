@@ -73,7 +73,7 @@ impl Passages<'_> {
         .bind(&self.pg.tenant_id)
         .bind(self.version)
         .bind(self.collection)
-        .fetch_one(self.pg.pool())
+        .fetch_one(&mut *self.pg.reader().await?)
         .await
         .map_err(storage_err)
     }
@@ -220,7 +220,7 @@ impl Passages<'_> {
             .bind(&self.pg.tenant_id)
             .bind(self.version)
             .bind(ids)
-            .fetch_all(self.pg.pool())
+            .fetch_all(&mut *self.pg.reader().await?)
             .await
             .map_err(storage_err);
         }
@@ -235,7 +235,7 @@ impl Passages<'_> {
         .bind(self.collection)
         .bind(self.version)
         .bind(ids)
-        .fetch_all(self.pg.pool())
+        .fetch_all(&mut *self.pg.reader().await?)
         .await
         .map_err(storage_err)
     }

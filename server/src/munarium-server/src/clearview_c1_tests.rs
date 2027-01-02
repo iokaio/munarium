@@ -734,6 +734,8 @@ fn withholding_follows_the_missing_member_and_only_it() {
             munarium_store_pg::source_retention::DENIED_PREFIX
         )),
         KernelError::Provider("x".into()),
+        // A search statement that ran out of the request's time.
+        munarium_store_pg::search_deadline::refused(),
     ] {
         assert_eq!(member_unavailable_reason(&fatal), None, "{fatal:?}");
     }

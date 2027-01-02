@@ -10,6 +10,7 @@
 //! of the documents in a result run after the data and are not part of this.
 use crate::{collections::row_to_info, storage_err, PgRetrieval};
 use munarium_core::{retrieval::CollectionInfo, KernelError, Result};
+use munarium_store_pg::search_deadline::reader;
 use sqlx::Row;
 
 /// What one search asks for. `token` is the identifier to look up, `None` when
@@ -196,7 +197,7 @@ impl PgRetrieval {
                 .bind(ask.token)
                 .bind(ask.references)
                 .bind(ask.pin)
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *reader(&self.pool).await?)
                 .await
         };
         let (rows, position) = if let Some(reads) = self.replicas.as_ref().filter(|r| r.enabled()) {

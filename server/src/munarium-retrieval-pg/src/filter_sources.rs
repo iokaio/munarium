@@ -189,7 +189,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection)
         .bind(version)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         if legacy && !media.is_empty() {
@@ -213,7 +213,7 @@ impl PgRetrieval {
             .bind(&self.tenant_id)
             .bind(collection)
             .bind(version)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?;
             if !has_path {
@@ -243,7 +243,7 @@ impl PgRetrieval {
             .bind(collection)
             .bind(version)
             .bind(&filter.0)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.reader().await?)
             .await
             .map_err(storage_err)
     }

@@ -559,7 +559,7 @@ impl PgRetrieval {
         .bind(index)
         .bind(ids)
         .bind(sources)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         let by_id: HashMap<String, (String, Value)> = rows
@@ -594,7 +594,7 @@ impl PgRetrieval {
             self.passages(collection, index).source_hashes(ids).await?
         } else {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM index_chunks WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=ANY($3)")
-                .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(self.pool()).await.map_err(storage_err)?
+                .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(&mut *self.reader().await?).await.map_err(storage_err)?
         };
         let mut hashes = HashMap::new();
         for (id, hash) in rows {

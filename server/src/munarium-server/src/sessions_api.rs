@@ -639,6 +639,9 @@ fn member_unavailable_reason(error: &KernelError) -> Option<&'static str> {
         KernelError::NotFound { .. } => Some("no_active_index"),
         KernelError::DatastoreUnavailable(_) => Some("engine_unavailable"),
         KernelError::Storage(_) => Some("search_failed"),
+        // A search statement that ran out of the request's time fails the
+        // whole read: a partial answer must not stand in for it.
+        e if munarium_store_pg::search_deadline::is_refused(e) => None,
         // ClearView I1: an enrolled member whose required inference stage
         // could not run is unavailable to an explicit-policy read; it never
         // contributes an unapproved fallback.
@@ -820,7 +823,7 @@ async fn search_collections_bounded(
         let collection_id = info.id.clone();
         let index = decided.and_then(|d| d.index(&collection_id));
         let semaphore = semaphore.clone();
-        tasks.spawn(munarium_providers::request_context::inherit(async move {
+        let search = munarium_store_pg::search_deadline::inherit(async move {
             let _permit = semaphore.acquire_owned().await;
             // Timed per collection so shadow comparisons can report the
             // reference's real latency rather than a fan-out average.
@@ -839,7 +842,8 @@ async fn search_collections_bounded(
                 }
             };
             (position, result.map(|(r, _)| r), started.elapsed())
-        }));
+        });
+        tasks.spawn(munarium_providers::request_context::inherit(search));
     }
     let mut slots: Vec<Option<(Result<SearchResult>, std::time::Duration)>> =
         (0..infos.len()).map(|_| None).collect();
@@ -2741,49 +2745,51 @@ pub async fn turn_stream(
 
     let state2 = state.clone();
     tokio::spawn(munarium_providers::request_context::inherit(
-        crate::interactions::client::inherit(async move {
-            let result =
-                op_turn_covered(&state2, &access, &id, decided, req, Some(progress_tx)).await;
-            // progress_tx was moved into op_turn and is dropped by now, so the
-            // forwarder drains and exits — awaiting it keeps the terminal event
-            // strictly AFTER every progress event.
-            let _ = forwarder.await;
-            let event = match result {
-                Ok((resp, meta)) => {
-                    let (event, data) = done_event_data(&resp);
-                    outcome_w.publish(crate::middleware::StreamOutcome {
-                        meta,
-                        status: Some(if event == "done" { 200 } else { 500 }),
-                    });
-                    Event::default().event(event).data(data)
-                }
-                Err(e) => {
-                    let (status, problem) = match &e {
-                        ApiError::Mesh(m) => crate::error::to_problem(m),
-                        ApiError::Custom(c) => c.to_problem(),
-                    };
-                    // The session is known even when the turn failed before attribution.
-                    outcome_w.publish(crate::middleware::StreamOutcome {
-                        meta: crate::interactions::InteractionMeta {
-                            session_id: Some(session_for_meta.clone()),
-                            ..Default::default()
-                        },
-                        status: Some(if crate::interactions::client::cancelled() {
-                            499
-                        } else {
-                            status.as_u16()
-                        }),
-                    });
-                    Event::default()
-                        .event("error")
-                        .data(problem_event_data(&problem))
-                }
-            };
-            // The slot is filled BEFORE the terminal event is sent, so by the
-            // time the body wrapper sees end-of-stream the outcome is there.
-            let _ = tx.send(event);
-            // tx drops here, ending the SSE stream.
-        }),
+        munarium_store_pg::search_deadline::inherit(crate::interactions::client::inherit(
+            async move {
+                let result =
+                    op_turn_covered(&state2, &access, &id, decided, req, Some(progress_tx)).await;
+                // progress_tx was moved into op_turn and is dropped by now, so the
+                // forwarder drains and exits — awaiting it keeps the terminal event
+                // strictly AFTER every progress event.
+                let _ = forwarder.await;
+                let event = match result {
+                    Ok((resp, meta)) => {
+                        let (event, data) = done_event_data(&resp);
+                        outcome_w.publish(crate::middleware::StreamOutcome {
+                            meta,
+                            status: Some(if event == "done" { 200 } else { 500 }),
+                        });
+                        Event::default().event(event).data(data)
+                    }
+                    Err(e) => {
+                        let (status, problem) = match &e {
+                            ApiError::Mesh(m) => crate::error::to_problem(m),
+                            ApiError::Custom(c) => c.to_problem(),
+                        };
+                        // The session is known even when the turn failed before attribution.
+                        outcome_w.publish(crate::middleware::StreamOutcome {
+                            meta: crate::interactions::InteractionMeta {
+                                session_id: Some(session_for_meta.clone()),
+                                ..Default::default()
+                            },
+                            status: Some(if crate::interactions::client::cancelled() {
+                                499
+                            } else {
+                                status.as_u16()
+                            }),
+                        });
+                        Event::default()
+                            .event("error")
+                            .data(problem_event_data(&problem))
+                    }
+                };
+                // The slot is filled BEFORE the terminal event is sent, so by the
+                // time the body wrapper sees end-of-stream the outcome is there.
+                let _ = tx.send(event);
+                // tx drops here, ending the SSE stream.
+            },
+        )),
     ));
 
     let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx)

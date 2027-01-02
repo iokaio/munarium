@@ -1914,7 +1914,11 @@ async fn execute(
         .filter(|_| !matches!(plan.action, Action::Audit(_)))
         .and_then(Value::as_str)
         .map(String::from);
-    let dispatch = dispatch_action(service, caller, invocation_id, plan, args, &mut session);
+    // A search statement of the tool ends with the call.
+    let dispatch = munarium_store_pg::search_deadline::within(
+        deadline.into_std(),
+        dispatch_action(service, caller, invocation_id, plan, args, &mut session),
+    );
     let execution = tokio::time::timeout_at(deadline, dispatch);
     let outcome = if spec.read_only && !spec.paid {
         crate::interactions::client::read(execution)

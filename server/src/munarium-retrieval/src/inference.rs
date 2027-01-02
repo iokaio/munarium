@@ -37,11 +37,12 @@ use munarium_core::inference::{
     InferenceEndpoint, InferenceFailure, RerankCall, Stage, StagePolicy,
 };
 use munarium_core::retrieval::{PreparedSearchQuery, SearchHit, SearchResult};
-use munarium_core::Result;
+use munarium_core::{KernelError, Result};
 
 use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
 use crate::decisions::IndexDecision;
 use munarium_retrieval_pg::semantic::{SemanticQuery, SemanticSpace};
+use munarium_store_pg::search_deadline as limit;
 
 /// Whether a read is one collection's own result or one member of a fan-out
 /// whose results are merged afterwards.
@@ -588,7 +589,16 @@ impl crate::Retrieval {
         };
         let Some(filter) = filter else {
             return self
-                .search_scoped(collection, prepared, pin, kind, read, None, Some(decided))
+                .search_scoped(
+                    collection,
+                    prepared,
+                    pin,
+                    kind,
+                    read,
+                    None,
+                    Some(decided),
+                    None,
+                )
                 .await;
         };
         let (version, _, _) = decided.resolve()?;
@@ -615,20 +625,25 @@ impl crate::Retrieval {
         filter: &DocumentFilter,
         decided: Option<&IndexDecision>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
-        let sources = self
-            .pg
-            .source_filter(
-                collection,
-                version,
-                &filter.prefixes,
-                &filter.media_types,
-                filter
-                    .publication
-                    .as_ref()
-                    .map(|(id, hash)| (id.as_str(), hash.as_str())),
-                filter.dates.as_ref(),
-            )
-            .await?;
+        let (plan, deadline) = self.planned(collection, read).await?;
+        let sources = self.pg.source_filter(
+            collection,
+            version,
+            &filter.prefixes,
+            &filter.media_types,
+            filter
+                .publication
+                .as_ref()
+                .map(|(id, hash)| (id.as_str(), hash.as_str())),
+            filter.dates.as_ref(),
+        );
+        let sources = match &plan {
+            Some(plan) => match limit::within(deadline, sources).await {
+                Ok(sources) => sources,
+                Err(error) => return Err(self.out_of_time(plan, collection, error).await),
+            },
+            None => sources.await?,
+        };
         self.search_scoped(
             collection,
             prepared,
@@ -637,6 +652,7 @@ impl crate::Retrieval {
             read,
             Some(&sources),
             decided,
+            Some((plan, deadline)),
         )
         .await
     }
@@ -724,6 +740,7 @@ impl crate::Retrieval {
             read,
             None,
             None,
+            None,
         )
         .await
     }
@@ -747,6 +764,61 @@ impl crate::Retrieval {
         }
     }
 
+    /// The plan of a collection and the deadline of its read. A fan-out member
+    /// keeps what its read prepared, so the post-merge stage uses the same
+    /// binding revision.
+    async fn planned(
+        &self,
+        collection_id: &str,
+        read: Option<&FanOutRead>,
+    ) -> Result<(Option<CollectionPlan>, Instant)> {
+        if let Some(member) = read.and_then(|r| r.member(collection_id)) {
+            return Ok((member.plan, member.deadline));
+        }
+        let caller = self.caller.as_deref().unwrap_or("unattributed");
+        let plan = match &self.governor {
+            Some(governor) => governor.plan(collection_id, caller).await?,
+            None => None,
+        };
+        let deadline = Instant::now() + plan.as_ref().map(|p| p.timeout).unwrap_or_default();
+        if let Some(read) = read {
+            read.remember(collection_id, plan.clone(), deadline);
+        }
+        Ok((plan, deadline))
+    }
+
+    /// A search statement that met the plan's deadline is recorded against the
+    /// collection's stage. The refusal stays the one of the statement, under
+    /// `prefer` too: there is nothing to answer with, and no read of several
+    /// collections may turn it into a gap.
+    async fn out_of_time(
+        &self,
+        plan: &CollectionPlan,
+        collection_id: &str,
+        error: KernelError,
+    ) -> KernelError {
+        if !limit::is_refused(&error) {
+            return error;
+        }
+        let (stage, policy) = match (&plan.embedding, &plan.rerank) {
+            (Some(stage), _) => (Stage::Embedding, stage.policy),
+            (None, Some(stage)) => (Stage::Reranking, stage.policy),
+            (None, None) => return error,
+        };
+        let failure = failed(FailureKind::DeadlineExceeded, "deadline");
+        plan.recorder
+            .stage_event(StageEvent {
+                collection_id: collection_id.to_string(),
+                stage,
+                policy,
+                policy_revision: plan.policy_revision,
+                outcome: "refused",
+                failure,
+            })
+            .await;
+        error
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn search_scoped(
         &self,
@@ -757,35 +829,55 @@ impl crate::Retrieval {
         read: Option<&FanOutRead>,
         sources: Option<&munarium_retrieval_pg::SourceFilter>,
         decided: Option<&IndexDecision>,
+        planned: Option<(Option<CollectionPlan>, Instant)>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
-        let caller = self.caller.as_deref().unwrap_or("unattributed");
-        // A fan-out member keeps the plan (and the deadline) its read
-        // prepared, so the post-merge stage uses the same binding revision.
-        let (plan, deadline) = match read.and_then(|r| r.member(collection_id)) {
-            Some(member) => (member.plan, member.deadline),
-            None => {
-                let plan = match &self.governor {
-                    Some(governor) => governor.plan(collection_id, caller).await?,
-                    None => None,
-                };
-                let deadline =
-                    Instant::now() + plan.as_ref().map(|p| p.timeout).unwrap_or_default();
-                if let Some(read) = read {
-                    read.remember(collection_id, plan.clone(), deadline);
-                }
-                (plan, deadline)
-            }
+        let (plan, deadline) = match planned {
+            Some(planned) => planned,
+            None => self.planned(collection_id, read).await?,
         };
         let Some(plan) = plan else {
             return self
                 .dispatch_documents(collection_id, prepared, index_version, sources, decided)
                 .await;
         };
+        let searched = Box::pin(self.search_planned(
+            collection_id,
+            prepared,
+            index_version,
+            kind,
+            read,
+            sources,
+            decided,
+            &plan,
+            deadline,
+        ))
+        .await;
+        match searched {
+            Err(error) => Err(self.out_of_time(&plan, collection_id, error).await),
+            searched => searched,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_planned(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+        kind: ReadKind,
+        read: Option<&FanOutRead>,
+        sources: Option<&munarium_retrieval_pg::SourceFilter>,
+        decided: Option<&IndexDecision>,
+        plan: &CollectionPlan,
+        deadline: Instant,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
         let revision = plan.policy_revision;
-        let (index_id, watermark) = self
-            .decided_version(collection_id, index_version, decided)
-            .await?;
-        let semantic = self.pg.semantic_identity(&index_id).await?;
+        let (index_id, watermark) = limit::within(
+            deadline,
+            self.decided_version(collection_id, index_version, decided),
+        )
+        .await?;
+        let semantic = limit::within(deadline, self.pg.semantic_identity(&index_id)).await?;
         let mut stages = Vec::new();
 
         let (mut result, mut execution) = match semantic {
@@ -800,8 +892,17 @@ impl crate::Retrieval {
                         "hash_index",
                     ));
                 }
-                self.dispatch_documents(collection_id, prepared, Some(&index_id), sources, None)
-                    .await?
+                limit::within(
+                    deadline,
+                    self.dispatch_documents(
+                        collection_id,
+                        prepared,
+                        Some(&index_id),
+                        sources,
+                        None,
+                    ),
+                )
+                .await?
             }
             Some((identity, dims)) => {
                 let policy = plan
@@ -872,8 +973,9 @@ impl crate::Retrieval {
                             Some(plane) => {
                                 let mut learned = prepared.clone();
                                 learned.embedding = Some(query.vector.into());
-                                let (result, work) = plane
-                                    .search_in(
+                                let (result, work) = limit::within(
+                                    deadline,
+                                    plane.search_in(
                                         &self.pg,
                                         ("collection", collection_id),
                                         &index_id,
@@ -881,21 +983,23 @@ impl crate::Retrieval {
                                         &Arc::new(learned),
                                         sources,
                                         Some((&identity, dims)),
-                                    )
-                                    .await?;
+                                    ),
+                                )
+                                .await?;
                                 (result, crate::SearchExecution::datastore(&work))
                             }
                             None => {
-                                let result = self
-                                    .pg
-                                    .search_restricted(
+                                let result = limit::within(
+                                    deadline,
+                                    self.pg.search_restricted(
                                         collection_id,
                                         prepared,
                                         &index_id,
                                         Some(&query),
                                         sources,
-                                    )
-                                    .await?;
+                                    ),
+                                )
+                                .await?;
                                 (result, crate::SearchExecution::postgres(prepared))
                             }
                         };
@@ -916,7 +1020,7 @@ impl crate::Retrieval {
                     }
                     Err(failure) => {
                         self.stage_not_applied(
-                            &plan,
+                            plan,
                             collection_id,
                             Stage::Embedding,
                             policy,
@@ -927,10 +1031,15 @@ impl crate::Retrieval {
                         // same index. The vector leg is absent, not faked.
                         let mut lexical = prepared.clone();
                         lexical.embedding = None;
+                        // The endpoint may have used the whole deadline. This
+                        // search has the binding's timeout once more; a shorter
+                        // deadline of the request itself still applies.
+                        let until = Instant::now() + plan.timeout;
                         let (result, execution) = match plane {
                             Some(plane) => {
-                                let (result, work) = plane
-                                    .search_in(
+                                let (result, work) = limit::within(
+                                    until,
+                                    plane.search_in(
                                         &self.pg,
                                         ("collection", collection_id),
                                         &index_id,
@@ -938,21 +1047,23 @@ impl crate::Retrieval {
                                         &Arc::new(lexical),
                                         sources,
                                         None,
-                                    )
-                                    .await?;
+                                    ),
+                                )
+                                .await?;
                                 (result, crate::SearchExecution::datastore(&work))
                             }
                             None => {
-                                let result = self
-                                    .pg
-                                    .search_restricted(
+                                let result = limit::within(
+                                    until,
+                                    self.pg.search_restricted(
                                         collection_id,
                                         &lexical,
                                         &index_id,
                                         None,
                                         sources,
-                                    )
-                                    .await?;
+                                    ),
+                                )
+                                .await?;
                                 (result, crate::SearchExecution::postgres(&lexical))
                             }
                         };
@@ -1036,7 +1147,7 @@ impl crate::Retrieval {
                     }
                     Err(failure) => {
                         self.stage_not_applied(
-                            &plan,
+                            plan,
                             collection_id,
                             Stage::Reranking,
                             stage.policy,
@@ -1063,7 +1174,7 @@ impl crate::Retrieval {
 
         // Shadow requests cannot represent a source restriction.
         if sources.is_none() {
-            self.spawn_shadow(&plan, collection_id, prepared, &result, kind, reranked);
+            self.spawn_shadow(plan, collection_id, prepared, &result, kind, reranked);
         }
         if let Some(read) = read {
             read.served(collection_id, &result.envelope.index_version);
@@ -1786,10 +1897,13 @@ impl crate::Retrieval {
             let Ok(endpoint) = &stage.endpoint else {
                 continue;
             };
-            let Ok((index_id, _)) = self.pg.resolve_index_version(collection_id, pin).await else {
+            let resolved = self.pg.resolve_index_version(collection_id, pin);
+            let Ok((index_id, _)) = limit::within(member.deadline, resolved).await else {
                 continue;
             };
-            let Ok(Some((identity, dims))) = self.pg.semantic_identity(&index_id).await else {
+            let identified = self.pg.semantic_identity(&index_id);
+            let Ok(Some((identity, dims))) = limit::within(member.deadline, identified).await
+            else {
                 continue;
             };
             // Nothing is sent for a collection whose search will refuse it.

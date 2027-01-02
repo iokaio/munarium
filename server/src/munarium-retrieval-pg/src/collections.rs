@@ -25,7 +25,9 @@ use munarium_core::retrieval::{
     QueryEmbedder, QueryExpansionRule, SearchHit, SearchParams, SearchResult,
 };
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::position::{ATTEMPT as STANDBY_ATTEMPT, STATEMENT_CAP as STANDBY_STATEMENT};
 use munarium_store_pg::run_leases::RunLease;
+use munarium_store_pg::search_deadline::reader;
 use pgvector::Vector;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashSet;
@@ -1608,7 +1610,7 @@ impl PgRetrieval {
             .bind(&self.tenant_id)
             .bind(collection_id),
         }
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         let Some(resolved) = row.as_ref().and_then(SearchedVersion::from_row) else {
@@ -1658,7 +1660,10 @@ impl PgRetrieval {
         iterative: &str,
     ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
         let ef_search = candidates.clamp(40, 1000).to_string();
-        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        let since = std::time::Instant::now();
+        let mut tx = munarium_store_pg::search_deadline::begin(&self.pool)
+            .await
+            .map_err(storage_err)?;
         if sqlx::query(
             "SELECT set_config('hnsw.ef_search', $1, true),
                     set_config($2, 'relaxed_order', true)",
@@ -1670,13 +1675,18 @@ impl PgRetrieval {
         .is_err()
         {
             tx.rollback().await.map_err(storage_err)?;
-            tx = self.pool.begin().await.map_err(storage_err)?;
+            tx = munarium_store_pg::search_deadline::begin(&self.pool)
+                .await
+                .map_err(storage_err)?;
             sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
                 .bind(&ef_search)
                 .execute(&mut *tx)
                 .await
                 .map_err(storage_err)?;
         }
+        munarium_store_pg::search_deadline::again(&mut tx, since)
+            .await
+            .map_err(storage_err)?;
         Ok(tx)
     }
 
@@ -1840,7 +1850,14 @@ impl PgRetrieval {
         };
         let candidate = match (&self.replicas, decided.and_then(|d| d.position.as_ref())) {
             (Some(reads), Some(position))
-                if prepared.lexical.is_some() && semantic.is_none() && sources.is_none() =>
+                if prepared.lexical.is_some()
+                    && semantic.is_none()
+                    && sources.is_none()
+                    // The standby limits its statements itself: all of them
+                    // are over within this time.
+                    && munarium_store_pg::search_deadline::left_at_least(
+                        STANDBY_ATTEMPT + STANDBY_STATEMENT,
+                    ) =>
             {
                 reads.fetch(position, word_query()).await
             }
@@ -1849,7 +1866,7 @@ impl PgRetrieval {
         let lexical = match candidate {
             Some(rows) => rows,
             None => word_query()
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.reader().await?)
                 .await
                 .map_err(storage_err)?,
         };
@@ -1902,7 +1919,9 @@ impl PgRetrieval {
                     // The expression prevents use of the partition-wide HNSW
                     // graph. Break ties before LIMIT so replay selects the same
                     // candidate set even when adjacent versions change.
-                    let tx = self.pool.begin().await.map_err(storage_err)?;
+                    let tx = munarium_store_pg::search_deadline::begin(&self.pool)
+                        .await
+                        .map_err(storage_err)?;
                     (tx, "(c.embedding <=> $4) + 0, c.chunk_id")
                 } else {
                     let tx = self
@@ -2005,7 +2024,7 @@ impl PgRetrieval {
         }
         let printed: String = sqlx::query_scalar("SELECT plainto_tsquery('english', $1)::text")
             .bind(lexical_text(text).as_ref())
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.reader().await?)
             .await
             .map_err(storage_err)?;
         Ok(tsquery_lexemes(&printed)
@@ -2041,7 +2060,7 @@ impl PgRetrieval {
             .bind(col)
             .bind(idx)
             .bind(fraction)
-            .fetch_all(&pool)
+            .fetch_all(&mut *reader(&pool).await.map_err(storage_err)?)
             .await
             .map_err(storage_err)
         };
@@ -2053,8 +2072,15 @@ impl PgRetrieval {
         )
         .await?;
         if !rows.iter().any(|lexeme| lexeme.is_empty()) {
-            self.record_lexeme_frequency(collection_id, index_id)
-                .await?;
+            let (pg, collection, index) = (
+                self.clone(),
+                collection_id.to_string(),
+                index_id.to_string(),
+            );
+            crate::fill::for_a_search(self.fill_key("words", index_id), async move {
+                pg.record_lexeme_frequency(&collection, &index).await
+            })
+            .await?;
             rows = fetch(
                 self.pool.clone(),
                 self.tenant_id.clone(),
@@ -2064,6 +2090,16 @@ impl PgRetrieval {
             .await?;
         }
         Ok(rows.into_iter().filter(|l| !l.is_empty()).collect())
+    }
+
+    /// Names the fill by its pool, which the fill keeps alive while it runs:
+    /// two databases can have the same name, tenant and versions.
+    fn fill_key(&self, statistic: &str, index_id: &str) -> String {
+        format!(
+            "{:p}/{}/{index_id}/{statistic}",
+            std::sync::Arc::as_ptr(&self.pool.connect_options()),
+            self.tenant_id
+        )
     }
 
     /// The corpus-observed letter-prefixed forms of a query's digit runs,
@@ -2109,7 +2145,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(&ids)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         if active.iter().any(|(_, _, _, denied)| *denied) {
@@ -2117,7 +2153,12 @@ impl PgRetrieval {
         }
         for (collection_id, index_id, scanned, _) in &active {
             if !scanned {
-                self.record_number_lexemes(collection_id, index_id).await?;
+                let (pg, collection, index) =
+                    (self.clone(), collection_id.clone(), index_id.clone());
+                crate::fill::for_a_search(self.fill_key("numbers", index_id), async move {
+                    pg.record_number_lexemes(&collection, &index).await
+                })
+                .await?;
             }
         }
         let index_ids: Vec<String> = active.into_iter().map(|(_, idx, _, _)| idx).collect();
@@ -2130,7 +2171,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(&index_ids)
         .bind(digits)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.reader().await?)
         .await
         .map_err(storage_err)?;
         Ok(forms)

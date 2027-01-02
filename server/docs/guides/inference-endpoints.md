@@ -556,6 +556,62 @@ limits for the exact reranking identity before enabling strict refusal.
   successful ones.
 - **Deadline.** One deadline (`timeout_ms`) covers queueing for an outbound
   slot, every attempt and delivery, across both stages of a read.
+  [Search statements](#search-statements-and-the-deadline) get what is left of it
+  as their limit.
+
+### Search statements and the deadline
+
+A search statement in PostgreSQL gets the time that its request has left as its
+`statement_timeout`, for its own transaction only. A lower `statement_timeout` of
+the database or of Server's login stays in force, and nothing stays set on the
+connection, also behind a transaction pooler. Server sends no search statement
+when it finds no time left. When Server refuses a statement for that, or takes
+its cancellation for the deadline, the search answers 503
+`inference-stage-unavailable` with `stage=search state=unavailable
+reason=deadline`, never a partial or empty result, also under `prefer`. A question over several collections fails as a
+whole, also under an availability policy: the collection is not reported as a
+gap.
+
+The deadlines are:
+
+- `timeout_ms` of the collection's binding, from the start of its read;
+- `MUNARIUM_MCP_CALL_DEADLINE_SECS`, for the searches of an MCP tool call;
+- the deadline of a gRPC caller (`grpc-timeout`).
+
+The shortest one applies. There is one exception: when the embedder fails under
+`prefer`, the words-only search may run for `timeout_ms` once more, because the
+endpoint may have used the whole deadline. A REST search or question over a
+collection without a binding has no deadline, and its statements have no limit
+from Server.
+
+A caller who goes away does not end a statement. The statement ends when it is
+done or at its limit, whichever is first; that is the bound. PostgreSQL counts
+the limit from the start of each exchange, not from the start of the request, so
+a statement can end after the deadline:
+
+- by the time from working the limit out to PostgreSQL starting to count it.
+  Server works it out again before it sends the statement when it is more than
+  5 ms old; setting it, scheduling and the network add their own time;
+- for a statement that its connection does not hold prepared, by the time that
+  PostgreSQL takes to parse it, which the driver asks for in an exchange of its
+  own before it runs the statement. That is a statement's first use on a
+  connection, and without a transaction pooler each use of the search statements
+  that Server sends without a name, so that PostgreSQL plans them for their
+  collection. This is a round trip. It is more when the parse waits for a lock
+  on a table; then the statement can run for up to the time that was left, once
+  to be parsed and once more to run.
+
+A standby is asked only when the request has at least 450 ms left, which is
+longer than all of its statements can run. A statement that the database's or the
+login's own `statement_timeout` cancels is reported as a fault of the database,
+unless the deadline has passed when Server reads the answer.
+
+An index that an older release built can lack the counts of its frequent words or
+its number forms. The first search that needs them counts them. When that search
+has a deadline, the count runs as a task of its own without a limit, one for each
+index version in a process, so that it can finish; the search waits for it only
+until its deadline. Statements that run before a collection's plan is read, such
+as authorization and the expansion of the query, get no limit from a binding.
 
 ## The endpoint protocol Server speaks
 

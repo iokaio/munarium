@@ -19,6 +19,16 @@ for registry availability, digests and public signing instructions. The detailed
   tokens, drafts and index versions sorted the same way and are corrected. The findings report has no index on its time and still reads
   all findings of the tenant.
 
+- A search statement no longer runs on without a limit after the deadline of its
+  request. Server gives it the time left as its `statement_timeout` and sends
+  none when it finds no time left, so an overloaded Server stops work that nobody
+  waits for. PostgreSQL counts the limit for each exchange, so a statement can
+  still end after the deadline. A search answers 503
+  `inference-stage-unavailable` when Server refuses one of its statements for
+  lack of time, or takes the statement's cancellation for the deadline, also
+  under `prefer`, and a question over several collections then fails as a whole.
+  [Details](docs/guides/inference-endpoints.md#search-statements-and-the-deadline)
+
 - A failed automatic vocabulary generation now names the class of its error in
   the warning (`error_class`, for example `provider-error` or `timeout`), without the
   error text.

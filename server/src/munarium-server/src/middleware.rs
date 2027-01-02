@@ -1050,6 +1050,7 @@ fn dispatch_task<F: std::future::Future>(
 ) -> impl std::future::Future<Output = F::Output> {
     use munarium_store_pg::quota;
     let upload = quota::current();
+    let future = munarium_store_pg::search_deadline::inherit(future);
     let run = async move {
         match upload {
             Some(id) => quota::UPLOAD.scope(id, future).await,

@@ -21,7 +21,9 @@ pub fn denied() -> KernelError {
 
 /// The write trigger can still refuse a write after a caller's check.
 pub fn storage_or_denied(error: sqlx::Error) -> KernelError {
-    if error.as_database_error().is_some_and(|e| {
+    if crate::search_deadline::ran_out(&error) {
+        crate::search_deadline::refused()
+    } else if error.as_database_error().is_some_and(|e| {
         e.code().as_deref() == Some("23514")
             && e.message() == "source is denied by retention policy"
     }) {
@@ -94,7 +96,7 @@ pub async fn assert_sources(pool: &PgPool, tenant: &str, ids: &[String]) -> Resu
         return Ok(());
     }
     let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_retention WHERE tenant_id=$1 AND source_id=ANY($2) AND denied)")
-        .bind(tenant).bind(ids).fetch_one(pool).await.map_err(storage_err)?;
+        .bind(tenant).bind(ids).fetch_one(&mut *crate::search_deadline::reader(pool).await.map_err(storage_err)?).await.map_err(storage_err)?;
     if found {
         Err(denied())
     } else {

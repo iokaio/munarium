@@ -513,7 +513,7 @@ pub async fn query_collections(
                             publication.source_content_hash.clone(),
                         ));
                     }
-                    tasks.spawn(async move {
+                    tasks.spawn(munarium_store_pg::search_deadline::inherit(async move {
                         let pin = target
                             .publication
                             .as_ref()
@@ -551,7 +551,7 @@ pub async fn query_collections(
                             });
                         }
                         Ok::<_, KernelError>((target, result, execution.engine))
-                    });
+                    }));
                 }
                 while let Some(result) = tasks.join_next().await {
                     let (target, result, engine) = result.map_err(|_| {

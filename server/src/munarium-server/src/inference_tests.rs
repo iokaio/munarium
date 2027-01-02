@@ -3265,3 +3265,47 @@ async fn a_semantic_index_has_its_passages_only_in_parts() {
     assert_eq!(embedded().len(), 1);
     stub.shut_down();
 }
+
+/// A search statement that meets the binding's timeout gives the refusal of
+/// that timeout, and under `prefer` an embedder that hangs is still answered
+/// from the words.
+#[tokio::test]
+async fn pg_search_statements_end_with_the_binding_timeout() {
+    let Some(url) = db_url("search_statement_deadline") else {
+        return;
+    };
+    in_isolated_job_database(url, |url| async move {
+        use std::time::Duration;
+        let h = harness(url, true).await;
+        let (stub, _) = enrolled(&h, Some("prefer")).await;
+        let pool = h.state.pg_pool().unwrap().clone();
+        let timeout = Duration::from_millis(900);
+        sqlx::query("UPDATE collection_inference_bindings SET timeout_ms = 900")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let pause = stub.pause_embedding_after(0);
+        let started = std::time::Instant::now();
+        let (status, answer) = search(&h, "orchid nebula").await;
+        assert_eq!(status, 200, "{answer}");
+        assert!(!answer["hits"].as_array().unwrap().is_empty(), "{answer}");
+        assert!(started.elapsed() >= timeout, "{:?}", started.elapsed());
+        pause.resume.notify_one();
+
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE collection_chunks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let (status, refused) =
+            tokio::time::timeout(Duration::from_secs(20), search(&h, "orchid nebula"))
+                .await
+                .expect("the statement ends although the lock is held");
+        assert_eq!(status, 503, "{refused}");
+        let refused = refused.to_string();
+        assert!(refused.contains("inference-stage-unavailable"), "{refused}");
+        assert!(refused.contains("reason=deadline"), "{refused}");
+    })
+    .await;
+}
