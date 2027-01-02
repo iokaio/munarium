@@ -122,7 +122,12 @@ impl Admission {
             let _waiting = self
                 .preparing
                 .join_queue(small, self.max_queue)
-                .map_err(|_| full)?;
+                .map_err(|_| {
+                    self.metrics
+                        .preparation_refused
+                        .fetch_add(1, Ordering::Relaxed);
+                    full
+                })?;
             tokio::time::timeout(self.queue_timeout, self.preparing.take(small))
                 .await
                 .map_err(|_| {
@@ -221,6 +226,7 @@ mod tests {
         }
         assert_eq!(stage.preparing.waiting.load(Ordering::SeqCst), 0);
         assert_eq!(stage.metrics.preparation_expired.load(Ordering::Relaxed), 0);
+        assert_eq!(stage.metrics.preparation_refused.load(Ordering::Relaxed), 1);
         drop(held);
         assert_eq!(stage.prepare(1, || 42).await, Ok(42));
     }
@@ -240,6 +246,7 @@ mod tests {
         let _held = stage.preparing.take(false).await.unwrap();
         assert_eq!(stage.prepare(1, || ()).await.unwrap_err().1, "overloaded");
         assert_eq!(stage.metrics.preparation_expired.load(Ordering::Relaxed), 1);
+        assert_eq!(stage.metrics.preparation_refused.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

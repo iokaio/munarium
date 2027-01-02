@@ -109,6 +109,7 @@ Counters start at zero and reset on restart.
 
 | Counter | What it measures |
 |---|---|
+| `munarium_lens_preparation_refused_total` | Immediate refusals when no tokenizer queue place was available to the request. |
 | `munarium_lens_preparation_expired_total` | Waits for a tokenizer that reached the timeout. |
 | `munarium_lens_admission_requests_total` | Validated requests reaching admission, including immediate refusals. |
 | `munarium_lens_admission_waits_total` | Requests entering the bounded queue. Immediate admission and a full queue add no wait. |

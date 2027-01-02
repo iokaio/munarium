@@ -57,7 +57,7 @@ checks, not measured capacity.
 | `LENS_MODEL_THREADS` | Available processors divided among configured GTE stages, at least one | 1 to 1024 | ONNX Runtime intra-operation threads per stage. |
 | `LENS_MAX_IN_FLIGHT` | `4` | 1 to 1024 | Concurrent executions per stage |
 | `LENS_MAX_QUEUE` | `16` | 0 to 65536 | Requests allowed in each preparation and execution queue per stage |
-| `LENS_QUEUE_TIMEOUT_MS` | `1000` | 1 to 60000 | Longest wait for a slot before 503 `overloaded` |
+| `LENS_QUEUE_TIMEOUT_MS` | `1000` | 1 to 60000 | Applies separately to each wait for a tokenizer and for execution. Either timeout returns 503 `overloaded` |
 
 ## Variables that no longer exist
 

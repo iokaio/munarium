@@ -18,6 +18,7 @@ pub(crate) struct Metrics {
     pub(crate) waits: AtomicU64,
     pub(crate) wait_ns: AtomicU64,
     pub(crate) expired: AtomicU64,
+    pub(crate) preparation_refused: AtomicU64,
     pub(crate) preparation_expired: AtomicU64,
     batches: AtomicU64,
     model_calls: AtomicU64,
@@ -102,6 +103,11 @@ pub(crate) async fn scrape(State(loading): State<Loading>) -> impl IntoResponse 
                 }
             }
         };
+        counter(
+            "preparation_refused_total",
+            "Requests refused immediately because no tokenizer queue place was available.",
+            |m| &m.preparation_refused,
+        );
         counter(
             "preparation_expired_total",
             "Waits that expired before tokenization.",
