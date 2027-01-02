@@ -328,6 +328,59 @@ pub async fn change(pool: &PgPool, tenant: &str, path: &str, action: &str) -> Re
     tx.commit().await.map_err(storage_err)
 }
 
+// Denial freezes the source address even if a switch completes or is
+// reversed. Match the physical PostgreSQL copy of this path, including
+// a location handed back to ordinary cleanup. Callers hold the path lock.
+pub(crate) async fn returned_to_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    id: &str,
+    path: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+        SELECT FROM original_move_locations l
+        JOIN original_moves m USING(move_id)
+        JOIN original_switches sw USING(move_id)
+        JOIN source_retention r ON r.tenant_id=$1 AND r.source_id=$2 AND r.path=$3 AND r.denied
+        WHERE l.tenant_id=$1 AND l.kind='source' AND l.object_id=$2 AND l.path=$3
+          AND l.retired_at IS NULL AND sw.closed_at IS NOT NULL
+          AND CASE WHEN l.location='source' THEN m.source_identity
+                   WHEN sw.target_backend='pg' THEN 'pg'
+                   ELSE coalesce(m.restored_store,m.target_identity) END='pg'
+          AND EXISTS(SELECT FROM original_write_gate WHERE singleton AND active_store='pg'))",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(path)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage_err)
+}
+
+async fn pg_original(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    id: &str,
+    path: &str,
+) -> Result<bool> {
+    let backend: Option<String> = sqlx::query_scalar(
+        "SELECT storage_backend FROM sources
+      WHERE tenant_id=$1 AND source_id=$2 AND filename=$3",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(path)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage_err)?;
+    match backend.as_deref() {
+        None => Ok(false),
+        Some("pg") => Ok(true),
+        Some(_) => returned_to_pg(tx, tenant, id, path).await,
+    }
+}
+
 /// Apply a reviewed action in the transaction that consumes its decision.
 pub async fn change_in(
     tx: &mut Transaction<'_, Postgres>,
@@ -343,18 +396,10 @@ pub async fn change_in(
         ));
     }
     lock_source(tx, tenant, path).await?;
-    if action == "deny-and-erase-pg-original" {
-        let backend: Option<String> = sqlx::query_scalar(
-            "SELECT storage_backend FROM sources WHERE tenant_id=$1 AND source_id=$2",
-        )
-        .bind(tenant)
-        .bind(key.source_id())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage_err)?;
-        if backend.as_deref() != Some("pg") {
-            return Err(KernelError::InvalidInput("original cleanup requires an existing PostgreSQL source; other backends support denial only".into()));
-        }
+    if action == "deny-and-erase-pg-original"
+        && !pg_original(tx, tenant, &key.source_id(), path).await?
+    {
+        return Err(KernelError::InvalidInput("original cleanup requires an existing PostgreSQL source or a recorded copy on the active PostgreSQL store".into()));
     }
     sqlx::query("INSERT INTO source_retention (tenant_id,source_id,path) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(tenant).bind(key.source_id()).bind(path).execute(&mut **tx).await.map_err(storage_err)?;
@@ -388,8 +433,21 @@ pub struct Retention {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
+// Report outstanding external addresses at read time, including the
+// initial response before any cleanup worker has visited this request.
 const RETENTION: &str = "SELECT source_id, path, denied, hold, cleanup_state,
-     cleanup_blocked, updated_at FROM source_retention WHERE tenant_id = $1";
+     CASE WHEN r.denied AND x.external IS NOT NULL
+       THEN coalesce(r.cleanup_blocked,'move-cleanup-pending') || ' external=' || x.external
+       ELSE r.cleanup_blocked END AS cleanup_blocked, updated_at
+     FROM source_retention r CROSS JOIN LATERAL (
+       SELECT string_agg(DISTINCT physical,',' ORDER BY physical) FILTER(WHERE physical<>'pg') AS external
+       FROM (SELECT CASE WHEN l.location='source' THEN m.source_identity
+               WHEN sw.target_backend='pg' THEN 'pg' ELSE coalesce(m.restored_store,m.target_identity) END physical
+           FROM original_move_locations l JOIN original_moves m USING(move_id)
+           LEFT JOIN original_switches sw USING(move_id)
+           WHERE l.tenant_id=$1 AND l.kind='source' AND l.object_id=r.source_id
+             AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL) copies
+     ) x WHERE r.tenant_id = $1";
 
 /// The state of a path that [`change`] has touched.
 pub async fn state_of(pool: &PgPool, tenant: &str, path: &str) -> Result<Retention> {
@@ -424,11 +482,25 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
     };
     let mut tx = pool.begin().await.map_err(storage_err)?;
     lock_source(&mut tx, tenant, &path).await?;
-    let hold: Option<bool> = sqlx::query_scalar("SELECT hold FROM source_retention WHERE tenant_id=$1 AND source_id=$2 AND cleanup_state='pending' FOR UPDATE")
-        .bind(tenant).bind(id).fetch_optional(&mut *tx).await.map_err(storage_err)?;
+    let hold: Option<bool> = sqlx::query_scalar("SELECT hold FROM source_retention WHERE tenant_id=$1 AND source_id=$2 AND path=$3 AND denied AND cleanup_state='pending' FOR UPDATE")
+        .bind(tenant).bind(id).bind(&path).fetch_optional(&mut *tx).await.map_err(storage_err)?;
     let Some(hold) = hold else {
         return Ok(false);
     };
+    // The store may have changed while an outstanding copy blocked
+    // erasure. Rotate that request like other blockers. If retirement
+    // already removed the row, ordinary cleanup can finish without a DELETE.
+    let may_delete = pg_original(&mut tx, tenant, id, &path).await?;
+    let name = format!("{tenant}/{path}");
+    let waiting = !may_delete
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2)",
+        )
+        .bind(tenant)
+        .bind(&name)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage_err)?;
     let owners: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM collection_sources WHERE tenant_id=$1 AND source_id=$2",
     )
@@ -463,18 +535,20 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
         .await
         .map_err(storage_err)?;
     }
-    if hold || owners > 1 || pending || !crate::original_writers::open(&mut tx).await? {
+    if hold || owners > 1 || pending || waiting || !crate::original_writers::open(&mut tx).await? {
         sqlx::query("UPDATE source_retention SET cleanup_blocked=$3, updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
             .bind(tenant).bind(id).bind(if hold {"hold"} else if owners>1 {"shared-source"} else {"move-cleanup-pending"}).execute(&mut *tx).await.map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
         return Ok(false);
     }
-    sqlx::query("DELETE FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2")
-        .bind(tenant)
-        .bind(format!("{tenant}/{path}"))
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
+    if may_delete {
+        sqlx::query("DELETE FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2")
+            .bind(tenant)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+    }
     crate::quota::forget(&mut tx, tenant, "source", id).await?;
     sqlx::query("UPDATE source_retention SET cleanup_state='completed',cleanup_blocked=NULL,updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
         .bind(tenant).bind(id).execute(&mut *tx).await.map_err(storage_err)?;

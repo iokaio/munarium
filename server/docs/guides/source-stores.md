@@ -582,7 +582,8 @@ A later live move checks for extra objects only at its destination.
 A database
 restored to an earlier time cannot tell whether someone uploaded those
 bytes after the restore point and then lawfully erased them. Compare the
-list with every erasure since that point before admitting traffic. The
+list with every erasure since that point before admitting traffic. Keep the
+list for comparison with future erasures of the same paths or bytes. The
 command removes nothing.
 Holds, denials, authorized deletions and loss or erasure declarations
 already committed by a Server or a completed restore still apply.

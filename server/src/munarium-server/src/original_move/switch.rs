@@ -429,7 +429,7 @@ pub(super) async fn status(pool: &PgPool) -> Result<()> {
             if rows.is_empty() {
                 break;
             }
-            for (tenant, id, pending) in rows {
+            for (tenant, id, pending, external) in rows {
                 if pending {
                     erasures += 1
                 } else {
@@ -437,7 +437,7 @@ pub(super) async fn status(pool: &PgPool) -> Result<()> {
                 }
                 println!(
                     "{}",
-                    serde_json::json!({"tenant_id":tenant,"denied_source":id,"pg_erasure_pending":pending})
+                    serde_json::json!({"tenant_id":tenant,"denied_source":id,"pg_erasure_pending":pending,"outstanding_external_stores":external})
                 );
                 after = (tenant, id);
             }
@@ -527,6 +527,120 @@ mod tests {
     use crate::replica_fleet::{beat, join, sign_off};
     use crate::state::AppState;
     use munarium_store_pg::original_writers::{control, Action};
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn an_earlier_postgres_original_can_be_erased_after_return() {
+        completed_copy("source", false).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn a_postgres_target_can_be_erased_after_late_denial() {
+        completed_copy("target", false).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn a_stale_cleanup_cannot_erase_a_readable_replacement() {
+        completed_copy("target", true).await;
+    }
+
+    async fn completed_copy(location: &str, replace: bool) {
+        use munarium_store_pg::source_retention::{change, cleanup_one};
+        let (_db, mut cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        cfg.source_store = Config::Pg;
+        let a = AppState::new(cfg).await.unwrap();
+        let pool = a.pg_pool().unwrap();
+        let hash = format!("{:x}", Sha256::digest(b"hello"));
+        let key = SourceKey::new("demo", "private", &hash).unwrap();
+        let sid = key.source_id();
+        let store = PgSourceStore::new(pool.clone());
+        store.put(&key, "text/plain", b"hello").await.unwrap();
+        sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+            VALUES('demo',$1,'private',$2,'text/plain','file:private','file',5)")
+            .bind(&sid).bind(&hash).execute(pool).await.unwrap();
+        change(pool, "demo", "private", "deny").await.unwrap();
+        let request = || change(pool, "demo", "private", "deny-and-erase-pg-original");
+        let cleanup = || cleanup_one(pool, "demo", &sid);
+        let id = Uuid::new_v4();
+        let (from, to) = if location == "source" {
+            ("pg", "file")
+        } else {
+            ("file", "pg")
+        };
+        sqlx::query(
+            "INSERT INTO original_moves(move_id,source_identity,target_identity) VALUES($1,$2,$3)",
+        )
+        .bind(id)
+        .bind(from)
+        .bind(to)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO original_switches(move_id,source_backend,target_backend,phase,recovery_seconds,closed_at)
+            VALUES($1,$2,$3,'active',3600,now())").bind(id).bind(from).bind(to).execute(pool).await.unwrap();
+        sqlx::query("UPDATE original_write_gate SET active_store='pg'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(request().await.is_err());
+        sqlx::query("INSERT INTO original_move_locations(move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type,ordinary_cleanup_at)
+            VALUES($1,'demo','source',$2,$3,'private',5,$4,'text/plain',now())")
+            .bind(id).bind(&sid).bind(location).bind(&hash).execute(pool).await.unwrap();
+        request().await.unwrap();
+        if replace {
+            // Model a restored catalog in which the old denial no longer
+            // exists. A delayed cleanup knows only the old tenant and ID.
+            sqlx::query("DELETE FROM source_retention WHERE tenant_id='demo' AND source_id=$1")
+                .bind(&sid)
+                .execute(pool)
+                .await
+                .unwrap();
+            let hash = format!("{:x}", Sha256::digest(b"new"));
+            let new = SourceKey::new("demo", "private", &hash).unwrap();
+            store.put(&new, "text/plain", b"new").await.unwrap();
+            sqlx::query("UPDATE sources SET storage_backend='pg',blob_uri='pg:new',content_hash=$2,bytes_len=3
+                WHERE tenant_id='demo' AND source_id=$1").bind(&sid).bind(&hash).execute(pool).await.unwrap();
+            assert!(!cleanup().await.unwrap());
+            assert_eq!(store.get_bounded(&new, 3).await.unwrap(), b"new");
+            return;
+        }
+        sqlx::query("UPDATE original_write_gate SET active_store='file'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let state = || munarium_store_pg::source_retention::state_of(pool, "demo", "private");
+        let before = state().await.unwrap().updated_at;
+        assert!(!cleanup().await.unwrap());
+        let blocked = state().await.unwrap();
+        assert!(blocked.updated_at > before);
+        assert_eq!(
+            blocked.cleanup_blocked.as_deref(),
+            Some("move-cleanup-pending")
+        );
+        assert!(store.exists(&key).await.unwrap());
+        if location == "source" {
+            // A later move retired these bytes while files were active.
+            sqlx::query("DELETE FROM source_blobs WHERE tenant_id='demo' AND blob_name=$1")
+                .bind(key.blob_name())
+                .execute(pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE original_move_locations SET retired_at=now(),ordinary_cleanup_at=NULL WHERE move_id=$1")
+                .bind(id).execute(pool).await.unwrap();
+        } else {
+            sqlx::query("UPDATE original_write_gate SET active_store='pg'")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        assert!(cleanup().await.unwrap());
+        assert_eq!(state().await.unwrap().cleanup_state, "completed");
+        assert!(!store.exists(&key).await.unwrap());
+    }
 
     #[tokio::test]
     #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
@@ -649,14 +763,26 @@ mod tests {
     #[tokio::test]
     #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
     async fn a_verified_pair_is_readable_only_during_a_drained_rollout() {
-        exercise(false).await;
+        exercise(Outcome::Finish).await;
     }
     #[tokio::test]
     #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
     async fn rollback_restores_the_original_after_interrupted_reconciliation() {
-        exercise(true).await;
+        exercise(Outcome::Rollback).await;
     }
-    async fn exercise(rollback: bool) {
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn abandonment_preserves_erasure_of_a_late_denial() {
+        exercise(Outcome::Abandon).await;
+    }
+
+    enum Outcome {
+        Finish,
+        Rollback,
+        Abandon,
+    }
+
+    async fn exercise(outcome: Outcome) {
         let (_db, mut cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
             .await
             .unwrap();
@@ -708,6 +834,13 @@ mod tests {
             dest_root: Some(root),
             config: &Config::Pg,
         };
+        let returning = SourceKey::new("demo", "returning", &hash).unwrap();
+        if !matches!(outcome, Outcome::Finish) {
+            source.put(&returning, "text/plain", bytes).await.unwrap();
+            sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
+                VALUES('demo',$1,'returning',$2,'text/plain','pg:returning','pg',5)")
+                .bind(returning.source_id()).bind(&hash).execute(pool).await.unwrap();
+        }
         let denied = SourceKey::new("demo", "withdrawn", &hash).unwrap();
         source.put(&denied, "text/plain", bytes).await.unwrap();
         sqlx::query("INSERT INTO sources(tenant_id,source_id,filename,content_hash,media_type,blob_uri,storage_backend,bytes_len)
@@ -818,14 +951,74 @@ mod tests {
         beat(&b).await.unwrap();
         sign_off(&a).await;
         beat(&b).await.unwrap();
-        if rollback {
+        if !matches!(outcome, Outcome::Finish) {
+            use munarium_store_pg::source_retention::{change, cleanup_one};
             db::claim(c, &movement.stores, "finish").await.unwrap();
             db::stage(c, &to, "forward").await.unwrap();
             movement.reconcile(false).await.unwrap();
             db::release(c).await.unwrap();
+            change(pool, "demo", "returning", "deny").await.unwrap();
+            let request = || change(pool, "demo", "returning", "deny-and-erase-pg-original");
+            assert!(request().await.is_err());
             sign_off(&b).await;
-            join(&a).await.unwrap();
-            movement.run("rollback").await.unwrap();
+            if matches!(outcome, Outcome::Abandon) {
+                let recovery = Catalog {
+                    id: Uuid::new_v4(),
+                    pass: Uuid::new_v4(),
+                    pool: pool.clone(),
+                    copy: false,
+                };
+                super::super::restore::abandon_to_pg(&recovery, id)
+                    .await
+                    .unwrap();
+                control(pool, Action::Resume(recovery.id)).await.unwrap();
+                join(&a).await.unwrap();
+            } else {
+                join(&a).await.unwrap();
+                movement.run("rollback").await.unwrap();
+            }
+            use munarium_store_pg::original_retirement::{Proof, Retirement};
+            let previous = Retirement {
+                id,
+                location: "target".into(),
+                inactive: to.clone(),
+                actor: "operator".into(),
+                whole: false,
+                expected_active: "pg".into(),
+                minimum_seconds: 0.0,
+            };
+            let rid = returning.source_id();
+            let entry = previous.find(pool, "demo", "source", &rid).await.unwrap();
+            assert_eq!(
+                previous.close(pool, &entry, Proof::Inspect, None).await,
+                Err("no authorized erasure of a denied source")
+            );
+            request().await.unwrap();
+            let state = munarium_store_pg::source_retention::state_of(pool, "demo", "returning")
+                .await
+                .unwrap();
+            assert!(state.cleanup_blocked.unwrap().contains(&to));
+            let pending = munarium_store_pg::original_retirement::pending(
+                pool,
+                &(String::new(), String::new()),
+            )
+            .await
+            .unwrap();
+            assert!(pending
+                .iter()
+                .any(|(_, s, p, stores)| s == &rid && *p && stores.contains(&to)));
+            assert!(!cleanup_one(pool, "demo", &returning.source_id())
+                .await
+                .unwrap());
+            assert!(source.exists(&returning).await.unwrap());
+            movement.p.target.delete(&returning).await.unwrap();
+            assert!(!movement.p.target.exists(&returning).await.unwrap());
+            previous
+                .close(pool, &entry, Proof::Absent, None)
+                .await
+                .unwrap();
+            assert!(cleanup_one(pool, "demo", &rid).await.unwrap());
+            assert!(!source.exists(&returning).await.unwrap());
             assert_eq!(source.get_bounded(&key, 5).await.unwrap(), bytes);
             assert_eq!(control(pool, Action::Status).await.unwrap(), (None, 0));
             assert_eq!(

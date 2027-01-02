@@ -170,6 +170,17 @@ pub(super) async fn execute(args: &[String]) -> Result<()> {
     .await
 }
 
+#[cfg(test)]
+pub(super) async fn abandon_to_pg(c: &Catalog, interrupted: Uuid) -> Result<()> {
+    let mut plan = Plan::new(String::new(), 2);
+    plan.abandon = Some(interrupted);
+    let store = Arc::new(switch::open(
+        &crate::config::SourceStoreConfig::Pg,
+        &c.pool,
+    )?);
+    run_restore(c, &store, plan).await
+}
+
 async fn run_restore(c: &Catalog, store: &Arc<Destination>, mut plan: Plan) -> Result<()> {
     let new = store.store_identity();
     let old = if let Some(prior) = plan.abandon {

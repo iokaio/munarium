@@ -21,9 +21,23 @@ Paths use the existing 1–1024-byte source validation; `evidence/` is reserved.
 | Action | Effect |
 |---|---|
 | `deny` | Permanently deny this path, including replacement content at the same identity |
-| `deny-and-erase-pg-original` | Deny and durably enqueue deletion of the PostgreSQL original bytes and linked extraction cache entries. Requires an existing source whose recorded backend is `pg` |
+| `deny-and-erase-pg-original` | Deny and durably enqueue deletion of the PostgreSQL original bytes and linked extraction cache entries. Requires an existing PostgreSQL source, including a recorded return to PostgreSQL as described below |
 | `hold` | Preserve the original against this cleanup process; may precede source upload or denial |
 | `release-hold` | Release that hold; does not release denial or recreate erased bytes |
+
+If a source was denied after its address changed, the denial freezes that
+address. After rollback, offline abandonment or a completed move, a closed
+switch can still record a PostgreSQL copy of the same tenant, source ID
+and path. PostgreSQL must be active and the copy must remain unretired.
+The cleaner checks again under the path lock. Holds, shared ownership
+and outstanding copies still block cleanup. Request erasure of the
+recorded PostgreSQL original before retiring its external copies.
+
+The retention response appends `external=` and the outstanding store
+identities to `cleanup_blocked`. The `originals status` report lists these
+identities in `outstanding_external_stores`. Follow the owner procedure for
+each external location. Removing the PostgreSQL bytes alone cannot
+confirm that those copies are gone.
 
 There is no undeny operation. A hold never grants access and cannot be placed
 after original cleanup completed. Non-PostgreSQL originals support denial, but

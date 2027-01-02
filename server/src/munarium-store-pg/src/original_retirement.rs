@@ -120,11 +120,18 @@ impl Retirement {
 pub async fn pending(
     pool: &PgPool,
     after: &(String, String),
-) -> Result<Vec<(String, String, bool)>> {
-    sqlx::query_as("SELECT r.tenant_id,r.source_id,r.cleanup_state='pending'
-      FROM source_retention r WHERE (r.tenant_id,r.source_id)>($1,$2) AND r.denied AND
-          EXISTS(SELECT FROM original_move_locations l WHERE l.tenant_id=r.tenant_id
-          AND l.object_id=r.source_id AND l.kind='source' AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL)
+) -> Result<Vec<(String, String, bool, Vec<String>)>> {
+    sqlx::query_as("SELECT r.tenant_id,r.source_id,r.cleanup_state='pending',x.external
+      FROM source_retention r CROSS JOIN LATERAL (
+        SELECT coalesce(array_agg(DISTINCT physical ORDER BY physical) FILTER(WHERE physical<>'pg'),ARRAY[]::text[]) AS external
+        FROM (SELECT CASE WHEN l.location='source' THEN m.source_identity
+               WHEN sw.target_backend='pg' THEN 'pg' ELSE coalesce(m.restored_store,m.target_identity) END physical
+           FROM original_move_locations l JOIN original_moves m USING(move_id)
+           LEFT JOIN original_switches sw USING(move_id)
+           WHERE l.tenant_id=r.tenant_id AND l.kind='source' AND l.object_id=r.source_id
+             AND l.retired_at IS NULL AND l.ordinary_cleanup_at IS NULL) copies
+        HAVING count(*)>0
+      ) x WHERE (r.tenant_id,r.source_id)>($1,$2) AND r.denied
       ORDER BY r.tenant_id,r.source_id LIMIT 128")
         .bind(&after.0).bind(&after.1).fetch_all(pool).await.map_err(|_|DB)
 }
@@ -158,7 +165,16 @@ async fn authorize(
         if whole && denied {
             return Err("denied source requires individual erasure authority");
         }
-        if !whole && (!denied || !(erase || external)) {
+        // A frozen external address is not owner authority for a
+        // PostgreSQL original recorded by a closed switch.
+        if !whole
+            && (!denied
+                || (!erase
+                    && (!external
+                        || crate::source_retention::returned_to_pg(tx, t, id, &entry.path)
+                            .await
+                            .map_err(|_| DB)?)))
+        {
             return Err("no authorized erasure of a denied source");
         }
         // The denial is permanent for this tenant and path, including
