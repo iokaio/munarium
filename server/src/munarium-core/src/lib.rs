@@ -36,6 +36,7 @@ pub mod budget;
 pub mod byte_lru;
 pub mod chrono_gate;
 pub mod composer;
+pub mod console_audit;
 pub mod counters;
 pub mod digests;
 pub mod docintel;

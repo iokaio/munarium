@@ -2,11 +2,7 @@
 //! Tenant-scoped records for attempted console actions. The writer accepts
 //! verified actor attributes and typed targets, never request forms.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     extract::{Query, State},
@@ -15,7 +11,10 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
-use munarium_core::{KernelError, Result};
+use munarium_core::{
+    console_audit::{self as audit, ConsoleAuditStore, Position},
+    KernelError, Result,
+};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -191,7 +190,7 @@ pub(crate) fn record_signin_refusal(
     );
 }
 
-#[derive(Clone, Debug, serde::Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct ConsoleAction {
     tenant_id: String,
     pub(crate) id: Uuid,
@@ -215,22 +214,35 @@ pub(crate) struct ConsoleAction {
     duration_ms: Option<i64>,
 }
 
-type Key = (DateTime<Utc>, Uuid);
-
-impl ConsoleAction {
-    fn key(&self) -> Key {
-        (self.at, self.id)
+impl From<audit::ConsoleAction> for ConsoleAction {
+    fn from(row: audit::ConsoleAction) -> Self {
+        Self {
+            tenant_id: row.tenant_id,
+            id: row.id,
+            at: row.at,
+            instance_id: row.instance_id,
+            session_id: row.session_id,
+            auth_kind: row.auth_kind,
+            issuer: row.issuer,
+            subject: row.subject,
+            display_name: row.display_name,
+            product: row.product,
+            action: row.action,
+            target: row.target,
+            decision_id: row.decision_id,
+            reason: row.reason,
+            outcome: row.outcome,
+            refusal_code: row.refusal_code,
+            detail: row.detail,
+            duration_ms: row.duration_ms,
+        }
     }
 }
-
-type MemoryRows = BTreeMap<String, BTreeMap<Key, ConsoleAction>>;
 
 /// The records of one replica's console actions and the facts of the replica
 /// that every record names.
 pub(crate) struct Records {
-    /// Absent with the memory store, which keeps the rows in `memory`.
-    pool: Option<PgPool>,
-    memory: Mutex<MemoryRows>,
+    store: Box<dyn ConsoleAuditStore>,
     instance_id: String,
     /// Whether an identity provider signs operators in. A token is then the
     /// exception and is recorded as such.
@@ -239,22 +251,21 @@ pub(crate) struct Records {
 
 impl Records {
     pub(crate) fn new(pool: Option<PgPool>, instance_id: String, provider: bool) -> Self {
+        let store: Box<dyn ConsoleAuditStore> = match pool {
+            Some(pool) => Box::new(munarium_store_pg::console_audit::PgConsoleAudit::new(pool)),
+            None => Box::new(munarium_store_mem::console_audit::MemConsoleAudit::default()),
+        };
         Self {
-            pool,
-            memory: Default::default(),
+            store,
             instance_id,
             provider,
         }
-    }
-
-    fn lock(&self) -> Result<MutexGuard<'_, MemoryRows>> {
-        self.memory.lock().map_err(|_| audit_unavailable())
     }
 }
 
 pub(crate) struct Attempt {
     tenant_id: String,
-    key: Key,
+    id: Uuid,
     started: Instant,
 }
 
@@ -309,7 +320,7 @@ impl Records {
             | ServerAction::McpToolSet { decision, .. } => decision,
             _ => None,
         };
-        let row = ConsoleAction {
+        let row = audit::ConsoleAction {
             tenant_id: tenant.tenant_id.clone(),
             id: Uuid::now_v7(),
             // PostgreSQL stores timestamps at microsecond resolution.
@@ -338,56 +349,17 @@ impl Records {
             target,
             decision_id: decision.map(|(id, _)| id.to_owned()),
             reason: decision.and_then(|(_, reason)| reason.map(str::to_owned)),
-            outcome: "unknown".into(),
+            outcome: audit::UNKNOWN.into(),
             refusal_code: None,
             detail: None,
             duration_ms: None,
         };
-        let key = row.key();
+        let id = row.id;
         let tenant_id = row.tenant_id.clone();
-        if let Some(pool) = &self.pool {
-            let (auth_kind, token_sign_in_kind) = match row.auth_kind.as_str() {
-                kind @ ("bootstrap" | "break-glass") => ("token", Some(kind)),
-                "oidc" => ("proxy", None),
-                kind => (kind, None),
-            };
-            sqlx::query(
-                "WITH recorded AS (
-                 INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
-                     auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind, decision_id, reason)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14, $15)
-                 RETURNING tenant_id, id)
-                 INSERT INTO console_oidc_actions (tenant_id, id)
-                 SELECT tenant_id, id FROM recorded WHERE $16",
-            )
-            .bind(&row.tenant_id)
-            .bind(row.id)
-            .bind(row.at)
-            .bind(&row.instance_id)
-            .bind(&row.session_id)
-            .bind(auth_kind)
-            .bind(&row.issuer)
-            .bind(&row.subject)
-            .bind(&row.display_name)
-            .bind(&row.product)
-            .bind(&row.action)
-            .bind(&row.target)
-            .bind(token_sign_in_kind)
-            .bind(&row.decision_id)
-            .bind(&row.reason)
-            .bind(sign_in == SignInKind::Oidc)
-            .execute(pool)
-            .await
-            .map_err(|_| audit_unavailable())?;
-        } else {
-            self.lock()?
-                .entry(tenant_id.clone())
-                .or_default()
-                .insert(key, row);
-        }
+        self.store.begin(row).await?;
         Ok(Attempt {
             tenant_id,
-            key,
+            id,
             started,
         })
     }
@@ -395,7 +367,7 @@ impl Records {
 
 impl Attempt {
     pub(crate) fn id(&self) -> Uuid {
-        self.key.1
+        self.id
     }
 
     /// Finish only the row opened by this attempt. Storage failures leave
@@ -410,41 +382,13 @@ impl Attempt {
             Completion::Failed => ("failed", None, None),
             Completion::Unknown => ("unknown", None, None),
         };
-        let duration = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
-        if let Some(pool) = &records.pool {
-            let updated = sqlx::query(
-                "UPDATE console_actions SET outcome = $3, refusal_code = $4, duration_ms = $5,
-                     target = COALESCE($6, target)
-                 WHERE tenant_id = $1 AND id = $2 AND outcome = 'unknown'",
-            )
-            .bind(&self.tenant_id)
-            .bind(self.key.1)
-            .bind(outcome)
-            .bind(code)
-            .bind(duration)
-            .bind(&target)
-            .execute(pool)
-            .await
-            .map_err(|_| audit_unavailable())?;
-            if updated.rows_affected() != 1 {
-                return Err(KernelError::Storage(
-                    "console action attempt is missing".into(),
-                ));
-            }
-        } else {
-            let mut audit = records.lock()?;
-            let row = audit
-                .get_mut(&self.tenant_id)
-                .and_then(|rows| rows.get_mut(&self.key))
-                .ok_or_else(|| KernelError::Storage("console action attempt is missing".into()))?;
-            row.outcome = outcome.into();
-            row.refusal_code = code.map(String::from);
-            row.duration_ms = Some(duration);
-            if target.is_some() {
-                row.target = target;
-            }
-        }
-        Ok(())
+        let finish = audit::Finish {
+            outcome: outcome.into(),
+            refusal_code: code.map(String::from),
+            duration_ms: i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX),
+            target,
+        };
+        records.store.finish(&self.tenant_id, self.id, finish).await
     }
 
     pub(crate) async fn finish_response(
@@ -453,7 +397,7 @@ impl Attempt {
         completion: Completion,
         mut response: Response,
     ) -> Response {
-        let id = self.key.1;
+        let id = self.id;
         if self.finish(records, completion).await.is_err() {
             tracing::error!(request_id = %id, "could not finish console action audit");
         }
@@ -465,10 +409,6 @@ impl Attempt {
         }
         response
     }
-}
-
-fn audit_unavailable() -> KernelError {
-    KernelError::Storage("console action audit store unavailable".into())
 }
 
 pub(crate) async fn record_action(
@@ -597,7 +537,7 @@ impl Records {
             cursor: q.cursor.clone(),
             order: q.order.clone(),
         }
-        .bind::<Key>(
+        .bind::<Position>(
             tenant,
             "console-actions",
             "at_desc_id_desc",
@@ -605,51 +545,23 @@ impl Records {
             bound,
             Some(bound.default_value()),
         )?;
-        let cursor = page.after;
         let limit = page.size.unwrap_or(bound.default_value() as usize);
-        let mut rows = if let Some(pool) = &self.pool {
-            sqlx::query_as::<_, ConsoleAction>(
-                "SELECT tenant_id, id, at, instance_id, session_id,
-                        CASE WHEN EXISTS (SELECT FROM console_oidc_actions d
-                                          WHERE d.tenant_id = console_actions.tenant_id AND d.id = console_actions.id)
-                             THEN 'oidc' ELSE COALESCE(token_sign_in_kind, auth_kind) END AS auth_kind, issuer, subject,
-                        display_name, product, action, target, decision_id, reason, outcome, refusal_code, detail, duration_ms
-                   FROM console_actions WHERE tenant_id = $1
-                    AND ($2::text IS NULL OR subject = $2)
-                    AND ($3::text IS NULL OR product = $3)
-                    AND ($4::text IS NULL OR action = $4)
-                    AND ($5::text IS NULL OR outcome = $5)
-                    AND ($6::timestamptz IS NULL OR at >= $6)
-                    AND ($7::timestamptz IS NULL OR at < $7)
-                    AND ($8::timestamptz IS NULL OR (at, id) < ($8, $9))
-                  AND ($10::uuid IS NULL OR id = $10)
-                  ORDER BY at DESC, id DESC LIMIT $11",
-            )
-            .bind(tenant).bind(operator).bind(product).bind(action).bind(outcome)
-            .bind(q.from).bind(q.to).bind(cursor.map(|k| k.0)).bind(cursor.map(|k| k.1))
-            .bind(request_id).bind((limit + 1) as i64)
-            .fetch_all(pool).await.map_err(|_| audit_unavailable())?
-        } else {
-            self.lock()?
-                .get(tenant)
-                .into_iter()
-                .flat_map(|rows| rows.values().rev())
-                .filter(|r| {
-                    request_id.is_none_or(|id| r.id == id)
-                        && cursor.is_none_or(|key| r.key() < key)
-                        && operator.is_none_or(|v| r.subject.as_deref() == Some(v))
-                        && product.is_none_or(|v| r.product == v)
-                        && action.is_none_or(|v| r.action == v)
-                        && outcome.is_none_or(|v| r.outcome == v)
-                        && q.from.is_none_or(|v| r.at >= v)
-                        && q.to.is_none_or(|v| r.at < v)
-                })
-                .take(limit + 1)
-                .cloned()
-                .collect()
+        let filter = audit::Filter {
+            operator,
+            product,
+            action,
+            outcome,
+            from: q.from,
+            to: q.to,
+            id: request_id,
+            before: page.after,
         };
-        let next_cursor = page.finish(&mut rows, ConsoleAction::key)?;
-        Ok(Report { rows, next_cursor })
+        let mut rows = self.store.list(tenant, filter, limit + 1).await?;
+        let next_cursor = page.finish(&mut rows, audit::ConsoleAction::position)?;
+        Ok(Report {
+            rows: rows.into_iter().map(Into::into).collect(),
+            next_cursor,
+        })
     }
 }
 

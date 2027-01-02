@@ -73,6 +73,7 @@ pub mod claim_values;
 pub mod cleanup;
 pub mod compute;
 pub mod console_approvals;
+pub mod console_audit;
 pub mod console_sign_in;
 pub mod document_defaults;
 pub mod evidence;

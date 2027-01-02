@@ -21,6 +21,7 @@
 )]
 
 pub mod budget;
+pub mod console_audit;
 pub mod determinism;
 pub mod evidence;
 pub mod platform_authority;

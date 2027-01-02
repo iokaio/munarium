@@ -86,6 +86,12 @@ such table in it. Otherwise it needs a row with a reason in the
 for example a cleanup job over all tenants. The test cannot tell whether the
 bound value is the caller's tenant.
 
+The audit of console actions is the first feature behind a store trait.
+[`ConsoleAuditStore`](../../server/src/munarium-core/src/console_audit.rs)
+has one implementation for each mode, and
+[one set of checks](../../server/src/munarium-store-pg/tests/console_audit.rs)
+runs against both.
+
 **Why it slows change.** A feature's schema, SQL and handler sit in two
 crates with no interface between them. Memory mode loses features one at a
 time, often without saying so. Most features still supply tenant conditions
