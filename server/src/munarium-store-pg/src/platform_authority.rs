@@ -4,6 +4,7 @@ use crate::{storage_err, PgStore};
 use async_trait::async_trait;
 use munarium_core::{platform_authority::*, KernelError, Result};
 use serde_json::Value;
+use sqlx::PgConnection;
 
 #[derive(Clone)]
 pub struct PgAuthorityStore {
@@ -103,4 +104,47 @@ impl AuthorityStore for PgAuthorityStore {
         tx.commit().await.map_err(storage_err)?;
         Ok(receipt)
     }
+}
+
+/// Lock the authority of a tenant until the transaction ends. It fails for a
+/// tenant that is not enrolled.
+pub async fn lock(db: &mut PgConnection, tenant: &str) -> Result<()> {
+    sqlx::query("SELECT tenant_id FROM platform_authority WHERE tenant_id=$1 FOR UPDATE")
+        .bind(tenant)
+        .fetch_one(db)
+        .await
+        .map_err(storage_err)?;
+    Ok(())
+}
+
+/// Storage tenant and version of the ledger that keeps the records of a tenant.
+pub async fn record_ledger(
+    db: &mut PgConnection,
+    tenant: &str,
+) -> Result<Option<(String, String)>> {
+    sqlx::query_as(
+        "SELECT storage_tenant,version_id FROM platform_record_ledgers WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .fetch_optional(db)
+    .await
+    .map_err(storage_err)
+}
+
+pub async fn add_record_ledger(
+    db: &mut PgConnection,
+    tenant: &str,
+    storage_tenant: &str,
+    version: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO platform_record_ledgers(tenant_id,storage_tenant,version_id) VALUES($1,$2,$3)",
+    )
+    .bind(tenant)
+    .bind(storage_tenant)
+    .bind(version)
+    .execute(db)
+    .await
+    .map_err(storage_err)?;
+    Ok(())
 }

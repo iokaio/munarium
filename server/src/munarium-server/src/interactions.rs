@@ -13,8 +13,9 @@ mod durable;
 mod range_tests;
 pub(crate) mod ranges;
 mod refusals;
+use durable::Write as Pending;
 pub(crate) use durable::{unavailable, Ticket};
-use durable::{Phase, Write as Pending};
+use munarium_store_pg::interactions::{self as store, Entry, Phase};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -467,11 +468,7 @@ async fn persist(
 pub(crate) static LOOKED_UP: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-async fn insert(
-    pool: &sqlx::PgPool,
-    instance_id: &str,
-    rows: &[Pending],
-) -> Result<(), sqlx::Error> {
+async fn insert(pool: &sqlx::PgPool, instance: &str, rows: &[Pending]) -> Result<(), sqlx::Error> {
     // The check of an application token normally leaves its owner with the
     // request. Only a record without it needs the issuance.
     let lookup = rows.iter().any(|item| {
@@ -485,67 +482,33 @@ async fn insert(
         let mut seen = LOOKED_UP.lock().unwrap_or_else(|e| e.into_inner());
         seen.extend(rows.iter().map(|item| item.row.tenant_id.clone()));
     }
-    let mut query = sqlx::QueryBuilder::new(
-        "WITH input(tenant_id,id,uid,session_id,request_id,plane,method,
-            runbook_ref,collection_ids,token_jti,request,response,status,latency_ms,
-            instance_id,route_template,created_at,admission,admitted_as,cancelled,
-            application_id,grant_subject) AS (",
-    );
-    query.push_values(rows, |mut b, item| {
-        let rec = &item.row;
-        b.push_bind(&rec.tenant_id)
-            .push_bind(&item.stamp.id)
-            .push_bind(&rec.uid)
-            .push_bind(&rec.session_id)
-            .push_bind(&rec.request_id)
-            .push_bind(rec.plane)
-            .push_bind(&rec.method)
-            .push_bind(&rec.runbook_ref)
-            .push_bind(&rec.collection_ids)
-            .push_bind(&rec.token_jti)
-            .push_bind(item.request.as_deref())
-            .push_bind(item.response.as_deref())
-            .push_bind(rec.status)
-            .push_bind(rec.latency_ms)
-            .push_bind(instance_id)
-            .push_bind(&rec.route_template)
-            .push_bind(item.stamp.at)
-            .push_bind(item.phase == Phase::Admission)
-            .push_bind(&item.stamp.admitted_as)
-            .push_bind(item.phase == Phase::Cancel)
-            .push_bind(rec.owner.as_ref().map(|o| &o.application))
-            .push_bind(rec.owner.as_ref().map(|o| &o.subject));
-    });
-    query.push(
-        "), opened AS (
-            INSERT INTO interaction_admissions (tenant_id,id,created_at,uid,request_id,plane,method,instance_id)
-            SELECT tenant_id,id,created_at,uid,request_id,plane,method,instance_id FROM input WHERE admission
-            ON CONFLICT DO NOTHING
-         ), closed AS (
-            DELETE FROM interaction_admissions pending USING input r
-            WHERE NOT r.admission AND pending.tenant_id=r.admitted_as
-              AND pending.id=r.id AND pending.created_at=r.created_at
-         )
-         INSERT INTO interactions
-           (tenant_id,id,uid,session_id,request_id,plane,method,runbook_ref,collection_ids,
-            token_jti,request,response,status,latency_ms,instance_id,route_template,created_at,
-            application_id,grant_subject)
-         SELECT r.tenant_id,r.id,r.uid,r.session_id,r.request_id,r.plane,r.method,r.runbook_ref,
-                r.collection_ids,r.token_jti,r.request::jsonb,r.response::jsonb,r.status,r.latency_ms,r.instance_id,
-                r.route_template,r.created_at,",
-    );
-    query.push(if lookup {
-        "coalesce(r.application_id,a.application_id),
-                coalesce(r.grant_subject,a.grant_subject,a.application_id)
-         FROM input r LEFT JOIN access_tokens a
-           ON a.tenant_id = r.tenant_id AND a.jti = r.token_jti AND a.uid = r.uid
-          AND r.application_id IS NULL"
-    } else {
-        "r.application_id,r.grant_subject FROM input r"
-    });
-    query.push(" WHERE NOT r.admission AND NOT r.cancelled ON CONFLICT DO NOTHING");
-    query.build().execute(pool).await?;
-    Ok(())
+    store::insert(pool, instance, rows.iter().map(entry), lookup).await
+}
+
+fn entry(item: &Pending) -> Entry<'_> {
+    let row = &item.row;
+    Entry {
+        phase: item.phase,
+        tenant_id: &row.tenant_id,
+        id: &item.stamp.id,
+        created_at: item.stamp.at,
+        admitted_as: item.stamp.admitted_as.as_deref(),
+        uid: &row.uid,
+        session_id: row.session_id.as_deref(),
+        request_id: &row.request_id,
+        plane: row.plane,
+        method: &row.method,
+        route_template: row.route_template.as_deref(),
+        runbook_ref: row.runbook_ref.as_deref(),
+        collection_ids: row.collection_ids.as_deref(),
+        token_jti: row.token_jti.as_deref(),
+        request: item.request.as_deref(),
+        response: item.response.as_deref(),
+        status: row.status,
+        latency_ms: row.latency_ms,
+        application_id: row.owner.as_ref().map(|o| o.application.as_str()),
+        grant_subject: row.owner.as_ref().map(|o| o.subject.as_str()),
+    }
 }
 
 #[cfg(test)]

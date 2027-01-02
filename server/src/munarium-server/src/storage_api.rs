@@ -158,7 +158,7 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
     let (rollout, rollout_datastore_scopes) = report::rollout(pool, tenant, MAX_ROWS).await?;
     let env = state.deployment_environment_id();
     let nodes = report::nodes(pool, &env, MAX_ROWS).await?;
-    let expected = report::expectations(pool, &env, MAX_ROWS).await?;
+    let expected = report::expectations(pool, &env, Some(MAX_ROWS)).await?;
     let expectations: Vec<PlaneExpectationRow> = expected
         .into_iter()
         .map(|r| {

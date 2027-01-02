@@ -32,12 +32,12 @@ use munarium_retrieval::{Activation, RequiredVersionsPolicy};
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
 use munarium_store_pg::attempts::BuildAttempts;
 use munarium_store_pg::jobs::{JobFence, JobSignal};
+use munarium_store_pg::storage_report::{self, Fleet};
 
 use munarium_api_types as dto;
 
 use crate::error::ApiError;
 use crate::state::AppState;
-use sqlx::Row as _;
 
 pub(crate) fn staging_root() -> Result<std::path::PathBuf> {
     std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
@@ -633,6 +633,15 @@ pub async fn op_promote_artifact(
     })
 }
 
+fn fleet<'a>(environment: &'a str, expected: &'a storage_report::Expectation) -> Fleet<'a> {
+    Fleet {
+        environment,
+        plane: &expected.plane,
+        revision: &expected.deployment_revision,
+        fresh_secs: crate::storage_api::STALE_AFTER_SECS as f64,
+    }
+}
+
 pub(crate) async fn check_promotion(
     state: &AppState,
     tenant_id: &str,
@@ -641,34 +650,11 @@ pub(crate) async fn check_promotion(
     let pool = crate::postgres_only::INDEX_PROMOTION.pool(state)?;
 
     let env = state.deployment_environment_id();
-    let expectations = sqlx::query(
-        "SELECT plane, deployment_revision, minimum_fresh_nodes, minimum_open_nodes,
-                required_mode
-           FROM retrieval_plane_expectations WHERE environment_id = $1",
-    )
-    .bind(&env)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let expectations = storage_report::expectations(pool, &env, None).await?;
     for exp in &expectations {
-        let plane: String = exp.get("plane");
-        let revision: String = exp.get("deployment_revision");
-        let minimum: i32 = exp.get("minimum_fresh_nodes");
-        let required_mode: String = exp.get("required_mode");
-        let fresh: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM retrieval_node_snapshots
-              WHERE environment_id = $1 AND plane = $2 AND deployment_revision = $3
-                AND retrieval_mode = $4 AND admission_state = 'ready'
-                AND last_seen_at > now() - make_interval(secs => $5)",
-        )
-        .bind(&env)
-        .bind(&plane)
-        .bind(&revision)
-        .bind(&required_mode)
-        .bind(crate::storage_api::STALE_AFTER_SECS as f64)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let (plane, revision) = (&exp.plane, &exp.deployment_revision);
+        let (minimum, required_mode) = (exp.minimum_fresh_nodes, &exp.required_mode);
+        let fresh = fleet(&env, exp).ready(pool, required_mode).await?;
         if fresh < minimum as i64 {
             return Err(KernelError::InvalidInput(format!(
                 "plane {plane}@{revision} expects {minimum} fresh ready node(s) in mode                  {required_mode}; observed {fresh}. Promotion waits for the fleet, not the other way around"
@@ -692,41 +678,14 @@ pub(crate) async fn check_promotion(
             ))
         })?;
     for exp in &expectations {
-        let plane: String = exp.get("plane");
-        let revision: String = exp.get("deployment_revision");
-        let minimum_open: i32 = exp
-            .try_get::<Option<i32>, _>("minimum_open_nodes")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+        let (plane, revision) = (&exp.plane, &exp.deployment_revision);
+        let minimum_open = exp.minimum_open_nodes;
         if minimum_open <= 0 {
             continue;
         }
-        let open: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT r.node_id)
-               FROM index_artifact_residency_snapshots r
-               JOIN retrieval_node_snapshots n
-                 ON n.environment_id = r.environment_id AND n.node_id = r.node_id
-              WHERE r.environment_id = $1 AND r.tenant_id = $2
-                AND r.index_version_id = $3 AND r.artifact_id = $4
-                AND r.residency_state = 'open'
-                AND CASE WHEN n.residency_boot IS NULL OR n.residency_confirmed_at IS DISTINCT FROM n.last_seen_at
-                         THEN r.last_seen_at > now() - make_interval(secs => $5)
-                         ELSE r.residency_boot = n.residency_boot AND
-                              n.residency_confirmed_at > now() - make_interval(secs => $5)
-                    END
-                AND n.plane = $6 AND n.deployment_revision = $7",
-        )
-        .bind(&env)
-        .bind(tenant_id)
-        .bind(index_version_id)
-        .bind(&staged.artifact_id)
-        .bind(crate::storage_api::STALE_AFTER_SECS as f64)
-        .bind(&plane)
-        .bind(&revision)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let open = fleet(&env, exp)
+            .with_open(pool, tenant_id, index_version_id, &staged.artifact_id)
+            .await?;
         if open < minimum_open as i64 {
             return Err(KernelError::InvalidInput(format!(
                 "plane {plane}@{revision} expects the staged candidate open on {minimum_open} \

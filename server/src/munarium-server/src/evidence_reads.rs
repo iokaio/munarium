@@ -11,12 +11,12 @@
 
 use crate::state::AppState;
 use munarium_core::KernelError;
-use sqlx::{Acquire as _, PgConnection, PgPool, Row as _};
+use munarium_store_pg::evidence_reads as store;
+use sqlx::{Acquire as _, PgConnection, PgPool};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{oneshot, Semaphore};
 use tokio::time::{sleep, timeout, Instant};
-use tokio_stream::StreamExt as _;
 
 /// The seven bounded row-count size classes reported on
 /// `/admin/mcp/whole-table-reads`.
@@ -376,16 +376,8 @@ async fn read_in_transaction(
 ) -> Result<Result<WholeTableReadSummary, NoTotals>, sqlx::Error> {
     let mut tx = conn.begin().await?;
     // The limit ends with this transaction, so it cannot stay on the pooled
-    // connection. A stricter limit of the database or its role is kept.
-    let (backend, _): (i32, String) = sqlx::query_as(
-        "SELECT pg_backend_pid(),
-                set_config('statement_timeout',
-                           LEAST(NULLIF(setting::bigint, 0), $1)::text, true)
-           FROM pg_settings WHERE name = 'statement_timeout'",
-    )
-    .bind(time_limit.as_millis() as i64)
-    .fetch_one(&mut *tx)
-    .await?;
+    // connection.
+    let backend = store::limit(&mut tx, time_limit.as_millis() as i64).await?;
     let result = {
         let mut query = std::pin::pin!(read_history(&mut tx, tenant));
         let mut overdue = std::pin::pin!(sleep(time_limit + DATABASE_FIRST));
@@ -420,9 +412,7 @@ fn was_stopped(e: &sqlx::Error) -> bool {
 /// connection, so no other work can be running on it. Without a free
 /// connection for the request, the query ends at its time limit.
 async fn stop_query(pool: &PgPool, backend: i32) {
-    let cancel = sqlx::query("SELECT pg_cancel_backend($1)")
-        .bind(backend)
-        .execute(pool);
+    let cancel = store::stop(pool, backend);
     if !matches!(timeout(CONNECTION_WAIT, cancel).await, Ok(Ok(_))) {
         tracing::warn!("could not stop a totals query early; its time limit ends it");
     }
@@ -435,59 +425,27 @@ async fn read_history(
     conn: &mut PgConnection,
     tenant: &str,
 ) -> Result<WholeTableReadSummary, sqlx::Error> {
-    let mut rows = sqlx::query(
-        "SELECT a.tenant_id,
-                a.evidence_id,
-                COALESCE(e.kind, '') AS artifact_kind,
-                a.uid AS access_uid,
-                a.kind AS access_kind,
-                a.outcome AS access_outcome,
-                a.row_from,
-                a.row_limit,
-                a.mcp_invocation_id,
-                i.tenant_id AS invocation_tenant_id,
-                i.uid AS invocation_uid,
-                i.token_jti,
-                i.tool,
-                i.outcome AS invocation_outcome,
-                i.evidence_table_rows
-           FROM evidence_access a
-           LEFT JOIN mcp_invocations i
-             ON i.tenant_id = a.tenant_id
-            AND i.invocation_id = a.mcp_invocation_id
-           LEFT JOIN evidence_artifacts e
-             ON e.tenant_id = a.tenant_id
-            AND e.evidence_id = a.evidence_id
-          WHERE a.tenant_id = $1
-            AND a.kind = 'rows'
-            AND a.outcome = 'ok'
-          ORDER BY i.token_jti, a.evidence_id, a.row_from",
-    )
-    .bind(tenant)
-    .fetch(conn);
-
     let mut reads = WholeTableReads::new(tenant);
-    while let Some(row) = rows.next().await {
-        let row = row?;
-        let observation = EvidenceReadObservation {
-            tenant_id: row.try_get("tenant_id")?,
-            evidence_id: row.try_get("evidence_id")?,
-            artifact_kind: row.try_get("artifact_kind")?,
-            access_uid: row.try_get("access_uid")?,
-            access_kind: row.try_get("access_kind")?,
-            access_outcome: row.try_get("access_outcome")?,
-            row_from: row.try_get("row_from")?,
-            row_limit: row.try_get("row_limit")?,
-            mcp_invocation_id: row.try_get("mcp_invocation_id")?,
-            invocation_tenant_id: row.try_get("invocation_tenant_id")?,
-            invocation_uid: row.try_get("invocation_uid")?,
-            token_jti: row.try_get("token_jti")?,
-            tool: row.try_get("tool")?,
-            invocation_outcome: row.try_get("invocation_outcome")?,
-            table_rows: row.try_get("evidence_table_rows")?,
-        };
-        reads.observe(&observation);
-    }
+    store::for_each(conn, tenant, |row| {
+        reads.observe(&EvidenceReadObservation {
+            tenant_id: row.tenant_id,
+            evidence_id: row.evidence_id,
+            artifact_kind: row.artifact_kind,
+            access_uid: row.access_uid,
+            access_kind: row.access_kind,
+            access_outcome: row.access_outcome,
+            row_from: row.row_from,
+            row_limit: row.row_limit,
+            mcp_invocation_id: row.mcp_invocation_id,
+            invocation_tenant_id: row.invocation_tenant_id,
+            invocation_uid: row.invocation_uid,
+            token_jti: row.token_jti,
+            tool: row.tool,
+            invocation_outcome: row.invocation_outcome,
+            table_rows: row.evidence_table_rows,
+        });
+    })
+    .await?;
     Ok(reads.finish())
 }
 

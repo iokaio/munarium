@@ -155,10 +155,11 @@ pub struct Expectation {
     pub verified_age_secs: Option<i64>,
 }
 
+/// The first `limit` of them, or all.
 pub async fn expectations(
     pool: &PgPool,
     environment: &str,
-    limit: i64,
+    limit: Option<i64>,
 ) -> Result<Vec<Expectation>> {
     sqlx::query_as(
         "SELECT plane, deployment_revision, minimum_fresh_nodes, minimum_open_nodes,
@@ -174,4 +175,69 @@ pub async fn expectations(
     .fetch_all(pool)
     .await
     .map_err(storage_err)
+}
+
+/// The nodes of one plane of an environment that run one revision and
+/// reported in the last `fresh_secs` seconds.
+#[derive(Clone, Copy)]
+pub struct Fleet<'a> {
+    pub environment: &'a str,
+    pub plane: &'a str,
+    pub revision: &'a str,
+    pub fresh_secs: f64,
+}
+
+impl Fleet<'_> {
+    /// How many of them are ready in this mode.
+    pub async fn ready(&self, pool: &PgPool, mode: &str) -> Result<i64> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM retrieval_node_snapshots
+              WHERE environment_id = $1 AND plane = $2 AND deployment_revision = $3
+                AND retrieval_mode = $4 AND admission_state = 'ready'
+                AND last_seen_at > now() - make_interval(secs => $5)",
+        )
+        .bind(self.environment)
+        .bind(self.plane)
+        .bind(self.revision)
+        .bind(mode)
+        .bind(self.fresh_secs)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)
+    }
+
+    /// How many of them have this artifact of an index version open.
+    pub async fn with_open(
+        &self,
+        pool: &PgPool,
+        tenant: &str,
+        index_version: &str,
+        artifact: &str,
+    ) -> Result<i64> {
+        sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT r.node_id)
+               FROM index_artifact_residency_snapshots r
+               JOIN retrieval_node_snapshots n
+                 ON n.environment_id = r.environment_id AND n.node_id = r.node_id
+              WHERE r.environment_id = $1 AND r.tenant_id = $2
+                AND r.index_version_id = $3 AND r.artifact_id = $4
+                AND r.residency_state = 'open'
+                AND CASE WHEN n.residency_boot IS NULL OR n.residency_confirmed_at IS DISTINCT FROM n.last_seen_at
+                         THEN r.last_seen_at > now() - make_interval(secs => $5)
+                         ELSE r.residency_boot = n.residency_boot AND
+                              n.residency_confirmed_at > now() - make_interval(secs => $5)
+                    END
+                AND n.plane = $6 AND n.deployment_revision = $7",
+        )
+        .bind(self.environment)
+        .bind(tenant)
+        .bind(index_version)
+        .bind(artifact)
+        .bind(self.fresh_secs)
+        .bind(self.plane)
+        .bind(self.revision)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)
+    }
 }

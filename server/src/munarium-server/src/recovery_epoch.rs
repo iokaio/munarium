@@ -2,10 +2,11 @@
 //! Installation-wide recovery witness. Only the offline operator command
 //! changes it. The outside copy must live beyond the restored database.
 use crate::config::StoreKind;
+use munarium_store_pg::installation;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(crate) type Witness = (Uuid, i64);
+pub(crate) use installation::Witness;
 
 pub(crate) enum Installation {
     Memory(Uuid),
@@ -43,20 +44,11 @@ impl Command {
         }
     }
 
-    async fn execute(&self, conn: &mut PgConnection) -> sqlx::Result<Witness> {
-        // Each update locks and rechecks the same row. A wrong installation,
-        // missing row or bigint overflow leaves the previous pair untouched.
+    async fn execute(&self, conn: &mut PgConnection) -> munarium_core::Result<Witness> {
         match *self {
-            Self::Show => sqlx::query_as("SELECT installation_id, recovery_epoch FROM server_installation")
-                .fetch_one(conn).await,
-            Self::Advance((id, previous)) => sqlx::query_as(
-                "UPDATE server_installation SET recovery_epoch = GREATEST(recovery_epoch, $2) + 1
-                 WHERE installation_id = $1 RETURNING installation_id, recovery_epoch")
-                .bind(id).bind(previous).fetch_one(conn).await,
-            Self::Clone(id) => sqlx::query_as(
-                "UPDATE server_installation SET installation_id = gen_random_uuid(), recovery_epoch = 0
-                 WHERE installation_id = $1 RETURNING installation_id, recovery_epoch")
-                .bind(id).fetch_one(conn).await,
+            Self::Show => installation::show(conn).await,
+            Self::Advance((id, previous)) => installation::advance(conn, id, previous).await,
+            Self::Clone(id) => installation::separate(conn, id).await,
         }
     }
 }

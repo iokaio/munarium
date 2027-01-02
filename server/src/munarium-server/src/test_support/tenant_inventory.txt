@@ -5,9 +5,6 @@ munarium-server/src/audit_export/store.rs flush audit_export_events 1: a record 
 munarium-server/src/audit_export/store.rs prepare audit_export_events 1: the export sends the audit records of all tenants to the operator
 munarium-server/src/audit_export/store.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
 munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
-munarium-server/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
-munarium-server/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
-munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
@@ -39,6 +36,9 @@ munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scan
 munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID
 munarium-store-pg/src/interaction_archive.rs page {} 1: the verified export copies one whole expired range of every tenant, in the order of tenant and record
+munarium-store-pg/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
+munarium-store-pg/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
+munarium-store-pg/src/jobs.rs backlog index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age

@@ -12,7 +12,7 @@ use munarium_core::{
     KernelError,
 };
 use munarium_store_mem::MemStore;
-use munarium_store_pg::PgStore;
+use munarium_store_pg::{platform_authority, PgStore};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ use std::sync::Arc;
 fn denied() -> KernelError {
     KernelError::Forbidden("platform record authority unavailable".into())
 }
-fn storage(_: sqlx::Error) -> KernelError {
+fn storage<E>(_: E) -> KernelError {
     KernelError::Storage("platform record storage unavailable".into())
 }
 pub struct Records {
@@ -46,18 +46,12 @@ impl Records {
         let store = pg.with_tenant(&physical);
         // Serialize first creation across processes. No authority update can change the mapping.
         let mut tx = pg.pool().begin().await.map_err(storage)?;
-        sqlx::query("SELECT tenant_id FROM platform_authority WHERE tenant_id=$1 FOR UPDATE")
-            .bind(tenant)
-            .fetch_one(&mut *tx)
+        platform_authority::lock(&mut tx, tenant)
             .await
             .map_err(storage)?;
-        let prior: Option<(String, String)> = sqlx::query_as(
-            "SELECT storage_tenant,version_id FROM platform_record_ledgers WHERE tenant_id=$1",
-        )
-        .bind(tenant)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage)?;
+        let prior = platform_authority::record_ledger(&mut tx, tenant)
+            .await
+            .map_err(storage)?;
         let version = if let Some((stored, version)) = prior {
             if stored != physical {
                 return Err(denied());
@@ -66,8 +60,9 @@ impl Records {
             version
         } else {
             let version = store.create_version(None, None).await?;
-            sqlx::query("INSERT INTO platform_record_ledgers(tenant_id,storage_tenant,version_id) VALUES($1,$2,$3)")
-                .bind(tenant).bind(&physical).bind(&version).execute(&mut *tx).await.map_err(storage)?;
+            platform_authority::add_record_ledger(&mut tx, tenant, &physical, &version)
+                .await
+                .map_err(storage)?;
             version
         };
         tx.commit().await.map_err(storage)?;

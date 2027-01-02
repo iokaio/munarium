@@ -510,6 +510,26 @@ pub async fn set_event_retention(pool: &PgPool, events_per_tenant: i32) -> Resul
     Ok(())
 }
 
+/// Waiting jobs, running jobs and the age in seconds of the oldest waiting
+/// job, for one tenant or for all.
+pub async fn backlog(
+    db: impl sqlx::PgExecutor<'_>,
+    tenant: Option<&str>,
+) -> Result<(i64, i64, Option<f64>)> {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE state = 'pending'),
+                count(*) FILTER (WHERE state = 'running'),
+                EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE state = 'pending'))::float8
+           FROM index_build_jobs
+          WHERE state IN ('pending', 'running')
+            AND ($1::text IS NULL OR tenant_id = $1)",
+    )
+    .bind(tenant)
+    .fetch_one(db)
+    .await
+    .map_err(storage_err)
+}
+
 /// The per-tenant event retention count in force.
 pub async fn event_retention(pool: &PgPool) -> Result<i32> {
     let n: Option<i32> =

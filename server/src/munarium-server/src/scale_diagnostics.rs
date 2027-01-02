@@ -59,20 +59,10 @@ pub async fn read_build_queue<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     tenant: Option<&str>,
 ) -> Result<BuildQueueBacklog> {
-    let query = sqlx::query_as::<_, (i64, i64, Option<f64>)>(
-        "SELECT count(*) FILTER (WHERE state = 'pending'),
-                count(*) FILTER (WHERE state = 'running'),
-                EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE state = 'pending'))::float8
-           FROM index_build_jobs
-          WHERE state IN ('pending', 'running')
-            AND ($1::text IS NULL OR tenant_id = $1)",
-    )
-    .bind(tenant)
-    .fetch_one(exec);
+    let query = munarium_store_pg::jobs::backlog(exec, tenant);
     let (pending, running, age) = tokio::time::timeout(QUEUE_READ_TIMEOUT, query)
         .await
-        .map_err(|_| KernelError::Storage("build queue read timed out".into()))?
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        .map_err(|_| KernelError::Storage("build queue read timed out".into()))??;
     Ok(BuildQueueBacklog {
         pending,
         running,

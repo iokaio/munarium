@@ -6,6 +6,7 @@ use crate::body_budget::{Budget, Reservation};
 use crate::error::CustomError;
 use chrono::{DateTime, Utc};
 use munarium_core::KernelError;
+use munarium_store_pg::interactions::Phase;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -25,13 +26,6 @@ impl Stamp {
             admitted_as: None,
         }
     }
-}
-
-#[derive(PartialEq, Eq)]
-pub(super) enum Phase {
-    Admission,
-    Result,
-    Cancel,
 }
 
 pub(super) struct Write {
