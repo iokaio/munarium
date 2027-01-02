@@ -12,12 +12,15 @@ munarium-store-pg/src/audit_export.rs add_loss audit_export_events 1: a record o
 munarium-store-pg/src/audit_export.rs oldest_after audit_export_events 1: the export sends the audit records of all tenants to the operator
 munarium-store-pg/src/audit_export.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
 munarium-store-pg/src/audit_export.rs sweep audit_export_events 2: removes sent records of all tenants by age
+munarium-store-pg/src/audit_split/receipts.rs step audit_effect_receipts 2: receipt maintenance scans unconfirmed effects across tenants and confirms each by its tenant and effect key
+munarium-store-pg/src/audit_split/receipts.rs step interactions 1: each receipt matches an interaction by tenant, interaction ID, creation time and generation
 munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
 munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
 munarium-store-pg/src/claim_buckets.rs source {table} 1: puts the parts of the table together, and each caller adds the tenant
 munarium-store-pg/src/claim_parts.rs check claims 1: looks in the whole table for one ID with the reserved form
 munarium-store-pg/src/cleanup.rs remove sessions 1: closes idle sessions of all tenants by age
 munarium-store-pg/src/cleanup.rs remove {table} 2: removes old records of all tenants by age
+munarium-store-pg/src/compute.rs save mcp_invocations 1: the invocation primary key selects the row and IS NOT DISTINCT FROM compares a non-null tenant column with a required tenant string
 munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion
 munarium-store-pg/src/compute/queue_metrics.rs load cq_run 1: worker scaling counts all tenants of one queue by profile and worker without returning tenant data
 munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here
@@ -42,8 +45,13 @@ munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 2: retention scan
 munarium-store-pg/src/evidence.rs purge_due original_move_locations 2: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/evidence.rs purge_due original_restore_records 2: ordinary cleanup distinguishes authorized erasures from losses by tenant and evidence ID
 munarium-store-pg/src/interaction_archive.rs page {} 1: the verified export copies one whole expired range of every tenant, in the order of tenant and record
+munarium-store-pg/src/interaction_bodies.rs confirm interaction_admissions 1: any pending admission in the detached range blocks removal for the whole range
+munarium-store-pg/src/interaction_bodies.rs confirm interaction_holds 1: any hold in the detached range blocks removal for the whole range
+munarium-store-pg/src/interaction_bodies.rs totals interactions 1: storage totals compare body links for the entire range with the object inventory
 munarium-store-pg/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
 munarium-store-pg/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
+munarium-store-pg/src/interactions.rs verify_batch interaction_admissions 1: each admission matches the tenant and ID bound in its batch entry
+munarium-store-pg/src/interactions.rs verify_batch interactions 1: each interaction matches the tenant and ID bound in its batch entry
 munarium-store-pg/src/jobs.rs backlog index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
@@ -124,6 +132,12 @@ munarium-store-pg/src/original_switch/cleanup.rs report original_move_locations 
 munarium-store-pg/src/original_switch/cleanup.rs report source_retention 3: operator totals of held and denied originals for the entire catalog
 munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
 munarium-store-pg/src/platform_authority.rs any_enrolled platform_authority 1: a start asks whether any tenant is enrolled
+munarium-store-pg/src/prepare.rs number_findings gate_findings 1: upgrade preparation assigns finding IDs across all tenants in physical page batches
+munarium-store-pg/src/prepare.rs raise_lineages anchors 1: each anchor contributes only to the matching tenant and version in the upgrade batch
+munarium-store-pg/src/prepare.rs raise_lineages lineage_heads 1: the upgrade raises each sequence by matching both tenant and lineage root
+munarium-store-pg/src/prepare.rs raise_lineages memory_versions 1: the upgrade visits every version in tenant and version order to rebuild lineage sequences
+munarium-store-pg/src/prepare.rs raise_lineages mesh_counters 1: each counter contributes only to the matching tenant and version in the upgrade batch
+munarium-store-pg/src/prepare.rs raise_lineages promises 1: promise and fulfillment sequences are counted only for the matching tenant and version
 munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
 munarium-store-pg/src/reports.rs usage sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant
