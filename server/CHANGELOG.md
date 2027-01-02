@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A failed automatic vocabulary generation now names the class of its error in
+  the warning (`error_class`, for example `provider-error` or `timeout`), without the
+  error text.
+
 - Restarts and updates behind a load balancer no longer lose requests while a
   Server ends: `MUNARIUM_SHUTDOWN_DELAY_SECS` keeps the listeners open after the
   stop signal while `/readyz` reports 503. It is 0 unless set. The Helm chart

@@ -679,7 +679,7 @@ async fn generate(
         if matches!(reply.stop_reason.as_str(),"length"|"max_tokens"|"content_filter") {return Err(KernelError::Provider("vocabulary generation did not complete".into()));}
         #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Generated {groups:Vec<Vec<String>>}
         let generated:Generated=serde_json::from_str(&reply.text).map_err(|_| KernelError::Provider("invalid vocabulary response".into()))?;
-        validate_groups(&generated.groups)?;
+        validate_groups(&generated.groups).map_err(|error| reply_error(automatic, error))?;
         if generated.groups.len()>config.max_groups || generated.groups.iter().any(|g| !g.iter().any(|term|
             documents.iter().any(|d| d["text"].as_str().unwrap_or_default().to_lowercase().contains(&term.to_lowercase())))) {
             return Err(KernelError::Provider("generated vocabulary did not match its sampled documents".into()));
@@ -918,13 +918,27 @@ pub(crate) async fn automatic_batch(
         .await
         {
             Ok(Ok(_)) => {}
-            _ => {
-                of(tenant, &collection)
+            failed => {
+                let error = match &failed {
+                    Ok(Err(error)) => Some(error),
+                    _ => None,
+                };
+                let class = failure_class(error);
+                let noted = of(tenant, &collection)
                     .note_failure(pool, value.revision)
-                    .await?;
-                tracing::warn!(
-                    "automatic vocabulary generation did not complete; retry state retained"
-                );
+                    .await;
+                if noted.is_ok() {
+                    tracing::warn!(
+                        error_class = class,
+                        "automatic vocabulary generation did not complete; retry state retained"
+                    );
+                } else {
+                    tracing::warn!(
+                        error_class = class,
+                        "automatic vocabulary generation did not complete; recording the retry state failed"
+                    );
+                }
+                noted?;
             }
         }
         if turn.is_some() {
@@ -934,9 +948,43 @@ pub(crate) async fn automatic_batch(
     Ok(full && advanced)
 }
 
+/// The class of a failed automatic generation and never its text, which can
+/// quote a document or a provider's reply. `None` is a generation that ran
+/// into its time limit.
+fn failure_class(error: Option<&KernelError>) -> &'static str {
+    error.map_or("timeout", crate::error::slug)
+}
+
+/// A provider's reply that breaks the rules for phrases is the provider's
+/// fault, and the automatic run logs the class. A caller of the API keeps the
+/// answer it had.
+fn reply_error(automatic: bool, error: KernelError) -> KernelError {
+    if automatic {
+        KernelError::Provider("invalid vocabulary response".into())
+    } else {
+        error
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_generation_is_logged_by_class_alone() {
+        let error = KernelError::Provider("reply quoting a document".into());
+        assert_eq!(failure_class(Some(&error)), crate::error::slug(&error));
+        assert!(!failure_class(Some(&error)).contains("document"));
+        assert_eq!(failure_class(None), "timeout");
+    }
+    #[test]
+    fn a_reply_that_breaks_the_phrase_rules_counts_against_the_provider_when_automatic() {
+        let twice = vec![vec!["Term".to_string(), "term".to_string()]];
+        let rejected = || validate_groups(&twice).unwrap_err();
+        let automatic = reply_error(true, rejected());
+        assert_eq!(failure_class(Some(&automatic)), "provider-error");
+        let asked = reply_error(false, rejected());
+        assert_eq!(failure_class(Some(&asked)), "invalid-input");
+    }
     #[test]
     fn sampling_defaults_on_and_balances_types() {
         assert!(VocabularySettings::default().auto_generate);
