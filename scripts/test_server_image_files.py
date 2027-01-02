@@ -216,7 +216,7 @@ class ServerImageFilesTest(unittest.TestCase):
             "docs/api/errors.md",
             "runbooks/applications/customer-support.yaml",
             "contract/platform-stage1/foundation.schema.json",
-            "src/munarium-server/src/curation/review.sql",
+            "src/munarium-store-pg/src/curation/review.sql",
             "src/munarium-store-pg/migrations/0001_tenants.sql",
             "src/munarium-cli/src/main.rs",
         }
