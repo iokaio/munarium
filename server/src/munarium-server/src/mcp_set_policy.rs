@@ -407,18 +407,7 @@ pub(crate) async fn session_visible(
         return false;
     }
     !names.is_empty()
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT NOT EXISTS (
-            SELECT 1 FROM session_turns
-             WHERE tenant_id=$1 AND session_id=$2
-               AND (NOT (collections_searched <@ $3::text[])
-                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(skipped) AS item
-                               WHERE (item->>'collection' = ANY($3)) IS NOT TRUE)))",
-        )
-        .bind(&access.tenant_id)
-        .bind(id)
-        .bind(names)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(false)
+        && munarium_store_pg::session_turns::within(pool, &access.tenant_id, id, &names)
+            .await
+            .unwrap_or(false)
 }

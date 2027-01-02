@@ -24,8 +24,8 @@ use munarium_core::retrieval::SearchParams;
 use munarium_core::retrieval::SearchResult;
 use munarium_core::{KernelError, Result};
 use munarium_retrieval::decisions::CollectionDecision;
-use munarium_store_pg::session_turns;
 use munarium_store_pg::turn_decisions::TurnDecisions;
+use munarium_store_pg::{session_turns, sessions};
 use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -532,33 +532,21 @@ pub async fn op_create_session(
         return Err(no_visible_collections());
     }
     let session_id = format!("ses-{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(
-        "INSERT INTO sessions
-            (tenant_id, id, uid, runbook_ref, token_jti, access_level, compartments)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
-    )
-    .bind(tenant)
-    .bind(&session_id)
-    .bind(&access.uid)
-    .bind(doc.runbook_ref())
-    .bind((!access.jti.is_empty()).then_some(access.jti.clone()))
-    .bind(access.level)
-    .bind(&access.compartments)
-    .execute(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let runbook_ref = doc.runbook_ref();
+    let new = sessions::NewSession {
+        id: &session_id,
+        uid: &access.uid,
+        runbook_ref: &runbook_ref,
+        token_jti: (!access.jti.is_empty()).then_some(access.jti.as_str()),
+        access_level: access.level,
+        compartments: &access.compartments,
+    };
+    sessions::create(crate::runbooks_api::pool(state)?, tenant, &new).await?;
     Ok(dto::CreateSessionResponse {
         session_id,
-        runbook_ref: doc.runbook_ref(),
+        runbook_ref,
         permitted_collections: permitted.into_iter().map(|c| c.name).collect(),
     })
-}
-
-struct SessionRow {
-    uid: String,
-    runbook_ref: String,
-    access_level: i32,
-    compartments: Vec<String>,
 }
 
 /// The runbook of a session from the decision statement, with the refusals of
@@ -580,27 +568,17 @@ fn decided_runbook(
     Ok(doc)
 }
 
-async fn load_session(state: &AppState, tenant: &str, session_id: &str) -> Result<SessionRow> {
-    let row: Option<(String, String, i32, Vec<String>)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments
-           FROM sessions WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(session_id)
-    .fetch_optional(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments) =
-        row.ok_or_else(|| KernelError::NotFound {
+async fn load_session(
+    state: &AppState,
+    tenant: &str,
+    session_id: &str,
+) -> Result<sessions::Session> {
+    sessions::find(crate::runbooks_api::pool(state)?, tenant, session_id)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: session_id.to_string(),
-        })?;
-    Ok(SessionRow {
-        uid,
-        runbook_ref,
-        access_level,
-        compartments,
-    })
+        })
 }
 
 /// Best-effort progress sink for the streaming turn plane: op_turn sends a
@@ -2506,7 +2484,6 @@ pub async fn op_get_session(
     session_page(state, tenant, session_id, TurnPage::default()).await
 }
 
-#[allow(clippy::type_complexity)]
 async fn session_page(
     state: &AppState,
     tenant: &str,
@@ -2516,69 +2493,45 @@ async fn session_page(
     if page.limit == Some(0) {
         return Err(KernelError::InvalidInput("limit must be at least 1".into()));
     }
-    let row: Option<(String, String, i32, Vec<String>, String, String)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments, state, created_at::text
-           FROM sessions WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(session_id)
-    .fetch_optional(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments, session_state, created_at) = row
+    let pool = crate::runbooks_api::pool(state)?;
+    let sessions::Header {
+        session,
+        state: session_state,
+        created_at,
+    } = sessions::header(pool, tenant, session_id)
+        .await?
         .ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: session_id.to_string(),
         })?;
-    let turns: Vec<(
-        i32,
-        String,
-        Vec<String>,
-        sqlx::types::Json<dto::json::LiteralValue>,
-        sqlx::types::Json<dto::json::LiteralValue>,
-        Option<sqlx::types::Json<dto::json::LiteralValue>>,
-        String,
-        Option<sqlx::types::Json<Vec<dto::SkippedCollectionDto>>>,
-    )> = sqlx::query_as(
-        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
-                skipped
-           FROM session_turns
-          WHERE tenant_id = $1 AND session_id = $2 AND ordinal > $3
-          ORDER BY ordinal LIMIT $4",
-    )
-    .bind(tenant)
-    .bind(session_id)
-    .bind(page.after_ordinal.map_or(-1, i64::from))
-    .bind(page.limit.map(i64::from))
-    .fetch_all(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let after = page.after_ordinal.map_or(-1, i64::from);
+    let turns =
+        session_turns::after(pool, tenant, session_id, after, page.limit.map(i64::from)).await?;
     Ok(dto::SessionResponse {
         session_id: session_id.to_string(),
-        uid,
-        runbook_ref,
-        access_level,
-        compartments,
+        uid: session.uid,
+        runbook_ref: session.runbook_ref,
+        access_level: session.access_level,
+        compartments: session.compartments,
         state: session_state,
         created_at,
-        turns: turns
-            .into_iter()
-            .map(
-                |(ordinal, query, searched, hits, envelope, completion, created_at, skipped)| {
-                    dto::SessionTurnDto {
-                        ordinal: ordinal as u32,
-                        query,
-                        collections_searched: searched,
-                        hits: hits.0 .0,
-                        envelope: envelope.0 .0,
-                        completion: completion.map(|v| v.0 .0),
-                        created_at,
-                        skipped: skipped.map(|v| v.0),
-                    }
-                },
-            )
-            .collect(),
+        turns: turns.into_iter().map(turn_dto).collect(),
     })
+}
+
+pub(crate) fn turn_dto(
+    turn: session_turns::Recorded<dto::json::LiteralValue, Vec<dto::SkippedCollectionDto>>,
+) -> dto::SessionTurnDto {
+    dto::SessionTurnDto {
+        ordinal: turn.ordinal as u32,
+        query: turn.query,
+        collections_searched: turn.collections_searched,
+        hits: turn.hits.0 .0,
+        envelope: turn.envelope.0 .0,
+        completion: turn.completion.map(|v| v.0 .0),
+        created_at: turn.created_at,
+        skipped: turn.skipped.map(|v| v.0),
+    }
 }
 
 /// One session row for the /admin sessions list (2026-08-27), most recent
@@ -2601,7 +2554,6 @@ pub struct SessionSummary {
 /// keyset paginated on `(COALESCE(last_turn_at, created_at), id)`, with the
 /// filter's total. A session that takes a turn while an operator pages
 /// moves to the front, as on any activity-ordered list.
-#[allow(clippy::type_complexity)]
 pub async fn op_sessions_page(
     state: &AppState,
     tenant: &str,
@@ -2609,82 +2561,32 @@ pub async fn op_sessions_page(
     before: Option<&str>,
     limit: i64,
 ) -> Result<crate::reports_api::ListPage<SessionSummary>> {
-    use crate::reports_api::{keyset_page, parse_keyset, CURSOR_TS_SQL};
+    use crate::reports_api::{keyset_page, parse_keyset};
     let cursor = parse_keyset(before)?;
     let pool = crate::runbooks_api::pool(state)?;
-    let rows: Vec<(
-        String,
-        String,
-        String,
-        String,
-        i32,
-        Vec<String>,
-        String,
-        Option<String>,
-        i64,
-        String,
-    )> = sqlx::query_as(&format!(
-        "SELECT s.id, s.uid, s.runbook_ref, s.state, s.access_level, s.compartments,
-                s.created_at::text, s.last_turn_at::text,
-                (SELECT COALESCE(MAX(t.ordinal), 0)::bigint FROM session_turns t
-                  WHERE t.tenant_id = s.tenant_id AND t.session_id = s.id),
-                to_char(COALESCE(s.last_turn_at, s.created_at) AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
-           FROM sessions s
-          WHERE s.tenant_id = $1 AND ($2::text IS NULL OR s.state = $2)
-            AND ($4::timestamptz IS NULL
-                 OR (COALESCE(s.last_turn_at, s.created_at), s.id) < ($4, $5::text))
-          ORDER BY COALESCE(s.last_turn_at, s.created_at) DESC, s.id DESC LIMIT $3"
-    ))
-    .bind(tenant)
-    .bind(state_filter)
-    .bind(limit + 1)
-    .bind(cursor.as_ref().map(|c| c.0))
-    .bind(cursor.as_ref().map(|c| c.1.clone()))
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM sessions
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR state = $2)",
-    )
-    .bind(tenant)
-    .bind(state_filter)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let before = cursor.as_ref().map(|c| (c.0, c.1.as_str()));
+    let rows = sessions::page(pool, tenant, state_filter, before, limit + 1).await?;
+    let total = sessions::count(pool, tenant, state_filter).await?;
     let rows = rows
         .into_iter()
-        .map(
-            |(
-                id,
-                uid,
-                runbook_ref,
-                session_state,
-                access_level,
-                compartments,
-                created_at,
-                last_turn_at,
-                turns,
-                ts,
-            )| {
-                let key = id.clone();
-                (
-                    SessionSummary {
-                        id,
-                        uid,
-                        runbook_ref,
-                        state: session_state,
-                        access_level,
-                        compartments,
-                        created_at,
-                        last_turn_at,
-                        turns,
-                    },
-                    ts,
-                    key,
-                )
-            },
-        )
+        .map(|s| {
+            let key = s.id.clone();
+            (
+                SessionSummary {
+                    id: s.id,
+                    uid: s.uid,
+                    runbook_ref: s.runbook_ref,
+                    state: s.state,
+                    access_level: s.access_level,
+                    compartments: s.compartments,
+                    created_at: s.created_at,
+                    last_turn_at: s.last_turn_at,
+                    turns: s.turns,
+                },
+                s.cursor,
+                key,
+            )
+        })
         .collect();
     Ok(keyset_page(rows, limit, total))
 }
@@ -2927,21 +2829,9 @@ pub async fn op_close_session(
     tenant: &str,
     id: &str,
 ) -> Result<dto::SessionResponse> {
-    sqlx::query(
-        "UPDATE sessions SET state = 'closed'
-          WHERE tenant_id = $1 AND id = $2 AND state = 'open'",
-    )
-    .bind(tenant)
-    .bind(id)
-    .execute(crate::runbooks_api::pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    munarium_store_pg::source_retention::assert_session(
-        crate::runbooks_api::pool(state)?,
-        tenant,
-        id,
-    )
-    .await?;
+    let pool = crate::runbooks_api::pool(state)?;
+    sessions::close(pool, tenant, id).await?;
+    munarium_store_pg::source_retention::assert_session(pool, tenant, id).await?;
     op_get_session(state, tenant, id).await
 }
 

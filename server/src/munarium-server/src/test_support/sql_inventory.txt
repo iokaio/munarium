@@ -1,10 +1,7 @@
 capabilities.rs 1
 capability_tokens.rs 1
 idempotency.rs 2
-mcp_set_policy.rs 1
-mcp_tools.rs 3
 quotas.rs 4
 quotas/bytes.rs 20
 quotas/minute.rs 1
-sessions_api.rs 7
 state.rs 2

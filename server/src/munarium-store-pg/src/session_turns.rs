@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Recorded turns of research sessions.
 
+use munarium_core::Result;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
+use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool, Postgres, Row};
 
 /// A turn to record. It gets its number from its session.
@@ -184,4 +187,101 @@ pub async fn lock_first(
     .bind(turn.multi_collection)
     .fetch_one(db)
     .await
+}
+
+/// One recorded turn as the session routes show it. The caller names the types
+/// of the stored JSON: `V` for hits, envelopes and answer, `S` for the list of
+/// skipped collections.
+#[derive(sqlx::FromRow)]
+pub struct Recorded<V, S> {
+    pub ordinal: i32,
+    pub query: String,
+    pub collections_searched: Vec<String>,
+    pub hits: Json<V>,
+    pub envelope: Json<V>,
+    pub completion: Option<Json<V>>,
+    pub created_at: String,
+    pub skipped: Option<Json<S>>,
+}
+
+/// Turns after this number, all of them without a limit.
+pub async fn after<V, S>(
+    pool: &PgPool,
+    tenant: &str,
+    session: &str,
+    ordinal: i64,
+    limit: Option<i64>,
+) -> Result<Vec<Recorded<V, S>>>
+where
+    V: DeserializeOwned + Send + Unpin + 'static,
+    S: DeserializeOwned + Send + Unpin + 'static,
+{
+    sqlx::query_as(
+        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
+                skipped
+           FROM session_turns
+          WHERE tenant_id = $1 AND session_id = $2 AND ordinal > $3
+          ORDER BY ordinal LIMIT $4",
+    )
+    .bind(tenant)
+    .bind(session)
+    .bind(ordinal)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(crate::storage_err)
+}
+
+/// Turns from this number on, or this turn only.
+pub async fn from<V, S>(
+    pool: &PgPool,
+    tenant: &str,
+    session: &str,
+    ordinal: i32,
+    only: bool,
+    limit: i64,
+) -> Result<Vec<Recorded<V, S>>>
+where
+    V: DeserializeOwned + Send + Unpin + 'static,
+    S: DeserializeOwned + Send + Unpin + 'static,
+{
+    sqlx::query_as(
+        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
+                skipped
+           FROM session_turns
+          WHERE tenant_id = $1 AND session_id = $2 AND ordinal >= $3
+            AND ($5 = false OR ordinal = $3)
+          ORDER BY ordinal LIMIT $4",
+    )
+    .bind(tenant)
+    .bind(session)
+    .bind(ordinal)
+    .bind(limit)
+    .bind(only)
+    .fetch_all(pool)
+    .await
+    .map_err(crate::storage_err)
+}
+
+/// Whether every recorded turn searched and skipped only these collections.
+pub async fn within(
+    pool: &PgPool,
+    tenant: &str,
+    session: &str,
+    collections: &[String],
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM session_turns
+             WHERE tenant_id=$1 AND session_id=$2
+               AND (NOT (collections_searched <@ $3::text[])
+                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(skipped) AS item
+                               WHERE (item->>'collection' = ANY($3)) IS NOT TRUE)))",
+    )
+    .bind(tenant)
+    .bind(session)
+    .bind(collections)
+    .fetch_one(pool)
+    .await
+    .map_err(crate::storage_err)
 }

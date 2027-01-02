@@ -29,6 +29,7 @@ use crate::mcp_tool_sets::ResolvedToolSet;
 use crate::state::AppState;
 use axum::body::Body;
 use munarium_core::KernelError;
+use munarium_store_pg::{session_turns, sessions};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -2310,32 +2311,8 @@ fn build_request(
 // authority helpers
 // ---------------------------------------------------------------------------
 
-struct SessionRow {
-    uid: String,
-    runbook_ref: String,
-    access_level: i32,
-    compartments: Vec<String>,
-}
-
-async fn load_session(state: &AppState, tenant: &str, id: &str) -> Option<SessionRow> {
-    let pool = state.pg_pool()?;
-    let row: Option<(String, String, i32, Vec<String>)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments FROM sessions
-          WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .ok()?;
-    row.map(
-        |(uid, runbook_ref, access_level, compartments)| SessionRow {
-            uid,
-            runbook_ref,
-            access_level,
-            compartments,
-        },
-    )
+async fn load_session(state: &AppState, tenant: &str, id: &str) -> Option<sessions::Session> {
+    sessions::find(state.pg_pool()?, tenant, id).await.ok()?
 }
 
 /// The live token must still own and cover the session (MCP is stricter
@@ -2770,20 +2747,13 @@ pub(crate) async fn session_projection(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let pool = crate::runbooks_api::pool(state)?;
-    let header: Option<(String, String, i32, Vec<String>, String, String)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments, state, created_at::text
-           FROM sessions WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(&access.tenant_id)
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments, session_state, created_at) = header
+    let header = sessions::header(pool, &access.tenant_id, id)
+        .await?
         .ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: id.to_string(),
         })?;
+    let session = header.session;
     let (low, limit): (i64, i64) = match (
         args.get("ordinal").and_then(Value::as_u64),
         args.get("after_ordinal").and_then(Value::as_u64),
@@ -2797,35 +2767,18 @@ pub(crate) async fn session_projection(
         ),
     };
     let exact = args.get("ordinal").is_some();
-    #[allow(clippy::type_complexity)]
-    let turns: Vec<(
-        i32,
-        String,
-        Vec<String>,
-        sqlx::types::Json<munarium_api_types::json::LiteralValue>,
-        sqlx::types::Json<munarium_api_types::json::LiteralValue>,
-        Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>>,
-        String,
-        Option<sqlx::types::Json<Vec<munarium_api_types::SkippedCollectionDto>>>,
-    )> = sqlx::query_as(
-        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
-                skipped
-           FROM session_turns
-          WHERE tenant_id = $1 AND session_id = $2 AND ordinal >= $3
-            AND ($5 = false OR ordinal = $3)
-          ORDER BY ordinal LIMIT $4",
+    let turns = session_turns::from(
+        pool,
+        &access.tenant_id,
+        id,
+        low.min(i32::MAX as i64) as i32,
+        exact,
+        limit + 1,
     )
-    .bind(&access.tenant_id)
-    .bind(id)
-    .bind(low.min(i32::MAX as i64) as i32)
-    .bind(limit + 1)
-    .bind(exact)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    .await?;
     // A native turn may have committed between the authority check and
     // this read. Check again after fetching before exposing the snapshot.
-    if !crate::mcp_set_policy::session_visible(state, access, id, &runbook_ref).await {
+    if !crate::mcp_set_policy::session_visible(state, access, id, &session.runbook_ref).await {
         return Err(KernelError::Forbidden(
             "the session is not available to this credential".into(),
         )
@@ -2835,20 +2788,7 @@ pub(crate) async fn session_projection(
     let selected: Vec<munarium_api_types::SessionTurnDto> = turns
         .into_iter()
         .take(limit as usize)
-        .map(
-            |(ordinal, query, searched, hits, envelope, completion, created_at, skipped)| {
-                munarium_api_types::SessionTurnDto {
-                    ordinal: ordinal as u32,
-                    query,
-                    collections_searched: searched,
-                    hits: hits.0 .0,
-                    envelope: envelope.0 .0,
-                    completion: completion.map(|v| v.0 .0),
-                    created_at,
-                    skipped: skipped.map(|v| v.0),
-                }
-            },
-        )
+        .map(crate::sessions_api::turn_dto)
         .collect();
     if exact && selected.is_empty() {
         return Err(KernelError::NotFound {
@@ -2866,12 +2806,12 @@ pub(crate) async fn session_projection(
     let turns = serde_json::to_value(&selected).map_err(|e| KernelError::Storage(e.to_string()))?;
     Ok(json!({
         "session_id": id,
-        "uid": uid,
-        "runbook_ref": runbook_ref,
-        "access_level": access_level,
-        "compartments": compartments,
-        "state": session_state,
-        "created_at": created_at,
+        "uid": session.uid,
+        "runbook_ref": session.runbook_ref,
+        "access_level": session.access_level,
+        "compartments": session.compartments,
+        "state": header.state,
+        "created_at": header.created_at,
         "turns": turns,
         "page": {"next_after_ordinal": next},
     }))

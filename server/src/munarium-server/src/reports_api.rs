@@ -1214,8 +1214,6 @@ pub fn console_page_limit(limit: Limit, raw: Option<&str>) -> (i64, Option<Strin
     (used, message)
 }
 
-pub use munarium_store_pg::reports::CURSOR_TS_SQL;
-
 /// A console keyset cursor: `<RFC 3339 timestamp>~<tiebreaker>`. The
 /// tiebreaker is the row key (tokens, sessions) or, for findings, which
 /// have no unique key, how many rows at that exact timestamp were already
