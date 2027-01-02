@@ -554,7 +554,11 @@ native problem (type URI, status, R11 `retryable`/`retry_action` when present)
 and whose `_meta["io.munarium/problem"]` is the slug. A result larger than
 `MUNARIUM_MCP_RESULT_MAX_BYTES` becomes a `result-too-large` tool error that
 names a smaller limit or cursor for a read, or, for a keyed operation that ran,
-the recovery read.
+the recovery read. If you set it above 2 MiB, every tool call reserves that much
+[request memory](admission.md#memory-for-large-requests-and-replies) before the
+tool runs, and gets 503 `overloaded` if it does not fit. A value above
+`MUNARIUM_REQUEST_MEMORY_BYTES` never fits, so every tool call then gets 413
+`result-too-large`.
 
 ### Migrate MCP callers to 1.5
 

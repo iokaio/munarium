@@ -2,7 +2,7 @@
 //! Complete named RPC surface. Dispatch is in-process through the same bounded,
 //! authorized and audited handlers as REST; no network request or alternate
 //! service credential is involved. Clients cannot choose an arbitrary URI.
-use crate::{rest, state::AppState};
+use crate::{body_budget::SMALL, rest, state::AppState};
 use axum::{body::Body, http};
 use munarium_proto::mmp::v1 as pb;
 use std::{collections::HashMap, pin::Pin, sync::Arc};
@@ -147,24 +147,29 @@ impl ServerApiSvc {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_string();
-        let body = axum::body::to_bytes(response.into_body(), rest::MAX_SOURCE_BYTES)
-            .await
-            .map_err(|_| Status::resource_exhausted("response exceeds unary payload budget"))?;
         // Dispatch has dropped the input. Reuse its charge for the Vec
         // and the encoded reply. The outer layer holds it through delivery.
-        if let Some(admitted) = admission {
-            if body.len() > crate::body_budget::SMALL {
+        let charge = |size: usize, copies: usize| {
+            if let Some(admitted) = admission.as_ref().filter(|_| size > SMALL) {
                 admitted
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .grow_reply(body.len().saturating_mul(2));
+                    .grow_reply(size.saturating_mul(copies));
             }
-        }
+        };
+        let body = axum::body::to_bytes(response.into_body(), rest::MAX_SOURCE_BYTES)
+            .await
+            .map_err(|_| Status::resource_exhausted("response exceeds unary payload budget"))?;
+        // The handler's reply is counted until it is copied, and only then
+        // does the encoded reply need its room.
+        charge(body.len(), 1);
+        let body = Vec::from(body);
+        charge(body.len(), 2);
         Ok(Response::new(pb::ServerApiResponse {
             status,
             content_type,
-            body: body.to_vec(),
+            body,
         }))
     }
 

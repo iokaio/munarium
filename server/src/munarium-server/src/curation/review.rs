@@ -436,16 +436,16 @@ pub(crate) async fn list_reviews(
     headers: HeaderMap,
     Extension(uid): Extension<Uid>,
     q: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<ReviewPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<ReviewPage>), ApiError> {
     let r = Reviewer::resolve(&state, &headers, &uid.0).await?;
-    Ok(Json(
-        list(
-            &state,
-            &r,
-            q.map_err(|_| invalid("invalid review filters"))?.0,
-        )
-        .await?,
-    ))
+    let filters = q.map_err(|_| invalid("invalid review filters"))?.0;
+    // An item has the collections of its record and some short names, and is
+    // made from the last action with its reason. The subject is not read.
+    let item = Limit::ReviewReason.max() as usize + 4096;
+    let item = state.curation.record_bytes.saturating_add(item);
+    let most = (page_limit(&filters)? + 1).saturating_mul(item);
+    let room = state.memory.room(most, crate::body_budget::FEWER_ROWS)?;
+    Ok((Extension(room), Json(list(&state, &r, filters).await?)))
 }
 
 #[utoipa::path(get,operation_id="get_review",path="/v1/reviews/{id}",params(("id"=String,Path),("before"=Option<i64>,Query)),responses((status=200,body=ReviewDetail)),tag="review")]

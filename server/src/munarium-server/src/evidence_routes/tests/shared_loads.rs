@@ -424,3 +424,71 @@ async fn a_read_without_its_record_starts_no_load() {
     sleep(Duration::from_millis(50)).await;
     assert_eq!(gate.reads.load(SeqCst), reads);
 }
+
+/// A page reserves its largest size. A full pool refuses it before the access
+/// is recorded, or after the load if the table was not at hand.
+#[tokio::test]
+async fn a_full_pool_refuses_a_page_and_gives_everything_back() {
+    let st = AppState::new(test_config()).await.unwrap();
+    let text = format!(
+        "region,amount\n{}",
+        format!("{},1\n", "E".repeat(250)).repeat(10_000)
+    );
+    let mut value = manifest(2, &["fin"]);
+    value["artifact_hash"] = sha(text.as_bytes()).into();
+    value["bytes_len"] = text.len().into();
+    let request = post_seal(
+        &evidence_token(9, &["fin", "hr"]),
+        seal_body(value, Some(text.as_bytes())),
+    );
+    let app = crate::rest::router(st.clone());
+    let sealed = body_json(app.clone().oneshot(request).await.unwrap()).await;
+    let id = sealed["evidence_id"].as_str().expect("sealed").to_owned();
+    let held = || st.memory.current.load(SeqCst);
+    let fill = |left: u64| {
+        let bytes = st.memory.limit - held() - left;
+        st.memory.reserve(bytes as usize).unwrap()
+    };
+    let page = || {
+        let request = get(
+            &format!("/v1/evidence/{id}/rows?limit=10000"),
+            &evidence_token(5, &["fin"]),
+        );
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap() }
+    };
+    let recorded = || async {
+        let accesses = st.evidence().accesses("tenant-default", &id, 100);
+        accesses.await.unwrap().len()
+    };
+    timeout(LIMIT, async {
+        while held() != 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the seal returns its memory");
+
+    // Room for the load of the table, but not for the page.
+    let busy = fill(2 * text.len() as u64);
+    assert_eq!(page().await.status(), 503);
+    assert_eq!(recorded().await, 1);
+    drop(busy);
+    let busy = fill(0);
+    let refused = page().await;
+    assert_eq!(refused.status(), 503);
+    assert_eq!(refused.headers()["retry-after"], "1");
+    assert_eq!(recorded().await, 1, "refused before the record");
+    drop(busy);
+    assert_eq!(held(), 0);
+
+    let reply = page().await;
+    assert_eq!(reply.status(), 200);
+    let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(held(), bytes.len() as u64, "one reply is counted once");
+    assert_eq!(st.memory.above.load(SeqCst), 0);
+    drop(bytes);
+    assert_eq!(held(), 0);
+}

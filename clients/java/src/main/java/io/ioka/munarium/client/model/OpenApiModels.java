@@ -1826,12 +1826,14 @@ public final class OpenApiModels {
             @JsonProperty("container_bytes") BigInteger containerBytes,
             @JsonProperty("fits") Boolean fits,
             @JsonProperty("planned_bytes") BigInteger plannedBytes,
-            @JsonProperty("request_bytes") BigInteger requestBytes) {
+            @JsonProperty("request_bytes") BigInteger requestBytes,
+            @JsonProperty("small_bodies_bytes") BigInteger smallBodiesBytes) {
         public MemoryPlan {
             checkUnsigned(auditBytes);
             checkUnsigned(containerBytes);
             checkUnsigned(plannedBytes);
             checkUnsigned(requestBytes);
+            checkUnsigned(smallBodiesBytes);
         }
     }
 

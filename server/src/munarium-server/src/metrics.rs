@@ -76,6 +76,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
     ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
+    ("munarium_request_memory_replies_above_total", "counter", "Replies larger than the memory reserved for them since process start."),
     ("munarium_audit_export_delay_seconds", "gauge", "Age of the oldest event in the current audit export batch."),
     ("munarium_audit_export_last_success_seconds", "gauge", "Unix time of the last complete acknowledgment or zero."),
     ("munarium_audit_export_last_write_seconds", "gauge", "Unix time of the last syslog batch written to the TLS connection or zero. Receipt is unknown."),
@@ -869,6 +870,10 @@ pub fn render_with(
         (
             "munarium_request_memory_refusals_total",
             &state.memory.refusals,
+        ),
+        (
+            "munarium_request_memory_replies_above_total",
+            &state.memory.above,
         ),
     ] {
         help_type_once(&mut out, name, &mut emitted);

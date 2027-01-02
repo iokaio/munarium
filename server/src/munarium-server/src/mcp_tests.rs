@@ -9419,11 +9419,15 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
     let returned = session.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let writes = count.clone();
+    let (pool, busy) = (f.a.memory.clone(), Arc::new(std::sync::Mutex::new(None)));
+    let filled = busy.clone();
     let size = crate::body_budget::SMALL + 1;
     // Use the actual tool ledger and REST capture, with a counted writer
     // that returns a large result without needing an external provider.
     let write = move || async move {
         writes.fetch_add(1, Ordering::Relaxed);
+        // The pool is full when the write has taken effect.
+        *filled.lock().unwrap() = Some(pool.reply(pool.limit as usize));
         axum::Json(json!({"session_id":returned, "result":"x".repeat(size)}))
     };
     let inner = axum::Router::new()
@@ -9446,15 +9450,15 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
             handle(service.clone(), TargetRoute::DefaultResearch, req)
         }),
     );
-    let busy = f.a.memory.reserve(f.a.memory.limit as usize).unwrap();
-    let reply = rpc(
-        &router,
-        &tok,
-        "tools/call",
-        json!({"name":"close_session",
-        "arguments":{"session_id":session,"operation_key":fresh_key()}}),
-    )
-    .await;
+    let call = json!({"name":"close_session",
+        "arguments":{"session_id":session,"operation_key":fresh_key()}});
+    // A pool without room for the largest result refuses before the tool runs.
+    let full = f.a.memory.reserve(f.a.memory.limit as usize).unwrap();
+    let refused = rpc(&router, &tok, "tools/call", call.clone()).await;
+    assert_eq!(refused.status, 503);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    drop(full);
+    let reply = rpc(&router, &tok, "tools/call", call).await;
     assert_eq!(reply.status, 200);
     assert_eq!(count.load(Ordering::Relaxed), 1);
     assert_eq!(
@@ -9493,7 +9497,7 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
     );
     drop(reply);
     assert_eq!(f.a.memory.current.load(Ordering::Relaxed), f.a.memory.limit);
-    drop(busy);
+    busy.lock().unwrap().take();
     assert_eq!(f.a.memory.current.load(Ordering::Relaxed), 0);
 }
 

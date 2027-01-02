@@ -677,6 +677,7 @@ mod tests {
                 audit_bytes: 0,
                 caches: Vec::new(),
                 planned_bytes: 1 << 30,
+                small_bodies_bytes: 0,
                 fits: Some(true),
             },
             sizing: None,

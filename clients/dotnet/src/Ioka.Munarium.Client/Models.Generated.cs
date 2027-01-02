@@ -1889,6 +1889,7 @@ public sealed record MemoryPlan
     [JsonPropertyName("fits")] public bool? Fits { get; init; }
     [JsonPropertyName("planned_bytes")] public required ulong PlannedBytes { get; init; }
     [JsonPropertyName("request_bytes")] public required ulong RequestBytes { get; init; }
+    [JsonPropertyName("small_bodies_bytes")] public required ulong SmallBodiesBytes { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 

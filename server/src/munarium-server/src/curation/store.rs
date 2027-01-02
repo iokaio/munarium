@@ -14,6 +14,23 @@ use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio::sync::MutexGuard;
 
+/// Records that a page looks at before it ends with a continuation.
+const SCAN: usize = 256;
+
+/// Records that one query of a page reads, fewer if they may be large.
+pub(super) fn batch_size(record_bytes: usize) -> usize {
+    (crate::body_budget::SMALL / record_bytes.max(1)).clamp(1, 32)
+}
+
+/// The most memory for a page: its records, the JSON made from them and one
+/// batch that was read ahead. A page ends at 2 MiB or after one larger record.
+pub(super) fn page_memory(record_bytes: usize, limit: usize) -> usize {
+    let records = |count: usize| record_bytes.saturating_mul(count);
+    let kept = records(limit).min(crate::body_budget::SMALL.saturating_add(record_bytes));
+    let batch = records(batch_size(record_bytes));
+    kept.saturating_mul(2).saturating_add(batch)
+}
+
 #[derive(Default)]
 pub(super) struct Memory {
     tenants: HashMap<String, Tenant>,
@@ -387,14 +404,15 @@ impl Store<'_> {
         scope: &str,
         mut after: i64,
         limit: usize,
+        batch_size: usize,
     ) -> Result<CurationPage> {
         let mut records = Vec::new();
         let mut bytes = 0;
         // A sparse page cannot trigger an unbounded scan of other users' rows.
         // An empty page can have a continuation. Never skip an unread item.
-        for _ in 0..8 {
-            let batch = self.batch(a, scope, after, 32).await?;
-            let last = batch.len() < 32;
+        for _ in 0..SCAN.div_ceil(batch_size) {
+            let batch = self.batch(a, scope, after, batch_size as i64).await?;
+            let last = batch.len() < batch_size;
             for record in batch {
                 let id = record.id;
                 if self.visible(a, &record, false).await? {

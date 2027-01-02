@@ -2395,6 +2395,7 @@ pub struct MemoryPlan {
     pub fits: Option<bool>,
     pub planned_bytes: u64,
     pub request_bytes: u64,
+    pub small_bodies_bytes: u64,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

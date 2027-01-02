@@ -121,7 +121,9 @@ omits process totals.
 The [large buffer pool](ops/admission.md#memory-for-large-requests-and-replies)
 reports current bytes in `munarium_request_memory_bytes`, the highest concurrent
 reservation since startup in `munarium_request_memory_peak_bytes` and refusals
-in `munarium_request_memory_refusals_total`. These series have no labels.
+in `munarium_request_memory_refusals_total`. Replies that were larger than the
+memory reserved for them are counted in
+`munarium_request_memory_replies_above_total`. These series have no labels.
 Compare each replica with its own `request.memory_bytes` value.
 
 For [original downloads](ops/admission.md#temporary-disk-for-original-downloads)

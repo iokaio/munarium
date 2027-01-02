@@ -99,6 +99,11 @@ impl EvidenceTables {
         self.tables.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The table, if it is at hand.
+    pub(crate) fn present(&self, key: &SourceKey) -> Option<Arc<EvidenceTable>> {
+        self.tables().kept.get(key).cloned()
+    }
+
     /// Request memory for a load of this table, for the stored bytes and the
     /// table beside them. None while the table is present or arriving. A full
     /// pool refuses unless `admitted` says that the operation has been let in

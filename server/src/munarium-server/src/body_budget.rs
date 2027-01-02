@@ -39,6 +39,47 @@ pub struct Budget {
     pub current: AtomicU64,
     pub peak: AtomicU64,
     pub refusals: AtomicU64,
+    /// Replies that were larger than the room reserved for them.
+    pub above: AtomicU64,
+}
+
+/// What a caller can do when a page can never fit.
+pub const FEWER_ROWS: &str = "Ask for fewer rows with limit";
+
+/// Memory for one reply, reserved before the work that produces it. A handler
+/// returns it as an `Extension` of the response, and the reply takes it over.
+#[derive(Debug, Clone)]
+pub struct Room(Arc<Mutex<Option<(Reservation, usize)>>>);
+
+impl Room {
+    /// More room for a reply that turned out larger than it was expected to
+    /// be. As for the first room, only work that changed nothing may ask.
+    pub fn at_least(&self, size: usize, smaller: &str) -> Result<(), CustomError> {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((reservation, reserved)) = held.as_mut() {
+            if size > *reserved {
+                let pool = &reservation.pool;
+                if size > SMALL && size as u64 > pool.limit {
+                    pool.count_refusal();
+                    return Err(CustomError::reply_above_memory(pool.limit, size, smaller));
+                }
+                reservation.grow_to(size)?;
+                *reserved = size;
+            }
+        }
+        Ok(())
+    }
+
+    /// The reservation, with the size it was made for.
+    fn take(self) -> Option<(Reservation, usize)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
 }
 
 impl Budget {
@@ -126,6 +167,7 @@ impl Budget {
             current: 0.into(),
             peak: 0.into(),
             refusals: 0.into(),
+            above: 0.into(),
         })
     }
 
@@ -145,6 +187,40 @@ impl Budget {
         };
         r.grow_reply(size);
         r
+    }
+
+    /// Room for a reply of at most `size` bytes. Only for work that changed
+    /// nothing yet, because a full pool refuses it. `smaller` says how the
+    /// caller gets a reply that fits, if the pool can never hold this one.
+    pub fn room(self: &Arc<Self>, size: usize, smaller: &str) -> Result<Room, CustomError> {
+        if size > SMALL && size as u64 > self.limit {
+            self.count_refusal();
+            return Err(CustomError::reply_above_memory(self.limit, size, smaller));
+        }
+        let reserved = (self.reserve(size)?, size);
+        Ok(Room(Arc::new(Mutex::new(Some(reserved)))))
+    }
+
+    fn count_refusal(&self) {
+        // Writers of the counter hold this short lock.
+        let _usage = self.usage();
+        let n = self.refusals.load(Relaxed).saturating_add(1);
+        self.refusals.store(n, Relaxed);
+    }
+
+    /// The charge of a finished reply of `len` bytes. It replaces the room
+    /// that was reserved for it. A small reply needs no room, so it is never
+    /// above it.
+    fn settle(self: &Arc<Self>, room: Option<Room>, len: usize) -> Reservation {
+        let Some((mut charge, size)) = room.and_then(Room::take) else {
+            return self.reply(len);
+        };
+        if len > size.max(SMALL) {
+            self.above.fetch_add(1, Relaxed);
+        }
+        charge.grow_reply(len);
+        charge.shrink_to(len);
+        charge
     }
 
     /// One protected allowance for each small operation. Larger operations
@@ -569,33 +645,41 @@ pub(crate) async fn collect_upload(
 
 /// Tie the charge to the last live clone of delivered bytes, including
 /// frames handed to the transport after the service future has finished.
-pub fn delivered(pool: &Arc<Budget>, bytes: Bytes) -> Bytes {
+pub fn delivered(pool: &Arc<Budget>, room: Option<Room>, bytes: Bytes) -> Bytes {
+    let charge = pool.settle(room, bytes.len());
     if bytes.len() <= SMALL {
         return bytes;
     }
     Bytes::from_owner(HeldBytes {
-        _reservation: pool.reply(bytes.len()),
         bytes,
+        _reservation: charge,
     })
 }
 
 /// Ordinary REST responses are already materialized by the handler.
 /// Preserve the previous empty body on a transport read failure. SSE
-/// and original downloads never enter this collector.
-pub async fn finished(pool: &Arc<Budget>, body: Body) -> Bytes {
-    let mut charge = pool.reply(0);
+/// and original downloads never enter this collector. `covered` bytes of the
+/// reply are in a reservation that the caller holds already.
+pub async fn finished(pool: &Arc<Budget>, room: Option<Room>, body: Body, covered: usize) -> Bytes {
+    // Room for this reply is held already, so only a reply without one is
+    // counted while it arrives.
+    let mut arriving = room.is_none().then(|| pool.reply(0));
     let mut len = 0usize;
     let collected = body
         .map_frame(|frame| {
             if let Some(bytes) = frame.data_ref() {
                 len = len.saturating_add(bytes.len());
-                charge.grow_reply(len);
+                if let Some(charge) = &mut arriving {
+                    charge.grow_reply(len.saturating_sub(covered));
+                }
             }
             frame
         })
         .collect()
         .await;
     let bytes = collected.map(|data| data.to_bytes()).unwrap_or_default();
+    let counted = bytes.len().saturating_sub(covered);
+    let charge = arriving.unwrap_or_else(|| pool.settle(room, counted));
     if bytes.len() <= SMALL {
         bytes
     } else {

@@ -191,7 +191,7 @@ pub async fn get_rows(
     let invocation_id = mcp
         .as_ref()
         .map(|axum::Extension(m)| m.invocation_id.as_str());
-    let (rows, _reservation) = evidence_api::op_get_rows(
+    let (rows, room) = evidence_api::op_get_rows(
         &state,
         &access,
         &evidence_id,
@@ -200,7 +200,10 @@ pub async fn get_rows(
         invocation_id,
     )
     .await?;
-    Ok(axum::response::IntoResponse::into_response(Json(rows)))
+    Ok(axum::response::IntoResponse::into_response((
+        axum::Extension(room),
+        Json(rows),
+    )))
 }
 
 #[derive(Debug, Deserialize)]

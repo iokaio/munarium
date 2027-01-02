@@ -239,6 +239,17 @@ for registry availability, digests and public signing instructions. The detailed
   little memory or disk no longer needs smaller settings. See
   [direct-build preparation](docs/guides/datastore.md#postgresql-direct-build-preparation).
 
+- Reads with a known largest reply now reserve memory for it before they start:
+  audit pages with bodies, evidence rows, lists of feedback, vocabulary proposals
+  and reviews, and MCP calls if `MUNARIUM_MCP_RESULT_MAX_BYTES` is above 2 MiB.
+  While the request memory is full they get 503 `overloaded` with `Retry-After`.
+  Before, Server went above its limit. If the largest reply does not fit even
+  into the whole request memory, these calls get 413 `result-too-large`. Then
+  ask for fewer rows with `limit`, raise `MUNARIUM_REQUEST_MEMORY_BYTES`, or for
+  MCP lower the result size. Replies of writes are never refused. See
+  [memory for large requests and replies](docs/ops/admission.md#memory-for-large-requests-and-replies).
+  `GET /v1/reports/scale` also shows what small requests can take beside it.
+
 - Heavy requests such as builds, runs and answers now get at most three quarters
   of the request slots, so that they cannot shut out short ones. Set
   `MUNARIUM_HEAVY_CONCURRENCY=0` for the earlier behavior. Nothing

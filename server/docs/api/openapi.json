@@ -15983,7 +15983,8 @@
           "request_bytes",
           "audit_bytes",
           "caches",
-          "planned_bytes"
+          "planned_bytes",
+          "small_bodies_bytes"
         ],
         "properties": {
           "audit_bytes": {
@@ -16013,7 +16014,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether that is less than the container's limit, which also has to\nhold the program and its working memory. Null without a limit."
+            "description": "Whether `planned_bytes` is less than the container's limit, which also\nhas to hold small requests and replies, the program and its working\nmemory. Null without a limit."
           },
           "planned_bytes": {
             "type": "integer",
@@ -16025,6 +16026,12 @@
             "type": "integer",
             "format": "int64",
             "description": "The pool for large requests and replies, `request.memory_bytes`.",
+            "minimum": 0
+          },
+          "small_bodies_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What small requests and replies may take beside these pools if every\nrequest slot of REST and gRPC holds one of 2 MiB. They are not counted\none by one and not part of `planned_bytes`, because most are far smaller.",
             "minimum": 0
           }
         }

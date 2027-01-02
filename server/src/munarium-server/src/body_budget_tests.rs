@@ -920,3 +920,89 @@ async fn a_stalled_grpc_body_ends_and_gives_back_its_place_and_memory() {
     assert!(!reply.unwrap().headers().contains_key("grpc-status"));
     assert!(started.elapsed() > idle);
 }
+
+#[tokio::test]
+async fn a_reply_takes_over_the_room_reserved_for_it() {
+    use crate::body_budget::{delivered, finished, response, Budget, FEWER_ROWS, SMALL};
+    let pool = Budget::new(None, Some(&(8 * SMALL).to_string())).unwrap();
+    let held = || pool.current.load(Ordering::Relaxed);
+    let above = || pool.above.load(Ordering::Relaxed);
+    let body = |len: usize| Body::from(vec![b'x'; len]);
+
+    let room = pool.room(6 * SMALL, FEWER_ROWS).unwrap();
+    assert_eq!(held(), 6 * SMALL as u64);
+    // No room is left, and waiting for it helps.
+    let full = response(pool.room(3 * SMALL, FEWER_ROWS).unwrap_err());
+    assert_eq!(full.status(), 503);
+    assert_eq!(full.headers()["retry-after"], "1");
+    // Handlers pass it on in the extensions, which clone it.
+    let bytes = finished(&pool, Some(room.clone()), body(2 * SMALL), 0).await;
+    assert_eq!(held(), 2 * SMALL as u64);
+    assert_eq!(pool.peak.load(Ordering::Relaxed), 6 * SMALL as u64);
+    drop(bytes);
+    assert_eq!(held(), 0);
+
+    // A small reply gives everything back, and so does a caller who left.
+    let room = pool.room(6 * SMALL, FEWER_ROWS).unwrap();
+    let bytes = delivered(&pool, Some(room), vec![b'x'; 10].into());
+    assert_eq!((held(), bytes.len()), (0, 10));
+    drop(pool.room(6 * SMALL, FEWER_ROWS).unwrap());
+    // A small one may also come without any room, and is not above it.
+    let room = pool.room(0, FEWER_ROWS).unwrap();
+    drop(delivered(&pool, Some(room), vec![b'x'; SMALL].into()));
+    assert_eq!((held(), above()), (0, 0));
+
+    // A reply above its room is counted in full and is visible.
+    for reserved in [100, 3 * SMALL] {
+        let room = pool.room(reserved, FEWER_ROWS).unwrap();
+        let bytes = finished(&pool, Some(room), body(4 * SMALL), 0).await;
+        assert_eq!(held(), 4 * SMALL as u64);
+        drop(bytes);
+    }
+    assert_eq!((held(), above()), (0, 2));
+
+    // The part that the caller of an inner request holds is not counted again.
+    for reserved in [None, Some(2 * SMALL)] {
+        let room = reserved.map(|size| pool.room(size, FEWER_ROWS).unwrap());
+        let bytes = finished(&pool, room, body(5 * SMALL), 3 * SMALL).await;
+        assert_eq!((held(), bytes.len()), (2 * SMALL as u64, 5 * SMALL));
+    }
+    assert_eq!((held(), above()), (0, 2));
+
+    // No waiting helps a reply that is larger than the whole pool.
+    let never = pool.room(8 * SMALL + 1, FEWER_ROWS).unwrap_err();
+    assert!(never.detail.contains("request.memory_bytes limit"));
+    assert!(never.detail.contains(FEWER_ROWS), "{}", never.detail);
+    let never = response(never);
+    assert_eq!(never.status(), 413);
+    assert!(!never.headers().contains_key("retry-after"));
+}
+
+/// The memory store has no audit trail, so a read that gets past the pool
+/// fails in another way.
+#[tokio::test]
+async fn a_full_pool_refuses_lists_before_their_query() {
+    let state = state_with(8, 0, 0, static_auth()).await;
+    let router = crate::rest::router(state.clone());
+    let ask = |role: &str, path: &str| {
+        let request = Request::get(path)
+            .header("authorization", format!("Bearer {role}"))
+            .header("x-munarium-uid", "tester")
+            .body(Body::empty())
+            .unwrap();
+        let router = router.clone();
+        async move { router.oneshot(request).await.unwrap().status().as_u16() }
+    };
+    for (role, path) in [
+        ("m", "/v1/reports/audit?bodies=true&limit=100"),
+        ("w", "/v1/answer-feedback?limit=100"),
+        ("w", "/v1/vocabulary-proposals?limit=100"),
+        ("m", "/v1/reviews?limit=100"),
+    ] {
+        let busy = state.memory.reserve(state.memory.limit as usize).unwrap();
+        assert_eq!(ask(role, path).await, 503, "{path}");
+        drop(busy);
+        assert_ne!(ask(role, path).await, 503, "{path}");
+        assert_eq!(state.memory.current.load(Ordering::Relaxed), 0, "{path}");
+    }
+}

@@ -366,10 +366,11 @@ pub async fn capture(
             response.status().as_u16(),
             started.elapsed().as_secs_f64(),
         );
-        let (parts, body) = response.into_parts();
+        let (mut parts, body) = response.into_parts();
+        let room = parts.extensions.remove();
         return axum::response::Response::from_parts(
             parts,
-            Body::from(crate::body_budget::finished(&state.memory, body).await),
+            Body::from(crate::body_budget::finished(&state.memory, room, body, 0).await),
         );
     }
 
@@ -761,7 +762,14 @@ pub async fn capture(
             }),
         };
 
-        let res_bytes = crate::body_budget::finished(&state.memory, res_body).await;
+        let room = res_parts.extensions.remove();
+        // A tool call holds the memory for its result while it reads this one.
+        let covered = if mcp_inner {
+            state.mcp.settings.reserved()
+        } else {
+            0
+        };
+        let res_bytes = crate::body_budget::finished(&state.memory, room, res_body, covered).await;
         if let Some(record) = &mut audit.record {
             record.response = if res_parts
                 .extensions
@@ -1424,7 +1432,9 @@ impl http_body::Body for GrpcStatusCapture {
         poll.map(|frame| {
             frame.map(|result| {
                 result.map(|frame| {
-                    frame.map_data(|bytes| crate::body_budget::delivered(&this.state.memory, bytes))
+                    frame.map_data(|bytes| {
+                        crate::body_budget::delivered(&this.state.memory, None, bytes)
+                    })
                 })
             })
         })

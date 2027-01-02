@@ -19,7 +19,7 @@ const REQUESTS_PER_PROCESSOR: usize = 128;
 /// Audit memory that an ordinary request can hold until its record is written.
 const AUDIT_BYTES_PER_REQUEST: u64 = 68 * 1024;
 /// REST and gRPC, each with its own slots.
-const PLANES: u64 = 2;
+pub(crate) const PLANES: u64 = 2;
 
 /// Connections that one part of a process can open.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]

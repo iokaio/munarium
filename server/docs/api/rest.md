@@ -753,7 +753,9 @@ uncompressed UTF-8 JSON reply including metadata and continuation fields.
 If the first entry is larger, Server sends it whole on its own page. This
 allows a reader to continue past a record captured under a larger setting.
 The gRPC `Audit` method uses the same JSON page. The dashboard requests
-metadata only.
+metadata only. Server [reserves memory](../ops/admission.md#memory-for-large-requests-and-replies)
+for the largest page before it reads the rows, and returns 503 `overloaded` if
+that does not fit now. Ask for fewer rows with `limit` to need less.
 
 **Follow `next_cursor` even on a short page.** A 1.6 client that treats fewer
 rows than requested as the end can miss later entries. For example, 100 rows
@@ -972,6 +974,11 @@ Bytes that fail length or hash verification return
 [`evidence-hash-mismatch`](errors.md#problem-evidence-hash-mismatch). Server
 checks access and records an audit entry when resolving each page, including
 pages served from a verified table in cache.
+
+A page whose [memory](../ops/admission.md#memory-for-large-requests-and-replies)
+does not fit now returns 503 `overloaded`. If the table had to be read first,
+the access is recorded already. An access record can therefore show a page that
+was not delivered.
 
 The [gRPC bridge](grpc.md#evidence-row-pages) and
 [MCP `get_evidence`](../ops/mcp.md#tools) return the same cell values.

@@ -153,6 +153,14 @@ impl Default for McpSettings {
 }
 
 impl McpSettings {
+    /// The request memory that every tool call holds for its result.
+    pub(crate) fn reserved(&self) -> usize {
+        match self.result_max_bytes {
+            0..=crate::body_budget::SMALL => 0,
+            bytes => bytes,
+        }
+    }
+
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|k| std::env::var(k).ok())
     }
@@ -1183,6 +1191,21 @@ async fn handle(
         return no_store((StatusCode::ACCEPTED, "").into_response());
     };
 
+    // A tool may have effects, so the room for its largest result is reserved
+    // before it runs. Results within the working allowance need none.
+    let most = match method {
+        "tools/call" => state.mcp.settings.reserved(),
+        _ => 0,
+    };
+    let smaller = "Lower MUNARIUM_MCP_RESULT_MAX_BYTES";
+    let room = match state.memory.room(most, smaller) {
+        Ok(room) => room,
+        Err(e) => {
+            let never = e.status == StatusCode::PAYLOAD_TOO_LARGE;
+            count(&state, method, if never { "too-large" } else { "shed" });
+            return problem(e);
+        }
+    };
     let result = match (revision, method) {
         (Revision::Modern, "server/discover") => Ok(json!({
             "supportedVersions": SUPPORTED,
@@ -1252,6 +1275,7 @@ async fn handle(
                 finalized.status,
                 Body::from(crate::body_budget::delivered(
                     &state.memory,
+                    Some(room),
                     finalized.bytes.into(),
                 )),
             )

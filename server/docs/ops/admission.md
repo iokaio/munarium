@@ -79,11 +79,36 @@ reserves before collection. For an unknown length the reservation grows
 before each frame is retained. [Raw evidence uploads](#raw-evidence-uploads)
 reserve disk while receiving data and memory when publishing it.
 If the reservation fails, Server returns `overloaded` before the operation
-runs. The client can repeat the same request after `Retry-After`. Server
-charges a finished reply even when it takes the total above the limit.
-It delivers that reply and records the interaction. New large requests
-must fit in the remaining space. A reservation lasts until the last owner
-releases the bytes, including on cancellation or disconnect.
+runs. The client can repeat the same request after `Retry-After`. A
+reservation lasts until the last owner releases the bytes, including on
+cancellation or disconnect.
+
+Some reads can have large replies whose largest size is known before the work.
+They reserve that size first, and are refused if it does not fit:
+
+| Call | Reserved | What makes it smaller |
+|---|---|---|
+| `GET /v1/reports/audit` with `bodies=true` | The rows and the JSON of a page of `MUNARIUM_REPORT_AUDIT_BYTES`, and one batch of rows with captures of `MUNARIUM_INTERACTION_BODY_MAX` | `limit` |
+| `GET /v1/evidence/{id}/rows` | The rows and the JSON of the page, from the sealed table | `limit` |
+| `GET /v1/answer-feedback`, `GET /v1/vocabulary-proposals` | Twice the records of a page at `MUNARIUM_CURATION_MAX_RECORD_BYTES` each, where a page ends at 2 MiB, and one batch of records | `limit` |
+| `GET /v1/reviews` | For each item, `MUNARIUM_CURATION_MAX_RECORD_BYTES` and its last action | `limit` |
+| MCP `tools/call` | `MUNARIUM_MCP_RESULT_MAX_BYTES`, if that is above 2 MiB. A reply that the tool reads inside Server counts only above that | The setting |
+
+The reservation shrinks to the real size when the reply is ready. A size that
+is larger than the whole pool can never fit. Such a call gets 413
+`result-too-large` without `Retry-After`, and the detail names the size, the
+pool and what makes the reply smaller. `munarium_request_memory_replies_above_total`
+counts replies that were larger than their reservation. It should stay at zero.
+Records that were stored while `MUNARIUM_INTERACTION_BODY_MAX` or
+`MUNARIUM_CURATION_MAX_RECORD_BYTES` was larger can raise it.
+
+Every other finished reply, and the reply of every write, is charged even when
+it takes the total above the limit. Server delivers that reply and records the
+interaction. New large requests must fit in the remaining space.
+
+Requests and replies of up to 2 MiB are not charged. `small_bodies_bytes` in
+`GET /v1/reports/scale` shows what they take at most, if every request slot of
+REST and gRPC holds one. Leave room for them beside the pools.
 
 Audit records have a pool of their own, `MUNARIUM_AUDIT_MEMORY_BYTES`. The
 default is one eighth of the request memory and at least 128 MiB, which is
@@ -103,8 +128,8 @@ Zero turns a cache off, except that the index used last stays open. Every replic
 a smaller cache only repeats work. `GET /v1/reports/scale` and the Health page
 show what each cache keeps, its limit, and whether request memory, audit
 records and full caches together fit into the container. If they do not, Server also warns in
-its log at startup. The container must hold the program itself as well, so
-leave room above that sum.
+its log at startup. The container must hold small requests and the program
+itself as well, so leave room above that sum.
 
 Different evidence tables load at the same time. The load of a table reserves
 twice its size from the request memory. Everyone who asks for the same table

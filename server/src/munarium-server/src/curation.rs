@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Customer-authored records. Neither write updates the object it describes.
 use crate::{
+    body_budget::Room,
     error::{ApiError, CustomError},
     middleware::Uid,
     state::AppState,
@@ -347,7 +348,7 @@ async fn list(
     uid: Uid,
     scope: &str,
     query: Result<Query<PageQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<CurationPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<CurationPage>), ApiError> {
     let access = caller(state, &headers, &uid, scope).await?;
     let Query(query) = query.map_err(|_| invalid("invalid record page"))?;
     let after = query.after.unwrap_or(0);
@@ -355,8 +356,12 @@ async fn list(
     if after < 0 || !(1..=100).contains(&limit) {
         return Err(invalid("after must be nonnegative and limit must be 1 to 100").into());
     }
+    let most = store::page_memory(state.curation.record_bytes, limit);
+    let room = state.memory.room(most, crate::body_budget::FEWER_ROWS)?;
     let mut store = Store::open(&state.curation, &access.tenant_id, false).await?;
-    Ok(Json(store.page(&access, scope, after, limit).await?))
+    let batch = store::batch_size(state.curation.record_bytes);
+    let page = store.page(&access, scope, after, limit, batch).await?;
+    Ok((Extension(room), Json(page)))
 }
 
 /// List answer feedback in increasing record id order.
@@ -371,7 +376,7 @@ pub async fn list_answer_feedback(
     headers: HeaderMap,
     Extension(uid): Extension<Uid>,
     query: Result<Query<PageQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<CurationPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<CurationPage>), ApiError> {
     list(&state, headers, uid, SCOPE_QUERY, query).await
 }
 
@@ -381,6 +386,6 @@ pub async fn list_vocabulary_proposals(
     headers: HeaderMap,
     Extension(uid): Extension<Uid>,
     query: Result<Query<PageQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<CurationPage>, ApiError> {
+) -> Result<(Extension<Room>, Json<CurationPage>), ApiError> {
     list(&state, headers, uid, SCOPE_VOCABULARY, query).await
 }

@@ -4,6 +4,7 @@
 //! the tables the earlier milestones populate (interactions, sessions,
 //! session_turns, access_tokens).
 
+use crate::body_budget::Room;
 use crate::error::ApiError;
 use crate::report_page::PageQuery;
 use crate::state::AppState;
@@ -287,30 +288,25 @@ pub async fn audit(
     Query(q): Query<AuditQuery>,
     Query(page): Query<PageQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::AuditResponse>> {
+) -> ApiResult<(axum::Extension<Room>, Json<dto::AuditResponse>)> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        audit_page(&state, &ctx.tenant_id, &AuditFilter::from(q), &page).await?,
-    ))
+    let (reply, room) = audit_page(&state, &ctx.tenant_id, &AuditFilter::from(q), &page).await?;
+    Ok((axum::Extension(room), Json(reply)))
 }
 
-/// The interaction-trail read shared by the REST view and the dashboard.
+/// The interaction trail as the dashboard reads it. It never asks for bodies,
+/// so there is no room to hold for the reply.
 pub async fn op_audit(
     state: &AppState,
     tenant: &str,
     q: &AuditFilter,
-) -> Result<dto::AuditResponse> {
-    audit_page(
-        state,
-        tenant,
-        q,
-        &PageQuery {
-            limit: q.limit,
-            ..Default::default()
-        },
-    )
-    .await
+) -> ApiResult<dto::AuditResponse> {
+    let page = PageQuery {
+        limit: q.limit,
+        ..Default::default()
+    };
+    Ok(audit_page(state, tenant, q, &page).await?.0)
 }
 
 pub(crate) fn configured_audit_bytes() -> Result<usize> {
@@ -344,12 +340,27 @@ fn json_bytes(value: &impl serde::Serialize) -> Result<usize> {
     Ok(count.0)
 }
 
+/// Rows with bodies that one query of an audit page reads.
+const AUDIT_BATCH: usize = 16;
+
+/// The most memory for an audit page with bodies: its rows, the JSON made from
+/// them, and one batch that was read ahead. A single row may be larger than
+/// the page. Where the history is split, a batch is read from each of the two
+/// `sources` before the rows beyond it are dropped.
+fn audit_memory(page_bytes: usize, body_max: usize, rows: usize, sources: usize) -> usize {
+    // Both bodies, and the names, times and IDs beside them.
+    let row = body_max.saturating_mul(2).saturating_add(4096);
+    let kept = row.saturating_mul(rows).min(page_bytes.max(row));
+    let batch = row.saturating_mul((rows.min(AUDIT_BATCH) + 1).saturating_mul(sources));
+    kept.saturating_mul(2).saturating_add(batch)
+}
+
 async fn audit_page(
     state: &AppState,
     tenant: &str,
     q: &AuditFilter,
     query: &PageQuery,
-) -> Result<dto::AuditResponse> {
+) -> ApiResult<(dto::AuditResponse, Room)> {
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
     let before = parse_cursor(&q.before)?;
@@ -375,7 +386,7 @@ async fn audit_page(
                 r.active.writer,
                 r.active.generation,
             ) {
-                return Err(missing());
+                return Err(missing().into());
             }
             Some(reader)
         }
@@ -411,6 +422,14 @@ async fn audit_page(
         )?
     };
     let size = page.size.unwrap_or(bound.default_value() as usize);
+    let most = if q.bodies {
+        let sources = if reader.is_some() { 2 } else { 1 };
+        let body_max = state.config.interaction_body_max;
+        audit_memory(state.audit_bytes, body_max, size, sources)
+    } else {
+        0
+    };
+    let room = state.memory.room(most, crate::body_budget::FEWER_ROWS)?;
     // One snapshot keeps a concurrent capture or retention pass from
     // moving the boundary while a body page is being assembled.
     let db = pool(state)?;
@@ -424,17 +443,19 @@ async fn audit_page(
     let mut after = page.after.clone();
     let mut entries = Vec::new();
     let mut entry_bytes = 0usize;
+    // Of the entries that the page keeps: all of them, and the largest.
+    let (mut page_bytes, mut largest) = (0, 0);
     let mut result = dto::AuditResponse {
         entries: Vec::new(),
         next_cursor: None,
         next_before: None,
     };
     'batches: loop {
-        // Sixteen rows with both default captures are about one MiB.
+        // A batch with both default captures is about one MiB.
         // Fetch one extra to distinguish a continuation from exhaustion.
         let remaining = size - entries.len();
         let batch = if q.bodies {
-            remaining.min(16)
+            remaining.min(AUDIT_BATCH)
         } else {
             remaining
         };
@@ -560,6 +581,7 @@ async fn audit_page(
             {
                 break 'batches;
             }
+            (page_bytes, largest) = (entry_bytes, largest.max(bytes));
             if let Some(links) = links {
                 external.push((entries.len(), links, site));
             }
@@ -578,6 +600,12 @@ async fn audit_page(
         tx.commit()
             .await
             .map_err(|e| KernelError::Storage(e.to_string()))?;
+    }
+    // A stored body can be larger than the present limit for new ones, which
+    // sized the room. Take the rest before the bodies are loaded.
+    if q.bodies {
+        let needed = page_bytes.saturating_mul(2).saturating_add(largest);
+        room.at_least(needed, crate::body_budget::FEWER_ROWS)?;
     }
     // No database snapshot or partition lock across network I/O. An
     // unavailable page returns neither partial entries nor a cursor.
@@ -621,7 +649,7 @@ async fn audit_page(
         .map_err(|_| unavailable())??;
     }
     result.entries = entries;
-    Ok(result)
+    Ok((result, room))
 }
 
 // ---------------------------------------------------------------------------

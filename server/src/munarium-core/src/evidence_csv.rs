@@ -49,7 +49,7 @@ impl VerifiedCsvTable {
     }
 
     /// Estimate the page before constructing maps and their JSON reply.
-    /// Use the surrounding sparse offsets so this never scans the artifact.
+    /// Use the surrounding sparse offsets so this scans no more than the page.
     pub fn page_bytes(&self, from: usize, limit: usize, columns: &[&str]) -> usize {
         let count = limit.min(self.total.saturating_sub(from));
         if count == 0 {
@@ -65,10 +65,12 @@ impl VerifiedCsvTable {
             .fold(size_of::<serde_json::Value>(), |n, col| {
                 n.saturating_add(size_of::<(String, serde_json::Value)>())
                     .saturating_add(col.len().saturating_mul(2))
+                    .saturating_add(escape_bytes(col))
                     .saturating_add(8)
             });
         (end - start)
             .saturating_mul(2)
+            .saturating_add(escape_bytes(&self.text[start..end]))
             .saturating_add(count.saturating_mul(row))
     }
 
@@ -102,6 +104,17 @@ impl VerifiedCsvTable {
         }
         Ok(rows)
     }
+}
+
+/// The bytes that JSON adds to a text to escape its characters.
+fn escape_bytes(text: &str) -> usize {
+    text.bytes()
+        .map(|b| match b {
+            b'"' | b'\\' | 8 | b'\t' | b'\n' | 12 | b'\r' => 1,
+            0..=0x1f => 5,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// A compute request distinguishes invalid evidence from a different seal.
@@ -250,6 +263,25 @@ fn parse_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_is_never_larger_than_its_estimate() {
+        for cell in ["\u{1}", "\\", "\n", "\"\"", "ab", "é"] {
+            let csv = format!(
+                "\"c\u{1}\"\n{}",
+                format!("\"{}\"\n", cell.repeat(50)).repeat(300)
+            );
+            let table = VerifiedCsvTable::parse(csv.into_bytes(), 1).unwrap();
+            let rows = table.page(10, 200, &["c\u{1}"]).unwrap();
+            let cells: usize = rows
+                .iter()
+                .map(|r| r["c\u{1}"].as_str().unwrap().len())
+                .sum();
+            let json = serde_json::to_vec(&rows).unwrap().len();
+            let most = table.page_bytes(10, 200, &["c\u{1}"]);
+            assert!(cells + json <= most, "{cell:?}: {cells} + {json} > {most}");
+        }
+    }
 
     #[test]
     fn evidence_csv_page_seeks_across_sparse_offsets() {

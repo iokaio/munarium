@@ -14,6 +14,7 @@ use super::{
 use crate::charts::{self, esc};
 use crate::collections_api::{op_collection_indexes, INDEX_VERSIONS_SHOWN};
 use crate::console_audit::{self, Completion, ServerAction};
+use crate::error::ApiError;
 use crate::reports_api;
 use crate::state::AppState;
 use axum::extract::{Form, Path, Query, State};
@@ -2356,7 +2357,11 @@ pub(super) async fn audit(
                 .unwrap_or_default();
             (table, older)
         }
-        Err(e) => (store_note(&e), String::new()),
+        Err(ApiError::Mesh(e)) => (store_note(&e), String::new()),
+        Err(ApiError::Custom(e)) => {
+            let note = format!(r#"<div class="notice">{}</div>"#, esc(&e.detail));
+            (note, String::new())
+        }
     };
     let body = format!(
         r#"{adjusted}{coverage}<div class="legend">{form}</div><div class="card">{table}{older}</div>

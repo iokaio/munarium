@@ -133,6 +133,24 @@ async fn audit_bodies_end_a_page_early_and_resume_through_grpc() {
     assert!(serde_json::to_vec(&default).unwrap().len() <= 8 * 1024 * 1024);
 }
 
+/// Rows captured under a larger body limit than the present one make a page
+/// larger than its room. The page takes more room, or is refused.
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn audit_bodies_above_the_present_limit_need_room_of_their_own() {
+    let path = "audit?uid=capture&bodies=true";
+    for (pool, status) in [(4_u64 << 20, 413), (64 << 20, 200)] {
+        let (mut state, _) = captured_audit(1, 1 << 20).await;
+        let inner = Arc::get_mut(&mut state).unwrap();
+        inner.config.interaction_body_max = 0;
+        inner.memory = crate::body_budget::Budget::new(None, Some(&pool.to_string())).unwrap();
+        let reply = get(&state, path, "operator", status).await;
+        if status == 200 {
+            assert_eq!(reply["entries"].as_array().unwrap().len(), 1);
+        }
+    }
+}
+
 #[tokio::test]
 #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
 async fn audit_bodies_send_an_oversize_first_row_whole() {

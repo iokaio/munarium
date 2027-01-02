@@ -677,7 +677,7 @@ pub async fn op_get_rows(
     mcp_invocation_id: Option<&str>,
 ) -> ApiResult<(
     munarium_api_types::EvidenceRowsResponse,
-    crate::body_budget::Reservation,
+    crate::body_budget::Room,
 )> {
     let limit =
         crate::limit_notice::adjust(munarium_limits::Limit::EvidenceRows, limit as i128) as usize;
@@ -708,6 +708,16 @@ pub async fn op_get_rows(
     // the read starts after it. An MCP read already has a durable invocation.
     let admitted = mcp_invocation_id.is_some();
     let (tables, memory) = (&state.evidence_tables, &state.memory);
+    // The MCP layer holds memory for its result, which is made after the page.
+    let covered = if admitted {
+        state.mcp.settings.reserved()
+    } else {
+        0
+    };
+    let page_room = |table: &crate::evidence_tables::EvidenceTable| {
+        let most = table.page_bytes(from, limit, &columns);
+        memory.room(most.saturating_sub(covered), crate::body_budget::FEWER_ROWS)
+    };
     let found = match servable {
         Ok(()) => {
             let key = SourceKey::new(
@@ -717,16 +727,22 @@ pub async fn op_get_rows(
             )
             .map_err(ApiError::Mesh)?;
             let room = tables.room(memory, &key, &artifact.manifest, admitted)?;
-            Ok((key, room))
+            let page = tables.present(&key).map(|t| page_room(&t)).transpose()?;
+            Ok((key, room, page))
         }
         Err(refusal) => Err(refusal),
     };
     state.evidence().record_access(&audit).await?;
-    let (key, room) = found?;
+    let (key, room, page_memory) = found?;
     let (store, manifest) = (state.source_store(), &artifact.manifest);
     let read = tables.enter(store, memory, key, manifest, admitted, room)?;
     let table = read.table().await?;
-    let page_memory = state.memory.reply(table.page_bytes(from, limit, &columns));
+    // The size of this page is known only now if the table was not at hand.
+    // The access is then recorded already, and a full pool still refuses.
+    let page_memory = match page_memory {
+        Some(room) => room,
+        None => page_room(&table)?,
+    };
     let page = table
         .page(from, limit, &columns)
         .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?;

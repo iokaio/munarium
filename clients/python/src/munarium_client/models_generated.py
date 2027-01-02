@@ -1543,6 +1543,7 @@ class MemoryPlan(_Model):
     fits: bool | None = None
     planned_bytes: UInt64
     request_bytes: UInt64
+    small_bodies_bytes: UInt64
 
 
 class ModelComparison(_Model):
