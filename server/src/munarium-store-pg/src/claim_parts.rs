@@ -5,6 +5,9 @@
 //! again. So until then every claim must be in bucket 0. The other parts are
 //! ranges of buckets of about the same size.
 //!
+//! The column of the bucket is added here and not in a migration: a prepared
+//! `SELECT *` of a running Server 1.6 would fail from then on.
+//!
 //! Each part has its own key on tenant and ID. A part has only its buckets, and
 //! a check ties the bucket of a claim to its ID. So an ID can be in one part
 //! only, and the keys hold for the whole table together.
@@ -165,9 +168,9 @@ fn ours() -> Ours {
     }
 }
 
-/// Proves that every claim is in bucket 0 and that no ID has the form of another
-/// bucket. Returns such an ID. It reads the whole table once, and reads and
-/// writes go on.
+/// Adds the bucket, and proves that every claim is in bucket 0 and that no ID has
+/// the form of another bucket. Returns such an ID. It reads the whole table once,
+/// and reads and writes go on.
 async fn check(conn: &mut PgConnection) -> sqlx::Result<Option<String>> {
     let there: Vec<(String, bool)> = sqlx::query_as(
         "SELECT conname::text, convalidated FROM pg_constraint
@@ -182,7 +185,12 @@ async fn check(conn: &mut PgConnection) -> sqlx::Result<Option<String>> {
         .map(|(name, rule)| format!("ADD CONSTRAINT {name} {rule} NOT VALID"))
         .collect();
     if !missing.is_empty() {
-        run(conn, format!("ALTER TABLE claims {}", missing.join(", "))).await?;
+        // The checks need the column, and a constant default writes no row.
+        let statement = format!(
+            "ALTER TABLE claims ADD COLUMN IF NOT EXISTS bucket integer NOT NULL DEFAULT 0, {}",
+            missing.join(", ")
+        );
+        run(conn, statement).await?;
     } else if there.iter().all(|(_, valid)| *valid) {
         return Ok(None);
     }
@@ -198,7 +206,7 @@ async fn check(conn: &mut PgConnection) -> sqlx::Result<Option<String>> {
     if code(&error).as_deref() != Some("23514") {
         return Err(error);
     }
-    // Everything stays as it was, and such IDs can still be stored.
+    // Such IDs can still be stored. The column stays.
     limit_lock(conn, "0").await?;
     run(conn, format!("ALTER TABLE claims {}", all("DROP"))).await?;
     sqlx::query_scalar("SELECT id FROM claims WHERE bucket <> 0 OR claim_bucket(id) <> 0 LIMIT 1")

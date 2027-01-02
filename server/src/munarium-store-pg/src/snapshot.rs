@@ -3,6 +3,7 @@
 //! the whole point-in-time view. The chain is walked and its policies are
 //! checked once for each read, and every part of a view comes from one
 //! database snapshot.
+use crate::claim_buckets::TABLE_FIRST;
 use crate::position::{self, ReplicaReads};
 use crate::{locked_anchors, pg_pin, storage_err, unsigned_bigint, visible_claims, PgStore};
 use munarium_core::ledger::{resolve_slice, FactQuery};
@@ -54,7 +55,7 @@ async fn chain_rows(
                     COALESCE((SELECT MAX(seq) FROM mesh_counters
                                WHERE tenant_id = $1 AND version_id = chain.id), 0)
                 ) AS head
-           FROM chain ORDER BY depth DESC"
+           FROM chain {TABLE_FIRST} ORDER BY depth DESC"
     );
     if project {
         sql = sql.replace("AS head", &format!("AS head, {}", position::ADMISSION));

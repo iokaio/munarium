@@ -254,6 +254,7 @@ After that:
   the whole database needs no change.
 - The parts get the rights that roles have on `claims` at the time of the division. Give a role that you add later, for example for
   [reads from a standby](replica-reads.md), `SELECT` on `claims` and on every `claims_*` table.
+- Change rights on `claims` before or after the division, not during it.
 - Select from `claims` in your own statements. It has every claim.
 - A 1.6 Server cannot append to lineages that were made after the division.
 

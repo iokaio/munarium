@@ -37,6 +37,7 @@
 )]
 
 use async_trait::async_trait;
+use claim_buckets::TABLE_FIRST;
 use claim_values::{known, CLAIM_TYPES, PROVENANCES, STATUSES};
 use munarium_core::ledger::{resolve_slice, FactQuery};
 use munarium_core::storage::{NewClaim, StorageBackend};
@@ -884,7 +885,7 @@ async fn all_claims(
 ) -> std::result::Result<Vec<Claim>, FactError> {
     let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
     let rows = sqlx::query(&format!(
-        "SELECT * FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)
+        "SELECT {CLAIM_COLUMNS} FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)
           ORDER BY seq, id"
     ))
     .bind(tenant)
@@ -926,16 +927,17 @@ async fn part_of_claims(
     let pin = q.as_of_seq.unwrap_or(Seq::MAX);
     let last: Vec<Option<i64>> = chain.iter().map(|c| pg_pin(Some(c.1.min(pin)))).collect();
     let rows = sqlx::query(&format!(
-        "SELECT checked.ready, c.* FROM (
+        "SELECT checked.ready, {CLAIM_COLUMNS} FROM (
              SELECT EXISTS (SELECT FROM pg_constraint
                              WHERE conrelid = 'claims'::regclass
                                AND conname = 'claims_readable_1' AND convalidated
                                AND pg_get_constraintdef(oid) = $7) AS ready
              ) AS checked
+           {TABLE_FIRST}
            LEFT JOIN LATERAL (
              SELECT c.* FROM unnest($2::text[], $3::bigint[]) AS v(id, last)
               CROSS JOIN LATERAL (
-                 SELECT * FROM {claims} AS c
+                 SELECT {CLAIM_COLUMNS} FROM {claims} AS c
                   WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= v.last
                     AND c.status = ANY($4)
                     AND ($5::text IS NULL OR c.scope_path = $5
@@ -1023,6 +1025,13 @@ pub(crate) async fn locked_anchors(
     }
     Ok(out)
 }
+
+/// What `row_to_claim` reads from the table `c`. Use this and never `*`: the table
+/// gets a column while Servers run, and PostgreSQL then refuses a statement that
+/// was prepared with `*`.
+const CLAIM_COLUMNS: &str =
+    "c.id, c.version_id, c.seq, c.claim_type, c.subject, c.key, c.value, c.scope_path, c.status, \
+     c.provenance, c.supersedes_id, c.entity_id, c.evidence, c.confidence, c.shape_ref, c.origin";
 
 /// The values that this accepts are those of `claim_values`. Read there what
 /// another value needs.
@@ -1119,7 +1128,8 @@ impl StorageBackend for PgStore {
                 row.get("metadata");
             let (facts, anchors) = if assess {
                 let rows = sqlx::query(&format!(
-                    "SELECT * FROM {claims} AS c WHERE tenant_id = $1 AND version_id = ANY($2)"
+                    "SELECT {CLAIM_COLUMNS} FROM {claims} AS c
+                      WHERE tenant_id = $1 AND version_id = ANY($2)"
                 ))
                 .bind(&self.tenant_id)
                 .bind(&chain)
@@ -1332,7 +1342,7 @@ impl StorageBackend for PgStore {
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>> {
         let claims = self.claims.table_of(claim_id);
         let row = sqlx::query(&format!(
-            "SELECT * FROM {claims} WHERE tenant_id = $1 AND id = $2"
+            "SELECT {CLAIM_COLUMNS} FROM {claims} AS c WHERE tenant_id = $1 AND id = $2"
         ))
         .bind(&self.tenant_id)
         .bind(claim_id)

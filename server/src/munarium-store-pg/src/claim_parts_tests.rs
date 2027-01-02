@@ -9,13 +9,18 @@ use crate::{
 };
 use munarium_core::{
     gates::GateNeed,
+    governance::GovernancePolicy,
     ledger::FactQuery,
     storage::{NewClaim, StorageBackend},
-    types::ClaimStatus,
+    types::{ClaimStatus, Digest},
 };
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use sqlx::{migrate::Migrator, Row};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
 
 fn fact(key: &str, value: &str, replaced: Option<&str>) -> NewClaim {
@@ -114,6 +119,24 @@ async fn divide_fully(pool: &PgPool, parts: u16) -> Parts {
             Parts::Postponed => continue,
             done => return done,
         }
+    }
+}
+
+/// Until a request waits for the table of claims or one of its parts.
+async fn one_waits(pool: &PgPool) {
+    let begin = std::time::Instant::now();
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                          JOIN pg_database d ON d.oid = l.database
+                         WHERE NOT l.granted AND c.relname LIKE 'claims%'
+                           AND d.datname = current_database())",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    {
+        assert!(begin.elapsed() < Duration::from_secs(60), "nobody waits");
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -226,7 +249,7 @@ async fn a_lineage_goes_on_in_its_part_and_keeps_its_claims_from_before() {
         .unwrap();
     let locked: Vec<String> = sqlx::query_scalar(
         "SELECT relname::text FROM pg_locks JOIN pg_class c ON c.oid = relation
-          WHERE pid = pg_backend_pid() AND relname ~ '^claims_[0-9]+$' GROUP BY 1 ORDER BY 1 DESC",
+          WHERE pid = pg_backend_pid() AND relname ~ '^claims_[0-9]+$' GROUP BY 1 ORDER BY 1",
     )
     .fetch_all(&mut *tx)
     .await
@@ -355,15 +378,7 @@ async fn a_change_shortly_before_the_exchange_is_not_lost() {
         let mut other = pool.begin().await.unwrap();
         run(&mut other, open.to_owned()).await.unwrap();
         let meanwhile = async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND relation = 'claims'::regclass)",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
+            one_waits(&pool).await;
             run_all(&pool, then).await;
             other.commit().await.unwrap();
         };
@@ -382,6 +397,180 @@ async fn a_change_shortly_before_the_exchange_is_not_lost() {
     // The table and its three parts.
     assert_eq!(readable, 4);
     drop(conn);
+    database.drop(store).await;
+}
+
+/// Server 1.6 keeps these statements prepared on its connections.
+const OF_1_6: [&str; 3] = [
+    "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2) ORDER BY seq",
+    "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)",
+    "SELECT * FROM claims WHERE tenant_id = $1 AND id = $2",
+];
+
+#[tokio::test]
+async fn a_running_1_6_server_still_reads_claims_after_the_migrations() {
+    let Some((database, url)) = Database::empty("").await else {
+        return;
+    };
+    let mut older = PgConnection::connect(&url).await.unwrap();
+    let mut released: Migrator = sqlx::migrate!("./migrations");
+    released.migrations.to_mut().retain(|m| m.version <= 103);
+    released.run(&mut older).await.unwrap();
+    let read = async |older: &mut PgConnection, version: &str, id: &str| {
+        let mut found = Vec::new();
+        for statement in OF_1_6 {
+            let query = sqlx::query(statement).bind(DEFAULT_TENANT);
+            let query = match statement.contains("ANY") {
+                true => query.bind(vec![version.to_owned()]),
+                false => query.bind(id.to_owned()),
+            };
+            let rows = query.fetch_all(&mut *older).await.unwrap();
+            found.extend(rows.iter().map(|row| row.get::<String, _>("value")));
+        }
+        found
+    };
+    assert!(read(&mut older, "none", "none").await.is_empty());
+    let store = PgStore::connect(&url, DEFAULT_TENANT).await.unwrap();
+    let version = store.create_version(None, None).await.unwrap();
+    let id = append(&store, &version, fact("a", "a1", None)).await;
+    assert_eq!(read(&mut older, &version, &id).await, ["a1", "a1", "a1"]);
+    database.drop(store).await;
+}
+
+/// The Server has one connection, so that each statement is prepared there
+/// before the table changes.
+#[tokio::test]
+async fn prepared_reads_go_on_when_the_table_gets_its_column_and_its_parts() {
+    let Some((database, url)) = Database::empty("").await else {
+        return;
+    };
+    let other = PgStore::connect(&url, DEFAULT_TENANT).await.unwrap();
+    let store = PgStore::connect_with_pool_size(&url, DEFAULT_TENANT, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        claim_values::prepare(other.pool(), None).await.unwrap(),
+        claim_values::Check::Done
+    );
+    assert!(gate_reads::prepare(other.pool(), None).await.unwrap());
+    let connection = async || -> i32 {
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()");
+        pid.fetch_one(store.pool()).await.unwrap()
+    };
+    let begin = connection().await;
+    let version = store.create_version(None, None).await.unwrap();
+    let keyed = store.clone().with_gate_reads(GateReads::Keyed);
+    let old = GovernancePolicy::default().revision().unwrap();
+    let check_all = async |expected: &[String], last: &str| {
+        assert_eq!(values(&store, &version, None).await, expected);
+        let one = store.get_claim(last).await.unwrap().unwrap();
+        assert_eq!(Some(&one.value), expected.last());
+        let head = store.head(&version).await.unwrap();
+        let (facts, at) = store
+            .facts_and_head(&version, &FactQuery::default())
+            .await
+            .unwrap();
+        assert_eq!((facts.len(), at), (expected.len(), head));
+        let need = GateNeed {
+            keys: [String::from("s.k0")].into(),
+            subjects: [String::from("s")].into(),
+        };
+        let view = keyed.gate_view(&version, head, &need).await.unwrap();
+        let seen = view.unwrap().snapshot.unwrap().facts;
+        assert!(seen.iter().any(|c| c.value == "v0"));
+        assert!(seen.iter().any(|c| Some(&c.value) == expected.last()));
+        // A new policy is compared with every fact.
+        let child = serde_json::json!({
+            "governance_policy": {"schema_version": 1, "values": [
+                {"subject": "s", "key": "k0", "comparison": "exact-string-v1"}]},
+            "governance_transition": {
+                "from_revision": old, "expected_head": head, "reason": "test"},
+        });
+        store
+            .create_version(Some(&version), Some(child))
+            .await
+            .unwrap();
+    };
+    let mut expected = Vec::new();
+    let mut last = String::new();
+    let mut conn = other.pool().acquire().await.unwrap();
+    for step in ["", "the column", "the parts"] {
+        match step {
+            "the column" => assert_eq!(check(&mut conn).await.unwrap(), None),
+            "the parts" => assert_eq!(divide(&mut conn, 2).await.unwrap(), None),
+            _ => {}
+        }
+        if !expected.is_empty() {
+            check_all(&expected, &last).await;
+        }
+        let (key, value) = (
+            format!("k{}", expected.len()),
+            format!("v{}", expected.len()),
+        );
+        last = append(&store, &version, fact(&key, &value, None)).await;
+        expected.push(value);
+        check_all(&expected, &last).await;
+    }
+    assert_eq!(connection().await, begin);
+    drop(conn);
+    other.pool().close().await;
+    database.drop(store).await;
+}
+
+/// A change of the whole table locks it first and then its parts, that of bucket
+/// 0 before the others. Requests need the same order.
+#[tokio::test]
+async fn a_request_and_a_change_of_the_divided_table_both_succeed() {
+    let Some((database, store)) = Database::create().await else {
+        return;
+    };
+    let pool = store.pool().clone();
+    let version = store.create_version(None, None).await.unwrap();
+    append(&store, &version, fact("a", "a", None)).await;
+    assert_eq!(divide_fully(&pool, 2).await, Parts::Ready(3));
+    // From now on this handle names the parts.
+    append(&store, &version, fact("b", "b", None)).await;
+    // With a stored digest, a view reads its facts with the limit.
+    let digest = Digest {
+        version_id: version.clone(),
+        tier: 0,
+        scope_path: String::new(),
+        content: String::new(),
+        content_hash: String::new(),
+        built_from_seq: 1,
+    };
+    store.upsert_digest(&digest).await.unwrap();
+    for (first, kind) in [
+        ("ONLY claims", "append"),
+        ("ONLY claims", "read"),
+        ("ONLY claims, ONLY claims_00000", "read"),
+        ("ONLY claims", "view"),
+    ] {
+        let mut change = pool.begin().await.unwrap();
+        run(
+            &mut change,
+            format!("LOCK TABLE {first} IN ACCESS EXCLUSIVE MODE"),
+        )
+        .await
+        .unwrap();
+        let request = async {
+            match kind {
+                "append" => drop(append(&store, &version, fact("c", "c", None)).await),
+                "read" => assert_eq!(values(&store, &version, None).await, ["a", "b", "c"]),
+                _ => {
+                    let view = store.snapshot(&version, None, Some(2), None).await;
+                    assert_eq!(view.unwrap().facts.len(), 2);
+                }
+            }
+        };
+        let meanwhile = async {
+            one_waits(&pool).await;
+            let rest = "LOCK TABLE claims IN ACCESS EXCLUSIVE MODE";
+            run(&mut change, rest.to_owned()).await.unwrap();
+            change.commit().await.unwrap();
+        };
+        tokio::join!(request, meanwhile);
+    }
     database.drop(store).await;
 }
 

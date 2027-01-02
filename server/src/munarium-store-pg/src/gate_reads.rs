@@ -13,7 +13,7 @@ use crate::{
     claim_values::DEFINITION,
     locked_anchors, row_to_claim,
     session_ranges::{limit_lock, run},
-    storage_err, visible_claims, PgStore,
+    storage_err, visible_claims, PgStore, CLAIM_COLUMNS,
 };
 use munarium_core::{
     gates::GateNeed, ledger::FactQuery, storage::GateView, storage::StorageBackend, types::*,
@@ -243,9 +243,9 @@ async fn by_key(
     // For each version and each name the newest visible fact. The rule is the
     // one of `resolve_slice`.
     let rows = sqlx::query(&format!(
-        "SELECT c.* FROM unnest($2::text[]) AS v(id) CROSS JOIN LATERAL (
+        "SELECT {CLAIM_COLUMNS} FROM unnest($2::text[]) AS v(id) CROSS JOIN LATERAL (
              SELECT f.* FROM unnest($4::text[]) AS w(name) CROSS JOIN LATERAL (
-                 SELECT * FROM {claims} AS c
+                 SELECT {CLAIM_COLUMNS} FROM {claims} AS c
                   WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= $3
                     AND hashtextextended(c.subject || '.' || c.key, 0) = hashtextextended(w.name, 0)
                     AND c.subject || '.' || c.key = w.name
@@ -257,7 +257,7 @@ async fn by_key(
                   ORDER BY c.seq DESC LIMIT 1) f
              UNION ALL
              SELECT f.* FROM unnest($5::text[]) AS w(name) CROSS JOIN LATERAL (
-                 SELECT * FROM {claims} AS c
+                 SELECT {CLAIM_COLUMNS} FROM {claims} AS c
                   WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= $3
                     AND hashtextextended(c.subject, 0) = hashtextextended(w.name, 0)
                     AND c.subject = w.name

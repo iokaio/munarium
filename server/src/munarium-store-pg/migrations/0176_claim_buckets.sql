@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- 0176: claims are divided by a bucket of their lineage root. This migration
--- adds the bucket, its rules and an append that knows them. The table itself is
--- divided after the upgrade, beside the running Servers. Until then every claim
--- is in bucket 0.
+-- adds the rules of the bucket and an append that knows them. The column and the
+-- division come after the upgrade, beside the running Servers and after the last
+-- older one (munarium-store-pg/src/claim_parts.rs). Server 1.6 keeps
+-- SELECT * FROM claims prepared, and that fails once the table has another
+-- column. Until then every claim is in bucket 0.
 --
 -- THE TWO RULES BELOW MUST NEVER CHANGE. Stored claims depend on them.
 --
@@ -29,8 +31,6 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
                 ELSE 0 END
 $$;
 
-ALTER TABLE claims ADD COLUMN bucket integer NOT NULL DEFAULT 0;
-
 -- Whether bucket 0 can have claims of this root. Given when the root is made and
 -- never changed: a root has it from before the table was divided, or from an
 -- older Server.
@@ -42,6 +42,8 @@ ALTER TABLE lineage_heads ADD COLUMN in_bucket_0 boolean NOT NULL DEFAULT true;
 --   read, so that an append does not lock the other parts.
 -- * The outcome 'parts' says that the table is divided and the caller does not
 --   know it. Its IDs are of the old form. It makes new ones.
+-- * It locks the table before its parts, as every change of the table does. In
+--   the other order each could wait for the other one.
 -- * The highest number of each version is looked up at the end of an index.
 --   0150 reads the numbers of all claims of the version.
 CREATE FUNCTION append_claims_in_parts(
@@ -68,6 +70,7 @@ BEGIN
      WHERE h.tenant_id = for_tenant AND h.lineage_root_id = root FOR UPDATE;
     IF NOT FOUND THEN outcome := 'no_root'; RETURN; END IF;
 
+    LOCK TABLE ONLY claims IN ROW EXCLUSIVE MODE;
     IF parts <> ARRAY['claims'] THEN
         own_bucket := lineage_bucket(root);
     ELSIF (SELECT c.relkind = 'p' FROM pg_class c WHERE c.oid = 'claims'::regclass) THEN
@@ -129,13 +132,24 @@ BEGIN
         INSERT INTO ledger_events (tenant_id, version_id, seq, event_type, body)
         VALUES (for_tenant, for_version, given + claim.place, 'claim.appended',
                 claim.body || jsonb_build_object('observed_head', head));
-        INSERT INTO claims (tenant_id, id, version_id, seq, claim_type, subject, key, value,
-                            scope_path, status, provenance, supersedes_id, entity_id,
-                            evidence, confidence, shape_ref, origin, bucket)
-        VALUES (for_tenant, claim.id, for_version, given + claim.place, claim.claim_type,
-                claim.subject, claim.key, claim.value, claim.scope_path, claim.status,
-                claim.provenance, claim.supersedes_id, claim.entity_id, claim.evidence,
-                claim.confidence, claim.shape_ref, claim.origin, own_bucket);
+        IF own_bucket = 0 THEN
+            -- The table need not have the column yet.
+            INSERT INTO claims (tenant_id, id, version_id, seq, claim_type, subject, key, value,
+                                scope_path, status, provenance, supersedes_id, entity_id,
+                                evidence, confidence, shape_ref, origin)
+            VALUES (for_tenant, claim.id, for_version, given + claim.place, claim.claim_type,
+                    claim.subject, claim.key, claim.value, claim.scope_path, claim.status,
+                    claim.provenance, claim.supersedes_id, claim.entity_id, claim.evidence,
+                    claim.confidence, claim.shape_ref, claim.origin);
+        ELSE
+            INSERT INTO claims (tenant_id, id, version_id, seq, claim_type, subject, key, value,
+                                scope_path, status, provenance, supersedes_id, entity_id,
+                                evidence, confidence, shape_ref, origin, bucket)
+            VALUES (for_tenant, claim.id, for_version, given + claim.place, claim.claim_type,
+                    claim.subject, claim.key, claim.value, claim.scope_path, claim.status,
+                    claim.provenance, claim.supersedes_id, claim.entity_id, claim.evidence,
+                    claim.confidence, claim.shape_ref, claim.origin, own_bucket);
+        END IF;
     END LOOP;
     UPDATE lineage_heads h SET current_seq = greatest(h.current_seq, next_number::bigint)
      WHERE h.tenant_id = for_tenant AND h.lineage_root_id = root;

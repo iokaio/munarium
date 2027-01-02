@@ -1328,10 +1328,9 @@
         "shape_ref": "text",
         "created_at": "timestamptz",
         "origin": "jsonb",
-        "governance_revision": "text",
-        "bucket": "integer"
+        "governance_revision": "text"
       },
-      "content": "Subject, key, value, scope, entity, provenance, evidence and origin carry governed content; ledger replay can recreate it.",
+      "content": "Subject, key, value, scope, entity, provenance, evidence and origin carry governed content; ledger replay can recreate it. When Server divides the table, it adds the number bucket, which has no content.",
       "json_content": {
         "evidence": "Cited content and provenance JSON, not merely ids.",
         "origin": "Source/collection/index/chunk links and locations."
@@ -1341,8 +1340,7 @@
       "origins": [
         "src/munarium-store-pg/migrations/0003_claims.sql",
         "src/munarium-store-pg/migrations/0022_claim_origin.sql",
-        "src/munarium-store-pg/migrations/0036_governance_profiles.sql",
-        "src/munarium-store-pg/migrations/0176_claim_buckets.sql"
+        "src/munarium-store-pg/migrations/0036_governance_profiles.sql"
       ]
     },
     "anchors": {

@@ -21,6 +21,11 @@ use std::{
 
 /// The table, or after the division the parent of its parts.
 const WHOLE: &str = "claims";
+/// For a statement that names parts and also uses the table, as
+/// `pg_get_constraintdef` does for a check, or that is followed by one in its
+/// transaction. It locks the table before its parts, as every change of the table
+/// does, and reads nothing. Put it in FROM before the parts.
+pub(crate) const TABLE_FIRST: &str = "LEFT JOIN (SELECT FROM ONLY claims) AS whole ON false";
 /// How often a handle that knows no parts looks for them.
 const LOOK: Duration = Duration::from_secs(60);
 /// Lineages whose place is remembered, at about 150 bytes for each. Another one
@@ -65,6 +70,8 @@ pub(crate) struct Place {
     /// The bucket of new claims. None while the table is not divided, or if this
     /// Server does not know that yet.
     pub(crate) bucket: Option<u16>,
+    /// The part of bucket 0 first. A change of the whole table locks its parts in
+    /// this order, so neither waits for the other one.
     pub(crate) tables: Vec<String>,
 }
 
@@ -203,7 +210,7 @@ impl ClaimParts {
         };
         let mut tables = vec![Self::part(parts, home.bucket)];
         if home.in_bucket_0 {
-            tables.push(Self::part(parts, 0));
+            tables.insert(0, Self::part(parts, 0));
         }
         Ok(Place {
             bucket: Some(home.bucket),

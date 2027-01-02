@@ -59,9 +59,10 @@ async fn a_part_of_the_facts_in_sql_equals_the_resolved_slice() {
     let compare = async |version: &str, ready: bool| {
         let chain = store.lineage(version).await.unwrap();
         // All claims of the chain as they are stored.
-        let rows = sqlx::query(
-            "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2) ORDER BY id",
-        )
+        let rows = sqlx::query(&format!(
+            "SELECT {CLAIM_COLUMNS} FROM claims c
+              WHERE tenant_id = $1 AND version_id = ANY($2) ORDER BY id"
+        ))
         .bind(tenant)
         .bind(&chain)
         .fetch_all(store.pool())

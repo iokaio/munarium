@@ -15,6 +15,13 @@ impl Database {
 
     /// With a sort order of its own.
     pub(crate) async fn create_as(order: &str) -> Option<(Self, PgStore)> {
+        let (database, own) = Self::empty(order).await?;
+        let store = PgStore::connect(&own, DEFAULT_TENANT).await.unwrap();
+        Some((database, store))
+    }
+
+    /// Without a table. Returns its URL.
+    pub(crate) async fn empty(order: &str) -> Option<(Self, String)> {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
             eprintln!("unavailable: isolated PostgreSQL not configured");
             return None;
@@ -30,8 +37,7 @@ impl Database {
         database
             .run("CREATE DATABASE", &format!("{template} {order}"))
             .await;
-        let store = PgStore::connect(&own, DEFAULT_TENANT).await.unwrap();
-        Some((database, store))
+        Some((database, own))
     }
 
     async fn run(&self, statement: &str, options: &str) {
