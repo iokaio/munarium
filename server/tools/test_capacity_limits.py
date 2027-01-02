@@ -322,6 +322,7 @@ class NegativeControls(unittest.TestCase):
             answer.sources answer.source_bytes tokens.turn_completion tokens.query_expansion
             tokens.complete_default tokens.healthai_probe tokens.hierarchy_classifier tokens.hierarchy_intent
             tokens.runbook_advisory tokens.authoring_assist inference.rerank_candidates
+            evidence.upload_idle_seconds evidence.upload_seconds
             inference.rerank_document_bytes evidence.artifact_bytes mcp.collections mcp.list mcp.turns mcp.evidence_rows
             report.usage_rows report.console_rows report.list metadata_filter.values metadata_filter.value_bytes
             curation.text_bytes curation.record_bytes certified.answer_bytes review.page review.reason_bytes""",
@@ -719,3 +720,62 @@ class Adoption(unittest.TestCase):
             self.assertRaisesRegex(cap.Broken, "missing replica"),
         ):
             limits.adoption_preview(server, compiled)
+
+
+class EvidenceUpload(unittest.TestCase):
+    def test_grant_stays_pending_until_retry(self):
+        from unittest.mock import Mock, patch
+
+        limits = suite.limits
+        actor = Mock()
+        manifest, csv = limits.evidence_table("orchard", 1000, 732)
+        refused = cap.Problem(409, "evidence-not-committed")
+        sealed = {
+            "state": "pending",
+            "created": True,
+            "evidence_id": "item",
+            "grant": {"grant_id": "test"},
+        }
+        saved = {"state": "committed", "committed": True, "evidence_id": "item"}
+        read = dict(manifest, evidence_id="item")
+        actor.call.side_effect = [sealed, *([refused] * 6), saved, read]
+        with patch.object(
+            limits, "grant_put", side_effect=[None, 60, 540, None]
+        ) as put:
+            result = limits.evidence_recovery(
+                None, actor, "orchard", {"seed": 731, "short": False}, {}
+            )
+        self.assertEqual(
+            [c.args[4] for c in put.call_args_list],
+            [
+                "interrupt",
+                "evidence.upload_idle_seconds",
+                "evidence.upload_seconds",
+                "retry",
+            ],
+        )
+        self.assertEqual(len({(c.args[2], c.args[3]) for c in put.call_args_list}), 1)
+        self.assertEqual(
+            result,
+            {
+                "bytes": len(csv),
+                "verified_retry": True,
+                "deadlines_seconds": {
+                    "evidence.upload_idle_seconds": 60,
+                    "evidence.upload_seconds": 540,
+                },
+            },
+        )
+        for replies, reason in [
+            ([saved], "partial evidence committed"),
+            ([refused, read], "partial evidence readable"),
+            ([refused, refused, saved, dict(read, artifact_hash="wrong")], "digest"),
+        ]:
+            actor.call.side_effect = [sealed, *replies]
+            with (
+                patch.object(limits, "grant_put"),
+                self.assertRaisesRegex(cap.Broken, reason),
+            ):
+                limits.evidence_recovery(
+                    None, actor, "orchard", {"seed": 731, "short": True}, {}
+                )

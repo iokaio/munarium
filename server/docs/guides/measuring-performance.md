@@ -957,12 +957,23 @@ then repeats the upload and checks its identity, hash and length. It also
 checks a search and a multi-collection reply at the byte limit and requires
 the named problem one byte above.
 
+The evidence check interrupts a raw upload. The full profile also leaves
+one upload idle and sends another a byte at a time within the idle limit
+until the overall deadline. With the defaults these waits add about ten
+minutes (60 and 540 seconds). Each timeout must return HTTP 400 and name
+the limit. After each failed upload both commit and manifest read must
+return HTTP 409 with `evidence-not-committed`. The suite retries the full
+body with the same grant, commits it and checks the returned ID, digest
+and length. `evidence_recovery` records the byte count, retry result and
+observed deadline times. The short profile skips both waits and leaves
+item 114 open.
+
 Read `limits` for the live report and `cases` for the boundary plan. The
 [case inventory](../../tools/capacity_limits.py) joins the live report to
 the [compiled ranges](../../src/munarium-server/src/limits_snapshot.txt).
 A null maximum means no additional configured ceiling. A reason explains
 clamping, internal processing or a case outside this trial. Entries under
-`open` remain untested. Only `boundaries`, `recovered` and the recorded
+`open` remain untested. Only `boundaries`, `recovered`, `evidence_recovery` and the recorded
 `phases` describe work performed. A plan row alone proves no refusal.
 Check `phases` for counts, raw times, overlap, wrong answers and refusals.
 

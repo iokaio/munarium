@@ -16,7 +16,7 @@ import capacity as cap
 from capacity import require
 
 OPEN = {
-    "114": "evidence upload in parts and its deadlines",
+    "114": "evidence upload deadlines require the full profile",
     "0127": "bulk manifest in parts",
     "0128": "adoption of larger defaults",
 }
@@ -163,6 +163,8 @@ cases(
 cases(
     "evidence.upload_idle_seconds evidence.upload_seconds",
     "upload deadline",
+    "invalid-input",
+    400,
     reason=OPEN["114"],
 )
 cases(
@@ -688,7 +690,7 @@ def record(args, runner):
         "highest": args.highest,
         "capacity_statement": cap.STATEMENT,
         "capacity_number": None,
-        "open": OPEN,
+        "open": OPEN.copy(),
         "computer": {
             "os": platform.platform(),
             "cpus": args.cpus,
@@ -1140,9 +1142,7 @@ def recovery(client, tenant, owner, p):
     }
 
 
-def evidence(tenant, owner, n, seed):
-    import base64
-
+def evidence_table(owner, n, seed):
     csv = (
         "region,amount\n" + "".join(f"Orchard{seed}-{i},10.00\n" for i in range(n + 1))
     ).encode()
@@ -1185,6 +1185,118 @@ def evidence(tenant, owner, n, seed):
         },
         "authorization_class": {"access_level": 0, "compartments": []},
     }
+    return manifest, csv
+
+
+def grant_put(origin, actor, path, csv, mode, limits):
+    """Keep the same declared length across interruption and retry."""
+    import json
+    import select
+    import socket
+
+    token, uid, _ = actor
+    headers = {
+        "Authorization": "Bearer " + token,
+        "X-Munarium-Uid": uid,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(len(csv)),
+    }
+    timeout = limits[mode] + 15 if mode in limits else 60
+    with contextlib.closing(cap.connect(origin, timeout)) as conn:
+        start = clock()
+        conn.request("PUT", path, csv if mode == "retry" else csv[:1], headers)
+        if mode == "interrupt":
+            conn.sock.shutdown(socket.SHUT_WR)
+            try:
+                reply = conn.getresponse()
+                reply.read()
+                require(400 <= reply.status < 500, "interrupted evidence PUT")
+            except (http.client.RemoteDisconnected, ConnectionResetError):
+                pass
+            return
+        if mode == "evidence.upload_seconds":
+            # Stay under the idle limit without finishing the body. Stop
+            # sending as soon as the server answers, even on early failure.
+            interval = limits["evidence.upload_idle_seconds"] / 2
+            sent = 1
+            while True:
+                left = limits[mode] - (clock() - start)
+                if (
+                    left <= 0
+                    or select.select([conn.sock], [], [], min(interval, left))[0]
+                ):
+                    break
+                if clock() - start >= limits[mode]:
+                    break
+                require(sent + 1 < len(csv), "deadline fixture exhausted")
+                conn.send(csv[sent : sent + 1])
+                sent += 1
+        remaining = timeout - (clock() - start)
+        require(remaining > 0, "evidence upload exceeded deadline")
+        conn.sock.settimeout(remaining)
+        reply = conn.getresponse()
+        elapsed = clock() - start
+        raw = reply.read()
+        if mode == "retry":
+            require(reply.status == 204, "evidence retry")
+            return
+        problem = json.loads(raw)
+        slug = cap.problem_slug(reply.status, problem, reply.headers.get_content_type())
+        named_refusal(mode, reply.status, slug, problem.get("detail", ""))
+        require(limits[mode] <= elapsed <= timeout, "evidence deadline timing")
+        return elapsed
+
+
+def evidence_recovery(origin, tenant, owner, profile, limits):
+    from urllib.parse import urlencode
+
+    manifest, csv = evidence_table(owner, 1000, profile["seed"] + 1)
+    sealed = tenant.call(tenant.rw, "/v1/evidence", {"manifest": manifest})
+    require(sealed["state"] == "pending" and sealed["created"], "fresh grant")
+    root = "/v1/evidence/" + sealed["evidence_id"]
+    path = root + "/bytes?" + urlencode({"grant": sealed["grant"]["grant_id"]})
+    observed = {}
+    modes = ["interrupt"]
+    if not profile["short"]:
+        modes.extend(("evidence.upload_idle_seconds", "evidence.upload_seconds"))
+    for mode in modes:
+        elapsed = grant_put(origin, tenant.rw, path, csv, mode, limits)
+        cap.refused(
+            lambda: tenant.call(tenant.rw, root + "/commit", {}),
+            409,
+            "evidence-not-committed",
+            "partial evidence committed",
+        )
+        cap.refused(
+            lambda: tenant.call(tenant.rw, root),
+            409,
+            "evidence-not-committed",
+            "partial evidence readable",
+        )
+        if mode != "interrupt":
+            observed[mode] = elapsed
+    grant_put(origin, tenant.rw, path, csv, "retry", limits)
+    saved = tenant.call(tenant.rw, root + "/commit", {})
+    require(
+        saved["committed"]
+        and saved["state"] == "committed"
+        and saved["evidence_id"] == sealed["evidence_id"],
+        "evidence commit after retry",
+    )
+    read = tenant.call(tenant.rw, root)
+    require(
+        read["evidence_id"] == sealed["evidence_id"]
+        and read["artifact_hash"] == manifest["artifact_hash"]
+        and read["bytes_len"] == len(csv),
+        "retried evidence identity, digest or length differs",
+    )
+    return {"bytes": len(csv), "verified_retry": True, "deadlines_seconds": observed}
+
+
+def evidence(tenant, owner, n, seed):
+    import base64
+
+    manifest, csv = evidence_table(owner, n, seed)
     sealed = tenant.call(
         tenant.rw,
         "/v1/evidence",
@@ -1521,6 +1633,10 @@ def run(args, data, server, pairs):
         }
         data["stage"] = "interrupted upload"
         data["recovered"] = recovery(client, busy, owner, p)
+        data["stage"] = "evidence upload"
+        data["evidence_recovery"] = evidence_recovery(origin, busy, owner, p, values)
+        if not p["short"]:
+            data["open"].pop("114")
         data["stage"] = "generate documents"
         mix = documents(p["seed"], p["short"])
         data["documents"] = {
