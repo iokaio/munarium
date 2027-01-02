@@ -273,6 +273,36 @@ restore time is `missing` until you [apply the erasure again](#after-a-restore).
 Apply exported denials and holds before the last check, because they decide what
 is still required. Objects that exist without a row are not reported.
 
+## Rehearse a restore
+
+[restore_drill.py](../../tools/restore_drill.py) runs the whole procedure on a
+disposable installation. It needs Docker, Python 3.11 or later and a
+`munarium-server` executable. It starts PostgreSQL with a WAL archive, and a Server
+with its files in a directory. Then it takes a base backup, adds documents, replaces
+one original, erases one evidence object and restores to the time before these
+changes. It requires that `object-check` names exactly the two changed objects,
+brings back the earlier version, advances the recovery epoch, applies the erasure
+again and requires a check without loss.
+
+```sh
+python server/tools/restore_drill.py --server ./munarium-server \
+  --receipt restore-receipt.json --documents 200 --document-bytes 16384
+```
+
+The receipt lists each step with its time, the sizes, the counts of both checks
+and what the drill does not cover. `restore_seconds` is the sum of the steps from
+the copy of the base backup to the second check. Raise `--documents`,
+`--later-documents`, `--document-bytes` and `--evidence` to come near to your
+sizes. `--work` chooses the disk for the files, and Docker stores the database
+volumes. `--prepare` and `--cleanup` run a Python file of yours before the base
+backup and after the restore time, for example to add data or to run your own
+cleanup. They receive the address and the tokens in `DRILL_ORIGIN`, `DRILL_TENANT`,
+`DRILL_RW_TOKEN` and `DRILL_MGMT_TOKEN`. The drill removes the containers, volumes
+and files that it made. After a failure it keeps the files.
+
+A time from a small drill says nothing about a large installation. Repeat it with
+your own backup tool, sizes and hardware.
+
 ## After a restore
 
 Server 1.3 adds migrations 0035–0040 for usage evidence, governance, monetary
