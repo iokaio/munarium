@@ -60,6 +60,9 @@ page for a TLS failure reason. When Server's
 public URL uses HTTPS and its own listener serves HTTP, the alert says
 **TLS terminated upstream**. A stored HTTP inference endpoint under required
 outbound TLS has its own alert linking to the endpoint.
+**Certified answers withdrawn because their evidence changed** links to the
+open review items. It appears only for an operator who may
+[change review items](certified-answers.md#when-the-evidence-changes).
 
 ![Overview banner reporting that TLS terminates upstream](../design/server-ui-1.6/screenshots/plaintext-overview-1440x900.png)
 

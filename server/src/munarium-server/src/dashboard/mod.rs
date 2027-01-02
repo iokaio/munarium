@@ -8228,6 +8228,41 @@ operators:
         );
     }
 
+    #[test]
+    fn only_reviewers_learn_of_withdrawn_answers() {
+        let person = |role| {
+            ctx_with(Some(Operator {
+                issuer: "issuer".into(),
+                subject: "subject".into(),
+                display: "Operator".into(),
+                role,
+                sign_in: SignInKind::Proxy,
+            }))
+        };
+        let custom = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            person(ConsoleRole::named(&names).unwrap())
+        };
+        let mut view_only = ctx_with(None);
+        view_only.view_only = true;
+        let mut disabled = ctx_with(None);
+        disabled.tenant.disabled_mode = true;
+        for (admin, expected) in [
+            (ctx_with(None), true),
+            (person(ConsoleRole::Mgmt), true),
+            (custom(&["reviews.read", "review.change"]), true),
+            (person(ConsoleRole::View), false),
+            (custom(&["reviews.read"]), false),
+            (custom(&["review.change"]), false),
+            (custom(&["retrieval.read"]), false),
+            (view_only, false),
+            (disabled, false),
+        ] {
+            let role = admin.operator.as_ref().map(|o| o.role);
+            assert_eq!(attention::may_review(&admin), expected, "{role:?}");
+        }
+    }
+
     #[tokio::test]
     async fn proxy_console_reverifies_sessions_and_refuses_cross_tenant_access() {
         let issuer = Issuer::start().await;

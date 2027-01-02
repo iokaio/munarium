@@ -97,6 +97,9 @@ path with the caller's current authority.
 An invalidation ends that review permanently. The queue gets one
 `certification` item for a reviewed answer. The item points to the ID and
 copies no question or evidence. A different reviewer can acknowledge it.
+In the console, **Needs attention** counts the open items and links to them.
+Only an operator who may change review items sees this entry. Server sends no
+message, and the item names the reviewer who certified the answer.
 Ask the question again and review the new candidate before reuse.
 
 An index rebuild, policy revision or withdrawal does not by itself hide a

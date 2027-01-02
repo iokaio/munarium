@@ -33,6 +33,7 @@ const MATRIX_SETTINGS: &str = "/admin/settings?product=matrix";
 const SERVER_SETTINGS: &str = "/admin/settings";
 const INFERENCE: &str = "/admin/inference";
 const REGISTRY: &str = "/admin/matrix/registry";
+const WITHDRAWN: &str = "/admin/reviews?kind=certification";
 const OFFLINE: &str = "The read did not finish within 2 s.";
 
 /// This module's console routes, merged into the console router.
@@ -68,10 +69,12 @@ pub(super) async fn products(state: &Arc<AppState>, admin: &AdminCtx) -> (String
         (matrix_tile, matrix_checks),
         (inference_tile, inference_checks, plain_endpoints),
         collections,
+        withdrawn,
     ) = tokio::join!(
         matrix(state, admin),
         inference(state, admin),
-        reports_api::op_collection_ops(state, &admin.tenant.tenant_id, None)
+        reports_api::op_collection_ops(state, &admin.tenant.tenant_id, None),
+        withdrawn_answers(state, admin)
     );
     let mut checks = vec![
         Check::new(
@@ -147,9 +150,42 @@ pub(super) async fn products(state: &Arc<AppState>, admin: &AdminCtx) -> (String
             Ok(1),
         ));
     }
+    checks.extend(withdrawn);
     checks.extend(matrix_checks);
     checks.extend(inference_checks);
     (format!("{matrix_tile}{inference_tile}"), checks)
+}
+
+/// Whether this person may work on the review queue. `read_only` does not
+/// answer that here, because for a custom role it speaks of the open page.
+pub(super) fn may_review(admin: &AdminCtx) -> bool {
+    !admin.tenant.disabled_mode
+        && !admin.view_only
+        && admin
+            .operator
+            .as_ref()
+            .is_none_or(|op| op.role.allows_action("review.change"))
+}
+
+/// Certified answers that wait for a reviewer because their evidence changed.
+/// Anybody who may not review them gets no entry, not even one with zero.
+async fn withdrawn_answers(state: &AppState, admin: &AdminCtx) -> Option<Check> {
+    let pool = state.pg_pool().filter(|_| may_review(admin))?;
+    let read = munarium_store_pg::certified_notices::waiting(pool, &admin.tenant.tenant_id);
+    let waiting = match tokio::time::timeout(BUDGET, read).await {
+        Ok(Ok(waiting)) => Ok(waiting),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "withdrawn certified answers could not be counted");
+            Err("Could not read certified answers.".into())
+        }
+        Err(_) => Err(OFFLINE.into()),
+    };
+    Some(Check::new(
+        "Certified answers withdrawn because their evidence changed",
+        WITHDRAWN,
+        Tone::Warn,
+        waiting,
+    ))
 }
 
 pub(super) async fn server_tile(state: &AppState) -> String {

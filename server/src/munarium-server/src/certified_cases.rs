@@ -695,6 +695,17 @@ async fn named_rpc_review_and_usage() {
 
 impl Fixture {
     async fn console(&self, path: &str, form: Option<&str>, view: bool, expected: u16) -> String {
+        self.console_as("reviewer", path, form, view, expected)
+            .await
+    }
+    async fn console_as(
+        &self,
+        token: &str,
+        path: &str,
+        form: Option<&str>,
+        view: bool,
+        expected: u16,
+    ) -> String {
         let mut builder = if form.is_some() {
             Request::post(path)
         } else {
@@ -704,7 +715,7 @@ impl Fixture {
             builder = builder.header(crate::dashboard::VIEW_ONLY_HEADER, "1");
         }
         let r = builder
-            .header("authorization", "Bearer reviewer")
+            .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from(form.unwrap_or_default().to_owned()))
             .unwrap();
@@ -773,6 +784,63 @@ async fn console_review_needs_confirmation_and_writes_once() {
         .await;
     assert_eq!(detail["state"], "withdrawn");
     assert_eq!(detail["history"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn needs_attention_counts_withdrawn_answers_until_a_review_is_recorded() {
+    use crate::curation::review::{apply, list, Filters, ReviewChange, Reviewer};
+    const LABEL: &str = "Certified answers withdrawn because their evidence changed";
+    const LINK: &str = "/admin/reviews?kind=certification";
+    database!(url);
+    let f = Fixture::new(url).await;
+    let id = f.certified_query().await;
+    let pages = ["/admin/attention", "/admin"];
+    for path in pages {
+        assert!(!f.console(path, None, false, 200).await.contains(LABEL));
+    }
+    f.change("INSERT INTO source_retention(tenant_id,source_id,path,hold) SELECT tenant_id,source_id,filename,true FROM sources WHERE tenant_id=$1")
+        .await;
+    f.assert_removed(&id).await;
+    let line =
+        format!("<li><span class=\"badge warn\">1</span> <a href=\"{LINK}\">{LABEL}</a></li>");
+    for path in pages {
+        let page = f.console(path, None, false, 200).await;
+        assert!(page.contains(&line), "{page}");
+        // A reader and another tenant get neither the entry nor the count.
+        assert!(!f.console(path, None, true, 200).await.contains(LABEL));
+        let other = f.console_as("outside", path, None, false, 200).await;
+        assert!(!other.contains(LABEL));
+    }
+    let item = format!("certification-{id}");
+    assert!(f.console(LINK, None, false, 200).await.contains(&item));
+
+    // The count follows the open items of the queue.
+    let reviewer = Reviewer::operator(&f.tenant, "sam", None, false);
+    for (head, action, decision, open) in [
+        (0, "assign", None, 1),
+        (1, "decide", Some("acknowledge"), 0),
+        (2, "reopen", None, 1),
+    ] {
+        let change = ReviewChange {
+            expected_head: head,
+            action: action.into(),
+            decision: decision.map(String::from),
+            reason: None,
+            superseding_claim: None,
+            vocabulary_revision: None,
+        };
+        let key = format!("attention-{head}");
+        let saved = apply(&f.state, &reviewer, &item, &key, change).await;
+        assert!(saved.is_ok(), "{action}");
+        let filters = Filters {
+            kind: Some("certification".into()),
+            ..Default::default()
+        };
+        let queue = list(&f.state, &reviewer, filters).await.ok().unwrap();
+        assert_eq!(queue.items.len(), open, "{action}");
+        let page = f.console(pages[0], None, false, 200).await;
+        assert_eq!(page.contains(&line), open == 1, "{action}");
+    }
 }
 
 #[tokio::test]

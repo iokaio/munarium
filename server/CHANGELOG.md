@@ -36,6 +36,11 @@ for registry availability, digests and public signing instructions. The detailed
   `public.index_version_replaced`. The primary continues to answer reads that
   the standby cannot serve.
 
+- **Needs attention** in the console now shows
+  [certified answers that Server withdrew because their evidence changed](docs/guides/certified-answers.md#when-the-evidence-changes),
+  with a link to their review items. Only an operator who may change review items
+  sees the entry and its count.
+
 - A single question can now report
   [possible conflicts between collections](docs/guides/multi-collection.md#ask-a-single-question).
   Send `"multi_collection": true` to `POST /v1.2/query` or `POST /v1.2/answers`,
