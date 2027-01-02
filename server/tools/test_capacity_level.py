@@ -540,6 +540,7 @@ def small(seconds, peak_seconds, tenants=1, variant=None, document=None, **shape
         largest_collection=10,
         hot_tenant_percent=100 if tenants == 1 else 60,
         document_kb=4,
+        vector_collections=tenants,
     )
     return cap.load_level(
         "level-small",
@@ -615,8 +616,11 @@ class Run:
                 return cap.level_scenarios(
                     case, tenants, None, fixture, data, client, store=store
                 )
+            plan = cap.arranged(case)
+            # Which document of a build belongs to each collection.
+            built = {plan.place(n): n for n in range(case["documents"])}
             for i in range(case["tenants"]):
-                cols = [f"t{i}c{j}" for j in range(3)]
+                cols = [f"t{i}c{j}" for j in range(plan.cols[i])]
                 tenant = cap.Tenant(
                     client.call,
                     (f"rw{i}", "writer", i),
@@ -634,7 +638,8 @@ class Run:
                     data.setdefault("settings", []).append(row)
                 for j, col in enumerate(cols):
                     # With a file the numbers are the ones of a build.
-                    tenant.ingest(col, (3 if self.fixture else 10) * i + j)
+                    at = plan.starts[i] + j
+                    tenant.ingest(col, built[at] if self.fixture else 10 * i + j)
                     for d in range(1, self.documents):
                         tenant.ingest(col, 1000 + 100 * i + 10 * j + d)
                 self.runbooks(tenant)
@@ -757,8 +762,16 @@ class Reuse(unittest.TestCase):
                     runs_before=1,
                     documents_before=sent,
                     facts_read_again=facts,
+                    # The layout as the file and the Server show it.
+                    collections_of_tenants=[3],
+                    vector_collections_of_tenants=[1],
+                    vector_passages=[10, 10],
                 ),
             )
+            tool = hashlib.sha256(
+                Path(cap.__file__).read_bytes().replace(b"\r\n", b"\n")
+            )
+            self.assertEqual(receipt["tool_sha256"], tool.hexdigest())
             self.assertEqual(
                 len(second.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 2
             )
@@ -870,9 +883,34 @@ class Reuse(unittest.TestCase):
         same = changed(lambda saved: saved.update(documents_sha256=manifest(saved)))
         self.assertEqual(same["runs"], 0)
 
+        def moved(saved):
+            held = saved["tenants"][0]["collections"]
+            held[1]["documents"], held[2]["documents"] = (
+                held[2]["documents"],
+                held[1]["documents"],
+            )
+            # The first document of each is the generated one all the same.
+            saved["documents_sha256"] = manifest(saved)
+
+        # A file of an earlier form of the tool has another layout. It is
+        # refused under its own name, whatever else it holds.
+        for form in (3, 2, 1):
+            with self.assertRaises(cap.Broken) as caught:
+                changed(lambda saved, form=form: saved.update(schema=form))
+            self.assertEqual(str(caught.exception), "fixture of an older layout")
+
         for sealed, change in (
             # Anything changed by hand, here what the runs have taken.
             (False, lambda saved: saved.update(runs=5)),
+            # A document in another collection than a build gives it, in a
+            # file that agrees with itself,
+            (True, moved),
+            # a form of the file that no form of this tool wrote,
+            (True, lambda saved: saved.update(schema=5)),
+            (True, lambda saved: saved.update(schema=0)),
+            (True, lambda saved: saved.update(schema=-3)),
+            (True, lambda saved: saved.update(schema=4.0)),
+            (True, lambda saved: saved.update(schema=True)),
             # With the digest made anew: one lineage named twice,
             (
                 True,
@@ -1208,6 +1246,12 @@ class Sizes(unittest.TestCase):
         # in the older cases.
         tenant.split(9)
         self.assertEqual(tenant.groups, [cols])
+        # Collections that are left over belong to the last runbook, so no
+        # turn searches fewer than the level says.
+        cols = [f"c{n}" for n in range(9)]
+        tenant = cap.Tenant(call, ("rw", "w", 0), ("mgmt", "m", 0), cols, [], 7)
+        tenant.split(3)
+        self.assertEqual(tenant.groups, [cols[:3], cols[3:]])
 
 
 class Writers(unittest.TestCase):
@@ -1215,7 +1259,12 @@ class Writers(unittest.TestCase):
 
     def test_several_writers_load_the_same_documents(self):
         def loaded(writers):
-            case = dict(small(3, 1, tenants=2, generators=writers), documents=40)
+            case = dict(
+                small(3, 1, tenants=2, generators=writers),
+                documents=40,
+                largest_collection=100,
+                vector_documents=3,
+            )
             with serving() as server:
                 origin = cap.target(f"http://127.0.0.1:{server.server_port}", None)
                 client = cap.Client(origin, [None, None])
@@ -1248,8 +1297,12 @@ class Writers(unittest.TestCase):
         one, three = loaded(1), loaded(3)
         self.assertEqual(one, three)
         self.assertEqual(one[1], {"loaded": 40})
-        # The largest collection first, the rest spread over the others.
-        self.assertEqual(max(len(rows) for rows in one[3].values()), 8)
+        # The largest collection first, then the mean of a collection for
+        # each one with learned vectors, and the rest spread over the others.
+        self.assertEqual(
+            {col: len(rows) for col, rows in one[3].items()},
+            {"t0c0": 10, "t0c1": 3, "t0c2": 8, "t1c0": 3, "t1c1": 8, "t1c2": 8},
+        )
         self.assertEqual(sum(sent[2] for _, _, sent in one[2]), 40 * 4000)
 
     def test_the_facts_of_a_lineage_arrive_in_order_whatever_the_writers(self):
@@ -1773,6 +1826,128 @@ class Cases(unittest.TestCase):
             (counts["search"], counts["document"], seconds), (4800, 120, 600)
         )
 
+    def test_the_collections_are_spread_like_the_load(self):
+        shown = {}
+        for name in cap.LEVELS:
+            case = cap.load_level(name)
+            plan = cap.arranged(case)
+            learned = [len(plan.learned_of(i)) for i in range(case["tenants"])]
+            shown[name] = (plan.cols[:3], learned[:3], 0 in plan.learned)
+            self.assertEqual(sum(plan.cols), case["collections"])
+            self.assertEqual(sum(learned), case["vector_collections"])
+            # Every tenant has what a turn searches and its private one.
+            self.assertGreaterEqual(min(plan.cols), case["turn_collections"] + 1)
+            self.assertLessEqual(max(plan.cols[1:], default=0), plan.cols[0])
+        self.assertEqual(
+            shown,
+            {
+                "level-small": ([10], [2], False),
+                "level-medium": ([60, 20, 20], [6, 2, 2], False),
+                "level-large": ([500, 27, 27], [50, 3, 3], False),
+                "level-xl": ([4000, 53, 53], [400, 6, 6], True),
+            },
+        )
+        # The documents: the largest collection with the first tenant, 100,000
+        # passages in each collection with learned vectors, the rest even.
+        for name, wide, rest in (
+            ("level-small", 25000, (7857, 7858)),
+            ("level-medium", 200000, (7865, 7866)),
+        ):
+            case = cap.load_level(name)
+            plan = cap.arranged(case)
+            held = Counter(plan.place(n) for n in range(case["documents"]))
+            self.assertEqual(held[0], wide)
+            self.assertEqual({held[at] for at in plan.learned}, {10000})
+            others = set(range(1, case["collections"])) - set(plan.learned)
+            self.assertLessEqual({held[at] for at in others}, set(rest))
+            # A variant run sends the load otherwise and has the same fixture.
+            other = cap.load_level(name, variant="only-search")
+            self.assertIs(cap.arranged(other), plan)
+        self.assertIs(
+            cap.arranged(cap.load_level("level-medium", variant="even-tenants")),
+            cap.arranged(cap.load_level("level-medium")),
+        )
+
+    def test_a_divided_case_has_the_layout_that_fits(self):
+        # Too few collections for a turn: two for every tenant, and the
+        # receipt will name the turns. The first tenant has no room beside
+        # its largest collection, so the next tenant has the one collection
+        # with learned vectors, and its size is an even part, because the
+        # size of the level does not fit.
+        case = cap.load_level("level-medium", divide=100)
+        plan = cap.arranged(case)
+        self.assertEqual((plan.cols, plan.learned), ([2, 2, 2], [2]))
+        self.assertEqual(case["vector_collections"], 1)
+        held = Counter(plan.place(n) for n in range(case["documents"]))
+        self.assertEqual([held[at] for at in range(6)], [2000] + [1600] * 5)
+        # One tenant with two collections has none.
+        case = cap.load_level("level-small", divide=10)
+        self.assertEqual(cap.arranged(case).learned, [])
+        self.assertEqual(case["vector_collections"], 0)
+        # Ten collections: the first tenant has its share and one collection
+        # with learned vectors, which is not the largest.
+        case = cap.load_level("level-medium", divide=10)
+        plan = cap.arranged(case)
+        self.assertEqual((plan.cols, plan.learned), ([6, 2, 2], [1]))
+        held = Counter(plan.place(n) for n in range(case["documents"]))
+        self.assertEqual((held[0], held[1]), (20000, 10000))
+        self.assertEqual(sum(held.values()), case["documents"])
+        self.assertGreater(min(held[at] for at in range(10)), 0)
+        # A divisor that does not divide the collections evenly: the size of
+        # a collection with learned vectors is the one of the level, not the
+        # mean of the divided case.
+        case = cap.load_level("level-medium", divide=6)
+        plan = cap.arranged(case)
+        held = Counter(plan.place(n) for n in range(case["documents"]))
+        self.assertEqual((case["documents"], case["collections"]), (166666, 16))
+        self.assertEqual([held[at] for at in plan.learned], [10000])
+        self.assertEqual(sum(held.values()), case["documents"])
+        # Where that size does not fit beside the largest collection, every
+        # other collection has an even part of what is left.
+        tight = dict(case, documents=33353, chunks=333530)
+        plan = cap.arranged(tight)
+        held = Counter(plan.place(n) for n in range(tight["documents"]))
+        self.assertEqual([held[at] for at in range(16)], [33333] + [2] * 5 + [1] * 10)
+        # The largest collection stays the largest, with the passages of the
+        # case, and no collection is empty. The size of the level would make
+        # the second tenant's collection the largest at medium divided by 21
+        # and the private one at small divided by 3.
+        for name, divide, wide, learned, rest in (
+            ("level-medium", 21, 9523, [7619], (7619, 7620)),
+            ("level-small", 3, 11111, [11111], (11111,)),
+            ("level-small", 2, 12500, [10000], (9166, 9167)),
+            ("level-large", 500, 2000, [257], (256, 257)),
+            ("level-xl", 62, 32258, [4000] * 7, (3643, 3644)),
+        ):
+            case = cap.load_level(name, divide=divide)
+            plan = cap.arranged(case)
+            held = Counter(plan.place(n) for n in range(case["documents"]))
+            self.assertEqual(held[0] * 10, case["largest_collection"])
+            self.assertEqual(held[0], wide)
+            self.assertEqual([held[at] for at in plan.learned if at], learned)
+            others = [held[at] for at in range(1, case["collections"])]
+            self.assertLessEqual(max(others), held[0])
+            self.assertLessEqual(set(others) - set(learned), set(rest))
+            self.assertEqual(sum(held.values()), case["documents"])
+        # What a tenant cannot hold of its part goes to the tenants with
+        # room, and the number of the case is the number that is laid out,
+        # in a variant run as well.
+        for variant in (None, "even-tenants", "only-search"):
+            case = cap.load_level("level-xl", divide=62, variant=variant)
+            plan = cap.arranged(case)
+            parts = [len(plan.learned_of(i)) for i in range(case["tenants"])]
+            self.assertEqual((case["collections"], plan.cols[0]), (80, 4))
+            self.assertEqual(parts[:5], [3, 2, 2, 1, 0])
+            self.assertEqual(sum(parts), case["vector_collections"])
+            self.assertEqual(case["vector_collections"], 8)
+        # More than all public collections can hold: as many as fit, and the
+        # same layout from that number.
+        full = dict(cap.load_level("level-medium", divide=10), vector_collections=50)
+        plan = cap.arranged(full)
+        self.assertEqual(plan.learned, [1, 2, 3, 4, 6, 8])
+        again = cap.arranged(dict(full, vector_collections=len(plan.learned)))
+        self.assertEqual(again.learned, plan.learned)
+
     def test_level_cases_are_closed_and_leave_the_old_cases_alone(self):
         for path, key, value in [
             (("levels",), "extra", 1),
@@ -1782,6 +1957,11 @@ class Cases(unittest.TestCase):
             (("levels", "level-large"), "chunks", 1),
             (("levels", "level-medium"), "largest_collection", 2000005),
             (("levels", "level-medium"), "largest_collection", 10),
+            # More collections with learned vectors than a tenant can hold
+            # beside its largest and its private one.
+            (("levels", "level-medium"), "vector_collections", 99),
+            (("levels", "level-small"), "vector_collections", 9),
+            (("levels", "level-xl"), "vectors_in_largest", 1),
             (("levels", "level-small", "objectives"), "lost_audit", 1),
         ]:
             doc = json.loads(cap.FILE.read_bytes())

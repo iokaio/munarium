@@ -1079,13 +1079,45 @@ that size gives.
 
 For the turns, the collections that all users of a tenant may read are
 divided into groups of `turn_collections`, each with a runbook of its own.
-The last group has what is left and can be smaller, and the collection
-private to one user joins it. A session is opened on one of the runbooks,
-and a turn must name as searched exactly the collections of its runbook that
-all users may read. Every tenant but the first has one such collection
-beside its private one, and the first tenant holds all the other collections
-of the case. A tenant with fewer such collections than a turn searches has
-turns over all it has, and the receipt names that under `not_reached`.
+Collections that are left over, fewer than `turn_collections`, join the last
+group, and the collection private to one user joins it as well. So a turn
+on the last runbook of a tenant searches up to `turn_collections` minus one
+more than the others: at the level's three, four or five. A session is
+opened on one of the runbooks, and a turn must name as searched exactly the
+collections of its runbook that all users may read.
+
+The collections are spread over the tenants like the load. The first tenant
+has the share of them that it has of the requests, `hot_tenant_percent`, and
+the others share the rest evenly: 60, 20 and 20 at medium. At full size
+every tenant has at least the collections that a turn searches and its
+private one. A variant run that sends the load otherwise has the same
+fixture. A divided case can have too few collections for that. Then the
+least for a tenant is two, and the first tenant still has its share where
+the others keep two: medium divided by ten has 6, 2 and 2. A tenant with
+fewer collections that all users may read than a turn searches has turns
+over all it has, and the receipt names that under `not_reached`.
+
+A level also states `vector_collections`, the number of its collections with
+learned vectors, and `vectors_in_largest`, whether the largest collection is
+one of them, which is so at extra large only. They are spread over the
+tenants in the same way: the first collections of each tenant that all users
+may read, after the largest collection where it is not one of them. What a
+tenant cannot hold of its part goes to the tenants that have room. Each of
+them but the largest collection holds the mean number of documents of a
+collection of the level at full size, also in a divided case: 100,000
+passages at small and medium, 60,000 at large and 40,000 at extra large. The
+other collections share the remaining documents. Two exceptions. A divided
+case has as many such collections as its public collections can hold, which
+can be none. And the size of the level holds only where it makes no
+collection larger than the largest one and leaves every collection a
+document. In a divided case where it does not, every collection but the
+largest holds an even part of what the largest leaves, with learned vectors
+or without; medium divided by 21 is such a case. The first tenant of a
+divided case may also have no room for such a collection beside its largest
+and its private one, and then the next tenant has it. This form of the
+runner builds no learned vectors: the layout gives these collections their
+place and size, and the receipt names the missing vectors under
+`not_reached`.
 
 `--document-kb N` and `--turn-collections N` set another value for a run.
 The receipt then names each under `not_reached` with the stated and the run
@@ -1152,7 +1184,8 @@ the failure. `fixture.unreported_writers` is the number of writers that
 were stopped before their last report, whose last requests are in no count.
 A writer that could not be stopped does not change the failure of the
 build; `fixture.writers_left_running` then says how many processes may still
-run. The refusals that came before any record are under
+run, and `fixture.readers_left_running` how many of the threads that read
+their reports. The refusals that came before any record are under
 `pre_capture_refusals`, those of the writers among them. The records that were not yet compared
 when the build failed are not compared after it; earlier ones may have
 been. The two windows are still offered by one process, whatever N is.
@@ -1168,14 +1201,16 @@ names things of that installation, so keep it with the receipts. Every later
 run that names the file ingests no document of the fixture again and builds
 no index. Its windows ingest their own documents, as in any run. The file
 also holds the two sizes above, and a run with another document size or
-another number of collections for a turn does not fit it. Neither does a
-file of an earlier form, which held one digest over all its documents and
-none for each of them, or did not name the writers of its build.
+another number of collections for a turn does not fit it. A file that an
+earlier form of the runner wrote is refused as `fixture of an older layout`:
+its collections are spread over the tenants in another way, so build the
+fixture again.
 
 Such a run first checks the file by itself: it is of the same level, divisor
-and sizes, every document number and every lineage is in it once, and it
-matches the digest that it carries of itself, so a file changed by hand is
-refused. The runner generates the first document of each collection again
+and sizes, every tenant has the collections that the level gives it, every
+document number is in it once and in the collection where a build puts it,
+every lineage is in it once, and it matches the digest that it carries of
+itself, so a file changed by hand is refused. The runner generates the first document of each collection again
 and compares its digest with the file. For the other documents it takes the
 digests that the file holds, as the run that built the fixture sent them; a
 generator that differs only in later documents is not found by this. Then the run reads
@@ -1216,8 +1251,20 @@ Dividing never goes below two users and two collections for each tenant, one
 document for each collection and one lineage for each tenant. A single lineage
 holds every fact. The largest collection holds its stated number of passages,
 but never fewer than the mean of the collections; it is the first collection
-of the busy tenant. The receipt records under `fixture` what was built and
-names a difference from the case as not reached.
+of the busy tenant, and no other collection holds more. The receipt records
+under `fixture` what was built and names a difference from the case as not
+reached. There it also states the
+layout: `collections_of_tenants`, `vector_collections_of_tenants` and
+`vector_passages`, the fewest and the most passages of a collection that the
+level gives learned vectors.
+
+Every receipt carries three digests. `tool_sha256` is the digest of the
+runner's own file and `file_sha256` the one of the workload file, both taken
+with the line ends of the repository; they stay the same as long as the two
+files do, so receipts are of the same runner only if both agree.
+`workload_sha256` is the digest of the case as the run used it. It differs
+between the runs of one level on purpose, because a variant run, a divisor
+or a shortened window changes the case.
 
 The acceptance is the same for every level:
 

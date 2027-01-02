@@ -5,6 +5,7 @@ import argparse
 import base64
 import bisect
 import contextlib
+import functools
 import hashlib
 import heapq
 import http.client
@@ -32,6 +33,7 @@ from time import monotonic as clock
 from urllib.parse import urlencode, urlsplit
 
 FILE = Path(__file__).with_name("capacity.json")
+TOOL = Path(__file__)
 SIZES = (
     "tenants",
     "users",
@@ -59,6 +61,9 @@ LEVEL_SIZES = (
 # What a document and a turn of a level are: the size of a document in
 # thousands of bytes, and the collections that one turn searches.
 LEVEL_SHAPE = ("document_kb", "turn_collections")
+# The collections of a level that have learned vectors: how many, and whether
+# the largest collection is one of them.
+LEVEL_VECTORS = ("vector_collections", "vectors_in_largest")
 # One kind for each row of a level's mix, in thousandths of a request a second.
 KINDS = (
     "turn_answer",
@@ -188,8 +193,11 @@ FIXTURE_LIMITS = (
     "no index build and no learned vectors during the run",
     "the state of the fact read statement and the keyed gates is not checked",
 )
-# Every tenant but the first has one collection that all its users may read.
+# Only a divided case has so few collections.
 TURN_LIMIT = "a tenant with fewer public collections than a turn searches has turns over all it has"
+# A fixture file that an earlier form of this tool wrote. Its collections are
+# spread over the tenants in another way, so no run of this tool uses it.
+OLDER = "fixture of an older layout"
 # What a run on a fixture of an earlier run does not see.
 REUSE_LIMIT = (
     "facts of earlier runs below the newest 50 of each lineage are not read again"
@@ -252,13 +260,14 @@ def check_levels(rows):
     plain = (
         *LEVEL_SIZES,
         *LEVEL_SHAPE,
+        "vector_collections",
         "hot_tenant_percent",
         "seconds",
         "peak_seconds",
         "peak_factor",
     )
     for row in rows.values():
-        keys(row, (*plain, "mix", "objectives"))
+        keys(row, (*plain, "vectors_in_largest", "mix", "objectives"))
         keys(row["mix"], KINDS)
         keys(row["objectives"], LEVEL_OBJECTIVES)
         for value in (*(row[k] for k in plain), *row["mix"].values()):
@@ -279,10 +288,132 @@ def check_levels(rows):
             or share > 100
             or (t == 1) != (share == 100)
             or sum(row["mix"].values()) % 1000
+            or type(row["vectors_in_largest"]) is not bool
+            or len(
+                arranged(dict(row, tenant_share=share, vector_documents=d // c)).learned
+            )
+            != row["vector_collections"]
         ):
             raise ValueError("inconsistent workload")
         for k, v in row["objectives"].items():
             goal(k, v)
+
+
+def shared(total, tenants, share, least, first=0):
+    """`total` things among the tenants of a level. The first tenant gets
+    `share` percent of them, the others share the rest evenly, and every
+    tenant has at least `least` and the first at least `first`, as far as
+    the total goes."""
+    others = tenants - 1
+    if not others:
+        return [total]
+    top = min(max(total * share // 100, least, first), total - least * others)
+    base, extra = divmod(total - top, others)
+    return [top] + [base + int(i < extra) for i in range(others)]
+
+
+class Layout:
+    """Where the collections and the documents of a level's fixture are.
+
+    The collections are spread like the load: the first tenant has the share
+    of them that it has of the requests, and the others share the rest
+    evenly. Every tenant has at least the public collections that a turn
+    searches and its private one, which is its last; in a divided case with
+    too few collections for that, two is the least. The places count the
+    collections of all tenants in their order. Place 0 is the largest
+    collection, and it belongs to the first tenant.
+
+    The collections with learned vectors are spread in the same way, and the
+    first tenant has one where there is any and it has room. They are
+    public: the first ones of each tenant, after the largest collection
+    unless the level counts it among them. What a tenant cannot hold of its
+    part goes to the tenants that have room, one each in their order. A case
+    with fewer public collections than that has as many as fit, so a divided
+    case may have fewer, or none; the number that is laid out gives the same
+    layout again.
+
+    The documents fill the largest collection first. Then every other
+    collection with learned vectors gets `each` documents, the mean of a
+    collection of the level at full size, and the remaining documents are
+    spread over the rest. That size holds only where no collection becomes
+    larger than the largest one and none stays without a document. In a
+    divided case where it does not, every collection but the largest gets
+    an even part of what the largest leaves, with learned vectors or not.
+    """
+
+    def __init__(
+        self, tenants, collections, documents, wide, vectors, among, each, share, turn
+    ):
+        need = turn + 1 if collections >= tenants * (turn + 1) else 2
+        self.cols = shared(collections, tenants, share, need)
+        self.starts = [sum(self.cols[:i]) for i in range(tenants)]
+        # The public collections of each tenant that may have them.
+        room = [n - 1 - int(not i and not among) for i, n in enumerate(self.cols)]
+        parts = [
+            min(part, free)
+            for part, free in zip(shared(vectors, tenants, share, 0, 1), room)
+        ]
+        left = min(vectors, sum(room)) - sum(parts)
+        while left:
+            for i in range(tenants):
+                if left and parts[i] < room[i]:
+                    parts[i] += 1
+                    left -= 1
+        self.learned = []
+        for i, (start, part) in enumerate(zip(self.starts, parts)):
+            first = start + int(not i and not among)
+            self.learned += range(first, first + part)
+        held = set(self.learned)
+        self.fixed = [place for place in self.learned if place]
+        self.rest = [p for p in range(1, collections) if p not in held]
+        self.wide = wide // 10
+        # What the size of the level leaves for the collections without
+        # learned vectors: at least a document for each, and no more for
+        # each than the largest collection has.
+        plain = len(self.rest)
+        spare = documents - self.wide - each * len(self.fixed)
+        if each <= self.wide and plain <= spare <= self.wide * plain:
+            self.each = each
+        else:
+            self.each, self.rest = 0, list(range(1, collections))
+
+    def place(self, n):
+        """The place of document `n` of the build."""
+        n -= self.wide
+        if n < 0:
+            return 0
+        n -= self.each * len(self.fixed)
+        if n < 0:
+            return self.fixed[n % len(self.fixed)]
+        return self.rest[n % len(self.rest)]
+
+    def learned_of(self, i):
+        """Which collections of tenant `i` have learned vectors, by their
+        number in the tenant."""
+        start, count = self.starts[i], self.cols[i]
+        return [p - start for p in self.learned if start <= p < start + count]
+
+
+@functools.lru_cache(maxsize=16)
+def layout_of(*sizes):
+    return Layout(*sizes)
+
+
+def arranged(case):
+    """The layout of a level case. The share of the first tenant is the one
+    of the level, also in a variant run that sends the load otherwise: the
+    runs of a level use one fixture."""
+    return layout_of(
+        case["tenants"],
+        case["collections"],
+        case["documents"],
+        case["largest_collection"],
+        case["vector_collections"],
+        case["vectors_in_largest"],
+        case["vector_documents"],
+        case["tenant_share"],
+        case["turn_collections"],
+    )
 
 
 def read(raw=None, *, levels=False):
@@ -385,6 +516,14 @@ def load_level(
             case[key] = value
     # The smallest document holds its ten passages and nothing else.
     document(root["seed"], 0, case["document_kb"])
+    # A variant run changes the share of the load and not the fixture. A
+    # collection with learned vectors has the mean number of documents of
+    # the level at full size, also in a divided case, and a divided case has
+    # such collections as far as they fit.
+    case["tenant_share"] = row["hot_tenant_percent"]
+    case["vector_documents"] = row["documents"] // row["collections"]
+    case["vector_collections"] = max(1, row["vector_collections"] // divide)
+    case["vector_collections"] = len(arranged(case).learned)
     # Processes that write the fixture side by side. It is no size of the
     # level: the fixture is the same whatever their number.
     if type(generators) is not int or not 1 <= generators <= 64:
@@ -848,6 +987,8 @@ class Tenant:
         self.kb = None
         # The collections of each runbook; a turn searches those of one.
         self.groups = [collections]
+        # The collections that the level gives learned vectors.
+        self.learned = []
         # Bytes of the documents in the uploads that were sent whole, bytes
         # of their base64 form, and bytes of the documents that the Server
         # accepted. A refused upload counts in the first two only.
@@ -855,11 +996,16 @@ class Tenant:
 
     def split(self, size):
         """One runbook for every `size` collections that all users may read.
-        The private collection belongs to the last."""
+        Those that are left over, fewer than `size`, belong to the last
+        runbook, so that no turn searches fewer collections than the level
+        says where a tenant has that many. So does the private collection."""
         public = self.cols[:-1]
         if size:
-            self.groups = [public[k : k + size] for k in range(0, len(public), size)]
-            self.groups[-1] = [*self.groups[-1], self.cols[-1]]
+            groups = [public[k : k + size] for k in range(0, len(public), size)]
+            if len(groups) > 1 and len(groups[-1]) < size:
+                groups[-2:] = [groups[-2] + groups[-1]]
+            groups[-1] = [*groups[-1], self.cols[-1]]
+            self.groups = groups
 
     def path(self, col, n):
         return f"{col}/{n}.{'docx' if self.kb else 'txt'}"
@@ -2392,8 +2538,7 @@ def level_grade(case, data):
     if run:
         missing.append({"what": "run", "reason": "a variant run is not the level"})
     missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
-    public = 1 if case["tenants"] > 1 else case["collections"] - 1
-    if public < case["turn_collections"]:
+    if min(arranged(case).cols) - 1 < case["turn_collections"]:
         missing.append({"what": "fixture", "reason": TURN_LIMIT})
     if data.get("fixture", {}).get("reused"):
         missing.append({"what": "fixture", "reason": REUSE_LIMIT})
@@ -2599,6 +2744,7 @@ def record(path, case, args, *, runner=None):
         "workload": case,
         "workload_sha256": sha(canonical(case)),
         "file_sha256": sha(FILE.read_bytes().replace(b"\r\n", b"\n")),
+        "tool_sha256": sha(TOOL.read_bytes().replace(b"\r\n", b"\n")),
         "state": "running",
         "matrix": "not measured",
         "raw": [],
@@ -2728,14 +2874,10 @@ def counted(data, tenants):
 
 def placed(case, n, places):
     """The place of document `n` in the list of all collections. A level case
-    fills its largest collection first, the first one of the busy tenant, and
-    spreads the other documents over the rest."""
-    wide = case.get("largest_collection", 0) // 10
-    if not wide:
+    has a layout of its own."""
+    if not case.get("largest_collection"):
         return n % places
-    if n < wide:
-        return 0
-    return 1 + (n - wide) % (places - 1)
+    return arranged(case).place(n)
 
 
 # Seconds after which a writer reports what it has, and seconds of silence
@@ -3074,6 +3216,9 @@ class Built:
         "largest_lineage",
         "largest_collection",
         *LEVEL_SHAPE,
+        *LEVEL_VECTORS,
+        "vector_documents",
+        "tenant_share",
     )
 
     def __init__(self, path, case):
@@ -3102,16 +3247,22 @@ class Built:
         It is of this tool, for this level, divisor and sizes, and unchanged
         since the tool wrote it: the digest covers the documents, the
         lineages, what is known of their facts and what the runs have taken. A
-        fixture of other sizes is another fixture. The layout is the one of a
-        build: the tenants with their collections, each document number of
-        the case once, the lineages of each tenant, each once, with at least
-        the facts of the build. The first document of each collection is
-        generated again and has the digest that the file holds, so a file of
-        another generator is refused; the others are not generated again. The
-        runs have taken numbers only above the ones of the build.
+        fixture of other sizes is another fixture. A file of an earlier form
+        of this tool is refused under a name of its own, because its
+        collections are spread over the tenants in another way. The layout
+        is the one of a build: the tenants with the collections that the
+        case gives each, each document number of the case once and in the
+        collection where a build puts it, the lineages of each tenant, each
+        once, with at least the facts of the build. The first document of
+        each collection is generated again and has the digest that the file
+        holds, so a file of another generator is refused; the others are not
+        generated again. The runs have taken numbers only above the ones of
+        the build.
         """
+        form = saved["schema"] if type(saved["schema"]) is int else None
+        require(not (form in (1, 2, 3) and saved["kind"] == self.KIND), OLDER)
         require(
-            saved["schema"] == 3
+            form == 4
             and saved["kind"] == self.KIND
             and saved["case"] == self.sizes
             and saved["sha256"] == self.seal(saved)
@@ -3125,9 +3276,10 @@ class Built:
         kb = case["document_kb"]
         digest = hashlib.sha256()
         numbers, names, ids, widest = [], [], [], 0
+        plan = arranged(case)
         require(len(tenants) == count, "fixture")
         for i, held in enumerate(tenants):
-            require(len(held["collections"]) >= 2, "fixture")
+            require(len(held["collections"]) == plan.cols[i], "fixture")
             for j, col in enumerate(held["collections"]):
                 names.append(col["name"])
                 widest = max(widest, len(col["documents"]))
@@ -3138,7 +3290,9 @@ class Built:
                         and source
                         and isinstance(content, str)
                         and re.fullmatch("[a-f0-9]{64}", content)
-                        and (at or content == sha(document(case["seed"], n, kb))),
+                        and (at or content == sha(document(case["seed"], n, kb)))
+                        and 0 <= n < case["documents"]
+                        and plan.place(n) == plan.starts[i] + j,
                         "fixture",
                     )
                     numbers.append(n)
@@ -3244,7 +3398,7 @@ class Built:
             )
         self.write(
             {
-                "schema": 3,
+                "schema": 4,
                 "kind": self.KIND,
                 "case": self.sizes,
                 "prefix": data["prefix"],
@@ -3318,6 +3472,7 @@ def reuse(case, credentials, client, fixture, data, store):
         tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
         tenant.kb = case["document_kb"]
         tenant.split(case["turn_collections"])
+        tenant.learned = [cols[j] for j in arranged(case).learned_of(i)]
         data["settings"].append(installed(case, client, tenant))
         queries = {}
         for col in held["collections"]:
@@ -3334,6 +3489,7 @@ def reuse(case, credentials, client, fixture, data, store):
         client.drain(manager)
         tenants.append(tenant)
         asked.append(queries)
+    data["fixture"].update(laid_out(tenants))
     data["users_per_tenant"] = user_counts(case)
     for t, size, queries in zip(tenants, data["users_per_tenant"], asked):
         t.provider(f"http://127.0.0.1:{fixture.server_port}")
@@ -3348,6 +3504,18 @@ def reuse(case, credentials, client, fixture, data, store):
                     raise Broken("fixture") from None
         client.drain(t.manager)
     return tenants
+
+
+def laid_out(tenants):
+    """The layout as it was built: the collections of each tenant, how many
+    of them the level gives learned vectors, and the fewest and the most
+    passages of such a collection."""
+    sizes = [t.counts[col] for t in tenants for col in t.learned]
+    return {
+        "collections_of_tenants": [len(t.cols) for t in tenants],
+        "vector_collections_of_tenants": [len(t.learned) for t in tenants],
+        "vector_passages": [min(sizes), max(sizes)] if sizes else [],
+    }
 
 
 def load_documents(case, client, tenants, data):
@@ -3408,10 +3576,15 @@ def setup(case, credentials, client, fixture, data):
         if i >= count:
             break
         ncols = 2 if i else case["collections"] - 2 * (count - 1)
+        plan = arranged(case) if case.get("largest_collection") else None
+        if plan:
+            ncols = plan.cols[i]
         cols = [f"{prefix}t{i}c{j}" for j in range(ncols)]
         tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
         tenant.kb = case.get("document_kb")
         tenant.split(case.get("turn_collections"))
+        if plan:
+            tenant.learned = [cols[j] for j in plan.learned_of(i)]
         data["settings"].append(installed(case, client, tenant))
         tenant.configure(f"http://127.0.0.1:{fixture.server_port}")
         tenants.append(tenant)
@@ -3435,6 +3608,7 @@ def setup(case, credentials, client, fixture, data):
         data.setdefault("fixture", {})["largest_collection"] = max(
             n for t in tenants for n in t.counts.values()
         )
+        data["fixture"].update(laid_out(tenants))
         loaded(data, client, tenants)
     data["users_per_tenant"] = user_counts(case)
     for t, size in zip(tenants, data["users_per_tenant"]):
