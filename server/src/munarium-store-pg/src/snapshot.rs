@@ -90,7 +90,7 @@ fn checked_chain(rows: Vec<sqlx::postgres::PgRow>, version_id: &str) -> Result<(
 }
 
 fn eligible(q: &FactQuery) -> bool {
-    q.limit.is_some() && q.scope_prefix.as_ref().is_none_or(|s| !s.contains('\0'))
+    q.scope_prefix.as_ref().is_none_or(|s| !s.contains('\0'))
 }
 
 async fn routed_facts(
@@ -444,9 +444,9 @@ mod tests {
     #[test]
     fn standby_fact_eligibility() {
         let mut q = FactQuery::default();
-        assert!(!eligible(&q));
+        assert!(eligible(&q));
         q.scope_prefix = Some("part".into());
-        assert!(!eligible(&q));
+        assert!(eligible(&q));
         q.limit = Some(1);
         assert!(eligible(&q));
         q.scope_prefix = Some("part\0".into());
@@ -506,19 +506,25 @@ mod tests {
         let count = |name: &str| reads.counters().find(|(k, _)| *k == name).unwrap().1;
         // A lagging first attempt may correctly use the primary. Require
         // a real standby answer once this isolated follower has caught up.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                let before = count("fact_read");
-                check(&query, "Oslo").await;
-                if count("fact_read") > before {
-                    break;
+        for limit in [Some(1), None] {
+            query.limit = limit;
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let before = count("fact_read");
+                    check(&query, "Oslo").await;
+                    if count("fact_read") > before {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
+        }
+        query.as_of_seq = None;
+        check(&query, "Rome").await;
         reads.disable();
+        query.as_of_seq = Some(first.seq);
         let before = count("fact_fallback_disabled");
         check(&query, "Oslo").await;
         assert_eq!(count("fact_fallback_disabled"), before + 1);

@@ -85,6 +85,7 @@ enum Event {
     Permission,
     Unvalidated,
     Decode,
+    SlowVersion,
 }
 
 const EVENTS: [&str; 9] = [
@@ -99,7 +100,7 @@ const EVENTS: [&str; 9] = [
     "disabled",
 ];
 
-const FACT_EVENTS: [&str; 12] = [
+const FACT_EVENTS: [&str; 13] = [
     "fact_read",
     "fact_fallback_lag",
     "fact_fallback_history",
@@ -112,11 +113,83 @@ const FACT_EVENTS: [&str; 12] = [
     "fact_fallback_permission",
     "fact_fallback_unvalidated",
     "fact_fallback_decode",
+    "fact_fallback_slow_version",
 ];
 
 enum Statement<'a> {
     Words(Query<'a, Postgres, PgArguments>),
     Facts(&'a str, &'a [(String, Seq)], &'a FactQuery),
+}
+
+// Tenant, leaf version and whether the query is scoped. Never retain a scope.
+type Version = (String, String, bool);
+
+impl Statement<'_> {
+    fn unlimited_version(&self) -> Option<Version> {
+        match self {
+            Self::Facts(tenant, bounds, q) if q.limit.is_none() => bounds
+                .last()
+                .map(|(leaf, _)| ((*tenant).to_owned(), leaf.clone(), q.scope_prefix.is_some())),
+            _ => None,
+        }
+    }
+}
+
+// A hint only. Forgetting a version can cost one more standby attempt.
+// Allow one entry per 200 ms statement timeout over the entire interval.
+const SLOW_FOR: Duration = Duration::from_secs(60);
+
+struct SlowVersions {
+    limit: usize,
+    until: std::collections::HashMap<Version, Instant>,
+}
+
+impl SlowVersions {
+    fn new(connections: u32) -> Self {
+        Self {
+            limit: (connections as usize).saturating_mul((SLOW_FOR.as_millis() / 200) as usize),
+            until: Default::default(),
+        }
+    }
+
+    fn contains(&mut self, key: &Version, now: Instant) -> bool {
+        match self.until.get(key) {
+            Some(&expires) if now < expires => true,
+            Some(_) => {
+                self.until.remove(key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn record_timeout(&mut self, key: Version, phase: Phase, now: Instant) -> Phase {
+        // Decoding a long result can exhaust the budget before the
+        // next await, which is the final recovery check.
+        if matches!(phase, Phase::Data | Phase::Finish) {
+            self.remember(key, now);
+            Phase::Data
+        } else {
+            phase
+        }
+    }
+
+    fn remember(&mut self, key: Version, now: Instant) {
+        if self.limit == 0 {
+            return;
+        }
+        if self.until.len() == self.limit && !self.until.contains_key(&key) {
+            if let Some(oldest) = self
+                .until
+                .iter()
+                .min_by_key(|(_, time)| **time)
+                .map(|(k, _)| k.clone())
+            {
+                self.until.remove(&oldest);
+            }
+        }
+        self.until.insert(key, now + SLOW_FOR);
+    }
 }
 
 enum Answer {
@@ -231,6 +304,7 @@ pub struct ReplicaReads {
     marker: OnceLock<Uuid>,
     disabled: AtomicBool,
     health: Mutex<Health>,
+    slow: Mutex<SlowVersions>,
     fact_counts: [AtomicU64; FACT_EVENTS.len()],
     counts: [AtomicU64; EVENTS.len()],
 }
@@ -273,6 +347,7 @@ impl ReplicaReads {
             marker: OnceLock::new(),
             disabled: AtomicBool::new(false),
             health: Mutex::default(),
+            slow: Mutex::new(SlowVersions::new(connections)),
             counts: Default::default(),
             fact_counts: Default::default(),
         });
@@ -450,6 +525,12 @@ impl ReplicaReads {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn slow(&self) -> std::sync::MutexGuard<'_, SlowVersions> {
+        self.slow
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     async fn execute(
         &self,
         position: Option<&LogPosition>,
@@ -464,6 +545,14 @@ impl ReplicaReads {
             }
             return None;
         };
+        let version = statement.unlimited_version();
+        if version
+            .as_ref()
+            .is_some_and(|key| self.slow().contains(key, Instant::now()))
+        {
+            self.record(true, Event::SlowVersion);
+            return None;
+        }
         let Some(ticket) = self.health().enter(facts, Instant::now()) else {
             self.record(facts, Event::Paused);
             return None;
@@ -479,12 +568,12 @@ impl ReplicaReads {
             } else {
                 Event::Timeout
             }));
-        self.health().finish(
-            ticket,
-            phase,
-            result.as_ref().err().copied(),
-            Instant::now(),
-        );
+        let now = Instant::now();
+        let error = result.as_ref().err().copied();
+        if let (Some(key), Some(Event::Timeout)) = (version, error) {
+            phase = self.slow().record_timeout(key, phase, now);
+        }
+        self.health().finish(ticket, phase, error, now);
         match result {
             Ok(rows) if self.enabled() => {
                 self.record(facts, Event::Read);
@@ -681,6 +770,77 @@ mod tests {
             state.finish(late, Phase::Data, Some(Event::Timeout), now);
             assert!(state.enter(slow, now).is_none());
             assert!(state.enter(!slow, now).is_some());
+        }
+    }
+
+    #[test]
+    fn slow_versions_expire_and_do_not_cross_tenants_or_limits() {
+        let chain = vec![("root".into(), 5), ("leaf".into(), 10)];
+        let q = FactQuery::default();
+        let key = Statement::Facts("a", &chain, &q)
+            .unlimited_version()
+            .unwrap();
+        let other = Statement::Facts("b", &chain, &q)
+            .unlimited_version()
+            .unwrap();
+        let limited = FactQuery {
+            limit: Some(1),
+            ..Default::default()
+        };
+        assert!(Statement::Facts("a", &chain, &limited)
+            .unlimited_version()
+            .is_none());
+        let mut slow = SlowVersions {
+            limit: 4,
+            until: Default::default(),
+        };
+        let now = Instant::now();
+        slow.remember(key.clone(), now);
+        assert!(slow.contains(&key, now));
+        assert!(!slow.contains(&other, now));
+        let scoped = FactQuery {
+            scope_prefix: Some("part".into()),
+            ..Default::default()
+        };
+        assert!(!slow.contains(
+            &Statement::Facts("a", &chain, &scoped)
+                .unlimited_version()
+                .unwrap(),
+            now
+        ));
+        assert!(!slow.contains(&("a".into(), "root".into(), false), now));
+        assert!(!slow.contains(&key, now + SLOW_FOR));
+        slow.remember(key.clone(), now + SLOW_FOR);
+        for n in 1..=4 {
+            slow.remember(
+                ("a".into(), n.to_string(), false),
+                now + SLOW_FOR + Duration::from_secs(n),
+            );
+        }
+        assert_eq!(slow.until.len(), 4);
+        assert!(!slow.contains(&key, now + SLOW_FOR + Duration::from_secs(5)));
+        assert_eq!(SlowVersions::new(2).limit, 600);
+    }
+
+    #[test]
+    fn unlimited_timeouts_after_decoding_pause_facts_only() {
+        let mut state = Health::default();
+        let mut slow = SlowVersions::new(1);
+        let start = Instant::now();
+        let first = state.enter(true, start).unwrap();
+        state.finish(first, Phase::Finish, None, start);
+        for (leaf, elapsed, phase) in [
+            ("one", PAUSE / 2, Phase::Data),
+            ("two", PAUSE, Phase::Finish),
+        ] {
+            let now = start + elapsed;
+            let ticket = state.enter(true, now).unwrap();
+            let key = ("a".into(), leaf.into(), false);
+            let phase = slow.record_timeout(key.clone(), phase, now);
+            state.finish(ticket, phase, Some(Event::Timeout), now);
+            assert!(slow.contains(&key, now));
+            assert_eq!(state.enter(true, now).is_some(), elapsed < PAUSE);
+            assert!(state.enter(false, now).is_some());
         }
     }
 }

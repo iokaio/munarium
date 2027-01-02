@@ -30,7 +30,7 @@ and no source filter. The built-in vector leg stays on the primary. Decisions, r
 last source check stay on the primary. So do session reads. This
 option provides no benefit for a search that reads Datastore artifacts.
 
-Direct REST and gRPC fact reads with a limit can also use the standby.
+Direct REST and gRPC fact reads with or without a limit can also use the standby.
 A scope containing NUL takes the primary path. The primary checks the tenant
 and policies and supplies each version's head in one snapshot. Both routes
 apply these bounds and the caller's pin to claims and corrections. The reply
@@ -46,7 +46,20 @@ has not been validated. Only primary errors reach the caller. In
 `fact_probe` separately. A missing claims grant, unvalidated constraint or
 claim decoding failure pauses facts alone. A slow statement pauses facts
 after a second without a successful fact read. Connection and history
-failures pause both routes.
+failures pause both routes. If the constraint is unvalidated, a limited or
+scoped request can pause all facts for one second, including plain reads
+that do not use the constraint.
+
+If an unlimited claims statement times out, Server retries on the primary
+and sends subsequent unlimited reads of that tenant and version straight
+to the primary for 60 seconds. Scoped and unscoped reads have separate
+entries. A timeout also counts toward the ordinary fact pause.
+Limited reads remain eligible. The first timeout counts as
+`fact_fallback_timeout` and the later skips as `fact_fallback_slow_version`.
+Each Server keeps tenant and version IDs, a scoped flag and expiry times
+for up to 300 entries per configured standby connection, one minute of
+statement timeouts at 200 ms each. At capacity the earliest expiry is evicted. Losing the record
+only permits another attempt.
 
 ## Installation
 
@@ -129,8 +142,9 @@ limit is at most 200 ms and the whole attempt has a 250 ms budget.
 A word statement exceeding 200 ms runs again on the primary, adding up to
 the attempt budget to its latency. Server discards unsuccessful results and
 falls back to the primary. A connection or history failure pauses attempts
-for a second, then one caller probes. Lag and statement errors cause the same
-pause only after a second without a successful read. Watch
+for a second, then one caller probes. Lag can pause both routes after a second
+without successful proof. Word statement errors pause only the word route
+after a second without a successful word read. Watch
 `munarium_replica_events_total` by event for reads, lag, unavailable or
 wrong-history connections, timeouts, paused requests, probes and disabling.
 
