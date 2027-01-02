@@ -174,6 +174,11 @@ impl ServingPlane {
             Some(ExecutionOutcome::Refused(reason) | ExecutionOutcome::Failed(reason)) => {
                 return Err(unavailable(&reason))
             }
+            Some(ExecutionOutcome::Busy) => {
+                return Err(KernelError::Overloaded(
+                    "the search Servers have as many searches as they take".into(),
+                ))
+            }
             None => return Err(unavailable("the artifact cannot apply this filter")),
         };
 

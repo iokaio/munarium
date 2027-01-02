@@ -2821,6 +2821,7 @@ async fn datastore_mode_searches_semantic_collections_on_both_engines() {
         Arc::new(LocalStoreFactory::new(dir.path())),
         munarium_retrieval::executor::L0Cache::new(1),
         Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+        None,
     );
     let pg = h.state.retrieval_for(&h.tenant).unwrap();
     let service = Retrieval::new(pg.reference().clone(), RetrievalMode::Datastore)

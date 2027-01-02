@@ -60,7 +60,7 @@ async fn app_state(url: &str, tenant: &str) -> Arc<AppState> {
     .await
 }
 
-fn spec() -> BuildSpec {
+pub(crate) fn spec() -> BuildSpec {
     BuildSpec {
         spec_version: 1,
         scope: Scope {
@@ -103,7 +103,7 @@ fn spec() -> BuildSpec {
     }
 }
 
-fn plan() -> ArtifactBuildPlan {
+pub(crate) fn plan() -> ArtifactBuildPlan {
     ArtifactBuildPlan {
         plan_version: 1,
         envelope: Envelope {
@@ -132,22 +132,22 @@ fn plan() -> ArtifactBuildPlan {
 
 /// One tenant's artifact, published into a shared local-file L2 store and
 /// bound into the `serving` slot.
-struct Fleet {
+pub(crate) struct Fleet {
     url: String,
-    tenant: String,
-    version: String,
+    pub(crate) tenant: String,
+    pub(crate) version: String,
     artifact: String,
-    l2_root: tempfile::TempDir,
+    pub(crate) l2_root: tempfile::TempDir,
     l2_prefix: String,
     /// The component damaged by [`Fleet::corrupt`] and its original bytes.
     victim: (String, Vec<u8>),
-    state: Arc<AppState>,
+    pub(crate) state: Arc<AppState>,
     /// Disposable verifier keys by replica name (encoded seeds, test-only).
     keys: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl Fleet {
-    async fn new(url: String, prefix: &str) -> Self {
+    pub(crate) async fn new(url: String, prefix: &str) -> Self {
         let tenant = format!("{prefix}-{}", uuid::Uuid::new_v4().simple());
         let state = app_state(&url, &tenant).await;
         let pool = state.pg_pool().expect("postgres").clone();
@@ -230,7 +230,7 @@ impl Fleet {
         }
     }
 
-    fn pool(&self) -> sqlx::PgPool {
+    pub(crate) fn pool(&self) -> sqlx::PgPool {
         self.state.pg_pool().expect("postgres").clone()
     }
 
@@ -306,7 +306,7 @@ impl Fleet {
     }
 
     /// A replica with an explicitly built damage guard.
-    fn replica_with(&self, guard: DamageGuard) -> Replica {
+    pub(crate) fn replica_with(&self, guard: DamageGuard) -> Replica {
         Self::replica_with_store(guard, Arc::new(LocalStoreFactory::new(self.l2_root.path())))
     }
 
@@ -323,18 +323,19 @@ impl Fleet {
                 stores,
                 L0Cache::new(8),
                 Arc::new(guard),
+                None,
             ),
             _l1: l1,
         }
     }
 }
 
-struct Replica {
-    parts: Arc<DatastoreParts>,
+pub(crate) struct Replica {
+    pub(crate) parts: Arc<DatastoreParts>,
     _l1: tempfile::TempDir,
 }
 
-fn prepared() -> Arc<PreparedSearchQuery> {
+pub(crate) fn prepared() -> Arc<PreparedSearchQuery> {
     let mut q =
         munarium_retrieval::prepare_local_query("harbour tea archive", &SearchParams::default());
     // The fixture artifact is lexical-only.
@@ -356,7 +357,7 @@ impl Replica {
             .await
     }
 
-    async fn search(
+    pub(crate) async fn search(
         &self,
         f: &Fleet,
         state: &AppState,

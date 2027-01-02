@@ -182,6 +182,13 @@ settings! {
         INDEX_CHANGED_ROWS_FROM: CountOrOff, "500000", Value, "Passages of an index from which a new version stores only its changed documents in PostgreSQL and reads the others from an older version. Off stores every version completely.";
         INDEX_RECIPE: Choice, "legacy", Value, "Selects the index recipe and explicit extraction-reuse version.";
         RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
+        SERVER_ROLE: Choice, "combined", Value, "What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them.";
+        SEARCH_SERVERS: List, UNSET, Value, "HTTPS origin of each search Server for the role serving.";
+        SEARCH_ADDR: Address, "0.0.0.0:50053", Value, "Address on which the role search accepts searches.";
+        SEARCH_CLIENT_NAME: Text, UNSET, Value, "Name in the certificate of the Servers that may ask a search Server.";
+        SEARCH_CA_FILE: File, UNSET, File, "CA certificate file for connections between serving and search Servers.";
+        SEARCH_CERT_FILE: File, UNSET, File, "Certificate chain of this Server for connections between serving and search Servers.";
+        SEARCH_KEY_FILE: File, UNSET, File, "Private key file for the certificate in MUNARIUM_SEARCH_CERT_FILE.";
         DATASTORE_DIRECT_SPOOL: Choice, "off", Value, "Enables a bounded staging spool for direct Datastore builds.";
         DATASTORE_DIRECT_SPOOL_SOURCES: UnsignedInteger, munarium_limits::Limit::BuildSources.default_text(), Value, "Maximum source preparations in flight in the direct build spool.";
         DATASTORE_DIRECT_PREPARATION_BYTES: Bytes, munarium_limits::Limit::BuildMemory.default_text(), Value, "Bytes reserved per spooled direct attempt before claiming. Must fit in half the process pool.";

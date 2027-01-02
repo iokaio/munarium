@@ -419,10 +419,12 @@ struct Retrieval {
     shadow: Option<Arc<crate::shadow_plane::ShadowPlane>>,
     readiness: Arc<crate::datastore_serving::DatastoreReadiness>,
     builder: Option<crate::datastore_jobs::BuilderSettings>,
+    role: crate::search_servers::Role,
 }
 
 impl Retrieval {
     fn initialize(
+        role: crate::search_servers::Role,
         capabilities: munarium_retrieval::capabilities::DatastoreCapabilities,
         stores: &StoreRegistry,
         config: &Config,
@@ -430,7 +432,16 @@ impl Retrieval {
         metrics: &Arc<crate::metrics::Metrics>,
         index_memory: u64,
     ) -> Result<Self> {
+        use crate::search_servers::Role;
         use munarium_retrieval::RetrievalMode;
+        if !matches!(role, Role::Combined)
+            && capabilities.effective_mode != RetrievalMode::Datastore
+        {
+            return Err(KernelError::InvalidInput(format!(
+                "MUNARIUM_SERVER_ROLE={} needs MUNARIUM_RETRIEVAL_MODE=datastore",
+                role.as_str()
+            )));
+        }
         if capabilities.effective_mode != RetrievalMode::Postgres {
             if let StoreRegistry::Pg(base) = stores {
                 crate::datastore_builds::spawn_reconciler(
@@ -448,7 +459,7 @@ impl Retrieval {
         let parts = match capabilities.effective_mode {
             munarium_retrieval::RetrievalMode::Shadow
             | munarium_retrieval::RetrievalMode::Datastore => {
-                match crate::datastore_serving::DatastoreParts::build(config, index_memory) {
+                match crate::datastore_serving::DatastoreParts::build(config, index_memory, &role) {
                     Ok(p) => Some(p),
                     Err(why) => {
                         tracing::error!(%why, "datastore infrastructure unavailable");
@@ -479,14 +490,16 @@ impl Retrieval {
         } else {
             None
         };
-        let builder =
-            crate::datastore_jobs::builder_settings(matches!(stores, StoreRegistry::Pg(_)));
+        // Other Servers do not see a search Server, and a builder they must see.
+        let builds = matches!(stores, StoreRegistry::Pg(_)) && !matches!(role, Role::Search(_));
+        let builder = crate::datastore_jobs::builder_settings(builds);
         Ok(Self {
             capabilities,
             parts,
             shadow,
             readiness: Default::default(),
             builder,
+            role,
         })
     }
 
@@ -501,6 +514,7 @@ impl Retrieval {
         // set is open, and what heartbeats this node into the fleet table.
         if self.capabilities.effective_mode == munarium_retrieval::RetrievalMode::Datastore {
             match &self.parts {
+                Some(_) if self.role.searches_elsewhere() => self.readiness.mark_held_elsewhere(),
                 Some(parts) => crate::datastore_serving::spawn_warmer(state, parts.clone()),
                 None => {
                     // No infrastructure in datastore mode: this replica can
@@ -1289,8 +1303,13 @@ impl AppState {
             set("MUNARIUM_DATASTORE_PART_PASSAGES").as_deref(),
         )?;
 
-        let datastore_capabilities =
-            Self::resolve_datastore_capabilities(configured_mode, stores, &config);
+        let role = crate::search_servers::Role::from_env().map_err(KernelError::InvalidInput)?;
+        let datastore_capabilities = Self::resolve_datastore_capabilities(
+            configured_mode,
+            stores,
+            &config,
+            role.searches_elsewhere(),
+        );
         let installation = crate::recovery_epoch::Installation::startup(config.store);
         let providers = Arc::new(crate::providers_api::ProviderRegistry::new(
             crate::providers_api::RegistrySettings {
@@ -1350,6 +1369,7 @@ impl AppState {
             ),
         };
         let retrieval = Retrieval::initialize(
+            role,
             datastore_capabilities,
             stores,
             &config,
@@ -1545,6 +1565,11 @@ impl AppState {
         self.retrieval.parts.as_ref()
     }
 
+    /// What this process does beside others.
+    pub(crate) fn server_role(&self) -> &crate::search_servers::Role {
+        &self.retrieval.role
+    }
+
     /// The maintained datastore readiness state (§9.2). Meaningful in
     /// `datastore` mode; trivially admitting elsewhere.
     pub fn datastore_readiness(&self) -> &crate::datastore_serving::DatastoreReadiness {
@@ -1569,6 +1594,7 @@ impl AppState {
         mode: munarium_retrieval::RetrievalMode,
         stores: &StoreRegistry,
         config: &Config,
+        searches_elsewhere: bool,
     ) -> munarium_retrieval::capabilities::DatastoreCapabilities {
         use munarium_retrieval::capabilities::{
             ArtifactStoreKind, DatastoreCapabilities, Infrastructure,
@@ -1578,7 +1604,7 @@ impl AppState {
         let env = |k: &str| std::env::var(k).ok();
         let local_root = env("MUNARIUM_DATASTORE_LOCAL_ROOT");
         let (root_configured, root_writable) =
-            Infrastructure::probe_local_root(local_root.as_deref());
+            Infrastructure::probe_local_root(local_root.as_deref().filter(|_| !searches_elsewhere));
 
         let session_ttl = std::time::Duration::from_secs(config.session_idle_ttl_secs.max(1));
         if config.session_idle_ttl_secs == 0 && env("MUNARIUM_DATASTORE_PIN_HORIZON").is_none() {
@@ -1624,6 +1650,7 @@ impl AppState {
                 .is_some_and(|v| v.eq_ignore_ascii_case("true")),
             supported_formats: (1, 1),
             compiled_engines: compiled_engines(),
+            searches_elsewhere,
         };
 
         let infra = Infrastructure {

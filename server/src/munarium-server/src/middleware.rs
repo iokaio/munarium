@@ -1097,22 +1097,10 @@ where
         if let Some(reason) = stub {
             return Box::pin(async move { Ok(tonic::Status::unimplemented(reason).into_http()) });
         }
-        let req = crate::grpc_body::timed(req, state.request_idle);
         if !path.starts_with("/mmp.v1.") {
-            return Box::pin(async move {
-                let declared = match crate::grpc_body::length(&req) {
-                    Ok(n) => n,
-                    Err(e) => return Ok(e.into_http()),
-                };
-                let (req, hold) =
-                    match crate::grpc_body::guard(&state, req, declared, bytes::Bytes::new()) {
-                        Ok(pair) => pair,
-                        Err(e) => return Ok(e.into_http()),
-                    };
-                let response = inner.call(req).await?;
-                Ok(response.map(|body| crate::grpc_body::retain(body, hold, None)))
-            });
+            return Box::pin(crate::grpc_body::counted(state, req, inner));
         }
+        let req = crate::grpc_body::timed(req, state.request_idle);
         if let Some((method, template)) = crate::grpc_api::route(&path) {
             return Box::pin(async move {
                 let (req, hold, permit) =

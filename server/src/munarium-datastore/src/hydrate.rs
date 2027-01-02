@@ -108,7 +108,8 @@ impl CacheBudget {
 
 /// The local artifact cache.
 pub struct L1Cache {
-    root: PathBuf,
+    /// `None`: this process keeps no artifacts.
+    root: Option<PathBuf>,
     budget: CacheBudget,
     state: Mutex<CacheState>,
     /// Signalled whenever a hydration finishes, so waiters wake instead of
@@ -163,6 +164,17 @@ impl CacheState {
         self.resident_bytes += bytes;
     }
 
+    fn use_resident(
+        &mut self,
+        key: &ArtifactCacheKey,
+        residency: Residency,
+    ) -> Option<ResidentArtifact> {
+        let existing = self.resident.get_mut(key)?;
+        existing.residency = existing.residency.max(residency);
+        existing.last_access = SystemTime::now();
+        Some(existing.clone())
+    }
+
     fn remove_unchecked(&mut self, key: &ArtifactCacheKey) {
         if let Some(old) = self.unchecked.remove(key) {
             self.resident_bytes -= u128::from(old.bytes);
@@ -174,17 +186,36 @@ impl L1Cache {
     pub fn new(root: impl Into<PathBuf>, budget: CacheBudget) -> Result<Self, Error> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Self {
+        Ok(Self::at(Some(root), budget))
+    }
+
+    /// The cache of a process that leaves all artifacts to others. It is
+    /// always empty, and it refuses to fetch one.
+    pub fn elsewhere() -> Self {
+        let none = CacheBudget {
+            high_watermark_bytes: 0,
+            low_watermark_bytes: 0,
+        };
+        Self::at(None, none)
+    }
+
+    fn at(root: Option<PathBuf>, budget: CacheBudget) -> Self {
+        Self {
             root,
             budget,
             state: Mutex::new(CacheState::default()),
             finished: Condvar::new(),
             owner: OnceLock::new(),
-        })
+        }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    fn directory(&self) -> Result<&Path, Error> {
+        self.root()
+            .ok_or_else(|| Error::Unsupported("this process keeps no artifacts".into()))
     }
 
     /// The cache state. The lock is poisoned only if a thread panicked while
@@ -198,11 +229,21 @@ impl L1Cache {
     }
 
     fn sealed_path(&self, key: &ArtifactCacheKey) -> Result<PathBuf, Error> {
-        Ok(self.root.join(key.l1_relative_path()?))
+        Ok(self.directory()?.join(key.l1_relative_path()?))
     }
 
     pub fn resident(&self, key: &ArtifactCacheKey) -> Option<ResidentArtifact> {
         self.state().resident.get(key).cloned()
+    }
+
+    /// A verified artifact for a reader: it counts as used now, and its
+    /// residency is raised to `residency`. Nothing is fetched.
+    pub fn use_resident(
+        &self,
+        key: &ArtifactCacheKey,
+        residency: Residency,
+    ) -> Option<ResidentArtifact> {
+        self.state().use_resident(key, residency)
     }
 
     pub fn is_quarantined(&self, key: &ArtifactCacheKey) -> bool {
@@ -262,10 +303,8 @@ impl L1Cache {
                      verified republish clears it"
                 )));
             }
-            if let Some(existing) = st.resident.get_mut(key) {
-                existing.residency = existing.residency.max(residency);
-                existing.last_access = SystemTime::now();
-                return Ok(existing.clone());
+            if let Some(existing) = st.use_resident(key, residency) {
+                return Ok(existing);
             }
             // True single-flight: a second caller WAITS for the download in
             // progress rather than starting its own or being turned away.
@@ -290,10 +329,8 @@ impl L1Cache {
                     "{key} was quarantined by the hydration this call waited on"
                 )));
             }
-            if let Some(existing) = st.resident.get_mut(key) {
-                existing.residency = existing.residency.max(residency);
-                existing.last_access = SystemTime::now();
-                return Ok(existing.clone());
+            if let Some(existing) = st.use_resident(key, residency) {
+                return Ok(existing);
             }
             // Neither resident nor quarantined: it failed transiently -- a
             // timeout, say. This caller tries for itself, because one caller's
@@ -641,6 +678,7 @@ impl L1Cache {
     /// use. Nothing outside the three levels of the artifact layout is touched
     /// and no link is followed. Returns how many directories were removed.
     pub fn reconcile_startup(&self) -> Result<usize, Error> {
+        let root = self.directory()?;
         if self.owner.get().is_some() {
             return Ok(0);
         }
@@ -648,15 +686,15 @@ impl L1Cache {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.root.join(OWNER_LOCK))?;
+            .open(root.join(OWNER_LOCK))?;
         lock.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => Error::Invalid(format!(
                 "{} is in use by another process; each process needs its own directory",
-                self.root.display()
+                root.display()
             )),
             std::fs::TryLockError::Error(e) => Error::Io(std::io::Error::new(
                 e.kind(),
-                format!("{} cannot be locked: {e}", self.root.display()),
+                format!("{} cannot be locked: {e}", root.display()),
             )),
         })?;
         if self.owner.set(lock).is_err() {
@@ -664,7 +702,7 @@ impl L1Cache {
         }
 
         let mut removed = 0;
-        for (domain, path) in layout_dirs(&self.root)? {
+        for (domain, path) in layout_dirs(root)? {
             for (version, path) in layout_dirs(&path)? {
                 for (name, path) in child_dirs(&path)? {
                     let id = name.strip_suffix(PARTIAL_SUFFIX).unwrap_or(&name);

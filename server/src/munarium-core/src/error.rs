@@ -55,6 +55,11 @@ pub enum KernelError {
     #[error("datastore unavailable: {0}")]
     DatastoreUnavailable(String),
 
+    /// Everything is there, and no place is free (503 / RESOURCE_EXHAUSTED).
+    /// The same request can succeed after a short delay.
+    #[error("overloaded: {0}")]
+    Overloaded(String),
+
     /// A datastore artifact carries an active fleet block (ClearView
     /// ART1/ART2), so an operation that would publish or bind it as its
     /// result is refused. Unlike [`KernelError::DatastoreUnavailable`] this is

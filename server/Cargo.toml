@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "src/munarium-proto",
     "src/munarium-compute-wire",
+    "src/munarium-search-wire",
     "src/munarium-api-types",
     "src/munarium-api-conv",
     "src/munarium-access",

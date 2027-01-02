@@ -412,6 +412,7 @@ mod tests {
             KernelError::ExtractionDeferred(String::new()),
             KernelError::Storage(String::new()),
             KernelError::DatastoreUnavailable(String::new()),
+            KernelError::Overloaded(String::new()),
             KernelError::ArtifactBlocked(String::new()),
             KernelError::Provider(String::new()),
         ] {

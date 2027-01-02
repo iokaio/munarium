@@ -378,6 +378,7 @@ mod open {
             plan: &LexicalPlan,
             limit: usize,
             allowed: Option<&PartRows>,
+            stop: &dyn Fn() -> bool,
         ) -> Result<CandidateBatch, Error> {
             if let Some(shard) = self.only() {
                 return shard.lexical_candidates_in(plan, limit, allowed.map(|rows| &rows.0[0]));
@@ -386,6 +387,7 @@ mod open {
             let statistics = self.statistics(plan)?;
             let mut candidates = Vec::new();
             for (i, part) in self.parts.iter().enumerate() {
+                unless(stop)?;
                 let rows = allowed.map(|rows| &rows.0[i]).or(part.rows());
                 candidates.extend(part.shard.ranked(plan, fetch, rows, Some(&statistics))?);
             }
@@ -424,9 +426,11 @@ mod open {
             embedding: &[f32],
             limit: usize,
             allowed: Option<&PartRows>,
+            stop: &dyn Fn() -> bool,
         ) -> Result<CandidateBatch, Error> {
             let mut batches = Vec::with_capacity(self.parts.len());
             for (i, part) in self.parts.iter().enumerate() {
+                unless(stop)?;
                 let rows = allowed.map(|rows| &rows.0[i]).or(part.rows());
                 let rows = rows.map(Arc::as_ref);
                 batches.push(part.shard.nearest(embedding, limit, rows)?);
@@ -444,6 +448,15 @@ mod open {
                 diagnostics,
             })
         }
+    }
+
+    /// Ends a search between two parts when nobody waits for it any more.
+    fn unless(stop: &dyn Fn() -> bool) -> Result<(), Error> {
+        if stop() {
+            let ended = std::io::Error::new(std::io::ErrorKind::Interrupted, "nobody waits for it");
+            return Err(Error::Io(ended));
+        }
+        Ok(())
     }
 
     /// The figure of a part without the share of its excluded documents.

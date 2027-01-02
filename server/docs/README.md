@@ -114,6 +114,7 @@ and API references when applying them to a new deployment.
 | Document | What it is |
 |---|---|
 | [ops/mmctl.md](ops/mmctl.md) | The `mmctl` CLI: runbook apply/list/info/validate, token issuance |
+| [ops/search-servers.md](ops/search-servers.md) | Separate Servers that hold the search indexes: settings, certificates, start, failures and the way back |
 | [ops/index-deletion-runbook.md](ops/index-deletion-runbook.md) | DBA-only physical deletion of a collection's data — partitions **and** the object-store bytes |
 | [ops/retention-inventory.md](ops/retention-inventory.md) | Declared retention by schema and artifact, removal modes, derived content and tested limits |
 | [ops/source-retention.md](ops/source-retention.md) | Explicit source denial, bounded original cleanup, holds and restore replay |

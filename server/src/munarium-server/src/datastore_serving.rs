@@ -17,6 +17,7 @@ use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
 use munarium_retrieval::damage::{DamageContext, DamageGuard, DamageMode, FailureSite};
 use munarium_retrieval::executor::{open_index, ArtifactExecutor, L0Cache, OpenFailure};
+use munarium_retrieval::holders::{HeldIndexes, IndexHolders};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
 use munarium_retrieval::RequiredVersionsPolicy;
@@ -26,6 +27,7 @@ use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
 
 use crate::datastore_builds::tenant_path_hash;
 use crate::error::ApiError;
+use crate::search_servers::{Role, SearchServers};
 use crate::state::AppState;
 use munarium_api_types as dto;
 
@@ -49,6 +51,9 @@ pub struct DatastoreParts {
     /// Durable artifact damage handling (ClearView ART1/ART2). Process-wide,
     /// like the caches; `off` unless MUNARIUM_ARTIFACT_DAMAGE_MODE says so.
     pub damage: Arc<DamageGuard>,
+    /// The search Servers that hold the indexes. `None`: this process opens
+    /// them itself.
+    pub holders: Option<Arc<dyn IndexHolders>>,
 }
 
 impl std::fmt::Debug for DatastoreParts {
@@ -66,13 +71,7 @@ fn open_indexes(count: Option<String>, bytes: u64) -> L0Cache {
 }
 
 impl DatastoreParts {
-    /// Build the parts, or say exactly why there are none. Shared by shadow
-    /// and serving arming; the mode gate is the CALLER's, because which modes
-    /// need parts is the caller's contract.
-    pub fn build(
-        config: &crate::config::Config,
-        index_memory: u64,
-    ) -> std::result::Result<Arc<Self>, String> {
+    fn local_cache() -> std::result::Result<L1Cache, String> {
         let local_root = std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
             .map_err(|_| "MUNARIUM_DATASTORE_LOCAL_ROOT is unset".to_string())?;
         let high = std::env::var("MUNARIUM_DATASTORE_L1_HIGH_WATERMARK")
@@ -84,8 +83,25 @@ impl DatastoreParts {
             .and_then(|v| v.parse().ok())
             .unwrap_or(6 * 1024 * 1024 * 1024u64);
         let budget = CacheBudget::new(high, low).map_err(|e| e.to_string())?;
-        let cache = L1Cache::new(std::path::Path::new(&local_root).join("l1"), budget)
-            .map_err(|e| e.to_string())?;
+        L1Cache::new(std::path::Path::new(&local_root).join("l1"), budget)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Build the parts, or say exactly why there are none. Shared by shadow
+    /// and serving arming; the mode gate is the CALLER's, because which modes
+    /// need parts is the caller's contract.
+    pub fn build(
+        config: &crate::config::Config,
+        index_memory: u64,
+        role: &Role,
+    ) -> std::result::Result<Arc<Self>, String> {
+        let (cache, holders) = match role {
+            Role::Serving(calls) => {
+                let servers: Arc<dyn IndexHolders> = Arc::new(SearchServers::new(calls.clone()));
+                (L1Cache::elsewhere(), Some(servers))
+            }
+            Role::Combined | Role::Search(_) => (Self::local_cache()?, None),
+        };
         let stores = crate::datastore_builds::artifact_store_factory(&config.source_store)
             .map_err(|e| e.to_string())?;
         // An unknown mode is a refusal, not a silent `off`: an operator who
@@ -157,6 +173,7 @@ impl DatastoreParts {
                     None => guard,
                 }
             }),
+            holders,
         ))
     }
 
@@ -166,6 +183,9 @@ impl DatastoreParts {
         &self,
         workers: &crate::lifecycle::Workers,
     ) -> std::result::Result<(), munarium_datastore::Error> {
+        if self.cache.root().is_none() {
+            return Ok(());
+        }
         const QUIET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
         let removed = self.cache.reconcile_startup()?;
         let found = self.cache.disk_reuse().waiting;
@@ -219,6 +239,7 @@ impl DatastoreParts {
         stores: Arc<dyn ArtifactStoreFactory>,
         l0: L0Cache,
         damage: Arc<DamageGuard>,
+        holders: Option<Arc<dyn IndexHolders>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             cache,
@@ -227,6 +248,17 @@ impl DatastoreParts {
             reader: ReaderCapabilities::v1(),
             limits: Limits::default(),
             damage,
+            holders,
+        })
+    }
+
+    /// The indexes of this process, for searches of other Servers.
+    pub(crate) fn held(&self) -> Arc<HeldIndexes> {
+        Arc::new(HeldIndexes {
+            cache: Arc::clone(&self.cache),
+            l0: Arc::clone(&self.l0),
+            reader: self.reader.clone(),
+            limits: self.limits,
         })
     }
 
@@ -249,6 +281,7 @@ impl DatastoreParts {
             limits: self.limits,
             isolation_domain: tenant_path_hash(tenant),
             damage: self.damage_context(pool, tenant),
+            holders: self.holders.clone(),
         }
     }
 
@@ -326,6 +359,11 @@ impl DatastoreReadiness {
     /// infrastructure: nothing can ever be proven open, so nothing may admit.
     pub fn mark_infrastructure_missing(&self) {
         self.record(1, vec!["datastore-infrastructure-missing".into()]);
+    }
+
+    /// This process opens no index, so none can keep it from serving.
+    pub(crate) fn mark_held_elsewhere(&self) {
+        self.record(0, Vec::new());
     }
 
     fn record(&self, selected: i64, blocking: Vec<String>) {

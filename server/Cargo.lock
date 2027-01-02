@@ -2591,6 +2591,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "munarium-search-wire"
+version = "1.6.0"
+dependencies = [
+ "prost",
+ "protoc-bin-vendored",
+ "tonic",
+ "tonic-build",
+]
+
+[[package]]
 name = "munarium-server"
 version = "1.6.0"
 dependencies = [
@@ -2624,6 +2634,7 @@ dependencies = [
  "munarium-retrieval",
  "munarium-retrieval-pg",
  "munarium-runbooks",
+ "munarium-search-wire",
  "munarium-shapes",
  "munarium-store-mem",
  "munarium-store-objects",

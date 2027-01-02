@@ -155,6 +155,7 @@ async fn fixture(url: &str, dir: &Path) -> Fixture {
             limits: Limits::default(),
             isolation_domain: "t0000".into(),
             damage: None,
+            holders: None,
         }),
     };
     Fixture {

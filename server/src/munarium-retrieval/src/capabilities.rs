@@ -186,6 +186,9 @@ impl DatastoreCapabilities {
 
         caps.push(
             match (infra.local_root_configured, infra.local_root_writable) {
+                _ if config.searches_elsewhere => {
+                    Capability::off("l1-cache", "the search Servers hold the indexes")
+                }
                 (false, _) => Capability::off(
                     "l1-cache",
                     "MUNARIUM_DATASTORE_LOCAL_ROOT unset; nowhere to hydrate to",
@@ -228,7 +231,7 @@ impl DatastoreCapabilities {
         // needs the same set.
         let can_build = infra.has_postgres_catalog
             && store != ArtifactStoreKind::None
-            && infra.local_root_writable
+            && (infra.local_root_writable || config.searches_elsewhere)
             && lexical;
 
         let blocking = config.validate(infra.has_postgres_catalog, session_idle_ttl, runbook_ttl);
@@ -297,6 +300,7 @@ mod tests {
             allow_short_pin_horizon: false,
             supported_formats: (1, 1),
             compiled_engines: vec!["tantivy".into()],
+            searches_elsewhere: false,
         }
     }
 

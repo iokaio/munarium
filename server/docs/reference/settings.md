@@ -207,6 +207,13 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_INDEX_CHANGED_ROWS_FROM` | count or off | 500000 | no | yes | Passages of an index from which a new version stores only its changed documents in PostgreSQL and reads the others from an older version. Off stores every version completely. |
 | `MUNARIUM_INDEX_RECIPE` | choice | legacy | no | yes | Selects the index recipe and explicit extraction-reuse version. |
 | `MUNARIUM_RETRIEVAL_MODE` | choice | postgres | no | yes | Selects PostgreSQL, mirror, shadow or Datastore retrieval. |
+| `MUNARIUM_SERVER_ROLE` | choice | combined | no | yes | What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them. |
+| `MUNARIUM_SEARCH_SERVERS` | list | unset | no | yes | HTTPS origin of each search Server for the role serving. |
+| `MUNARIUM_SEARCH_ADDR` | address | 0.0.0.0:50053 | no | yes | Address on which the role search accepts searches. |
+| `MUNARIUM_SEARCH_CLIENT_NAME` | text | unset | no | yes | Name in the certificate of the Servers that may ask a search Server. |
+| `MUNARIUM_SEARCH_CA_FILE` | file path | unset | no | yes | CA certificate file for connections between serving and search Servers. |
+| `MUNARIUM_SEARCH_CERT_FILE` | file path | unset | no | yes | Certificate chain of this Server for connections between serving and search Servers. |
+| `MUNARIUM_SEARCH_KEY_FILE` | file path | unset | no | yes | Private key file for the certificate in MUNARIUM_SEARCH_CERT_FILE. |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL` | choice | off | no | yes | Enables a bounded staging spool for direct Datastore builds. |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | unsigned integer | 2 | no | yes | Maximum source preparations in flight in the direct build spool. |
 | `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | bytes | 268435456 | no | yes | Bytes reserved per spooled direct attempt before claiming. Must fit in half the process pool. |

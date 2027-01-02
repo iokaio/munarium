@@ -62,9 +62,18 @@ pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
     }
 }
 
+/// A search Server without a free place refuses inside an operation that may
+/// have paid for something before. Only at admission is a repeat free.
+fn kernel_retry_hint(e: &KernelError) -> Option<(bool, &'static str)> {
+    match e {
+        KernelError::Overloaded(_) => Some((false, "retry_later")),
+        _ => retry_hint(slug(e)),
+    }
+}
+
 /// Add the R11 members to a REST problem.
-fn with_retry_hint(slug: &str, mut problem: Problem) -> Problem {
-    if let Some((retryable, action)) = retry_hint(slug) {
+fn with_retry_hint(hint: Option<(bool, &'static str)>, mut problem: Problem) -> Problem {
+    if let Some((retryable, action)) = hint {
         problem.retryable = Some(retryable);
         problem.retry_action = Some(action.to_string());
     }
@@ -72,8 +81,11 @@ fn with_retry_hint(slug: &str, mut problem: Problem) -> Problem {
 }
 
 /// Add the R11 keys to gRPC `ErrorInfo` metadata.
-fn insert_retry_hint(slug: &str, metadata: &mut std::collections::HashMap<String, String>) {
-    if let Some((retryable, action)) = retry_hint(slug) {
+fn insert_retry_hint(
+    hint: Option<(bool, &'static str)>,
+    metadata: &mut std::collections::HashMap<String, String>,
+) {
+    if let Some((retryable, action)) = hint {
         metadata.insert("retryable".into(), retryable.to_string());
         metadata.insert("retry_action".into(), action.to_string());
     }
@@ -532,7 +544,7 @@ impl CustomError {
         (
             self.status,
             with_retry_hint(
-                self.slug,
+                retry_hint(self.slug),
                 Problem {
                     problem_type: format!("{BASE}/{}", self.slug),
                     title: self.title.to_string(),
@@ -560,7 +572,7 @@ impl CustomError {
             error.code = self.slug},
             "RPC refused"
         );
-        insert_retry_hint(self.slug, &mut metadata);
+        insert_retry_hint(retry_hint(self.slug), &mut metadata);
         details.set_error_info(self.slug, ERROR_DOMAIN, metadata);
         set_retry_info(&mut details, retry_after(self.slug));
         tonic::Status::with_error_details(self.code, self.detail.clone(), details)
@@ -773,6 +785,7 @@ pub fn slug(e: &KernelError) -> &'static str {
             "originals-paused"
         }
         KernelError::DatastoreUnavailable(_) => "datastore-unavailable",
+        KernelError::Overloaded(_) => "overloaded",
         KernelError::ArtifactBlocked(_) => "artifact-blocked",
         KernelError::Provider(_) => "provider-error",
     }
@@ -861,6 +874,7 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         KernelError::DatastoreUnavailable(_) => {
             (StatusCode::SERVICE_UNAVAILABLE, "datastore unavailable")
         }
+        KernelError::Overloaded(_) => (StatusCode::SERVICE_UNAVAILABLE, "server overloaded"),
         // 409, not 503: the artifact's state, a fleet block, refuses the
         // operation, and waiting does not change it. Only a verified ART2
         // repair clears the block, so the slug carries no R11 retry hint.
@@ -910,7 +924,7 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         }
         _ => {}
     }
-    (status, with_retry_hint(slug(e), problem))
+    (status, with_retry_hint(kernel_retry_hint(e), problem))
 }
 
 impl IntoResponse for ApiError {
@@ -1008,7 +1022,9 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
         KernelError::IdempotencyMismatch | KernelError::InvalidInput(_) => Code::InvalidArgument,
         KernelError::Unauthenticated(_) => Code::Unauthenticated,
         KernelError::Forbidden(_) => Code::PermissionDenied,
-        KernelError::RateLimited(_) | KernelError::ExtractionDeferred(_) => Code::ResourceExhausted,
+        KernelError::RateLimited(_)
+        | KernelError::ExtractionDeferred(_)
+        | KernelError::Overloaded(_) => Code::ResourceExhausted,
         KernelError::NotFound { .. } => Code::NotFound,
         KernelError::Storage(_) => Code::Internal,
         KernelError::DatastoreUnavailable(_) => Code::Unavailable,
@@ -1066,7 +1082,7 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
         error.code = slug(e)},
         "RPC refused"
     );
-    insert_retry_hint(slug(e), &mut metadata);
+    insert_retry_hint(kernel_retry_hint(e), &mut metadata);
     let mut details = ErrorDetails::new();
     details.set_error_info(slug(e), ERROR_DOMAIN, metadata);
     set_retry_info(&mut details, retry_after(slug(e)));

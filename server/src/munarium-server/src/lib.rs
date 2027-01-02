@@ -167,6 +167,7 @@ mod rest;
 mod rest_socket;
 mod runbooks_api;
 mod scale_diagnostics;
+mod search_servers;
 mod search_v12;
 mod service;
 mod sessions_api;
@@ -376,7 +377,12 @@ fn configure() -> (Config, Listeners) {
     let one_shot = std::env::args()
         .nth(1)
         .is_some_and(|a| ONE_SHOT_SUBCOMMANDS.contains(&a.as_str()));
-    let (transport, listener_tls) = if one_shot {
+    let role = search_servers::Role::from_env().unwrap_or_else(|e| {
+        eprintln!("config error: {e}");
+        logging::output::exit(2);
+    });
+    let for_requests = !matches!(role, search_servers::Role::Search(_));
+    let (transport, listener_tls) = if one_shot || !for_requests {
         (None, None)
     } else {
         let transport = match listener_tls::Transport::from_env() {
@@ -477,7 +483,7 @@ fn configure() -> (Config, Listeners) {
             logging::output::exit(2);
         }
     }
-    tracing::info!(?config.store, http = %config.http_addr, grpc = ?config.grpc_addr, instance = %config.instance_id, "starting");
+    tracing::info!(?config.store, http = %config.http_addr, grpc = ?config.grpc_addr, instance = %config.instance_id, role = role.as_str(), "starting");
 
     (
         config,
@@ -619,7 +625,13 @@ impl Listeners {
         export: Option<audit_export::Export>,
     ) -> Result<Shutdown, String> {
         let config = &state.config;
-        quotas::startup(state).await.map_err(|e| e.to_string())?;
+        let searches = match state.server_role() {
+            search_servers::Role::Search(listener) => Some(listener),
+            _ => None,
+        };
+        if searches.is_none() {
+            quotas::startup(state).await.map_err(|e| e.to_string())?;
+        }
         if let Some(transport) = self.transport.as_ref() {
             state
                 .console
@@ -654,32 +666,36 @@ impl Listeners {
                 .tls_config(tls.grpc())
                 .map_err(|e| format!("gRPC TLS configuration: {e}"))?;
         }
-        if let Some(pool) = state.pg_pool() {
-            state
-                .workers
-                .start(vocabulary_api::worker(Arc::downgrade(state), pool.clone()));
-            audit_export::spawn_cleanup(&state.workers, pool);
-            let gates = settings::values::GATE_READS.read()?;
-            let indexes = gates != munarium_store_pg::gate_reads::GateReads::Full;
-            let direct = settings::direct_database_url()
-                .map(|url| {
-                    url.parse()
-                        .map_err(|_| "invalid MUNARIUM_DATABASE_DIRECT_URL")
-                })
-                .transpose()?;
-            state
-                .workers
-                .start(check_claim_values(pool.clone(), direct, indexes));
+        // A search Server answers no person and no application. Quotas,
+        // sign-in, runs and exports are not its task.
+        if searches.is_none() {
+            if let Some(pool) = state.pg_pool() {
+                state
+                    .workers
+                    .start(vocabulary_api::worker(Arc::downgrade(state), pool.clone()));
+                audit_export::spawn_cleanup(&state.workers, pool);
+                let gates = settings::values::GATE_READS.read()?;
+                let indexes = gates != munarium_store_pg::gate_reads::GateReads::Full;
+                let direct = settings::direct_database_url()
+                    .map(|url| {
+                        url.parse()
+                            .map_err(|_| "invalid MUNARIUM_DATABASE_DIRECT_URL")
+                    })
+                    .transpose()?;
+                state
+                    .workers
+                    .start(check_claim_values(pool.clone(), direct, indexes));
+            }
+            if let Some(export) = export {
+                export.start(state)?;
+            }
+            runbooks_api::runs::start_renewals(state);
+            runbooks_api::runs::start_continuations(state);
+            // The replica heartbeat (ClearView SCALE-3 and LOGIN1): `quotas::startup`
+            // wrote the first one before it read what is required of this process.
+            // A later failure is never fatal.
+            replica_fleet::spawn_heartbeat(state);
         }
-        if let Some(export) = export {
-            export.start(state)?;
-        }
-        // The replica heartbeat (ClearView SCALE-3 and LOGIN1): `quotas::startup`
-        // wrote the first one before it read what is required of this process.
-        // A later failure is never fatal.
-        replica_fleet::spawn_heartbeat(state);
-        runbooks_api::runs::start_renewals(state);
-        runbooks_api::runs::start_continuations(state);
 
         // Drain visibility: the moment a shutdown signal fires, both planes'
         // /readyz flip to 503 "draining" so load balancers stop routing here
@@ -693,6 +709,20 @@ impl Listeners {
             }
         });
 
+        if let Some(listener) = searches {
+            let parts = state
+                .datastore_parts()
+                .ok_or("a search Server needs its local indexes")?;
+            let stopping = shutdown.clone();
+            let stop = move || stopping.clone().wait();
+            let (addr, server) =
+                search_servers::listen(state, listener, parts.held(), config.max_concurrency, stop)
+                    .await?;
+            tracing::info!(%addr, "search plane listening");
+            tasks.spawn(async move { ("search", server.await.map_err(|e| e.to_string())) });
+            Self::ops(state, tasks, &shutdown).await;
+            return Ok(shutdown);
+        }
         self.rest(state, tasks, &shutdown).await?;
         if let Some(socket) = grpc_socket {
             self.grpc(state, tasks, &shutdown, socket, grpc_server)

@@ -7,6 +7,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Separate Servers can now hold the search indexes. Set
+  `MUNARIUM_SERVER_ROLE=search` on them and `serving` on the Servers that answer
+  requests. Rights are decided and checked only by the serving Servers, and the
+  connection needs a certificate on both sides. Without the setting, one Server
+  does both as before, without a network call. See
+  [Search Servers](docs/ops/search-servers.md).
+
 - Fact reads with `limit` or `scope_prefix` no longer read every claim of the
   version, so their time no longer grows with it, except for a scope with few
   facts. See [Time of a fact read](docs/api/rest.md#time-of-a-fact-read). After

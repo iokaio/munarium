@@ -168,6 +168,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
         limits: Limits::default(),
         isolation_domain: "t0000".into(),
         damage: None,
+        holders: None,
     };
 
     let queries = [

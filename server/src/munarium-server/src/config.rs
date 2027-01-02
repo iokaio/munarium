@@ -557,6 +557,8 @@ impl Config {
                         Ok(path) => std::fs::read_to_string(&path)
                             .map_err(|e| format!("MUNARIUM_STATIC_TOKEN_FILE {path}: {e}"))?,
                         Err(_) if std::env::var("MUNARIUM_CONSOLE_BOOTSTRAP").as_deref() == Ok("enabled") => String::new(),
+                        // Its only caller shows a certificate.
+                        Err(_) if std::env::var("MUNARIUM_SERVER_ROLE").as_deref() == Ok("search") => String::new(),
                         Err(_) => {
                             return Err(
                                 "MUNARIUM_AUTH_MODE=static requires MUNARIUM_STATIC_TOKENS or _FILE \

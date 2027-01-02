@@ -159,7 +159,8 @@ pub fn classify(e: &KernelError) -> JobFailure {
         | KernelError::IdempotencyMismatch
         | KernelError::Unauthenticated(_)
         | KernelError::Forbidden(_)
-        | KernelError::RateLimited(_) => return JobFailure::unclassified(),
+        | KernelError::RateLimited(_)
+        | KernelError::Overloaded(_) => return JobFailure::unclassified(),
     };
     JobFailure::classified(code)
 }

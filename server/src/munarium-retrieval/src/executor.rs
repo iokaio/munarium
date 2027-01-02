@@ -27,6 +27,8 @@
 //! artifact's own analyzer, because an index answers queries tokenized the way
 //! it was built.
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -152,6 +154,16 @@ impl L0Cache {
         Some(Arc::clone(&open.index))
     }
 
+    /// The open index of exactly these artifacts, in this order.
+    pub(crate) fn get_exact(&self, keys: &[ArtifactCacheKey]) -> Option<Arc<OpenParts>> {
+        let head = keys.first()?;
+        let exact = |open: &OpenIndex| open.artifacts == keys;
+        if !self.state().open.get(head).is_some_and(exact) {
+            return None;
+        }
+        self.get(head)
+    }
+
     fn shard(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenShard>> {
         self.state().shards.get(key)?.upgrade()
     }
@@ -221,6 +233,8 @@ pub struct ArtifactExecutor {
     /// Durable damage handling (ClearView ART1/ART2). `None` keeps the v1.4
     /// path exactly: no admission read, no release fence, no findings.
     pub damage: Option<crate::damage::DamageContext>,
+    /// Other processes that hold the artifacts. `None`: this one opens them.
+    pub holders: Option<Arc<dyn crate::holders::IndexHolders>>,
 }
 
 impl std::fmt::Debug for ArtifactExecutor {
@@ -265,6 +279,8 @@ pub enum ExecutionOutcome {
     Refused(String),
     /// The execution tried and broke.
     Failed(String),
+    /// Every process that holds the index has as many searches as it takes.
+    Busy,
     Executed(ArtifactExecution),
 }
 
@@ -396,6 +412,31 @@ impl ArtifactExecutor {
                 }
             },
         };
+        if let Some(holders) = &self.holders {
+            let query = crate::holders::IndexQuery {
+                isolation_domain: self.isolation_domain.clone(),
+                artifacts: sources
+                    .iter()
+                    .map(|s| crate::holders::NamedArtifact {
+                        index_version_id: s.index_version_id.clone(),
+                        artifact_id: s.artifact_id.clone(),
+                    })
+                    .collect(),
+                prepared: Arc::clone(prepared),
+                facts: selection.facts,
+            };
+            return Some(match holders.search(query).await {
+                Ok(mut execution) => {
+                    execution.engine = row.engine_id;
+                    execution.latency.total_ms = total.elapsed().as_secs_f64() * 1000.0;
+                    execution.admission = admission;
+                    ExecutionOutcome::Executed(execution)
+                }
+                Err(crate::holders::Unanswered::Busy) => ExecutionOutcome::Busy,
+                Err(crate::holders::Unanswered::Refused(why)) => ExecutionOutcome::Refused(why),
+                Err(crate::holders::Unanswered::NotHeld(why)) => ExecutionOutcome::Failed(why),
+            });
+        }
         let sources = Arc::new(sources);
         let quarantined: Vec<bool> = sources
             .iter()
@@ -410,6 +451,8 @@ impl ArtifactExecutor {
         let engine = row.engine_id.clone();
         let artifact_id = row.artifact_id.clone();
         let prepared = Arc::clone(prepared);
+        let caller = Caller::default();
+        let waiting = caller.waiting();
         let joined = tokio::task::spawn_blocking(move || {
             let mut site = None;
             let mut needs_sources = false;
@@ -428,10 +471,12 @@ impl ArtifactExecutor {
                 total,
                 &mut site,
                 &mut needs_sources,
+                &|| !waiting.load(Ordering::Relaxed),
             );
             (outcome, site, needs_sources)
         })
         .await;
+        drop(caller);
 
         let (mut outcome, site, needs_sources) = match joined {
             Ok(done) => done,
@@ -447,7 +492,7 @@ impl ArtifactExecutor {
                 let source = &sources[at];
                 let detail = match &outcome {
                     ExecutionOutcome::Refused(r) | ExecutionOutcome::Failed(r) => r.clone(),
-                    ExecutionOutcome::Executed(_) => String::new(),
+                    ExecutionOutcome::Executed(_) | ExecutionOutcome::Busy => String::new(),
                 };
                 damage
                     .on_integrity_failure(
@@ -532,6 +577,28 @@ impl ArtifactSource {
     }
 }
 
+/// The future that waits for a search. When it is dropped, the search on the
+/// blocking pool ends before its next part.
+pub(crate) struct Caller(Arc<AtomicBool>);
+
+impl Default for Caller {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+}
+
+impl Caller {
+    pub(crate) fn waiting(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 /// A failure to open an index, with the artifact it came from.
 pub struct OpenFailure {
     pub error: munarium_datastore::Error,
@@ -556,10 +623,6 @@ pub fn open_index(
             at: (at, site),
         }
     };
-    let Some(head) = sources.first() else {
-        let error = munarium_datastore::Error::Invalid("an index without an artifact".into());
-        return Err(failed(0, FailureSite::Open)(error));
-    };
     let mut resident = Vec::with_capacity(sources.len());
     for (at, source) in sources.iter().enumerate() {
         let local = cache
@@ -571,28 +634,48 @@ pub fn open_index(
                 residency,
             )
             .map_err(failed(at, FailureSite::Hydrate))?;
-        resident.push(local.path);
+        resident.push((source.key.clone(), local.path));
     }
+    open_resident(l0, resident, reader, limits)
+}
+
+/// Open verified local artifacts together as one index. The first one lists
+/// the others.
+pub(crate) fn open_resident(
+    l0: &L0Cache,
+    artifacts: Vec<(ArtifactCacheKey, PathBuf)>,
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+) -> std::result::Result<Arc<OpenParts>, OpenFailure> {
+    let failed = |at| {
+        move |error| OpenFailure {
+            error,
+            at: (at, crate::damage::FailureSite::Open),
+        }
+    };
+    let Some((head, _)) = artifacts.first() else {
+        let error = munarium_datastore::Error::Invalid("an index without an artifact".into());
+        return Err(failed(0)(error));
+    };
     // L0 first: an open index for this key is immutable and reusable. The
     // miss path opens from the hydrated bytes and shares the result.
-    if let Some(open) = l0.get(&head.key) {
+    if let Some(open) = l0.get(head) {
         return Ok(open);
     }
-    let mut shards = Vec::with_capacity(sources.len());
-    for (at, (source, path)) in sources.iter().zip(&resident).enumerate() {
-        let shard = match l0.shard(&source.key) {
+    let mut shards = Vec::with_capacity(artifacts.len());
+    for (at, (key, path)) in artifacts.into_iter().enumerate() {
+        let shard = match l0.shard(&key) {
             Some(shard) => shard,
             None => {
                 let opened = LocalFileStore::mapped(path)
-                    .and_then(|local| OpenShard::open(&local, &source.artifact_id, reader, limits));
-                Arc::new(opened.map_err(failed(at, FailureSite::Open))?)
+                    .and_then(|local| OpenShard::open(&local, &key.artifact_id, reader, limits));
+                Arc::new(opened.map_err(failed(at))?)
             }
         };
-        shards.push((source.key.clone(), shard));
+        shards.push((key, shard));
     }
     let others = shards[1..].iter().map(|(_, shard)| Arc::clone(shard));
-    let open = OpenParts::open(Arc::clone(&shards[0].1), others.collect())
-        .map_err(failed(0, FailureSite::Open))?;
+    let open = OpenParts::open(Arc::clone(&shards[0].1), others.collect()).map_err(failed(0))?;
     let open = Arc::new(open);
     l0.insert(Arc::clone(&open), shards);
     Ok(open)
@@ -614,6 +697,7 @@ fn run_blocking(
     total: Instant,
     integrity_site: &mut Option<(usize, crate::damage::FailureSite)>,
     needs_sources: &mut bool,
+    stop: &dyn Fn() -> bool,
 ) -> ExecutionOutcome {
     use munarium_datastore::Error as DsError;
 
@@ -641,16 +725,51 @@ fn run_blocking(
             return refuse_or_fail(error);
         }
     };
+    match search_open(&shard, prepared, selection, payload, total, stop) {
+        Ok(execution) => ExecutionOutcome::Executed(ArtifactExecution {
+            artifact_id,
+            engine,
+            ..execution
+        }),
+        Err(Halt::NoDocumentTable) => {
+            *needs_sources = true;
+            ExecutionOutcome::Refused("no document list was given".into())
+        }
+        Err(Halt::Contradiction(why)) => ExecutionOutcome::Failed(why),
+        Err(Halt::Engine(e)) => refuse_or_fail(e),
+    }
+}
 
+/// Why an open index gave no answer.
+pub(crate) enum Halt {
+    /// A filter needs the ids of its documents, because the index has no table
+    /// of documents.
+    NoDocumentTable,
+    Engine(munarium_datastore::Error),
+    Contradiction(String),
+}
+
+impl From<munarium_datastore::Error> for Halt {
+    fn from(error: munarium_datastore::Error) -> Self {
+        Self::Engine(error)
+    }
+}
+
+/// Both legs, fusion and texts. The caller names the artifact and the engine.
+pub(crate) fn search_open(
+    shard: &OpenParts,
+    prepared: &PreparedSearchQuery,
+    selection: &Selection,
+    payload: TextPayload,
+    total: Instant,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<ArtifactExecution, Halt> {
     let allowed = match &selection.facts {
         None => None,
         Some(facts) => match (shard.select(facts), &selection.sources) {
             (Some(rows), _) => Some(rows),
             (None, Some(ids)) => Some(shard.rows_of(ids)),
-            (None, None) => {
-                *needs_sources = true;
-                return ExecutionOutcome::Refused("no document list was given".into());
-            }
+            (None, None) => return Err(Halt::NoDocumentTable),
         },
     };
     // The lexical leg: plan terms come from analyzing the prepared EXPANDED
@@ -661,15 +780,9 @@ fn run_blocking(
     let lexical = match &prepared.lexical {
         None => Vec::new(),
         Some(plan) => {
-            let expanded_tokens = match shard.analyze(&plan.expanded) {
-                Ok(t) => t,
-                Err(e) => return refuse_or_fail(e),
-            };
+            let expanded_tokens = shard.analyze(&plan.expanded)?;
             let original_tokens: std::collections::HashSet<String> =
-                match shard.analyze(&plan.original) {
-                    Ok(t) => t.into_iter().collect(),
-                    Err(e) => return refuse_or_fail(e),
-                };
+                shard.analyze(&plan.original)?.into_iter().collect();
             let mut seen = std::collections::HashSet::new();
             let terms: Vec<PlanTerm> = expanded_tokens
                 .into_iter()
@@ -698,17 +811,14 @@ fn run_blocking(
                     .collect(),
                 minimum_should_match: plan.minimum_should_match,
             };
-            match shard.lexical_candidates_in(
+            let batch = shard.lexical_candidates_in(
                 &ds_plan,
                 prepared.lexical_candidates.max(0) as usize,
                 allowed.as_ref(),
-            ) {
-                Ok(batch) => {
-                    lexical_work = Some(batch.diagnostics);
-                    batch.candidates
-                }
-                Err(e) => return refuse_or_fail(e),
-            }
+                stop,
+            )?;
+            lexical_work = Some(batch.diagnostics);
+            batch.candidates
         }
     };
     let lexical_ms = lex_started.elapsed().as_secs_f64() * 1000.0;
@@ -718,19 +828,16 @@ fn run_blocking(
     let vector = match prepared.embedding.as_deref() {
         None => Vec::new(),
         Some(embedding) => {
-            match shard.vector_candidates_in(
+            // A lexical-only artifact answering a hybrid query serves the
+            // leg it has; a dimension mismatch is a refusal.
+            let batch = shard.vector_candidates_in(
                 embedding,
                 prepared.vector_candidates.max(0) as usize,
                 allowed.as_ref(),
-            ) {
-                Ok(batch) => {
-                    vector_work = Some(batch.diagnostics);
-                    batch.candidates
-                }
-                // A lexical-only artifact answering a hybrid query serves the
-                // leg it has; a dimension mismatch is a refusal.
-                Err(e) => return refuse_or_fail(e),
-            }
+                stop,
+            )?;
+            vector_work = Some(batch.diagnostics);
+            batch.candidates
         }
     };
     let vector_ms = vec_started.elapsed().as_secs_f64() * 1000.0;
@@ -761,17 +868,13 @@ fn run_blocking(
     };
     let mut hits = Vec::new();
     for f in fused.into_iter().take(top_k) {
-        let record = match shard.record(&f.chunk_id) {
-            Ok(record) => record,
-            Err(e) => return refuse_or_fail(e),
-        };
-        let Some(record) = record else {
+        let Some(record) = shard.record(&f.chunk_id)? else {
             // A fused id the records do not hold is an artifact contradicting
             // itself — §6.4 says reject the hit, and a shadow rejects the run.
-            return ExecutionOutcome::Failed(format!(
+            return Err(Halt::Contradiction(format!(
                 "fused chunk {} has no record; the artifact contradicts itself",
                 f.chunk_id
-            ));
+            )));
         };
         let metadata = record.metadata;
         hits.push(SearchHit {
@@ -800,9 +903,9 @@ fn run_blocking(
         });
     }
 
-    ExecutionOutcome::Executed(ArtifactExecution {
-        artifact_id,
-        engine,
+    Ok(ArtifactExecution {
+        artifact_id: String::new(),
+        engine: String::new(),
         hits,
         latency: PhaseLatency {
             lexical_work: lexical_work.map(Box::new),

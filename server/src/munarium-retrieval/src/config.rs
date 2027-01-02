@@ -72,6 +72,8 @@ pub struct DatastoreConfig {
     /// Compiled-in engines, so serving mode can refuse a binary that cannot
     /// open what it is being asked to serve.
     pub compiled_engines: Vec<String>,
+    /// Search Servers hold the indexes, and this process needs no directory.
+    pub searches_elsewhere: bool,
 }
 
 /// Why a configuration was refused.
@@ -200,7 +202,7 @@ impl DatastoreConfig {
             }
         }
         if serving {
-            if self.local_root.is_none() {
+            if self.local_root.is_none() && !self.searches_elsewhere {
                 errors.push(ConfigError::NoLocalRoot(self.mode));
             }
             if self.compiled_engines.is_empty() {
@@ -228,6 +230,7 @@ mod tests {
             allow_short_pin_horizon: false,
             supported_formats: (1, 1),
             compiled_engines: vec!["tantivy".into()],
+            searches_elsewhere: false,
         }
     }
 

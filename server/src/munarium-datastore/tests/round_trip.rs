@@ -341,15 +341,15 @@ fn an_index_in_parts_answers_as_one_artifact() {
         };
         let (in_parts, in_one) = (rows(&parts), rows(&whole));
         for plan in [&plain, &demoted, &phrase] {
-            let found = parts.lexical_candidates_in(plan, 30, in_parts.as_ref());
-            let expected = whole.lexical_candidates_in(plan, 30, in_one.as_ref());
+            let found = parts.lexical_candidates_in(plan, 30, in_parts.as_ref(), &|| false);
+            let expected = whole.lexical_candidates_in(plan, 30, in_one.as_ref(), &|| false);
             let (found, expected) = (found.unwrap().candidates, expected.unwrap().candidates);
             assert!(!expected.is_empty());
             assert_eq!(found, expected);
         }
         let near = [0.3, 0.9, 0.2];
-        let found = parts.vector_candidates_in(&near, 5, in_parts.as_ref());
-        let expected = whole.vector_candidates_in(&near, 5, in_one.as_ref());
+        let found = parts.vector_candidates_in(&near, 5, in_parts.as_ref(), &|| false);
+        let expected = whole.vector_candidates_in(&near, 5, in_one.as_ref(), &|| false);
         let (found, expected) = (found.unwrap().candidates, expected.unwrap().candidates);
         assert!(!expected.is_empty());
         assert_eq!(found, expected);

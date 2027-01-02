@@ -30,6 +30,7 @@ munarium-compute-wire = { path = "../munarium-compute-wire", optional = true }
 h2 = { version = "0.4", optional = true }
 caseless = "=0.2.2"
 unicode-normalization = "=0.1.25"
+munarium-search-wire = { path = "../munarium-search-wire" }
 munarium-limits = { path = "../munarium-limits" }
 munarium-platform-identity = { path = "../munarium-platform-identity" }
 munarium-core = { path = "../munarium-core" }

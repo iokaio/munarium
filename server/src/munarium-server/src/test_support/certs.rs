@@ -110,7 +110,10 @@ impl RunPki {
             .push(DnType::CommonName, "munarium test stub");
         params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        params.extended_key_usages = vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ];
         match fault {
             LeafFault::Expired => {
                 params.not_before = date_time_ymd(2000, 1, 1);

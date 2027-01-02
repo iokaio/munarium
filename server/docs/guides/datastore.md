@@ -107,6 +107,9 @@ fetched again, and the log says how many there were. Artifacts that no search
 or readiness check asked for are removed when an hour has passed without a
 request for any of them.
 
+[Search Servers](../ops/search-servers.md) can hold the indexes for the Servers
+that answer requests. Those then need no `<LOCAL_ROOT>` to search.
+
 Each Server process needs its own `<LOCAL_ROOT>`. A second process on the same
 directory does not start in Datastore mode, and its message names the directory.
 In shadow mode it starts without comparisons. Therefore stop a container on a

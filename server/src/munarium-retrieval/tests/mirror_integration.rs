@@ -777,6 +777,7 @@ impl Harness {
             limits: Limits::default(),
             isolation_domain: "t0000".into(),
             damage: None,
+            holders: None,
         }
     }
 }
@@ -1972,6 +1973,7 @@ async fn a_selected_legacy_shape_serves_from_the_datastore() {
             limits: Limits::default(),
             isolation_domain: "t0000".into(),
             damage: None,
+            holders: None,
         }),
     });
     let retrieval = Retrieval::new(pg.clone(), RetrievalMode::Datastore).with_serving(plane);

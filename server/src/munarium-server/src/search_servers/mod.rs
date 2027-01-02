@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Servers that answer requests, and Servers that hold the search indexes.
+//!
+//! One Server does both unless `MUNARIUM_SERVER_ROLE` says otherwise. The
+//! Server that answers a request decides every right, names the exact
+//! artifacts and checks the result again before it leaves. The search Server
+//! decides nothing. It answers each Server with a certificate of its authority,
+//! for the artifacts that it verified on its own disk.
+mod client;
+mod holder;
+#[cfg(test)]
+mod tests;
+mod wire;
+
+use std::net::SocketAddr;
+
+pub(crate) use client::SearchServers;
+pub(crate) use holder::listen;
+
+/// A question with the longest query text and filter.
+pub(crate) const REQUEST_BYTES: usize =
+    munarium_limits::Limit::RequestBytes.max() as usize + 64 * 1024;
+/// An answer. Its passages come from documents of at most this size.
+const REPLY_BYTES: usize = crate::rest::MAX_SOURCE_BYTES + 64 * 1024;
+
+const ROLE: &str = "MUNARIUM_SERVER_ROLE";
+const SERVERS: &str = "MUNARIUM_SEARCH_SERVERS";
+const ADDR: &str = "MUNARIUM_SEARCH_ADDR";
+const CLIENT: &str = "MUNARIUM_SEARCH_CLIENT_NAME";
+const FILES: [&str; 3] = [
+    "MUNARIUM_SEARCH_CA_FILE",
+    "MUNARIUM_SEARCH_CERT_FILE",
+    "MUNARIUM_SEARCH_KEY_FILE",
+];
+
+/// What this process does.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Role {
+    /// Requests and indexes.
+    #[default]
+    Combined,
+    /// Requests. Others hold the indexes.
+    Serving(Calls),
+    /// Indexes for the Servers that answer requests.
+    Search(Listener),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Calls {
+    /// One HTTPS origin for each search Server.
+    servers: Vec<String>,
+    files: Files,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Listener {
+    addr: SocketAddr,
+    /// The name in the certificate of a Server that may ask.
+    client: tokio_rustls::rustls::pki_types::ServerName<'static>,
+    files: Files,
+}
+
+/// Read again for each new connection, so that a replaced certificate needs no
+/// restart.
+#[derive(Clone, Debug)]
+struct Files {
+    ca: String,
+    cert: String,
+    key: String,
+}
+
+impl Role {
+    pub(crate) fn from_env() -> Result<Self, String> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let get = |key: &str| {
+            get(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let need =
+            |key: &str, role: &str| get(key).ok_or_else(|| format!("{ROLE}={role} needs {key}"));
+        let files = |role: &str| {
+            let [ca, cert, key] = FILES;
+            Ok::<_, String>(Files {
+                ca: need(ca, role)?,
+                cert: need(cert, role)?,
+                key: need(key, role)?,
+            })
+        };
+        match get(ROLE).as_deref() {
+            None | Some("combined") if get(SERVERS).is_some() => {
+                Err(format!("{SERVERS} needs {ROLE}=serving"))
+            }
+            None | Some("combined") => Ok(Self::Combined),
+            Some(role @ "serving") => {
+                let mut servers: Vec<String> = Vec::new();
+                for origin in need(SERVERS, role)?.split(',').map(str::trim) {
+                    if origin.is_empty() {
+                        continue;
+                    }
+                    if servers.iter().any(|known| known == origin) {
+                        return Err(format!("{SERVERS} names {origin} twice"));
+                    }
+                    servers.push(origin.to_owned());
+                }
+                if servers.is_empty() {
+                    return Err(format!("{ROLE}={role} needs {SERVERS}"));
+                }
+                let calls = Calls {
+                    servers,
+                    files: files(role)?,
+                };
+                client::check(&calls)?;
+                Ok(Self::Serving(calls))
+            }
+            Some(role @ "search") => {
+                let addr = get(ADDR).unwrap_or_else(|| "0.0.0.0:50053".into());
+                let client = need(CLIENT, role)?;
+                let listener = Listener {
+                    addr: addr
+                        .parse()
+                        .map_err(|e| format!("{ADDR} '{addr}' does not parse: {e}"))?,
+                    client: client
+                        .clone()
+                        .try_into()
+                        .map_err(|_| format!("{CLIENT} '{client}' is not a DNS name or address"))?,
+                    files: files(role)?,
+                };
+                holder::check(&listener)?;
+                Ok(Self::Search(listener))
+            }
+            Some(other) => Err(format!(
+                "{ROLE} must be combined, serving or search, not '{other}'"
+            )),
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Combined => "combined",
+            Self::Serving(_) => "serving",
+            Self::Search(_) => "search",
+        }
+    }
+
+    /// Whether other processes open the indexes of this one.
+    pub(crate) fn searches_elsewhere(&self) -> bool {
+        matches!(self, Self::Serving(_))
+    }
+}

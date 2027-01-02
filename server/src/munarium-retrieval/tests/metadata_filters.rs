@@ -177,6 +177,7 @@ async fn filters_agree(older_artifact: bool) {
             limits: Limits::default(),
             isolation_domain: "t0000".into(),
             damage: None,
+            holders: None,
         }),
     });
     let filters = [

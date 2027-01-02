@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+// One search of one index, asked by a Server that has decided every right.
+// Private between Servers of one release. Not a public interface.
+syntax = "proto3";
+package munarium.search.v1;
+
+service Search {
+  // RESOURCE_EXHAUSTED: no place is free now.
+  // FAILED_PRECONDITION: this Server does not hold the index, or does not know
+  // the protocol. Another one can.
+  // INVALID_ARGUMENT: no Server would answer this question.
+  rpc Query(QueryRequest) returns (QueryReply);
+}
+
+message QueryRequest {
+  uint32 protocol = 1;
+  // An opaque value for the tenant. Artifacts of two tenants never share one.
+  string isolation_domain = 2;
+  // Every artifact of the index, the one that lists the others first.
+  repeated Artifact artifacts = 3;
+  LexicalPlan lexical = 4;
+  Vector vector = 5;
+  int64 lexical_candidates = 6;
+  int64 vector_candidates = 7;
+  uint64 top_k = 8;
+  double rrf_k = 9;
+  // Absent permits every document.
+  Filter filter = 10;
+}
+
+message Artifact {
+  // The version that the artifact was built for. A part can be older than the
+  // index that lists it.
+  string index_version_id = 1;
+  string artifact_id = 2;
+}
+
+message LexicalPlan {
+  string original = 1;
+  string expanded = 2;
+  double expansion_weight = 3;
+  repeated string lexemes = 4;
+  repeated Demotion demotions = 5;
+  uint64 minimum_should_match = 6;
+  double stop_term_fraction = 7;
+  uint32 policy_version = 8;
+}
+
+message Demotion {
+  string contains = 1;
+  double lexical_multiplier = 2;
+  double vector_distance_penalty = 3;
+  string match_mode = 4;
+}
+
+message Vector {
+  repeated float values = 1;
+}
+
+message Filter {
+  repeated string path_prefixes = 1;
+  repeated string media_types = 2;
+  Document document = 3;
+  optional string date_from = 4;
+  optional string date_to = 5;
+}
+
+message Document {
+  string source_id = 1;
+  string content_sha256 = 2;
+}
+
+message QueryReply {
+  // As in the request.
+  repeated Artifact artifacts = 1;
+  repeated Hit hits = 2;
+  Work lexical = 3;
+  Work vector = 4;
+  double lexical_ms = 5;
+  double vector_ms = 6;
+  double fusion_ms = 7;
+}
+
+message Hit {
+  string chunk_id = 1;
+  string source_id = 2;
+  string source_path = 3;
+  string source_content_hash = 4;
+  string text = 5;
+  double score = 6;
+  optional uint32 lexical_rank = 7;
+  optional uint32 vector_rank = 8;
+  optional double lexical_score = 9;
+  optional double vector_distance = 10;
+  // JSON text.
+  optional string metadata = 11;
+}
+
+// What one kind of search did, for the log of the Server that asked.
+message Work {
+  uint64 requested = 1;
+  uint64 candidate_limit = 2;
+  uint64 fetched = 3;
+  uint64 accepted = 4;
+  uint64 rejected = 5;
+  optional uint64 distance_computations = 6;
+  optional uint64 visited = 7;
+  uint64 refill_count = 8;
+  optional uint64 work_limit = 9;
+  optional uint64 search_list = 10;
+  optional bool exhausted = 11;
+}

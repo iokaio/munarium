@@ -25,6 +25,9 @@ use tonic::{body::BoxBody, Status};
 pub type Hold = Arc<Mutex<Reservation>>;
 
 pub fn limit(path: &str) -> usize {
+    if path.starts_with("/munarium.search.v1.") {
+        return crate::search_servers::REQUEST_BYTES;
+    }
     if !path.starts_with("/mmp.v1.") {
         return body_budget::PUBLIC;
     }
@@ -561,6 +564,25 @@ impl AsRef<[u8]> for Encoded {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// A call that needs no check but the one of its bytes, in both directions.
+pub async fn counted<S>(
+    state: Arc<AppState>,
+    req: Request<BoxBody>,
+    mut inner: S,
+) -> Result<axum::http::Response<BoxBody>, S::Error>
+where
+    S: tower::Service<Request<BoxBody>, Response = axum::http::Response<BoxBody>>,
+{
+    let req = timed(req, state.request_idle);
+    let checked = length(&req).and_then(|declared| guard(&state, req, declared, Bytes::new()));
+    let (req, hold) = match checked {
+        Ok(pair) => pair,
+        Err(e) => return Ok(e.into_http()),
+    };
+    let response = inner.call(req).await?;
+    Ok(response.map(|body| retain(body, hold, None)))
 }
 
 pub fn retain(body: BoxBody, hold: Hold, permit: Permit) -> BoxBody {
