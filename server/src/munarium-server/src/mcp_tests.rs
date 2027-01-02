@@ -10528,8 +10528,13 @@ async fn set_policy_withholds_a_hidden_lineage_from_questions_sessions_and_trace
         {"tenant": f.tenant, "collection": "alpha", "sets": ["research", "desk", "audit"]}
     ]);
     let generation = policy(&f.tenant, Some("o"), Some(100_000), Some(100_000_000));
+    // Each of the many calls here must be admitted. On a loaded database one
+    // admission can pass the default of 2 seconds and the call is then refused,
+    // so the limit is set far above it. The limit itself has its own test.
+    let audit_deadline_ms = 30_000;
     let with = |lineages: Value| McpSettings {
         paid_tools: true,
+        audit_deadline_ms,
         generation: generation.clone(),
         ..load_set_policy(json!({"version": 2, "collections": collections, "lineages": lineages}))
             .unwrap()
@@ -10547,6 +10552,7 @@ async fn set_policy_withholds_a_hidden_lineage_from_questions_sessions_and_trace
     let (_, elsewhere) = replica(&f, with(elsewhere), "elsewhere").await;
     let old = McpSettings {
         paid_tools: true,
+        audit_deadline_ms,
         generation: generation.clone(),
         ..load_set_policy(json!({"version": 1, "collections": collections})).unwrap()
     };
