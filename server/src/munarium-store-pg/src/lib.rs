@@ -117,6 +117,7 @@ mod snapshot;
 pub mod shapes;
 pub mod source_retention;
 pub mod sources;
+pub mod storage_report;
 pub mod turn_decisions;
 pub mod upkeep;
 pub mod vocabulary_corpus;

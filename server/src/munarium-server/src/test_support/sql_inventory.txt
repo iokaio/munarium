@@ -36,6 +36,5 @@ scale_diagnostics.rs 1
 sessions_api.rs 7
 state.rs 2
 statement_support.rs 1
-storage_api.rs 6
 vocabulary_api.rs 13
 vocabulary_api/index.rs 9

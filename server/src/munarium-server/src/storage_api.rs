@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Aggregate reads for the tiered-storage admin view.
 //!
-//! All SQL for the storage page lives here, not in `dashboard/storage.rs` —
-//! the same rule the rest of the console follows, so a page can be changed
-//! without touching a query and a query can be reviewed without reading HTML.
+//! The SQL for the storage page is in `munarium_store_pg::storage_report`, not
+//! in `dashboard/storage.rs`, so a page can be changed without touching a query
+//! and a query can be reviewed without reading HTML.
 //!
 //! Every read is BOUNDED and tenant-scoped. This is a page an operator loads
 //! while something is wrong, so it must not become the thing that is wrong: no
@@ -12,41 +12,12 @@
 //! labelled as such, rather than probing an object store to render a status.
 
 use serde::Serialize;
-use sqlx::Row;
 
 use munarium_core::Result;
+use munarium_store_pg::storage_report as report;
+pub use munarium_store_pg::storage_report::{NodeRow, RolloutRow, TierCounts};
 
 use crate::state::AppState;
-
-/// One tier's counters, as the catalog last recorded them.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct TierCounts {
-    pub artifacts: i64,
-    pub bytes: i64,
-    pub verified: i64,
-    pub sealed: i64,
-    pub failed: i64,
-    pub retired: i64,
-}
-
-/// A node's self-report. Soft state: lagging by design, and never authoritative.
-#[derive(Debug, Clone, Serialize)]
-pub struct NodeRow {
-    pub node_id: String,
-    pub plane: String,
-    pub deployment_revision: String,
-    pub retrieval_mode: String,
-    pub admission_state: String,
-    /// How stale, in seconds. The page turns this into fresh / stale /
-    /// unknown; a missing row is never rendered as healthy or as absent.
-    pub seen_age_secs: i64,
-    pub blocking_scopes: i64,
-    pub l1_used_bytes: Option<i64>,
-    pub l1_budget_bytes: Option<i64>,
-    pub l0_used_bytes: Option<i64>,
-    pub l0_budget_bytes: Option<i64>,
-    pub local_root_health: Option<String>,
-}
 
 /// What the fleet ought to be, beside what it is.
 #[derive(Debug, Clone, Serialize)]
@@ -92,17 +63,6 @@ pub struct SettingsView {
     pub artifact_store: String,
     pub capabilities: Vec<CapabilityRow>,
     pub blocking: Vec<String>,
-}
-
-/// One selector row: which engine serves a scope.
-#[derive(Debug, Clone, Serialize)]
-pub struct RolloutRow {
-    pub scope_kind: String,
-    pub scope_id: String,
-    pub serving: String,
-    pub prewarm_staged: bool,
-    pub required_versions_policy: String,
-    pub generation: i64,
 }
 
 /// Everything the page renders, gathered in one pass.
@@ -192,143 +152,17 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
         });
     };
 
-    let truth_row = sqlx::query(
-        "SELECT COUNT(*) AS artifacts,
-                -- ::BIGINT because SUM(bigint) is NUMERIC in PostgreSQL, which a
-                -- BIGINT get() PANICS on -- found live on the demo's first
-                -- /admin/storage hit against a pg-backed deployment (the
-                -- memory-store tests could never see it; the Matrix tree
-                -- recorded the same species from its own live tier).
-                COALESCE(SUM(bytes_len), 0)::BIGINT AS bytes,
-                COUNT(*) FILTER (WHERE state = 'verified') AS verified,
-                COUNT(*) FILTER (WHERE state = 'sealed')   AS sealed,
-                COUNT(*) FILTER (WHERE state = 'failed')   AS failed,
-                COUNT(*) FILTER (WHERE state = 'retired')  AS retired
-           FROM index_artifacts
-          WHERE tenant_id = $1",
-    )
-    .bind(tenant)
-    .fetch_one(pool)
-    .await
-    .map_err(store_err)?;
-
-    let truth = TierCounts {
-        artifacts: truth_row.get("artifacts"),
-        bytes: truth_row.get("bytes"),
-        verified: truth_row.get("verified"),
-        sealed: truth_row.get("sealed"),
-        failed: truth_row.get("failed"),
-        retired: truth_row.get("retired"),
-    };
-
-    let bindings: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM index_artifact_bindings WHERE tenant_id = $1")
-            .bind(tenant)
-            .fetch_one(pool)
-            .await
-            .map_err(store_err)?;
-
-    let attempts = sqlx::query(
-        "SELECT COUNT(*) FILTER (WHERE state = 'running' AND lease_expires_at > now()) AS running,
-                COUNT(*) FILTER (WHERE state = 'running' AND lease_expires_at <= now()) AS expired
-           FROM index_build_attempts
-          WHERE tenant_id = $1",
-    )
-    .bind(tenant)
-    .fetch_one(pool)
-    .await
-    .map_err(store_err)?;
-
-    let rollout_rows = sqlx::query(
-        "SELECT scope_kind, scope_id, serving, prewarm_staged,
-                required_versions_policy, generation,
-                count(*) FILTER (WHERE serving = 'datastore') OVER () AS datastore_scopes
-           FROM retrieval_rollout
-          WHERE tenant_id = $1
-          ORDER BY scope_kind, scope_id
-          LIMIT $2",
-    )
-    .bind(tenant)
-    .bind(MAX_ROWS)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
-
-    let rollout_datastore_scopes = rollout_rows
-        .first()
-        .map_or(0, |r| r.get("datastore_scopes"));
-    let rollout: Vec<RolloutRow> = rollout_rows
-        .into_iter()
-        .map(|r| RolloutRow {
-            scope_kind: r.get("scope_kind"),
-            scope_id: r.get("scope_id"),
-            serving: r.get("serving"),
-            prewarm_staged: r.get("prewarm_staged"),
-            required_versions_policy: r.get("required_versions_policy"),
-            generation: r.get("generation"),
-        })
-        .collect();
-
-    // Node snapshots are environment-scoped, not tenant-scoped: a process
-    // serves every tenant. They carry no tenant identifier at all, which is
-    // deliberate -- a shared table must not name one tenant's scopes to
-    // another tenant's operator.
+    let truth = report::artifacts(pool, tenant).await?;
+    let bindings = report::bindings(pool, tenant).await?;
+    let (attempts_running, attempts_expired) = report::attempts(pool, tenant).await?;
+    let (rollout, rollout_datastore_scopes) = report::rollout(pool, tenant, MAX_ROWS).await?;
     let env = state.deployment_environment_id();
-    let node_rows = sqlx::query(
-        "SELECT node_id, plane, deployment_revision, retrieval_mode, admission_state,
-                EXTRACT(EPOCH FROM (now() - last_seen_at))::BIGINT AS seen_age,
-                COALESCE(array_length(blocking_scope_hashes, 1), 0)::BIGINT AS blocking,
-                l1_used_bytes, l1_budget_bytes, l0_used_bytes, l0_budget_bytes,
-                local_root_health
-           FROM retrieval_node_snapshots
-          WHERE environment_id = $1
-          ORDER BY plane, node_id
-          LIMIT $2",
-    )
-    .bind(&env)
-    .bind(MAX_ROWS)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
-
-    let nodes: Vec<NodeRow> = node_rows
-        .into_iter()
-        .map(|r| NodeRow {
-            node_id: r.get("node_id"),
-            plane: r.get("plane"),
-            deployment_revision: r.get("deployment_revision"),
-            retrieval_mode: r.get("retrieval_mode"),
-            admission_state: r.get("admission_state"),
-            seen_age_secs: r.get("seen_age"),
-            blocking_scopes: r.get("blocking"),
-            l1_used_bytes: r.get("l1_used_bytes"),
-            l1_budget_bytes: r.get("l1_budget_bytes"),
-            l0_used_bytes: r.get("l0_used_bytes"),
-            l0_budget_bytes: r.get("l0_budget_bytes"),
-            local_root_health: r.get("local_root_health"),
-        })
-        .collect();
-
-    let exp_rows = sqlx::query(
-        "SELECT plane, deployment_revision, minimum_fresh_nodes, minimum_open_nodes,
-                minimum_open_fraction, required_mode, generation,
-                EXTRACT(EPOCH FROM (now() - verified_at))::BIGINT AS verified_age
-           FROM retrieval_plane_expectations
-          WHERE environment_id = $1
-          ORDER BY plane, deployment_revision
-          LIMIT $2",
-    )
-    .bind(&env)
-    .bind(MAX_ROWS)
-    .fetch_all(pool)
-    .await
-    .map_err(store_err)?;
-
-    let expectations: Vec<PlaneExpectationRow> = exp_rows
+    let nodes = report::nodes(pool, &env, MAX_ROWS).await?;
+    let expected = report::expectations(pool, &env, MAX_ROWS).await?;
+    let expectations: Vec<PlaneExpectationRow> = expected
         .into_iter()
         .map(|r| {
-            let plane: String = r.get("plane");
-            let revision: String = r.get("deployment_revision");
+            let (plane, revision) = (r.plane, r.deployment_revision);
             // Counted from the snapshots already loaded rather than with
             // another query: the page must show EXPECTED beside OBSERVED, and
             // a node on the wrong revision satisfies neither count.
@@ -359,12 +193,12 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
             PlaneExpectationRow {
                 plane,
                 deployment_revision: revision,
-                minimum_fresh_nodes: r.get("minimum_fresh_nodes"),
-                minimum_open_nodes: r.get("minimum_open_nodes"),
-                minimum_open_fraction: r.get("minimum_open_fraction"),
-                required_mode: r.get("required_mode"),
-                generation: r.get("generation"),
-                verified_age_secs: r.get("verified_age"),
+                minimum_fresh_nodes: r.minimum_fresh_nodes,
+                minimum_open_nodes: r.minimum_open_nodes,
+                minimum_open_fraction: r.minimum_open_fraction,
+                required_mode: r.required_mode,
+                generation: r.generation,
+                verified_age_secs: r.verified_age_secs,
                 observed_fresh,
                 observed_wrong_revision,
                 observed_warming,
@@ -378,8 +212,8 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
         this_replica_mode: state.retrieval_mode_str().to_string(),
         truth,
         bindings,
-        attempts_running: attempts.get("running"),
-        attempts_expired: attempts.get("expired"),
+        attempts_running,
+        attempts_expired,
         rollout_datastore_scopes,
         rollout,
         expectations,
@@ -440,8 +274,4 @@ fn settings_view(state: &AppState) -> SettingsView {
             .collect(),
         blocking: c.blocking.iter().map(|e| e.to_string()).collect(),
     }
-}
-
-fn store_err(e: sqlx::Error) -> munarium_core::KernelError {
-    munarium_core::KernelError::Storage(e.to_string())
 }
