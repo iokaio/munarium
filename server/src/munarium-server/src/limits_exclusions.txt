@@ -1,11 +1,14 @@
 core/evidence_csv/calendar.rs MAX_DATE_COLUMNS
 core/evidence_csv/calendar.rs MAX_DATE_YEARS
 core/platform_authority.rs MAX_INTEGER
+extract/docx.rs MAX_PROPERTIES
 extract/isolated/mod.rs NOTE_CAP
 extract/isolated/mod.rs STDERR_CAP
+extract/pdf/regions.rs MAX_DEPTH
 extract/workbook.rs CONTINUE_LIMIT
 retrieval-pg/changed_rows.rs MAX_CHANGED_PERCENT
 retrieval-pg/direct.rs MAX_NOTE_BYTES
+retrieval-pg/provenance.rs MAX_CITATION_LINES
 server/applications/policy.rs MAX_WORKLOAD_AGE
 server/audit_export/wire.rs MAX_BYTES
 server/cleanup.rs MAX_DAYS

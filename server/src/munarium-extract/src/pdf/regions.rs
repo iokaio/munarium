@@ -14,7 +14,8 @@ use pdf_extract::{Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// Nested drawings deeper than this give no rectangles for their page.
+/// Nested drawings deeper than this give no rectangles for their page. A page
+/// attribute that only a parent further up than this declares counts as absent.
 const MAX_DEPTH: usize = 32;
 /// Largest distance, in points, between the two readings of one position.
 const AGREEMENT: f64 = 0.05;

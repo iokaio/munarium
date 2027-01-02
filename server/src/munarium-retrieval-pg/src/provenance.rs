@@ -152,7 +152,8 @@ fn cell_address(mut column: u32, row: u32) -> String {
     cell
 }
 
-/// More rectangles than this do not help a reader to find a passage.
+/// More rectangles than this do not help a reader to find a passage. A passage
+/// that touches more lines gets none, with the reason `too_many_lines`.
 const MAX_CITATION_LINES: usize = 200;
 
 /// Record the rectangles of the lines that a chunk touches, or the reason why

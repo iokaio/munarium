@@ -134,14 +134,20 @@ fn saved_layout(breaks: Option<Vec<u32>>, recorded: Option<usize>) -> Layout {
 
 /// `Pages` from the document properties.
 fn recorded_pages(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Option<usize> {
+    /// A longer properties file is not read. The document's pages then count
+    /// as not recorded, and its text is extracted as usual.
     const MAX_PROPERTIES: u64 = 64 * 1024;
     let mut xml = String::new();
     archive
         .by_name("docProps/app.xml")
         .ok()?
-        .take(MAX_PROPERTIES)
+        .take(MAX_PROPERTIES + 1)
         .read_to_string(&mut xml)
         .ok()?;
+    // A cut file could end inside the number.
+    if xml.len() as u64 > MAX_PROPERTIES {
+        return None;
+    }
     let mut reader = Reader::from_str(&xml);
     let mut in_pages = false;
     loop {
@@ -327,6 +333,16 @@ mod tests {
         let none = Layout::NoPages(PageMissing::NotRecorded);
         assert_eq!(layout(PAGES, None), none);
         assert_eq!(layout(PAGES, Some("many")), none);
+        // A properties file past the bound is not read, even if its start
+        // names the right number of pages.
+        let long = format!(
+            "<Properties><Pages>2</Pages><Company>{}</Company></Properties>",
+            "x".repeat(64 * 1024)
+        );
+        let located = DocxExtractor
+            .extract_located(&docx_with(PAGES, Some(&long)), &Cancellation::new())
+            .unwrap();
+        assert_eq!(located.layout, none);
         // A program that never laid out the text writes no page breaks.
         let unmarked = PAGES.replace("<w:lastRenderedPageBreak/>", "");
         assert_eq!(layout(&unmarked, Some("1")), none);
