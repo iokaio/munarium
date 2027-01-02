@@ -17,6 +17,7 @@
 //! Inserts route each row directly. The inner ts_stat query uses a literal.
 
 use crate::decisions::SearchedVersion;
+use crate::filter_sources::only_sources;
 use crate::EMBED_DIMS;
 use crate::{local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
 use munarium_core::retrieval::{
@@ -1772,8 +1773,8 @@ impl PgRetrieval {
         let lexical_started = std::time::Instant::now();
         let original = lexical_text(query);
         let expanded = lexical_text(expanded_query);
-        let word_query = || {
-            sqlx::query(
+        let only = only_sources(sources, 11);
+        let words = format!(
             "WITH rules AS (
                     SELECT (rule->>'lexical_multiplier')::double precision AS multiplier,
                            CASE WHEN rule->>'match' = 'phrase'
@@ -1806,26 +1807,32 @@ impl PgRetrieval {
                         ), 1.0::double precision))::real AS rank
                    FROM collection_chunks c, q
                   WHERE c.tenant_id = $1 AND c.collection_id = $2
-                    AND c.index_version_id = ANY($11)
+                    AND c.index_version_id = ANY($10)
                     AND NOT EXISTS (
                         SELECT FROM index_version_replaced r
                          WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
                            AND c.index_version_id <> $3)
-                    AND ($10::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$10)))
+                    {only}
                     AND c.ts @@ q.candidates
-                  ORDER BY rank DESC, c.chunk_id LIMIT $7",
-        )
-        .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(&index_id)
-        .bind(original.as_ref())
-        .bind(expanded.as_ref())
-        .bind(expansion_weight)
-        .bind(prepared.lexical_candidates)
-        .bind(&demotions_json)
-        .bind(&candidates)
-        .bind(sources.map(|filter| &filter.0))
-        .bind(&versions)
+                  ORDER BY rank DESC, c.chunk_id LIMIT $7"
+        );
+        let word_query = || {
+            let statement = sqlx::query(&words)
+                .persistent(munarium_store_pg::session::named())
+                .bind(&self.tenant_id)
+                .bind(collection_id)
+                .bind(&index_id)
+                .bind(original.as_ref())
+                .bind(expanded.as_ref())
+                .bind(expansion_weight)
+                .bind(prepared.lexical_candidates)
+                .bind(&demotions_json)
+                .bind(&candidates)
+                .bind(&versions);
+            match sources {
+                Some(filter) => statement.bind(&filter.0),
+                None => statement,
+            }
         };
         let candidate = match (&self.replicas, decided.and_then(|d| d.position.as_ref())) {
             (Some(reads), Some(position))
@@ -1900,6 +1907,7 @@ impl PgRetrieval {
                     (tx, "c.embedding <=> $4")
                 };
                 // Apply runbook content penalties to the selected pool.
+                let only = only_sources(sources, 8);
                 let sql = format!(
                     "WITH rules AS (
                         SELECT (rule->>'vector_distance_penalty')::double precision AS penalty,
@@ -1922,18 +1930,18 @@ impl PgRetrieval {
                                    (c.embedding <=> $4) AS raw_distance
                               FROM collection_chunks c
                              WHERE c.tenant_id = $1 AND c.collection_id = $2
-                               AND c.index_version_id = ANY($8)
+                               AND c.index_version_id = ANY($7)
                                AND NOT EXISTS (
                                    SELECT FROM index_version_replaced r
                                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
                                       AND c.index_version_id <> $3)
-                               AND ($7::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
+                               {only}
                              ORDER BY {order}
                              LIMIT $5
                        ) AS candidates
                       ORDER BY distance, candidates.chunk_id",
             );
-                let vector = sqlx::query(&sql)
+                let mut statement = sqlx::query(&sql)
                     .persistent(munarium_store_pg::session::named())
                     .bind(&self.tenant_id)
                     .bind(collection_id)
@@ -1941,11 +1949,11 @@ impl PgRetrieval {
                     .bind(&qvec)
                     .bind(prepared.vector_candidates)
                     .bind(&demotions_json)
-                    .bind(sources.map(|filter| &filter.0))
-                    .bind(&versions)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
+                    .bind(&versions);
+                if let Some(filter) = sources {
+                    statement = statement.bind(&filter.0);
+                }
+                let vector = statement.fetch_all(&mut *tx).await.map_err(storage_err)?;
                 tx.commit().await.map_err(storage_err)?;
                 vector
             }

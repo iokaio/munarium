@@ -30,6 +30,22 @@ pub(crate) fn filter_source<'a>(
 /// A restriction resolved against an authorized, pinned collection version.
 pub struct SourceFilter(pub(crate) serde_json::Value);
 
+/// The condition that keeps a search to the passages `c` of the filtered
+/// sources, with the filter as parameter `number`, and nothing without a
+/// filter, so that such a search does not depend on the function at all.
+pub(crate) fn only_sources(filter: Option<&SourceFilter>, number: u8) -> String {
+    match filter {
+        // The test for NULL is never true here. It keeps the planner from
+        // turning the condition into a join, which makes the vector search
+        // slower and keeps it on one processor.
+        Some(_) => format!(
+            "AND (${number}::jsonb IS NULL
+                  OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,${number})))"
+        ),
+        None => String::new(),
+    }
+}
+
 impl SourceFilter {
     /// The values of one list of the restriction: `prefixes` or `media`.
     pub fn list(&self, member: &str) -> Vec<String> {

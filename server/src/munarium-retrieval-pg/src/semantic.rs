@@ -25,6 +25,7 @@ use munarium_core::{KernelError, Result};
 use pgvector::Vector;
 use sqlx::Row;
 
+use crate::filter_sources::only_sources;
 use crate::{storage_err, PgRetrieval};
 
 /// The legacy dimension stored in migration 0080's fixed-width column.
@@ -488,23 +489,79 @@ impl PgRetrieval {
     ) -> Result<Vec<sqlx::postgres::PgRow>> {
         // The entry point validated this length against the immutable index manifest.
         let table = vector_table(query.vector.len());
-        let sql = format!(
-            "WITH rules AS (
+        let rules = "WITH rules AS (
                 SELECT (rule->>'vector_distance_penalty')::double precision AS penalty,
                        CASE WHEN rule->>'match' = 'phrase'
                             THEN phraseto_tsquery('english', rule->>'contains') END AS phrase,
                        CASE WHEN rule->>'match' = 'phrase'
                             THEN NULL ELSE lower(rule->>'contains') END AS marker
                   FROM jsonb_array_elements($6::jsonb) AS rule
-             )
-             SELECT candidates.chunk_id, candidates.source_id, candidates.source_hash, candidates.text,
-                    candidates.raw_distance + COALESCE((
+             )";
+        let penalty = "COALESCE((
                         SELECT MAX(rules.penalty)
                           FROM rules
                          WHERE (rules.phrase IS NOT NULL AND candidates.ts @@ rules.phrase)
                             OR (rules.marker IS NOT NULL
                                 AND strpos(lower(candidates.text), rules.marker) > 0)
-                    ), 0.0::double precision) AS distance
+                    ), 0.0::double precision)";
+        let fetch = async |sql: String| {
+            let mut statement = sqlx::query(&sql)
+                .persistent(munarium_store_pg::session::named())
+                .bind(&self.tenant_id)
+                .bind(collection_id)
+                .bind(index_id)
+                .bind(Vector::from(query.vector.clone()))
+                .bind(limit)
+                .bind(demotions_json);
+            if let Some(filter) = sources {
+                statement = statement.bind(&filter.0);
+            }
+            statement.fetch_all(&self.pool).await
+        };
+        // Without a filter the nearest vectors are chosen first, and then each
+        // one's passage is read by its key. That costs about half as much as
+        // joining every vector of the version to its passage.
+        if sources.is_none() {
+            let sql = format!(
+                "{rules}, nearest AS (
+                    SELECT v.chunk_id, (v.embedding <=> $4) AS raw_distance
+                      FROM {table} v
+                     WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.index_version_id = $3
+                     ORDER BY v.embedding <=> $4, v.chunk_id
+                     LIMIT $5
+                 )
+                 SELECT candidates.chunk_id, candidates.source_id, candidates.source_hash, candidates.text,
+                        nearest.raw_distance + {penalty} AS distance
+                   FROM nearest
+                  CROSS JOIN LATERAL (
+                        SELECT c.chunk_id, c.source_id, c.source_hash, c.text, c.ts
+                          FROM collection_chunks c
+                         WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+                           AND c.chunk_id = nearest.chunk_id
+                         LIMIT 1
+                   ) AS candidates
+                  ORDER BY distance, candidates.chunk_id"
+            );
+            match fetch(sql).await {
+                Ok(rows) if rows.len() as i64 >= limit => return Ok(rows),
+                // Fewer rows than asked for: a version with few passages, or a
+                // vector without a passage among the nearest.
+                Ok(_) => {}
+                // Data that the distance refuses, such as a vector of another
+                // width.
+                Err(sqlx::Error::Database(error))
+                    if error.code().is_some_and(|code| code.starts_with("22")) => {}
+                Err(error) => return Err(storage_err(error)),
+            }
+            // Nothing in the database excludes a vector without a passage, of
+            // any width, so the statement below, which drops it before it
+            // measures a distance or applies the limit, answers instead.
+        }
+        let only = only_sources(sources, 7);
+        let sql = format!(
+            "{rules}
+             SELECT candidates.chunk_id, candidates.source_id, candidates.source_hash, candidates.text,
+                    candidates.raw_distance + {penalty} AS distance
                FROM (
                     SELECT c.chunk_id, c.source_id, c.source_hash, c.text, c.ts,
                            (v.embedding <=> $4) AS raw_distance
@@ -513,24 +570,13 @@ impl PgRetrieval {
                         ON c.tenant_id = v.tenant_id AND c.collection_id = v.collection_id
                        AND c.index_version_id = v.index_version_id AND c.chunk_id = v.chunk_id
                      WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.index_version_id = $3
-                       AND ($7::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
+                       {only}
                      ORDER BY v.embedding <=> $4, v.chunk_id
                      LIMIT $5
                ) AS candidates
               ORDER BY distance, candidates.chunk_id"
         );
-        sqlx::query(&sql)
-            .persistent(munarium_store_pg::session::named())
-            .bind(&self.tenant_id)
-            .bind(collection_id)
-            .bind(index_id)
-            .bind(Vector::from(query.vector.clone()))
-            .bind(limit)
-            .bind(demotions_json)
-            .bind(sources.map(|filter| &filter.0))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(storage_err)
+        fetch(sql).await.map_err(storage_err)
     }
 }
 

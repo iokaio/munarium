@@ -14,6 +14,12 @@ for registry availability, digests and public signing instructions. The detailed
   to their termination grace.
   [Details](docs/ops/clustering.md)
 
+- A search of learned vectors that PostgreSQL answers is faster. In a measurement with
+  100,000 vectors of 768 values and no document filter, the statement that reads the
+  vectors took about 400 ms on one processor instead of about 900 ms. PostgreSQL can now
+  also use [several processors](docs/guides/retrieval-sizing.md#semantic-vector-dimensions)
+  for it, with and without a filter. Results are as before.
+
 - Server supports PostgreSQL 16 only. At startup it now logs
   [a warning](docs/guides/server-1.7.md#check-the-version-of-postgresql) if the
   database has another major version, and continues.
