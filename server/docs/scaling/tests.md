@@ -58,7 +58,10 @@ has the commands and the receipt. One invocation is one run: the mix, or one
 run of one variant.
 
 - **It does:** build the fixture, with several local writing processes if
-  asked, or use a built one from its file; spread the collections over the
+  asked, or use a built one from its file; run the mix against as many
+  Servers as `--servers` names; in a run with a loss, count every ten seconds,
+  read back what it wrote and say what the run shows of the loss; spread the
+  collections over the
   tenants by the shares of the level; offer the mix in both windows, look up the audit record of every request it counts,
   download originals and compare their digests, start Code Mode runs, and
   write a receipt that names everything the run did not show.
@@ -76,9 +79,7 @@ run of one variant.
   number. It does not show which Server answered the other requests, and it
   cannot see a Server that `--ops` does not name.
 - **It does not yet:** send from several processes or machines, which the
-  rates of large and extra large need; run the mix against an installation
-  configured with more than one Server, except in the Server-count runs;
-  check that the installation is configured as its level requires; or put the
+  rates of large and extra large need; cause or observe a loss; check that the installation is configured as its level requires; or put the
   receipts of a series together. All of this is in work.
 
 `level.shown` in a receipt speaks of its one run: it is true only when the run

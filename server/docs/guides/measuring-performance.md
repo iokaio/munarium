@@ -1064,8 +1064,10 @@ credentials is the prefix followed by i, counted from 0. Without it, or on an
 installation that does not offer Code Mode, the Code Mode runs do not start
 and the run misses their rate; the limits below say what they need.
 
-For a level give `--ops` once for each Server of the run: one, or N in a run
-`--variant servers-N`. The runner refuses another number, and two addresses
+For a level give `--ops` once for each Server of the run: one, or N with
+`--servers N` or in a run `--variant servers-N`. Each tenant's setting of the
+number of Servers must be that one. The runner refuses another number, and two
+addresses
 that answer for one process (`munarium_process_info`). It adds the counters
 together and looks for lost audit records Server by Server.
 A level is measured with `MUNARIUM_GATE_READS=keyed` on every Server; the
@@ -1082,6 +1084,71 @@ address answers for, may have counted a difference that is not seen. Before
 the first measured run of a level, run the same fixture once with `compare`:
 `equal` rises and `different` stays 0. A read by key that differs from the
 whole read fails the run.
+
+Servers on other machines reach the models' stand-in of the run at
+`--stand-in-host`, an address of the machine that runs the load; without it
+the stand-in listens on loopback only. The stand-in has no authentication:
+name an address of a network that only the test installation can reach.
+`--progress FILE` rewrites FILE every ten seconds with the stage of the run,
+the start of each window and the outcomes so far. The receipt gives for each
+window its start, the delay of the load program before a request left
+(`load_delay_p95_ms`, `load_delay_max_ms`) and, for each kind, the requests
+planned, started, failed and not started in every ten seconds
+(`every_10_s`); `late` counts those that the load program itself was too late
+for.
+
+#### A run with a loss
+
+A run with a loss is a run during which something else takes a machine or a
+process away and brings it back. Start it with `--loss-record FILE`. The
+runner causes no loss and repairs nothing. After the two windows it waits,
+up to `--loss-wait` seconds (7,200), for FILE:
+
+```json
+{"lost_utc": "2027-01-02T10:20:00Z", "returned_utc": "2027-01-02T10:30:00Z",
+ "repaired_utc": "2027-01-02T11:05:00Z"}
+```
+
+Write it when the repair has ended, with the three times in this order; the
+runner takes a record only when it has all of them. Then the runner looks up
+the audit records of the windows and reads back what the windows wrote: each
+acknowledged append by its lineage, sequence number and key, and each accepted
+document as an original with its digest. `loss` in the receipt gives what is
+`missing` or `wrong`, and what was `unread` because the read itself failed. An
+unread lineage is given with the sequence number and key of each acknowledged
+append, the keys of those without a reply, and `before`, the newest sequence
+number of before the windows. It also lists the accepted documents that are in no index version in use, or in
+the private collection, for which the Server gives no original to the run's
+users, and the uploads that got no reply. The audit records of the reading
+back are counted apart (`read_back_without_audit`) and change no grade of the
+windows. Without a record the reading back is made when the wait ends, and
+what it finds settles nothing: `read_back` is then `open`.
+
+`loss.conditions` says what the runner can see, each as `met`, `not met` or
+`open`:
+
+| Condition | `met` when |
+|---|---|
+| `load_kept_up` | the recorded loss lies in the sustained window and, from its ten seconds on, the load program was too late for no request and started at least one in every ten seconds that had one planned; `open` without a record |
+| `ran_to_the_end` | the run completed |
+| `answers_right` | no check of an answer failed and no read by key differed |
+| `read_back` | everything acknowledged was read back and no audit record is lost, neither of the windows nor of the reading back; `open` without a record, or while a list or `unread` has entries |
+| `peak_meets_objectives` | every kind met its rate and time objective in the whole peak window; `open` for a run with other sizes, windows or kinds than the level's |
+
+`loss.verdict` is `not passed` when one condition is `not met`, and otherwise
+`open`. The runner never says `passed`, because it does not see the machines
+or what was there before the run. Whoever runs the test closes the verdict
+with `loss.left_to_the_script`: that the machine stopped, and any promotion;
+that the facts and originals from before the loss are the same after the
+repair; that every listed and unread document, which was acknowledged, is
+there with its identity and digest; that every acknowledged append of an
+unread lineage is there under its sequence number and key, and above its
+`before` there is no key twice and none that is neither acknowledged nor
+unanswered; that every unanswered upload is wholly there or wholly absent; and
+that the repair ended. The runner's last sample of each Server's counters and
+process is taken before it reads back. The ordinary grade stays in the
+receipt beside the verdict. A run with a loss usually misses it in the
+sustained window, and the exit code follows that grade.
 
 `--divide N` divides the sizes and the rates by N. `--seconds` and
 `--peak-seconds` shorten the two windows. Such a run keeps the ratios of the

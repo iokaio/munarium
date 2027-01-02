@@ -46,7 +46,10 @@ class StandIn(ThreadingHTTPServer):
         refuse_search=0,
         refusal_ids=False,
         fail_append=0,
+        vanished_append=0,
         unrecorded_read=0,
+        refused_read=0,
+        dropped_from_read=0,
         pending_read=0,
         foreign_fact=0,
         wrong_session=0,
@@ -81,7 +84,10 @@ class StandIn(ThreadingHTTPServer):
             "search": refuse_search,
             "ids": refusal_ids,
             "append": fail_append,
+            "vanished": vanished_append,
             "read": unrecorded_read,
+            "refused": refused_read,
+            "dropped": dropped_from_read,
             "pending": pending_read,
             "fact": foreign_fact,
             "turn": wrong_session,
@@ -324,12 +330,16 @@ class Handler(BaseHTTPRequestHandler):
                 server.scraped += 1
                 process = server.scraped if server.faults["replaced"] else 0
                 lines = [
+                    'munarium_build_info{version="test"} 1',
+                    "munarium_interactions_queue_depth 0",
                     f"munarium_claims_checked {server.faults['checked']}",
                     f'munarium_process_info{{process="{process}"}} 1',
                 ] + [
                     f'munarium_gate_reads_total{{read="{read}"}} {count}'
                     for read, count in server.reads.items()
                 ]
+                if 0 < server.faults["dropped"] <= server.seen.get("read", 0):
+                    lines.append("munarium_interactions_dropped_total 1")
             text = "\n".join(["# HELP text", *lines, ""]).encode()
             self.reply(200, text, record=None, content="text/plain")
         elif path == "/v1/reports/audit":
@@ -376,9 +386,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, server.jobs[path.split("/")[3]])
         elif path.endswith("/facts"):
             n = server.number("read")
+            if n == server.faults["refused"]:
+                return self.problem(503, "unavailable")
             if path.split("/")[3] not in server.facts:
                 return self.problem(404, "not-found")
-            facts = server.facts[path.split("/")[3]][-50:]
+            asked = int(query.removeprefix("limit=") or 50)
+            facts = server.facts[path.split("/")[3]][-asked:]
             if server.faults["old"]:
                 # Every read gives the same old state: the first fact alone.
                 facts = server.facts[path.split("/")[3]][:1]
@@ -623,6 +636,7 @@ class Handler(BaseHTTPRequestHandler):
                     server.facts[version] = []
             self.reply(200, {"version_id": version})
         elif path.endswith("/claims"):
+            n = 0
             if not body["key"].startswith("k"):
                 n = server.number("append")
                 if n == server.faults["append"]:
@@ -642,7 +656,16 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 # A fact that is acknowledged and not kept: the next one
                 # of its lineage gets its sequence number again.
-                if kept or not body["key"].startswith("k"):
+                if n and n == server.faults["vanished"]:
+                    # Acknowledged, and gone as a lost machine would leave it:
+                    # no later read holds it.
+                    kept = False
+                    claim["seq"] += 1000
+                if (
+                    kept
+                    or not body["key"].startswith("k")
+                    and n != server.faults["vanished"]
+                ):
                     facts.append(claim)
                 if body["key"] == server.faults["added"]:
                     # A fact above it that no writer of the build sent.
@@ -807,6 +830,7 @@ class Run:
         server=None,
         fixture=None,
         port=None,
+        loss=None,
         **faults,
     ):
         """`server` is a stand-in that outlives the run and `fixture` the file
@@ -814,6 +838,7 @@ class Run:
         `port` is another port for the runner's own stand-in."""
         self.levels = []
         self.port = port
+        self.loss = loss
         self.documents = documents
         self.named_tenants = named
         self.settings = settings
@@ -910,6 +935,7 @@ class Run:
                 client,
                 store=store or None,
                 servers=[origin],
+                loss=self.loss,
             )
 
     def runbooks(self, tenant):
@@ -2013,7 +2039,7 @@ class WriterProcesses(unittest.TestCase):
             client = cap.Client(origin, pairs)
             data["pre_capture_refusals"] = client.early
             with contextlib.closing(client):
-                fixture = types.SimpleNamespace(server_port=9)
+                fixture = types.SimpleNamespace(server_address=("127.0.0.1", 9))
                 cap.setup(case, pairs, client, fixture, data)
 
         def index(self, known):
@@ -2373,7 +2399,7 @@ class Cases(unittest.TestCase):
             return types.SimpleNamespace(call=call)
 
         pairs = [{"rw": "a", "mgmt": "b"}, {"rw": "c", "mgmt": "d"}]
-        fixture = types.SimpleNamespace(server_port=1)
+        fixture = types.SimpleNamespace(server_address=("127.0.0.1", 1))
         for run, count, passes in (
             (None, 1, True),
             (None, 2, False),
@@ -3220,6 +3246,225 @@ class AppendChecks(unittest.TestCase):
         args.ops[1] = args.ops[0]
         with self.assertRaises(cap.Broken):
             cap.ops_targets(args)
+
+
+class Loss(unittest.TestCase):
+    def run_with_record(self, **faults):
+        """A short run with a loss whose record says that the machine was lost
+        one second into the sustained window and that the repair has ended."""
+        case = dict(small(10, 3), loss=True)
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "loss.json"
+            began = []
+            offer, read = cap.offer_mix, cap.loss_record
+
+            def offered(*args, **kwargs):
+                began.append(time.time())
+                return offer(*args, **kwargs)
+
+            def written_then_read(path, wait):
+                marks = dict.fromkeys(
+                    ("lost_utc", "returned_utc", "repaired_utc"),
+                    cap.utc(began[0] + 1),
+                )
+                path.write_text(json.dumps(marks))
+                return read(path, wait)
+
+            with (
+                patch.object(cap, "offer_mix", offered),
+                patch.object(cap, "loss_record", written_then_read),
+            ):
+                return Run(case, loss={"record": file, "wait": 0}, **faults)
+
+    def test_what_the_windows_wrote_is_read_back_by_identity(self):
+        run = self.run_with_record(fail_append=2, vanished_append=3)
+        held = run.receipt["loss"]
+        appends, documents = held["appends"], held["documents"]
+        # Eleven appends in the windows: one got no reply and is absent, one
+        # was acknowledged and is gone.
+        self.assertEqual((appends["unanswered"], appends["unanswered_present"]), (1, 0))
+        self.assertEqual(appends["acknowledged"], 10)
+        self.assertEqual((appends["read_back"], len(appends["missing"])), (9, 1))
+        self.assertEqual(appends["wrong"], [])
+        self.assertEqual(held["conditions"]["read_back"], "not met")
+        self.assertEqual(held["verdict"], "not passed")
+        self.assertEqual(held["last_failure"]["search"], "no failure")
+        self.assertIn(held["last_failure"]["append"]["phase"], ("sustained", "peak"))
+        self.assertEqual(documents["accepted"], documents["read_back"])
+        self.assertEqual(documents["unanswered"], [])
+        # The counts of every ten seconds hold each planned request once.
+        for phase in ("sustained", "peak"):
+            every = run.receipt["phases"][phase]["every_10_s"]
+            for kind, counts in every.items():
+                planned = run.receipt["level"]["windows"][phase][kind]["planned"]
+                self.assertEqual(sum(counts["planned"]), planned)
+                self.assertEqual(
+                    sum(counts["started"]) + sum(counts["not_started"]), planned
+                )
+
+    def test_a_loss_without_its_record_stays_open(self):
+        case = dict(small(10, 3), loss=True)
+        with tempfile.TemporaryDirectory() as folder:
+            run = Run(case, loss={"record": Path(folder) / "none.json", "wait": 0})
+        held = run.receipt["loss"]
+        self.assertIsNone(held["record"])
+        self.assertEqual(held["conditions"]["load_kept_up"], "open")
+        # Read back before any repair was recorded, so it settles nothing.
+        self.assertEqual(held["conditions"]["read_back"], "open")
+        self.assertIn(held["verdict"], ("open", "not passed"))
+
+    def test_an_unreadable_record_and_other_bytes_are_said_for_their_item(self):
+        # The eleven originals and 162 fact reads of the run come before those
+        # of the reading back: the next original has other bytes, and the next
+        # fact read of it gets no audit record.
+        run = self.run_with_record(damaged_original=12, unrecorded_read=163)
+        held = run.receipt["loss"]
+        self.assertTrue(held["read_back_complete"])
+        self.assertEqual(len(held["documents"]["wrong"]), 1)
+        self.assertEqual(held["documents"]["wrong"][0]["tenant_name"], "tenant0")
+        self.assertEqual(held["read_back_without_audit"], 1)
+        self.assertEqual(held["conditions"]["read_back"], "not met")
+        # The reading back changes no grade of the windows.
+        self.assertEqual(run.receipt["objectives"]["lost_audit"], "met")
+        self.assertEqual(run.receipt["state"], "complete")
+
+    def test_an_unread_lineage_keeps_its_identities_and_counts_stop_before(self):
+        # From the first fact read of the reading back, the 163rd, the Server
+        # says that it dropped a record, and it refuses that one read.
+        held_at_entry, reading = [], cap.read_back
+
+        def entered(level, held):
+            held_at_entry.extend(level.client.last_samples)
+            return reading(level, held)
+
+        with patch.object(cap, "read_back", entered):
+            run = self.run_with_record(refused_read=163, dropped_from_read=163)
+        # Each Server was sampled before the first of these reads.
+        ((counts, process),) = held_at_entry
+        self.assertEqual(counts["interactions_dropped_total"], 0)
+        self.assertIn("munarium_process_info", process)
+        held = run.receipt["loss"]
+        appends = held["appends"]
+        (unread,) = appends["unread"]
+        self.assertEqual(len(unread["acknowledged"]), len(dict(unread["acknowledged"])))
+        self.assertGreater(len(unread["acknowledged"]), 0)
+        self.assertEqual(
+            appends["read_back"] + len(unread["acknowledged"]), appends["acknowledged"]
+        )
+        self.assertEqual(unread["unanswered"], [])
+        self.assertIn("unread lineage", " ".join(held["left_to_the_script"]))
+        self.assertEqual(held["conditions"]["read_back"], "open")
+
+    def test_the_audit_of_a_run_is_judged_by_the_sample_it_holds(self):
+        clean = {"signals": {}}
+        clean["interactions_dropped_total"] = 0
+        clean["interactions_insert_failures_total"] = 0
+        dropped = dict(clean, interactions_dropped_total=1)
+        args = types.SimpleNamespace(
+            target="http://127.0.0.1:1",
+            ops="http://127.0.0.1:2",
+            allow_host=[],
+            server_sha256="0",
+            cache="cold",
+            cpus=1,
+            memory_mib=1,
+            postgres="16",
+        )
+        creds = [{"rw": f"r{i}", "mgmt": f"m{i}"} for i in range(2)]
+        case = {"name": "smoke", "tenants": 1, "loss": True}
+
+        def run(held):
+            # A later sample would show a record dropped by the same process.
+            later = iter([(clean, "p"), (dropped, "p")])
+            data = {"checks": {}}
+
+            def scenario(case, tenants, foreign, fixture, data, client):
+                client.last_samples = held
+
+            def prepare(case, creds, client, fixture, data):
+                data["prefix"] = "orchard"
+                return []
+
+            with (
+                patch.object(cap, "sample", lambda origin: next(later)),
+                patch.object(cap.Client, "call", return_value={"version": "1"}),
+                patch.object(cap.Client, "drain"),
+            ):
+                cap.execute(
+                    case,
+                    args,
+                    data,
+                    credentials=creds,
+                    scenario=scenario,
+                    prepare=prepare,
+                )
+            return data
+
+        self.assertEqual(run([(clean, "p")])["counters_after"], clean)
+        with self.assertRaises(cap.Broken):
+            run([])
+
+    def test_the_verdict_needs_its_evidence(self):
+        def verdict(late_due=None, missing=(), **other):
+            rows = [
+                {"phase": phase, "kind": "search", "due_s": due, "outcome": "completed"}
+                for phase, due in (("sustained", 1), ("sustained", 16), ("peak", 1))
+            ]
+            if late_due is not None:
+                rows.append(dict(rows[1], due_s=late_due, outcome="not_started"))
+            data = {
+                "state": "complete",
+                "raw": rows,
+                "phases": {
+                    "sustained": {"started_s": 1007, "seconds": 20},
+                    "peak": {"started_s": 1027, "seconds": 10},
+                },
+                "loss": {
+                    "record": {"lost_utc": "x"},
+                    "times": {"lost_utc": 1022},
+                    "read_back_complete": True,
+                    "appends": {"missing": [], "wrong": [], "unread": []},
+                    "documents": {
+                        key: [] for key in ("wrong", "unread", "listed", "unanswered")
+                    },
+                },
+            }
+            data["loss"].update(other)
+            cap.loss_verdict({}, data, list(missing))
+            return data["loss"]
+
+        # Everything that the runner can see is in order: still not "passed".
+        self.assertEqual(set(verdict()["conditions"].values()), {"met"})
+        self.assertEqual(verdict()["verdict"], "open")
+        # The loss fell 15 s into the window: its ten seconds begin at 10 s of
+        # the window, not of the clock.
+        self.assertEqual(verdict(late_due=12)["conditions"]["load_kept_up"], "not met")
+        self.assertEqual(verdict(late_due=9)["conditions"]["load_kept_up"], "met")
+        gone = {"missing": [["v0", 2, "k"]], "wrong": [], "unread": []}
+        self.assertEqual(verdict(appends=gone)["conditions"]["read_back"], "not met")
+        # Read before a repair was recorded, the same settles nothing.
+        early = verdict(appends=gone, record=None)
+        self.assertEqual(early["conditions"]["read_back"], "open")
+        self.assertEqual(
+            verdict(read_back_without_audit=1)["conditions"]["read_back"], "not met"
+        )
+        # A process that took the place of another must have dropped nothing.
+        counted = dict.fromkeys(
+            ("interactions_dropped_total", "interactions_insert_failures_total"), 2
+        )
+        cap.check_loss(counted, counted)
+        with self.assertRaises(cap.Broken):
+            cap.check_loss(counted, counted, replaced=True)
+        left_out = {"phase": "peak", "kind": "append", "what": "kind"}
+        self.assertEqual(
+            verdict(missing=[left_out])["conditions"]["peak_meets_objectives"], "open"
+        )
+
+    def test_the_level_states_its_own_number_of_servers(self):
+        case = small(10, 3)
+        self.assertEqual(cap.servers(case), 1)
+        self.assertEqual(cap.servers(dict(case, servers=3)), 3)
+        self.assertEqual(cap.servers(dict(case, servers=3, variant="servers-2")), 2)
 
 
 class ShortRuns(unittest.TestCase):

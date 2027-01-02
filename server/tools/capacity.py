@@ -4,6 +4,7 @@
 import argparse
 import base64
 import bisect
+import calendar
 import contextlib
 import functools
 import hashlib
@@ -155,7 +156,9 @@ def servers(case):
     """How many Servers the installation must be configured with: one, or the
     number that a servers-N run names."""
     run = case.get("variant") or ""
-    return int(run.removeprefix("servers-")) if run.startswith("servers-") else 1
+    if run.startswith("servers-"):
+        return int(run.removeprefix("servers-"))
+    return case.get("servers", 1)
 
 
 def vary(case, run):
@@ -896,6 +899,7 @@ def offer_mix(rows, phase, counts, seconds, workers, place, request, start=None)
                 "kind": kind,
                 "tenant": place(j),
                 "outcome": "not_started",
+                "due_s": round(offset, 3),
             }
             rows.append(row)
             due = start + offset
@@ -913,6 +917,370 @@ def offer_mix(rows, phase, counts, seconds, workers, place, request, start=None)
         for future in slots:
             future.result()
     return closed - start, clock() - closed
+
+
+# Seconds of one interval of the counts of a window.
+INTERVAL = 10
+COUNTS = ("planned", "started", "failed", "not_started", "late")
+
+
+def intervals(rows, phase, seconds):
+    """For each kind, what every ten seconds of a window planned, started and
+    lost, by the time at which each request was due. A request that did not
+    start because something that it needs was missing is not started; one
+    that the load side itself was too late for is counted as late as well."""
+    size = math.ceil(seconds / INTERVAL)
+    found = {}
+    for row in rows:
+        if row["phase"] != phase or "due_s" not in row:
+            continue
+        held = found.setdefault(row["kind"], {name: [0] * size for name in COUNTS})
+        at = min(size - 1, int(row["due_s"] // INTERVAL))
+        held["planned"][at] += 1
+        if row["outcome"] == "not_started":
+            held["not_started"][at] += 1
+            held["late"][at] += "unavailable" not in row
+        else:
+            held["started"][at] += 1
+            held["failed"][at] += row["outcome"] != "completed"
+    return found
+
+
+class Progress(threading.Thread):
+    """Writes every ten seconds where a run is, for the script beside it."""
+
+    def __init__(self, path, data):
+        super().__init__(daemon=True)
+        self.path, self.data = path, data
+        self.stop = threading.Event()
+
+    def write(self):
+        rows = list(self.data["raw"])
+        note = {
+            "utc": utc(time.time()),
+            "stage": self.data.get("stage"),
+            "windows": {
+                name: window.get("started_utc")
+                for name, window in list(self.data["phases"].items())
+            },
+            "offered": len(rows),
+            "outcomes": Counter(row["outcome"] for row in rows),
+        }
+        part = self.path.with_name(self.path.name + ".part")
+        try:
+            part.write_bytes(canonical(note) + b"\n")
+            os.replace(part, self.path)
+        except OSError:
+            # A reader that holds the file delays one note and ends no run.
+            pass
+
+    def run(self):
+        while not self.stop.wait(INTERVAL):
+            self.write()
+
+
+def utc(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def loss_record(path, wait):
+    """What the script that caused a loss wrote of it, once the repair has
+    ended: when the machine was lost, when it returned and when the
+    installation was whole again. None where no record with the three times
+    in that order came in time."""
+    end = clock() + wait
+    while True:
+        try:
+            held = json.loads(path.read_bytes(), object_pairs_hook=unique)
+            times = {
+                name: calendar.timegm(time.strptime(held[name], "%Y-%m-%dT%H:%M:%SZ"))
+                for name in ("lost_utc", "returned_utc", "repaired_utc")
+            }
+            if sorted(times.values()) == list(times.values()):
+                return held, times
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        if clock() >= end:
+            return None, {}
+        time.sleep(1)
+
+
+# What a read of the reading back can fail by. It is said for its item and
+# the next one is read.
+UNREAD = (
+    Broken,
+    Problem,
+    OSError,
+    http.client.HTTPException,
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+)
+
+
+def read_back(level, held):
+    """What the windows wrote, read back by identity. Each part is filled in
+    `held` as it is read, so a reading that ends early keeps what it showed.
+
+    The audit records of these reads belong to no window. They are looked up
+    apart, after those of the windows, and change no grade of the windows.
+    """
+    held["appends"], held["documents"] = {}, {}
+    appends_read_back(level, held["appends"])
+    documents_read_back(level, held["documents"])
+    unrecorded, differs = 0, False
+    for t in level.tenants:
+        absent = {}
+        try:
+            level.client.drain(t.manager, level.patience, absent)
+        except UNREAD:
+            # A record that differs from its read. Nothing of these reads is
+            # left for the audit of the run.
+            differs = True
+            idx = t.manager[2]
+            for awaited in (
+                level.client.pending,
+                level.client.maybe,
+                level.client.named,
+            ):
+                awaited[idx].clear()
+        unrecorded += len(absent)
+    held["read_back_without_audit"] = unrecorded
+    held["read_back_audit_differs"] = differs
+    held["read_back_complete"] = True
+
+
+def appends_read_back(level, result):
+    """Every append of the windows, by lineage and sequence with its key.
+
+    The newest facts of a lineage are read once, as many as its writer sent in
+    the windows and one more: nothing else writes to it. Every acknowledged
+    one must be there under its sequence number. One without a reply may be
+    there or not; a fact above the ones of before the windows that this run
+    did not send, or one key twice, is wrong.
+    """
+    result.update(
+        dict.fromkeys(
+            ("acknowledged", "read_back", "unanswered", "unanswered_present"), 0
+        ),
+        missing=[],
+        wrong=[],
+        unread=[],
+    )
+    for (i, lineage), held in sorted(level.wrote["appends"].items()):
+        t = level.tenants[i]
+        sent, acked, before = held["sent"], held["acknowledged"], held["before"]
+        result["acknowledged"] += len(acked)
+        open_keys = sent - set(acked.values())
+        result["unanswered"] += len(open_keys)
+        found, keys, wrong = {}, set(), []
+        try:
+            path = f"/v1/versions/{lineage}/facts?limit={len(sent) + 1}"
+            facts = t.call(t.rw, path, timeout=120)["facts"]
+            require(isinstance(facts, list), "facts")
+            for row in facts:
+                seq, key = row.get("seq"), row.get("key")
+                require(type(seq) is int, "facts")
+                if seq <= before:
+                    continue
+                if key not in sent or key in keys or row.get("status") != "accepted":
+                    wrong.append([lineage, seq, key])
+                keys.add(key)
+                found[seq] = key
+        except UNREAD as e:
+            why = str(e)[:200] or type(e).__name__
+            # What whoever closes the verdict has to find there.
+            result["unread"].append(
+                {
+                    "tenant": i,
+                    "tenant_name": t.name,
+                    "lineage": lineage,
+                    "why": why,
+                    "before": before,
+                    "acknowledged": sorted([seq, key] for seq, key in acked.items()),
+                    "unanswered": sorted(open_keys),
+                }
+            )
+            continue
+        result["wrong"] += wrong
+        for seq, key in sorted(acked.items()):
+            if found.get(seq) == key:
+                result["read_back"] += 1
+            else:
+                result["missing"].append([lineage, seq, key])
+        result["unanswered_present"] += len(open_keys & keys)
+
+
+def documents_read_back(level, result):
+    """Every document that the windows sent, by name and digest.
+
+    An accepted one that the index version in use holds is read as an original
+    through the Server and must have its digest. The Server gives no original
+    for one that is in no such version, nor may a user of the run read the
+    private collection: those are listed for the script, which checks their
+    binding and stored bytes, and so is every upload that got no reply. One
+    that answers with other bytes is wrong; one that could not be read for
+    another reason is unread, which says nothing of the document.
+    """
+    result.update(
+        accepted=0, read_back=0, listed=[], unanswered=[], wrong=[], unread=[]
+    )
+    versions = {}
+    for i, col, number, reply in level.wrote["documents"]:
+        t = level.tenants[i]
+        path = t.path(col, number)
+        entry = {"tenant": i, "tenant_name": t.name, "name": path}
+        if not reply:
+            digest = sha(document(t.seed, number, t.kb))
+            result["unanswered"].append(dict(entry, digest=digest))
+            continue
+        entry.update(reply)
+        source, digest = reply["source_id"], reply["digest"]
+        result["accepted"] += 1
+        if col == t.cols[-1]:
+            result["listed"].append(dict(entry, why="private collection"))
+            continue
+        try:
+            if (i, col) not in versions:
+                # The version in use, asked for without the checks and the
+                # counts of the searches of the mix.
+                actor = t.reader(t.readers[0][1], 3600)
+                body = {"collection": col, "query": QUERY, "top_k": 1}
+                envelope = t.call(actor, SEARCH, body)["envelope"]
+                versions[i, col] = actor, envelope["index_version"]
+            actor, version = versions[i, col]
+            url = f"/v1.2/collections/{col}/originals/{source}/{digest}?" + urlencode(
+                {"index_version": version}
+            )
+            status, blob, stated = t.call(actor, url, raw=True)
+        except UNREAD as e:
+            if isinstance(e, Problem) and e.status == 404 and (i, col) in versions:
+                result["listed"].append(dict(entry, why="not in the version in use"))
+            else:
+                why = str(e)[:200] or type(e).__name__
+                result["unread"].append(dict(entry, why=why))
+            continue
+        if status == 200 and stated == digest and sha(blob) == digest:
+            result["read_back"] += 1
+        else:
+            result["wrong"].append(entry)
+
+
+# What this runner cannot see of a loss.
+LEFT_TO_THE_SCRIPT = (
+    "the record shows that the machine stopped, and any promotion",
+    "the facts and the originals from before the loss are the same after the repair",
+    "every listed and unread document was acknowledged and is there as sent",
+    (
+        "every acknowledged append of an unread lineage is there under its sequence"
+        " number and key, and above its `before` there is no key twice and none that"
+        " is neither acknowledged nor unanswered"
+    ),
+    "every unanswered upload is wholly there or wholly absent",
+    "the repair ended: the store is whole and commits wait for the standby again",
+)
+
+
+def loss_verdict(case, data, missing):
+    """What this runner can say of a run with a loss. It can show that the run
+    did not pass. It never says "passed": the conditions of LEFT_TO_THE_SCRIPT
+    are closed by the script that caused the loss, or by a person. The ordinary
+    grade stays beside the verdict and does not decide."""
+    held = data["loss"]
+    rows = [row for row in data["raw"] if "due_s" in row]
+    record, times = held.get("record"), held.pop("times", {})
+    last = {}
+    for kind in KINDS:
+        mine = [row for row in rows if row["kind"] == kind]
+        started = [row for row in mine if row["outcome"] != "not_started"]
+        failed = [row for row in started if row["outcome"] != "completed"]
+        if failed:
+            at = max(failed, key=lambda r: (r["phase"] == "peak", r["due_s"]))
+            from_s = int(at["due_s"] // INTERVAL) * INTERVAL
+            last[kind] = {"phase": at["phase"], "from_s": from_s}
+        else:
+            last[kind] = "no failure" if started else "no request"
+    held["last_failure"] = last
+    conditions = {}
+
+    # From the ten seconds of the window in which the loss fell to the end of
+    # the peak: no request that the load program was too late for, and in
+    # every ten seconds with a planned request at least one that started.
+    window = data["phases"].get("sustained", {})
+    peak = data["phases"].get("peak", {})
+    kept = "open"
+    if "lost_utc" in times and "started_s" in window and "started_s" in peak:
+        into = times["lost_utc"] - window["started_s"]
+        first = int(max(0, into) // INTERVAL) * INTERVAL
+        after = [r for r in rows if r["phase"] == "peak" or r["due_s"] >= first]
+        late = sum(
+            r["outcome"] == "not_started" and "unavailable" not in r for r in after
+        )
+        intervals_of = {}
+        for r in after:
+            at = (r["phase"], int(r["due_s"] // INTERVAL) * INTERVAL)
+            intervals_of[at] = intervals_of.get(at) or r["outcome"] != "not_started"
+        idle = sorted([*at] for at, begun in intervals_of.items() if not begun)
+        held["from_the_loss"] = {
+            "late": late,
+            "unavailable": sum("unavailable" in r for r in after),
+            "intervals_without_a_start": idle,
+        }
+        within = 0 <= into < window["seconds"]
+        kept = "met" if within and after and not late and not idle else "not met"
+    conditions["load_kept_up"] = kept
+
+    checks = data.get("append_checks") or []
+    conditions["ran_to_the_end"] = "met" if data["state"] == "complete" else "not met"
+    conditions["answers_right"] = (
+        "not met"
+        if any("rule" in row for row in rows) or any(c["different"] for c in checks)
+        else "met"
+    )
+
+    appends, documents = held.get("appends", {}), held.get("documents", {})
+    if data.get("answered_without_audit") or data.get("failure") == "audit":
+        read = "not met"
+    elif not record:
+        # What was read before a repair was recorded settles nothing.
+        read = "open"
+    elif (
+        not held.get("read_back_complete")
+        or appends["missing"]
+        or appends["wrong"]
+        or documents["wrong"]
+        or held.get("read_back_without_audit")
+        or held.get("read_back_audit_differs")
+    ):
+        read = "not met"
+    elif (
+        appends["unread"]
+        or documents["unread"]
+        or documents["listed"]
+        or documents["unanswered"]
+    ):
+        read = "open"
+    else:
+        read = "met"
+    conditions["read_back"] = read
+
+    # Every objective of every kind in the whole peak window.
+    if data["state"] != "complete" or any(
+        e.get("phase") == "peak" and e.get("what") != "kind" for e in missing
+    ):
+        conditions["peak_meets_objectives"] = "not met"
+    elif any(
+        e.get("what") in ("size", "duration")
+        or (e.get("phase"), e.get("what")) == ("peak", "kind")
+        for e in missing
+    ):
+        conditions["peak_meets_objectives"] = "open"
+    else:
+        conditions["peak_meets_objectives"] = "met"
+    held["conditions"] = conditions
+    held["verdict"] = "not passed" if "not met" in conditions.values() else "open"
+    held["left_to_the_script"] = list(LEFT_TO_THE_SCRIPT)
 
 
 SEARCH = "/v1.2/search"
@@ -1925,7 +2293,19 @@ def component_signals(origin, product):
 
 
 def counters(origin):
+    return counters_in(metric_lines(origin))
+
+
+def sample(origin):
+    """The counters of one Server and the name of the process that gave them,
+    both from one reply."""
     lines = metric_lines(origin)
+    named = (s for s in lines if s.startswith("munarium_process_info{"))
+    process = next((s.rsplit(" ", 1)[0] for s in named), None)
+    return counters_in(lines), process
+
+
+def counters_in(lines):
     require(any(s.startswith("munarium_build_info{") for s in lines), "metrics")
     totals = {"signals": signals("server", lines)}
     for name in (
@@ -2035,9 +2415,12 @@ def not_keyed(row):
     return None
 
 
-def check_loss(before, after):
+def check_loss(before, after, replaced=False):
+    """`replaced` says that another process answers than before, as a run with
+    a loss may have it: what the first one counted is gone, and the one in its
+    place must have counted nothing."""
     for name in ("interactions_dropped_total", "interactions_insert_failures_total"):
-        require(before[name] == after[name], "audit")
+        require(not after[name] if replaced else before[name] == after[name], "audit")
 
 
 def problem_slug(status, data, content_type):
@@ -2061,6 +2444,9 @@ class Client:
         # and what each one was.
         self.maybe = [{} for _ in credentials]
         self.named = [{} for _ in credentials]
+        # Each Server's sample of before a read back, which ends the run's
+        # ordinary counting.
+        self.last_samples = []
         self.lock = threading.Lock()
         self.checked = 0
         # Refusals before the audit record, by slug: those without a request
@@ -2223,6 +2609,8 @@ class Level:
         # Before the keys of this run's appends, so that a later run on the
         # same fixture writes other keys.
         self.mark = ""
+        # Of a run with a loss: every append and document of the windows.
+        self.wrote = None
         # Bytes of the originals that were opened and had their digest.
         self.read = 0
         # A read takes the session started about five seconds of starts before,
@@ -2395,6 +2783,13 @@ class Level:
         }
         with self.lock:
             book["begun"].add(key)
+            held = None
+            if self.wrote is not None and self.phase != "fixture":
+                held = self.wrote["appends"].setdefault(
+                    (t.rw[2], lineage),
+                    {"sent": set(), "acknowledged": {}, "before": book["top"]},
+                )
+                held["sent"].add(key)
         row = t.call(t.rw, f"/v1/versions/{lineage}/claims", body)["claim"]
         seq = row.get("seq")
         require(
@@ -2409,6 +2804,8 @@ class Level:
             require(not ordered or seq > book["top"], "history")
             book["begun"].discard(key)
             book["keys"][seq] = key
+            if held is not None:
+                held["acknowledged"][seq] = key
             bisect.insort(book["order"], seq)
             book["count"] += 1
             book["top"] = max(book["top"], seq)
@@ -2834,9 +3231,19 @@ class Level:
         self.fact(t, self.lineages[i][at], key, self.books[i][at])
 
     def document(self, t, i, n, held):
+        self.upload(t, t.cols[n % len(t.cols)])
+
+    def upload(self, t, col):
+        reply = {}
         with self.lock:
             number = next(self.numbers)
-        t.ingest(t.cols[n % len(t.cols)], number)
+            if self.wrote is not None:
+                self.wrote["documents"].append((t.rw[2], col, number, reply))
+        digest = t.ingest(col, number)
+        if self.wrote is not None:
+            # Only the reply to the upload says that it was accepted.
+            source = t.sources[t.path(col, number)][0]
+            reply.update(source_id=source, digest=digest)
 
     def lists(self, t, i, n, held):
         if n % 3 == 0:
@@ -2939,9 +3346,7 @@ class Renewal(threading.Thread):
             time.sleep(max(0, self.began + self.wait - clock()))
             held = t.bound(col)
             before = held["semantic_chunks"]
-            with self.level.lock:
-                number = next(self.level.numbers)
-            t.ingest(col, number)
+            self.level.upload(t, col)
             start = clock()
             built = t.embed(col, least=before + 10)
             require(built["index"] != held["semantic_index_id"], "vectors")
@@ -2986,7 +3391,7 @@ class Renewal(threading.Thread):
 
 
 def level_scenarios(
-    case, tenants, foreign, fixture, data, client, store=None, servers=()
+    case, tenants, foreign, fixture, data, client, store=None, servers=(), loss=None
 ):
     """The mix at the sustained rate and then at the peak, with every kind counted."""
     level = Level(case, tenants, fixture, client)
@@ -3011,13 +3416,22 @@ def level_scenarios(
     try:
         windows["stored_before"] = [stored(client, t) for t in tenants]
         states = [append_state(origin) for origin in servers]
+        if loss:
+            level.wrote = {"appends": {}, "documents": []}
+            data["loss"] = {"record": None}
         for phase in ("sustained", "peak"):
             data["stage"] = level.phase = phase
             counts, seconds = planned(case, phase)
             rate = sum(counts.values()) / seconds
             workers = min(512, max(8, 3 * math.ceil(rate)))
+            if loss:
+                # A request to a lost machine is held until its time limit of
+                # 30 seconds, and the load must not stop with it.
+                workers = min(2048, max(workers, 31 * math.ceil(rate)))
             renewal = None
             began = clock()
+            started = time.time()
+            data["phases"][phase] = {"started_utc": utc(started)}
             if phase == "sustained" and any(t.learned for t in tenants):
                 renewal = Renewal(level, seconds / 4, began, store)
                 renewal.start()
@@ -3036,12 +3450,35 @@ def level_scenarios(
                 if renewal:
                     renewal.join()
             if renewal:
-                data.setdefault("vectors", {})["renewed"] = renewal.ended(seconds)
+                try:
+                    renewed = renewal.ended(seconds)
+                except Broken:
+                    # A build that a loss ended is said and ends no run; the
+                    # level then lacks its build in the window.
+                    if not loss:
+                        raise
+                    renewed = {"failed": str(renewal.failure)[:200]}
+                    renewed["within_the_window"] = False
+                data.setdefault("vectors", {})["renewed"] = renewed
+            delays = sorted(
+                r["delay_ms"] for r in rows if r["phase"] == phase and "delay_ms" in r
+            )
             data["phases"][phase] = {
                 "seconds": elapsed,
                 "drain_seconds": drain,
                 "workers": workers,
+                "started_utc": utc(started),
+                "started_s": started,
+                "load_delay_p95_ms": p95(delays),
+                "load_delay_max_ms": delays[-1] if delays else None,
+                "every_10_s": intervals(rows, phase, seconds),
             }
+        if loss:
+            # Everything is compared after the repair has ended, or when no
+            # record of it came in time.
+            data["stage"] = "repair"
+            record, times = loss_record(loss["record"], loss["wait"])
+            data["loss"].update(record=record, times=times)
         windows["stored_after"] = [stored(client, t) for t in tenants]
         data["append_checks"] = window_checks(
             states, [append_state(origin) for origin in servers]
@@ -3078,6 +3515,11 @@ def level_scenarios(
     unrecorded, lost = level.confirm(rows)
     data["answered_without_audit"] = unrecorded
     data["lost_audit_records"] = lost
+    if loss:
+        data["stage"] = level.phase = "read back"
+        client.last_samples = [sample(origin) for origin in servers]
+        read_back(level, data["loss"])
+        data["stage"] = "audit"
     for row in rows:
         if "rule" in row:
             raise Broken(row["rule"])
@@ -3258,6 +3700,8 @@ def level_grade(case, data):
         "not_reached": missing,
         "notes": [*NOTES, *([VECTOR_NOTE] if case["vector_collections"] else [])],
     }
+    if "loss" in data:
+        loss_verdict(case, data, missing)
     return outcomes
 
 
@@ -4260,7 +4704,7 @@ def reuse(case, credentials, client, fixture, data, store):
         data["fixture"]["vectors"] = learned
     data["users_per_tenant"] = user_counts(case)
     for t, size, queries in zip(tenants, data["users_per_tenant"], asked):
-        t.provider(f"http://127.0.0.1:{fixture.server_port}")
+        t.provider(endpoint(fixture))
         # The tokens of the users are issued when the run opens.
         t.readers = [(None, f"{t.cols[0]}u{n}", t.rw[2]) for n in range(size)]
         actor = t.reader(t.readers[0][1], 3600)
@@ -4395,7 +4839,7 @@ def setup(case, credentials, client, fixture, data):
         if plan:
             tenant.learned = [cols[j] for j in plan.learned_of(i)]
         data["settings"].append(installed(case, client, tenant))
-        tenant.configure(f"http://127.0.0.1:{fixture.server_port}")
+        tenant.configure(endpoint(fixture))
         tenants.append(tenant)
 
     start = clock()
@@ -4569,7 +5013,7 @@ def execute(
     ops = ops_targets(args)
     if case.get("name") in LEVELS:
         one_each(case, ops)
-    first = [counters(origin) for origin in ops]
+    first = [sample(origin) for origin in ops]
     data.update(
         server_sha256=args.server_sha256,
         cache=args.cache,
@@ -4581,11 +5025,12 @@ def execute(
         server_version=client.call((creds[0]["rw"], "capacity", 0), "/version")[
             "version"
         ],
-        counters_before=added(first),
+        counters_before=added([counts for counts, _ in first]),
         stage="setup",
     )
     port = getattr(args, "stand_in_port", None) or 0
-    with contextlib.closing(client), stand_in(("127.0.0.1", port)) as fixture:
+    host = getattr(args, "stand_in_host", None) or "127.0.0.1"
+    with contextlib.closing(client), stand_in((host, port)) as fixture:
         tenants = (prepare or setup)(case, creds, client, fixture, data)
         foreign = (creds[1]["rw"], data["prefix"] + "-other", 1)
         if scenario:
@@ -4596,12 +5041,14 @@ def execute(
         for i, pair in enumerate(creds):
             client.drain((pair["mgmt"], "observer", i))
         data["audited"] = client.checked
-        last = [counters(origin) for origin in ops]
-        data["counters_after"] = added(last)
+        # A run with a loss took them before its read back.
+        last = client.last_samples or [sample(origin) for origin in ops]
+        data["counters_after"] = added([counts for counts, _ in last])
         # Server by Server: a loss on one must not be hidden by another that
         # was restarted and counts from nothing again.
-        for before, after in zip(first, last):
-            check_loss(before, after)
+        for (before, was), (after, now) in zip(first, last):
+            # Only a run with a loss may find another process in its place.
+            check_loss(before, after, replaced=bool(case.get("loss")) and was != now)
         if extra:
             extra(client, tenants, fixture)
             data["audited"] = client.checked
@@ -4618,7 +5065,15 @@ def level_execute(case, args, data):
         prefix = getattr(args, "tenant_prefix", None)
         for i, tenant in enumerate(tenants):
             tenant.name = prefix and f"{prefix}{i}"
-        level_scenarios(case, tenants, *rest, store=store, servers=ops_targets(args))
+        record = getattr(args, "loss_record", None)
+        level_scenarios(
+            case,
+            tenants,
+            *rest,
+            store=store,
+            servers=ops_targets(args),
+            loss=record and {"record": record, "wait": args.loss_wait},
+        )
 
     def prepare(*parts):
         if store and store.saved:
@@ -4629,8 +5084,19 @@ def level_execute(case, args, data):
     # refused before the first request.
     if store and store.saved and store.saved["vectors"]:
         port = getattr(args, "stand_in_port", None)
-        require(store.saved["vectors"]["endpoint"] == f"http://127.0.0.1:{port}", MOVED)
-    execute(case, args, data, scenario=named, prepare=prepare)
+        host = getattr(args, "stand_in_host", None) or "127.0.0.1"
+        require(store.saved["vectors"]["endpoint"] == f"http://{host}:{port}", MOVED)
+    progress = getattr(args, "progress", None)
+    watcher = Progress(progress, data) if progress else None
+    if watcher:
+        watcher.start()
+    try:
+        execute(case, args, data, scenario=named, prepare=prepare)
+    finally:
+        if watcher:
+            watcher.stop.set()
+            watcher.join()
+            watcher.write()
 
 
 def main():
@@ -4682,6 +5148,37 @@ def main():
         "belong to the address of their source, so a fixture with them is used "
         "again only at the port of the run that built it",
     )
+    parser.add_argument(
+        "--stand-in-host",
+        help="level cases: the address of this machine that the stand-in listens "
+        "at and that every Server reaches it by; loopback without it",
+    )
+    parser.add_argument(
+        "--servers",
+        type=int,
+        help="level cases: the Servers that the level itself runs, each with one "
+        "--ops; a variant servers-N names its own",
+    )
+    parser.add_argument(
+        "--progress",
+        type=Path,
+        help="level cases: file that says every ten seconds where the run is",
+    )
+    parser.add_argument(
+        "--loss-record",
+        type=Path,
+        help="level cases: a run with a loss. After the windows the runner waits "
+        "for this file, which says in UTC when the machine was lost, when it "
+        "returned and when the repair ended (lost_utc, returned_utc, "
+        "repaired_utc), reads back what the windows wrote and says what the "
+        "run shows of the loss",
+    )
+    parser.add_argument(
+        "--loss-wait",
+        type=int,
+        default=7200,
+        help="level cases: seconds that the runner waits for the loss record",
+    )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
@@ -4708,9 +5205,10 @@ def main():
     shape = (args.divide, args.seconds, args.peak_seconds, args.variant)
     shape += (args.tenant_prefix, args.fixture)
     shape += (args.document_kb, args.turn_collections, args.stand_in_port)
+    shape += (args.stand_in_host, args.servers, args.progress, args.loss_record)
     if args.stand_in_port is not None and not 0 < args.stand_in_port < 65536:
         parser.error("invalid port")
-    if args.name in NAMES and (shape != (1, *[None] * 8) or args.generators != 1):
+    if args.name in NAMES and (shape != (1, *[None] * 12) or args.generators != 1):
         parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:
@@ -4724,6 +5222,14 @@ def main():
                 turn_collections=args.turn_collections,
                 generators=args.generators,
             )
+            if args.servers is not None:
+                variant = args.variant or ""
+                if not 1 <= args.servers <= 16 or variant.startswith("servers-"):
+                    parser.error("invalid number of Servers")
+                if args.servers > 1:
+                    case["servers"] = args.servers
+            if args.loss_record:
+                case["loss"] = True
             return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)
     except (ValueError, OSError):
