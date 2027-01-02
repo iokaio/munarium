@@ -90,9 +90,10 @@ gives the calculations.
   and holds no index. A search Server holds every part of every index on its
   own disk and answers only the serving Servers; each of the two must carry
   the peak alone. Below large one Server does both.
-- **Not yet together.** In this source tree a Server that reaches the primary
-  through a pooler reads nothing from a standby; see the row on reads in the
-  table below.
+- **Standbys behind the pooler.** A Server that reaches the primary through a
+  pooler reads from a standby when it also has the
+  [direct address of that primary](../guides/replica-reads.md#with-a-primary-transaction-pooler).
+  Fact reads have been tried this way, word search candidates not yet.
 - **A failure** of one search Server: the other carries all searches. Of the
   primary: as medium, and with the synchronous standby no acknowledged record
   is lost.
@@ -124,32 +125,35 @@ its peak over all lineages. The rate is not measured.
 ## The work and its state
 
 **Implemented** means: in this source tree, and not measured at the size of
-the level. **In work** means: designed or being built for 1.7.0, and not in
-this source tree. Each row names the lowest level that needs it.
+the level. **In work** means: designed or being built for 1.7.0, and not, or
+not completely, in this source tree; the row says which part is there. Each row names the lowest level that needs it. Implemented
+work has focused tests in this tree unless its row says otherwise. None of it
+is measured at the size of its level, and one complete test run over all of it
+together is still to come.
 
 | What limited 1.6 | What 1.7.0 does | Needed from | State |
 |---|---|---|---|
 | A fact read and an append read the whole lineage; an append held its lock for several exchanges with the database | The write of an append under the lineage lock is one database call, and every write to a lineage gets a number above all earlier ones. A fact read with a limit reads only its rows once the [stored claims are checked](../guides/server-1.7.md#check-that-stored-claims-can-be-read). The checks of an append can read by key (`MUNARIUM_GATE_READS`, default `full`); a version with chronology rules always reads all claims | medium | Implemented, with the prerequisites in [append checks on large versions](../api/rest.md#append-checks-on-large-versions). Reading by key becomes the default only after a comparison with the full read at size |
 | The request quota took a database round trip for every few requests and a policy read for every request | Refill in one call, larger blocks for large limits, the token read once | large | Implemented |
 | Every request committed its own audit record | Records that wait together share a commit; a request is recorded before it is answered | all | Implemented |
-| Audit records, turns and unused index parts were never deleted | Audit and turns in time ranges with the deployer's retention and holds; audit bodies in the object store | large | In work. See [growth](moving.md#growth) |
-| An index version was one file, opened whole by every Server and rebuilt whole | Indexes in sealed parts, with learned vectors and document filters; open indexes bounded by bytes; local files reused after a restart; searches admitted only when the required index versions are open | large | Implemented. Rewriting only the rows of changed documents: in work |
-| Every Server held every index | Serving Servers and search Servers as two roles of one image | large | In work |
-| One set of search Servers holds the whole index | Parts divided over groups of search Servers | extra large | In work |
-| Passages of very large collections stay in PostgreSQL | Passages outside PostgreSQL for very large collections | extra large | In work |
-| Search and data reads all ran on the primary | The decisions of a request are read together; sessions are read in pages. A Server with a direct connection to the primary can read eligible [word search candidates from a physical standby](../guides/replica-reads.md) | large | Implemented for a direct primary only: through a pooler every read stays on the primary. More kinds of read from replicas, and replicas together with a pooler: in work |
+| Audit records, turns and unused index parts were never deleted | Audit and turns in time ranges with the deployer's retention and holds; audit bodies in the object store | large | Implemented. Audit records and [session turns](../guides/server-1.7.md#session-turns-in-ranges) are kept in ranges of time, which a retention removes as a whole unless they are held; audit bodies can go to an object store. The retentions are unset by default. Missing: removal of index parts that no version names. See [growth](moving.md#growth) |
+| An index version was one file, opened whole by every Server and rebuilt whole | Indexes in sealed parts, with learned vectors and document filters; open indexes bounded by bytes; local files reused after a restart; searches admitted only when the required index versions are open | large | Implemented. A new version of a large collection can also write only the passages of [changed documents](../guides/datastore.md#changed-passages-in-postgresql) |
+| Every Server held every index | Serving Servers and search Servers as two roles of one image | large | Implemented. See [search Servers](../ops/search-servers.md) |
+| One set of search Servers holds the whole index | Parts divided over groups of search Servers | extra large | Implemented. See [search Servers](../ops/search-servers.md) |
+| Passages of very large collections stay in PostgreSQL | Passages outside PostgreSQL for very large collections | extra large | Implemented for direct builds, of word search and of learned vectors, and off by default, under the conditions of [passages only in the parts of an index](../guides/datastore.md#passages-only-in-the-parts-of-an-index) |
+| Search and data reads all ran on the primary | The decisions of a request are read together; sessions are read in pages. A Server can read eligible [word search candidates from a physical standby](../guides/replica-reads.md) | large | Implemented: eligible word search candidates and direct fact reads can come from a physical standby. With a transaction pooler on the primary, Server also needs a [direct address of the same fenced writer](../guides/replica-reads.md#with-a-primary-transaction-pooler); the standby can have a pooler of its own. Vector search, session reads, append checks, snapshots and decisions stay on the primary |
 | Connections to PostgreSQL grew with the Servers | [PgBouncer in transaction mode](../ops/connection-pooler.md); pool, request slots and memory sized together | large | Implemented. Through a pooler Server cannot check that all planned Servers fit the database; the deployer budgets the pooler |
 | Code Mode, new in 1.7, needs workers that many Servers can share | A shared queue in PostgreSQL, workers that pull from it and scale with demand | medium | Implemented. See [Code Mode](../ops/code-mode.md) |
 | Expired tokens, receipts and application history were never cleaned | Retention and a paced cleanup | large | Implemented |
-| Lens embedded and scored one text at a time | Compatible inputs of one request are grouped where the FP16 graph passes its check at startup, which needs a graphics processor; otherwise Lens keeps one row for each call. Capacity is reserved for small requests, and the queue is bounded. On processors Lens scales by several copies | large | Implemented |
-| Originals on a private disk bind an installation to one Server | Moving the originals to an object store while serving | medium, when leaving a private disk | A rehearsal copy is implemented; the live move is in work |
-| The fingerprint of a collection is one value of at most 1 GB | A stream form | extra large | In work |
-| Audit shares the primary with everything else | Audit in a database of its own | extra large | In work |
-| One zone | Spread over zones, standby in a second zone, object store over three | extra large | In work |
+| Lens embedded and scored one text at a time | Compatible inputs of one request are grouped where the FP16 graph passes its check at startup, which needs a graphics processor; otherwise Lens keeps one row for each call. Where the stage that embeds with a retrieval model has at least two execution slots, capacity is reserved for small requests; the queue is bounded. On processors Lens scales by several copies | large | Implemented |
+| Originals on a private disk bind an installation to one Server | Moving the originals to an object store while serving | medium, when leaving a private disk | Implemented: [originals move while Server serves reads](../guides/source-stores.md#move-originals-while-serving-reads), with the limits stated there; no move starts by itself, and none while a Server reports a cloud index |
+| The fingerprint of a collection is one value of at most 1 GB | A stream form | extra large | Implemented for the fingerprint that the collection vocabulary compares |
+| Audit shares the primary with everything else | Audit in a database of its own | extra large | In work. The tree holds the storage side of a paired audit database; no setting of Server turns it on |
+| One zone | Spread over zones, standby in a second zone, object store over three | extra large | Implemented in the Helm chart and off by default ([losing a zone](../../deploy/helm/munarium/README.md#losing-a-zone)); not tested with a zone lost |
 | All claims of an installation are in one table, and the id of a claim says nothing about where it is stored | Claims in partitions by a bucket that the ids of new claims carry. Claims written by 1.6 keep their ids and stay in a partition of their own; no id is rewritten | extra large | Implemented, not measured at this size. [Choose the number of parts](../guides/server-1.7.md#claims-in-parts) before the upgrade |
-| A routine cleanup could remove objects that a restored database still names; restore times by size are unknown | A cleanup by Server removes an object only after the [recovery window](../ops/backup-restore.md#recovery-window), with the limits named there; a restore procedure with times measured by size | large | The recovery window is implemented; the timed procedure is in work |
-| Data formats of 1.6 | Migration of every changed format, for each level | all | In work. The steps known today are in the [upgrade guide](../guides/server-1.7.md) |
-| The load tool covered small workloads only | [Level cases](../guides/measuring-performance.md#run-a-level-case) with variants and a reusable fixture, one run at a time | all | Implemented for one sending process and an installation configured with one Server. In work: several sending processes and machines, the number of Servers of the level, and a receipt that can show a level. See [the level tests](tests.md#what-the-runner-does-today) |
+| A routine cleanup could remove objects that a restored database still names; restore times by size are unknown | A cleanup by Server removes an object only after the [recovery window](../ops/backup-restore.md#recovery-window), with the limits named there; a restore procedure with times measured by size | large | Implemented: the recovery window and a [timed restore rehearsal](../ops/backup-restore.md#rehearse-a-restore) on a disposable installation. Missing: restore times at large and extra large |
+| Data formats of 1.6 | Migration of every changed format, for each level | all | In work. The [upgrade guide](../guides/server-1.7.md) has the steps known today, the preparation that runs beside the service and a local timing of some migrations. Missing: a rehearsal for each level on a filled installation |
+| The load tool covered small workloads only | [Level cases](../guides/measuring-performance.md#run-a-level-case) with variants and a reusable fixture, one run at a time | all | Implemented: level cases, variants, reusable fixtures, several local writing processes for a fixture, a check of the configured number of Servers in the Server-count runs, and receipts that name what a run did not show. In work: requests from several processes and machines, proof of which Servers took part, and a complete proof of a level. See [the level tests](tests.md#what-the-runner-does-today) |
 
 Two further changes were assessed and are not part of 1.7.0: less queue work
 on the database that owns Code Mode, and the ledger of one tenant over
@@ -187,6 +191,8 @@ replica or a cache answered, the ledger is never trimmed, and no lineage is
 ever split.
 
 ## Relation to other pages
+
+The [design paper for review, dated 1 January 2027](Scaling-Munarium-Server-1.7.docx), is a Word document; its Appendix A lists the unfinished work.
 
 The [scaling roadmap](../../../docs/roadmap/scaling.md) reviews 1.6 and
 proposes work across Server, Matrix and Lens; where it and these pages

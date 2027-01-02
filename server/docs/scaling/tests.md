@@ -57,8 +57,9 @@ level case; [Run a level case](../guides/measuring-performance.md#run-a-level-ca
 has the commands and the receipt. One invocation is one run: the mix, or one
 run of one variant.
 
-- **It does:** build the fixture or use a built one from its file, offer the
-  mix in both windows, look up the audit record of every request it counts,
+- **It does:** build the fixture, with several local writing processes if
+  asked, or use a built one from its file; spread the collections over the
+  tenants by the shares of the level; offer the mix in both windows, look up the audit record of every request it counts,
   download originals and compare their digests, start Code Mode runs, and
   write a receipt that names everything the run did not show.
 - **It only records what the person declares:** the request quota on or off
@@ -67,8 +68,7 @@ run of one variant.
 - **It does not yet:** send from several processes or machines, which the
   rates of large and extra large need; run the mix against an installation
   configured with more than one Server, except in the Server-count runs;
-  spread the collections over the tenants as the load is spread; check that
-  the installation is configured as its level requires; or put the receipts
+  check that the installation is configured as its level requires; or put the receipts
   of a series together. Every receipt today also names limits of the
   fixture that hold in any run, so **no receipt can show a level yet**. All
   of this is in work.

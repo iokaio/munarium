@@ -44,9 +44,10 @@ Every protected request needs the PostgreSQL primary for its access decision
 and its audit record. Rights, denial and retention of the actual result are
 read on the primary again before protected content is released, so a replica
 never decides what a caller may read. Replicas add capacity for data and
-none for decisions. In this source tree only eligible word search candidates
-can come from a standby, and only when the Servers connect to the primary
-directly ([replica reads](../guides/replica-reads.md)).
+none for decisions. In this source tree eligible word search candidates and
+direct fact reads can come from a standby; behind a pooler a Server also
+needs the direct address of the primary
+([replica reads](../guides/replica-reads.md)).
 
 What reaches the primary at extra large, 3,000 requests a second, before
 audit has a database of its own (c):
@@ -87,8 +88,10 @@ memory together. With a direct connection to the primary it also reports
 whether all planned Servers fit the database
 ([pool math](../ops/clustering.md#pool-math)). Through
 [PgBouncer](../ops/connection-pooler.md) it cannot know that: budget the
-pooler by the rule on its page. A Server behind a pooler reads nothing from
-a standby in this source tree.
+pooler by the rule on its page. A Server behind a pooler reads from a
+standby when it has the
+[direct address of the primary](../guides/replica-reads.md#with-a-primary-transaction-pooler);
+budget the standby's connections separately.
 
 ## Code Mode workers
 
@@ -135,3 +138,23 @@ times the seconds that one call takes.
 
 What the database and the object store gain each day, and what may be
 deleted, is in [growth](moving.md#growth).
+
+What rows take in PostgreSQL (m): table, indexes and large values after a
+vacuum, in one trial with documents of 4,000 bytes and about 500,000
+passages, of which one collection of 100,000 had learned vectors of 768
+numbers, built twice; without long use.
+
+| One of | Takes |
+|---|---|
+| Passage in one index version | 3.9 KB |
+| Learned vector | 4.4 KB |
+| Passage in one version of a learned-vector index, which holds its own copy of the passage and the vector | about 8.3 KB |
+| Fact | 1.6 KB, and 0.6 KB for an idempotency record that expires |
+| Audit record | 2.9 KB |
+
+In this layout and with vectors of 768 numbers, every further version of a
+learned-vector index takes about that much a passage again until the earlier
+one is deleted; other vector widths and passage sizes take other amounts. An
+index whose passages are
+[only in its parts](../guides/datastore.md#passages-only-in-the-parts-of-an-index)
+does not hold them in PostgreSQL.

@@ -28,19 +28,21 @@ audit records a day, and three tenths for originals (c).
 **What may be deleted.** In 1.6 nothing removes audit records, turns or
 index parts that no version names. For 1.7.0:
 
-- **Audit in time ranges** (in work). The deployer sets a retention; a whole
+- **Audit in time ranges** (implemented, not measured at size). The deployer sets a retention; a whole
   range is exported and then dropped; a hold stops the drop. Unset means
   keep.
-- **Audit bodies in the object store** (in work), as a setting from large
+- **Audit bodies in the object store** (implemented, not measured at
+  size), as a setting from large
   on. The row keeps digest, length and reference. It needs an object store
   with its own interface; a shared directory is not enough, because the
   bodies of a dropped range are removed by their prefix.
-- **Turns in ranges by the start time of their session** (in work). A range
+- **Turns in ranges by the start time of their session** (implemented, not
+  measured at size). A range
   whose sessions have ended, are past retention and carry no hold is
   removed. One hold or one long session keeps its whole range: choose ranges
   of a day where holds are expected, so that a hold keeps a day and not a
   month. Copying the few sessions that must stay out of an old range, so
-  that the range can go, is part of the same work.
+  that the range can go, is not built.
 - **Index parts that no list names** (in work), after every pin, hold and
   running read.
 - **Expired tokens, receipts and application history** (implemented).
@@ -96,7 +98,8 @@ Servers. Searches, questions and reads go on during the pause; a lone Server
 has its normal gap while it restarts. The copy for a rehearsal is
 implemented
 ([source stores](../guides/source-stores.md#rehearse-a-copy-to-object-storage));
-the live move is in work. With trustworthy receipts of the copy, the pause
+a [live move](../guides/source-stores.md#move-originals-while-serving-reads)
+is implemented too, with the limits stated there. With trustworthy receipts of the copy, the pause
 is estimated at about 11 minutes for a million objects and three Servers
 (a), plus the time for running uploads to end and for any copy still due.
 The old copy stays at least for the recovery window. A change of the
@@ -107,8 +110,9 @@ reads and writes for seconds to a few minutes (a).
 **Medium to large.** Indexes in parts are built in the background, compared
 with the search in PostgreSQL and switched collection by collection
 ([Datastore guide](../guides/datastore.md)). The pooler is a setting; with
-it, reads from a standby are not available in this source tree
-([sizing](sizing.md#serving-servers-and-connections)). Search Servers are
+it, reads from a standby also need the direct address of the primary
+([replica reads](../guides/replica-reads.md#with-a-primary-transaction-pooler)).
+Search Servers are
 added before the switch to two roles. As designed, a new index version
 becomes active only when at least one search Server is live and every live
 one has opened its parts; with none live, nothing is activated, and with
