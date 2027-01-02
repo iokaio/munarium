@@ -457,7 +457,7 @@ async fn every_source_column_has_an_explicit_decision() {
         (
             "interactions",
             "tenant_id id created_at plane status latency_ms route_template method",
-            "uid session_id request_id runbook_ref collection_ids token_jti request response instance_id application_id grant_subject",
+            "uid session_id request_id runbook_ref collection_ids token_jti request response instance_id application_id grant_subject body_links audit_generation",
         ),
         (
             "console_actions",
