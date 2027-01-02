@@ -11,9 +11,13 @@ fn empty_root(root: &Path) -> Result<bool> {
     const ISSUE: &str = "cannot check file store";
     let mut directories = vec![root.to_path_buf()];
     while let Some(path) = directories.pop() {
-        for item in std::fs::read_dir(path).map_err(|_| ISSUE)? {
-            let item = item.map_err(|_| ISSUE)?;
-            if !item.file_type().map_err(|_| ISSUE)?.is_dir() {
+        let inaccessible = |error: std::io::Error| {
+            eprintln!("cannot inspect {path:?} ({error}). Give the verification account read and traversal access to that directory and repeat retirement.");
+            ISSUE
+        };
+        for item in std::fs::read_dir(&path).map_err(inaccessible)? {
+            let item = item.map_err(inaccessible)?;
+            if !item.file_type().map_err(inaccessible)?.is_dir() {
                 return Ok(false);
             }
             directories.push(item.path())

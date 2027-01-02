@@ -1436,14 +1436,17 @@
         "marker": "uuid",
         "initialized": "boolean",
         "phase": "text",
-        "updated_at": "timestamptz"
+        "updated_at": "timestamptz",
+        "restored_store": "text",
+        "restored_marker": "text"
       },
       "content": "Store identity hashes, installation marker and operator verification phase.",
       "json_content": {},
       "owner": "Storage operator and tenant retention owner.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0155_original_moves.sql"
+        "src/munarium-store-pg/migrations/0155_original_moves.sql",
+        "src/munarium-store-pg/migrations/0171_original_restore.sql"
       ]
     },
     "original_move_locations": {
@@ -4796,7 +4799,8 @@
         "singleton": "boolean",
         "pause_id": "uuid",
         "tracking_id": "uuid",
-        "active_store": "text"
+        "active_store": "text",
+        "restore_owner": "uuid"
       },
       "content": "Current operator pause identifier for original and evidence writes.",
       "json_content": {},
@@ -4805,7 +4809,8 @@
       "origins": [
         "src/munarium-store-pg/migrations/0163_original_writers.sql",
         "src/munarium-store-pg/migrations/0165_original_tracking.sql",
-        "src/munarium-store-pg/migrations/0166_original_switch.sql"
+        "src/munarium-store-pg/migrations/0166_original_switch.sql",
+        "src/munarium-store-pg/migrations/0171_original_restore.sql"
       ]
     },
     "original_writers": {
@@ -4850,6 +4855,25 @@
       "policy": "evidence",
       "origins": [
         "src/munarium-store-pg/migrations/0166_original_switch.sql"
+      ]
+    },
+    "original_restore_records": {
+      "columns": {
+        "move_id": "uuid",
+        "tenant_id": "text",
+        "kind": "text",
+        "object_id": "text",
+        "reason": "text",
+        "declared_by": "text",
+        "declared_at": "timestamptz",
+        "resolved_at": "timestamptz"
+      },
+      "content": "Operator declarations of holds, losses and authorized erasures during recovery. Retain the actor and database time for audit.",
+      "json_content": {},
+      "owner": "Storage operator and tenant retention owner.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0171_original_restore.sql"
       ]
     },
     "original_switches": {

@@ -259,6 +259,21 @@ impl Pin {
     ) -> Result<Response, ApiError> {
         let tenant = access.tenant_id.as_str();
         let (before, source) = self.authorize(state, access, resolved).await?;
+        if let Some(pool) = state.pg_pool() {
+            if munarium_store_pg::original_restore::unavailable(
+                pool,
+                tenant,
+                "source",
+                &self.source,
+            )
+            .await?
+            .is_some()
+            {
+                let mut error = CustomError::evidence_expired("");
+                error.detail = "The operator reported this original lost during recovery.".into();
+                return Err(ApiError::Custom(error));
+            }
+        }
         let len = source.bytes_len;
         let mut ranges = headers.get_all("range").iter();
         let range = match (ranges.next(), self.query.range.as_deref()) {

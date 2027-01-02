@@ -280,10 +280,8 @@ store's client settings. Move that index to independent storage first.
 This release blocks live moves while a Server reports a cloud index.
 
 A restored catalog still checks the recorded store identity. Preserve
-the absolute directory name or the account, container or bucket, region,
-endpoint and move marker when restoring. A replicated store at a different
-address requires a separate recovery procedure. The Server refuses that
-change even when the bytes match.
+the store address and move marker or follow
+[Restoring to another store](#restoring-to-another-store).
 
 The following example allows two concurrent objects, a 512 MiB
 payload budget and 50 MiB per second. Replace the example seven-day
@@ -431,6 +429,86 @@ closed entries. For lists, resubmit only unresolved entries.
 Ordinary cleanup handles the live copy after the last inactive
 obligation closes. A refused DELETE inside the retention period still
 requires another authorized request.
+
+## Restoring to another store
+
+After a live move or rollback the catalog remembers the store address.
+For an unchanged address keep the original marker and skip the rebind.
+To change a file root, region, account, endpoint, bucket or container,
+restore to an isolated store of the same backend type. For PostgreSQL
+the identity travels with the database. Use a live move to change types.
+
+1. Stop and fence every Server and operator job, including older versions.
+   Restore the catalog. Follow the [recovery epoch procedure](../ops/backup-restore.md)
+   through `munarium-server recovery-epoch advance "$LAST_WITNESS"` and
+   set the new witness on each replica. Keep Servers stopped until the
+   address is checked. Confirm stopped replicas and resolve any incomplete
+   move before changing the address.
+2. Restore the originals and evidence, including staged uploads and the
+   exact `munarium-original-move` marker if present. Keep both stores
+   isolated from writes. Configure the normal source settings for the
+   restored store. Use a fresh UUID for `restore_id`.
+3. Choose a positive number of parallel reads for the store. Use the
+   following sequence with a fresh report directory. Wait for zero writers.
+   The restore processes holds first and then checks declarations of
+   missing bytes. Omit either file option when that list is empty.
+
+   ```sh
+   munarium-server originals pause --move "$restore_id" --older-writers-fenced yes
+   munarium-server originals status
+   munarium-server originals restore --move "$restore_id" --parallelism 16 \
+     --declared-by "$operator" --holds holds.tsv --exceptions missing.tsv
+   munarium-server object-check --mode presence --report "$report_directory"
+   ```
+
+4. Check the report for originals, sealed evidence and search artifacts.
+   Investigate any unexpected loss or object that could not be checked.
+   Configure every replica with the verified address. Keep traffic isolated.
+   Resume with `munarium-server originals resume --move "$restore_id"`.
+   Start one isolated Server and replay the rest of the exported journal,
+   including denials. Only then admit users and start the other replicas.
+
+Supply UTF-8 files with tab-separated fields, one object per line without
+a header. The holds file takes tenant, `source` or `evidence`, and ID.
+Include any holds placed since the backup. The exceptions file takes the
+same three fields plus a reason. Use `erased` only for lawful removal after
+the backup. It records a permanent source denial or an authorized evidence
+deletion for ordinary cleanup. A hold prevents this. Use `lost` for
+irrecoverable loss, even on hold. The record remains in the catalog.
+Reads report the loss and `originals status` counts unresolved losses.
+A new upload to that source path, a denial without a hold, completed evidence
+purge or a later verified restore settles the loss. Its former location
+stays recorded for cleanup. Both lists
+record the stated operator name and database time. A declaration of loss
+or erasure fails if bytes are present. No list deletes bytes.
+
+Review each reported missing object before using its ID in a declaration.
+Unheld committed evidence past expiry can be absent. The report counts
+these objects. Enable periodic cleanup or repeat the authorized DELETE
+to finish removal. A build that needs a lost original stops. A missing denied original
+is reported and stays denied. On hold it requires a recorded copy elsewhere
+or an explicit loss declaration. An unused grant may have no staged upload.
+
+The restore command checks the marker, listing, lengths and SHA-256
+digests. It reports missing, different and unexpected objects. It deletes
+nothing. A failed comparison leaves the recorded address unchanged.
+Correct the listed objects and repeat the command with the same pause ID.
+If the process stops, registration stays blocked. Repeat the command to
+take over the fence. Once metadata updates have begun, finish with the
+same destination. Registration reopens after the new address and database
+time are recorded together.
+
+Earlier copies retain their cleanup obligations. Every restored object
+adds both the former and restored locations under the restore ID. Permanent
+loss closes nothing by itself. Use the explicit loss declaration at
+retirement. To return to the first region, restore its bytes and marker
+and repeat the full comparison under a fresh pause. If its outstanding
+copies belong to a different set of objects, retire them first or use
+a fresh container.
+
+If whole-store retirement cannot read a directory such as `lost+found`,
+the final check names it. Grant the verification account read and traversal
+access there and repeat the check. Closed entries stay closed.
 
 ## Deleting data
 

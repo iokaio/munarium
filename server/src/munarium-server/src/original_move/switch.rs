@@ -146,7 +146,7 @@ impl Destination {
     }
 }
 
-fn open(config: &Config, pool: &PgPool) -> Result<Destination> {
+pub(super) fn open(config: &Config, pool: &PgPool) -> Result<Destination> {
     match config {
         Config::Pg => Ok(Destination::Pg(PgSourceStore::new(pool.clone()))),
         Config::Mem => Err("memory storage cannot move"),
@@ -410,6 +410,10 @@ impl Movement<'_> {
 }
 
 pub(super) async fn status(pool: &PgPool) -> Result<()> {
+    println!(
+        "unresolved_losses={}",
+        munarium_store_pg::original_restore::losses(pool).await?
+    );
     if let Some(v) = db::cleanup::report(pool).await? {
         println!("phase={} denied_skipped={} denied_held={} expired_copied={} held={} open_purge_requests={}",
             v.phase,v.denied,v.denied_held,v.expired_copied,v.held,v.requests);

@@ -122,7 +122,9 @@ reopening traffic, do the following.
    Check for exit 0 and retain the new pair outside the database. On
    failure or lost output, inspect the stored pair again before retrying.
 3. Set `MUNARIUM_RECOVERY_WITNESS` to the new pair on every replica.
-   Restart and verify the UUID, new epoch and `current` continuity.
+   If the originals have a different address, first
+   [bind the restored catalog to its store](../guides/source-stores.md#restoring-to-another-store).
+   Then restart and verify the UUID, new epoch and `current` continuity.
    Complete the other restore gates below before cutover.
 
 For a **separate installation made from a copy**, run

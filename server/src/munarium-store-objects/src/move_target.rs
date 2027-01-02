@@ -64,6 +64,14 @@ impl ObjectSourceStore {
         Ok(true)
     }
 
+    pub async fn has_move_marker(&self) -> Result<bool> {
+        match self.store.head(&ObjectPath::from(MARKER)).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
     /// Create exclusively. A retry after an uncertain PUT reads the marker.
     pub async fn check_move_target(&self, marker: &str, initialize: bool) -> Result<()> {
         let path = ObjectPath::from(MARKER);

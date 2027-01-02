@@ -547,6 +547,27 @@ async fn authorize_read(
         }
         return Err(error);
     }
+    if let Some(pool) = state.pg_pool() {
+        if let Some(reason) = munarium_store_pg::original_restore::unavailable(
+            pool,
+            &audit.tenant,
+            "evidence",
+            &audit.evidence_id,
+        )
+        .await?
+        {
+            audit.outcome = "expired".into();
+            evidence.record_access(audit).await?;
+            let mut error = CustomError::evidence_expired(&audit.evidence_id);
+            error.detail = if reason == "lost" {
+                "The operator reported this evidence lost during recovery."
+            } else {
+                "This evidence was erased after the recovery point."
+            }
+            .into();
+            return Err(ApiError::Custom(error));
+        }
+    }
     audit.outcome = "ok".into();
     Ok(artifact)
 }

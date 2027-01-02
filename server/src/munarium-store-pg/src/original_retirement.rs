@@ -91,11 +91,11 @@ impl Retirement {
             WHERE s.move_id=$1 AND s.closed_at IS NOT NULL
             AND (NOT $4 OR NOT EXISTS(
               SELECT FROM original_switches other JOIN original_moves om USING(move_id)
-              WHERE (om.source_identity=$3 OR (CASE WHEN other.target_backend='pg' THEN 'pg' ELSE om.target_identity END)=$3)
+              WHERE (om.source_identity=$3 OR (CASE WHEN other.target_backend='pg' THEN 'pg' ELSE coalesce(om.restored_store,om.target_identity) END)=$3)
                 AND (other.release_observed_at IS NULL OR
                     extract(epoch FROM clock_timestamp()-other.release_observed_at)<greatest(other.recovery_seconds::double precision,$5::double precision))))
             AND (($2='source' AND m.source_identity=$3) OR
-                ($2='target' AND CASE WHEN s.target_backend='pg' THEN 'pg' ELSE m.target_identity END=$3))")
+                ($2='target' AND CASE WHEN s.target_backend='pg' THEN 'pg' ELSE coalesce(m.restored_store,m.target_identity) END=$3))")
             .bind(self.id).bind(&self.location).bind(&self.inactive).bind(self.whole).bind(self.minimum_seconds)
             .fetch_optional(&mut *tx).await.map_err(|_|DB)?;
         if ok.is_none() {
@@ -244,7 +244,7 @@ impl Retirement {
                 "SELECT FROM original_move_locations l JOIN original_moves m USING(move_id)
               WHERE l.tenant_id=$1 AND l.kind='source' AND l.object_id=$2 AND l.retired_at IS NULL
                 AND l.ordinary_cleanup_at IS NULL AND
-                CASE WHEN l.location='source' THEN m.source_identity ELSE m.target_identity END=$3",
+                CASE WHEN l.location='source' THEN m.source_identity ELSE coalesce(m.restored_store,m.target_identity) END=$3",
             )
             .bind(t)
             .bind(id)
@@ -302,7 +302,7 @@ impl Retirement {
         // can ordinary cleanup again be the sole authority for this path.
         sqlx::query("WITH outstanding AS (
               SELECT l.move_id,l.location,CASE WHEN l.location='source' THEN m.source_identity
-                WHEN s.target_backend='pg' THEN 'pg' ELSE m.target_identity END AS physical
+                WHEN s.target_backend='pg' THEN 'pg' ELSE coalesce(m.restored_store,m.target_identity) END AS physical
               FROM original_move_locations l JOIN original_moves m USING(move_id)
                 LEFT JOIN original_switches s USING(move_id)
               WHERE l.tenant_id=$1 AND l.kind=$2 AND l.object_id=$3 AND l.retired_at IS NULL

@@ -450,23 +450,31 @@ impl EvidenceStore for PgEvidenceStore {
     // -- retention ---------------------------------------------------------
 
     async fn purge_due(&self, now: &str, limit: usize) -> Result<Vec<EvidenceArtifact>> {
-        // The predicate matches the partial index `evidence_artifacts_due`
-        // exactly, so this scan stays cheap as the table grows. NULL
-        // `expires_at` is excluded by the comparison itself: an artifact
-        // nobody gave a lifetime to is kept, never guessed at.
+        // Bound both candidate sets before combining them. Only declared
+        // erasures can be due before expiry. A loss is not authority.
         let rows = sqlx::query(&format!(
-            "SELECT {ARTIFACT_COLS} FROM evidence_artifacts
-              WHERE state = 'committed'
-                AND purged_at IS NULL
-                AND legal_hold = FALSE
-                AND expires_at IS NOT NULL
-                AND expires_at <= $1::timestamptz
+            "(SELECT {ARTIFACT_COLS} FROM evidence_artifacts
+              WHERE state='committed' AND purged_at IS NULL AND legal_hold=FALSE
+                AND expires_at IS NOT NULL AND expires_at <= $1::timestamptz
+                AND NOT EXISTS(SELECT FROM original_restore_records r WHERE r.tenant_id=evidence_artifacts.tenant_id
+                      AND r.kind='evidence' AND r.object_id=evidence_artifacts.evidence_id AND r.reason='lost' AND r.resolved_at IS NULL)
                 AND NOT EXISTS (SELECT FROM original_move_locations m
                     WHERE m.tenant_id=evidence_artifacts.tenant_id AND m.kind='evidence'
                       AND m.object_id=evidence_artifacts.evidence_id AND m.retired_at IS NULL AND m.ordinary_cleanup_at IS NULL
                       AND m.purge_requested_at IS NOT NULL)
-              ORDER BY expires_at
-              LIMIT $2"
+              ORDER BY expires_at LIMIT $2)
+            UNION
+            (SELECT e.tenant_id,e.evidence_id,e.state,e.manifest,e.blob_path,e.created_at,
+                e.committed_at,e.expires_at,e.purged_at,e.legal_hold
+              FROM original_restore_records r JOIN evidence_artifacts e
+                ON e.tenant_id=r.tenant_id AND e.evidence_id=r.object_id
+              WHERE r.kind='evidence' AND r.reason='erased' AND r.resolved_at IS NULL
+                AND e.state='committed' AND e.purged_at IS NULL AND NOT e.legal_hold
+                AND NOT EXISTS(SELECT FROM original_move_locations m
+                    WHERE m.tenant_id=r.tenant_id AND m.kind='evidence' AND m.object_id=r.object_id
+                      AND m.retired_at IS NULL AND m.ordinary_cleanup_at IS NULL AND m.purge_requested_at IS NOT NULL)
+              ORDER BY e.expires_at LIMIT $2)
+            ORDER BY expires_at LIMIT $2"
         ))
         .bind(now)
         .bind(pg_bigint(limit, "limit")?)

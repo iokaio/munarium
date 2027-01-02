@@ -92,6 +92,7 @@ pub mod money;
 pub mod object_check;
 pub mod original_moves;
 pub mod original_reads;
+pub mod original_restore;
 pub mod original_retirement;
 pub mod original_switch;
 pub mod original_writers;

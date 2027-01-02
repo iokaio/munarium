@@ -246,14 +246,14 @@ pub async fn control(pool: &PgPool, action: Action) -> Result<(Option<Uuid>, i64
         }
         Action::Resume(id) if current == Some(id) => {
             if sqlx::query_scalar::<_, bool>(
-                "SELECT tracking_id IS NOT NULL FROM original_write_gate WHERE singleton",
+                "SELECT tracking_id IS NOT NULL OR restore_owner IS NOT NULL FROM original_write_gate WHERE singleton",
             )
             .fetch_one(&mut *tx)
             .await
             .map_err(storage_err)?
             {
                 return Err(KernelError::InvalidInput(
-                    "finish or roll back the live move before resuming".into(),
+                    "finish the restore or resolve the live move before resuming".into(),
                 ));
             }
             None

@@ -33,7 +33,9 @@ impl Stores<'_> {
     }
 }
 
-async fn gate(db: &mut PgConnection) -> Result<(Option<Uuid>, Option<Uuid>, Option<String>)> {
+pub(crate) async fn gate(
+    db: &mut PgConnection,
+) -> Result<(Option<Uuid>, Option<Uuid>, Option<String>)> {
     sqlx::query("LOCK TABLE original_write_gate IN EXCLUSIVE MODE")
         .execute(&mut *db)
         .await
@@ -76,7 +78,7 @@ pub(crate) async fn check_fleet(
     Ok(())
 }
 
-async fn drained(db: &mut PgConnection) -> Result<()> {
+pub(crate) async fn drained(db: &mut PgConnection) -> Result<()> {
     let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM original_writers)")
         .fetch_one(db)
         .await
@@ -489,18 +491,27 @@ pub async fn reconcile(c: &Catalog, page: &[(&Item, String)], backend: &str) -> 
 }
 
 pub async fn required_marker(pool: &PgPool, store: &str) -> Result<Option<String>> {
-    sqlx::query_scalar("SELECT m.move_id::text||':'||m.marker::text FROM original_moves m
-       JOIN original_switches s USING(move_id)
-       WHERE target_identity=$1 AND initialized AND s.phase IN ('prepared','forward','active','rollback')")
-       .bind(store).fetch_optional(pool).await.map_err(|_|DB)
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT CASE WHEN restored_store IS NULL
+         THEN m.move_id::text||':'||m.marker::text ELSE restored_marker END
+       FROM original_moves m JOIN original_switches s USING(move_id)
+       WHERE coalesce(restored_store,target_identity)=$1 AND initialized
+         AND s.phase IN ('prepared','forward','active','rollback')
+       ORDER BY closed_at DESC NULLS FIRST LIMIT 1",
+    )
+    .bind(store)
+    .fetch_optional(pool)
+    .await
+    .map(Option::flatten)
+    .map_err(|_| DB)
 }
 
 pub async fn check_store(db: &mut PgConnection, store: &str) -> munarium_core::Result<()> {
     let valid: bool = sqlx::query_scalar(
-        "SELECT active_store IS NULL OR active_store=$1 OR
+        "SELECT restore_owner IS NULL AND (active_store IS NULL OR active_store=$1 OR
         EXISTS(SELECT FROM original_switches s JOIN original_moves m USING(move_id)
           WHERE s.move_id=g.tracking_id AND g.pause_id=s.move_id
-          AND s.phase IN ('prepared','forward','rollback') AND (CASE WHEN s.target_backend='pg' THEN 'pg' ELSE m.target_identity END)=$1)
+          AND s.phase IN ('prepared','forward','rollback') AND (CASE WHEN s.target_backend='pg' THEN 'pg' ELSE m.target_identity END)=$1))
         FROM original_write_gate g WHERE singleton FOR SHARE",
     )
     .bind(store)

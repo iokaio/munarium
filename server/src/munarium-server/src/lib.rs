@@ -323,6 +323,13 @@ async fn serve() {
         std::process::exit(object_check::run(&args).await);
     }
 
+    if let Some(name) = std::env::args().nth(1) {
+        if !ONE_SHOT_SUBCOMMANDS.contains(&name.as_str()) {
+            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, originals, document-defaults, recovery-epoch, object-check, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
+            std::process::exit(2);
+        }
+    }
+
     init_logging();
     let _drain = logging::output::Drain;
     let (mut config, listeners) = configure();
