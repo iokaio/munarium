@@ -51,6 +51,11 @@ munarium-store-pg/src/evidence.rs purge_due original_move_locations 1: join pend
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
+munarium-store-pg/src/object_check.rs read evidence_artifacts 1: the check after a restore compares the rows of all tenants with the object store
+munarium-store-pg/src/object_check.rs read evidence_grants 1: joined on the tenant of each evidence row that the check after a restore reads
+munarium-store-pg/src/object_check.rs read index_artifacts 1: the check after a restore compares the rows of all tenants with the object store
+munarium-store-pg/src/object_check.rs read source_retention 1: joined on the tenant of each source that the check after a restore reads
+munarium-store-pg/src/object_check.rs read sources 1: the check after a restore compares the rows of all tenants with the object store
 munarium-store-pg/src/original_moves.rs blockers evidence_artifacts 1: offline originals comparison covers all tenants in the isolated catalog
 munarium-store-pg/src/original_moves.rs blockers source_retention 1: offline originals comparison covers all tenants in the isolated catalog
 munarium-store-pg/src/original_moves.rs extra original_move_locations 1: offline originals comparison covers all tenants in the isolated catalog

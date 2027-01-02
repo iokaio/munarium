@@ -182,7 +182,8 @@ authoritative journal cannot be treated as evidence that no denial existed.
    slice. A claim written after the restore point must be absent and
    `SELECT max(tenant_seq) FROM ledger_events` must be no greater than the
    value at the restore time. Confirm that one runbook run
-   [resumes correctly](clustering.md). Then [verify the original bytes](#verify-the-original-bytes).
+   [resumes correctly](clustering.md). Then [check every object](#check-every-object)
+   and [verify the original bytes](#verify-the-original-bytes).
 5. **Record.** Wall-clock from step 2 to a green step 4 (the measured RTO),
    the restore-point lag you chose (the demonstrated RPO), and every
    surprise, in your own operations record — a procedure that has never
@@ -218,6 +219,59 @@ use the REST procedure above with the saved parent collection, publication
 and date. Keep the restore isolated on any failure. Check the object version,
 retention decisions and access before retrying. Never undo a denial to pass
 the check.
+
+## Check every object
+
+`munarium-server object-check` tells whether the object store holds everything
+that the rows of the restored database name: originals, sealed evidence and the
+files of search artifacts. Run it with the Server settings for the database and
+the stores, before you open the installation to callers:
+
+```sh
+munarium-server object-check --mode presence --report /srv/restore/check-1
+```
+
+The command reads the database and the stores, and writes only its report. It
+refuses writes on its database connections and holds no transaction open between
+two pages of rows, so it can also run on a standby or beside a serving installation.
+It needs the right to list the bucket. Without it, some stores answer "forbidden"
+for an object that is absent.
+
+- `--mode presence` compares the size of each object with its row. It does not
+  see other bytes of equal size.
+- `--mode digest` also reads every byte and compares the SHA-256. Its time is at
+  least the size of all objects divided by the throughput of the store.
+- `--parallelism N` sets the objects looked at at once. The default is 16 for each
+  processor, and 2 in digest mode. Give a value if the store permits more, or if
+  a serving installation needs the throughput.
+
+The report directory receives `state.json` with the counts, and `objects.jsonl`
+with one line for each object that is not simply there. Both name tenants and
+object IDs, and no file name of a document or content. If the command is
+interrupted, start it again with the same arguments. It goes on behind the last
+page that it finished. Each new check needs a new directory.
+
+| Result | Meaning |
+|---|---|
+| `missing` | The row names an object that is not there |
+| `wrong-size`, `wrong-digest` | Other bytes are there, for example after a later upload to the same path |
+| `not-required` | The object is absent, and the row gives a reason for it. `erased`: Server removed the bytes. `denied`: Server refuses readers this original. `expired`: the lifetime of the evidence has passed, so its cleanup can have removed the bytes. Server answers readers of expired evidence as long as its bytes are there. For this absent object they get an error. `retired`, `failed`: the search artifact is out of use. `optional`: the index can do without this file. `removed`: the row went away during the check |
+| `never-arrived` | The row was registered for an evidence upload that did not finish |
+| `not-checkable` | `other-store`: the row names a store that is not configured, as during a move of originals. `read-failed`: the store does not give this one object. `manifest`: `manifest.json` is there, but the copy of it in the database does not have the digest that is the ID of the artifact, so the other files are not known. `store-not-open`, `row-keeps-changing`, `row`: run the check again, and report it if it stays |
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Everything that is required is there |
+| 1 | At least one object is missing or has other bytes |
+| 2 | Wrong arguments or settings. Nothing was checked |
+| 3 | No loss was found, but the check did not finish or some objects were not checkable |
+
+If nearly everything is missing, check the bucket, the prefix and the mount first.
+For each lost original, bring back the object version or the snapshot from before
+the restore time and run the check again. Evidence that was erased after the
+restore time is `missing` until you [apply the erasure again](#after-a-restore).
+Apply exported denials and holds before the last check, because they decide what
+is still required. Objects that exist without a row are not reported.
 
 ## After a restore
 

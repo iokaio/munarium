@@ -48,6 +48,11 @@ for registry availability, digests and public signing instructions. The detailed
   idempotency records in one statement. Migration 0162 adds four indexes and
   briefly holds writes to these tables.
 
+- The new operator command `munarium-server object-check` tells after a restore
+  whether the object store holds every original, sealed evidence object and search
+  artifact file that the database names. See
+  [Check every object](docs/ops/backup-restore.md#check-every-object).
+
 - A REST, gRPC, MCP or console request whose body stops arriving is now refused
   after 60 seconds with 400 `invalid-input` (gRPC `INVALID_ARGUMENT`), which
   names `request.idle_seconds`. Previously it kept its memory, and outside the

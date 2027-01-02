@@ -46,6 +46,7 @@
 pub mod artifacts;
 pub use artifacts::ObjectArtifactStore;
 
+pub mod inspect;
 pub mod move_target;
 
 use async_trait::async_trait;

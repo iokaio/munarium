@@ -155,6 +155,23 @@ impl ArtifactStoreFactory for ObjectStoreFactory {
     }
 }
 
+/// The directory of `MUNARIUM_DATASTORE_ARTIFACT_STORE=file`.
+pub(crate) fn local_artifact_root() -> Result<String> {
+    std::env::var("MUNARIUM_DATASTORE_ARTIFACT_ROOT")
+        .or_else(|_| {
+            std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                .map(|r| format!("{}/l2", r.trim_end_matches(['/', '\\'])))
+        })
+        .map_err(|_| {
+            KernelError::InvalidInput(
+                "MUNARIUM_DATASTORE_ARTIFACT_STORE=file needs \
+                 MUNARIUM_DATASTORE_ARTIFACT_ROOT (or MUNARIUM_DATASTORE_LOCAL_ROOT, \
+                 under which an l2/ directory is used)"
+                    .into(),
+            )
+        })
+}
+
 /// Where L2 artifacts live for this deployment.
 ///
 /// Built per call rather than cached on the state: it is used by builds and
@@ -172,19 +189,7 @@ pub(crate) fn artifact_store_factory(
             // hydrated copies that eviction may delete at any moment; L2 is
             // durable truth. One directory serving both would let the
             // evictor delete the only copy.
-            let root = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_ROOT")
-                .or_else(|_| {
-                    std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
-                        .map(|r| format!("{}/l2", r.trim_end_matches(['/', '\\'])))
-                })
-                .map_err(|_| {
-                    KernelError::InvalidInput(
-                        "MUNARIUM_DATASTORE_ARTIFACT_STORE=file needs \
-                             MUNARIUM_DATASTORE_ARTIFACT_ROOT (or MUNARIUM_DATASTORE_LOCAL_ROOT, \
-                             under which an l2/ directory is used)"
-                            .into(),
-                    )
-                })?;
+            let root = local_artifact_root()?;
             Ok(Arc::new(LocalStoreFactory::new(root)))
         }
         "az" | "s3" | "gcs" => {
@@ -341,7 +346,7 @@ pub fn tenant_path_hash(tenant_id: &str) -> String {
 /// container replaced: the credential path — managed identity, SAS, the ambient
 /// AWS chain — is the part worth sharing, and reusing the source client itself
 /// would point artifacts at the sources container.
-fn artifact_object_store(
+pub(crate) fn artifact_object_store(
     source: &crate::config::SourceStoreConfig,
     container: &str,
 ) -> Result<Arc<munarium_store_objects::ObjectSourceStore>> {

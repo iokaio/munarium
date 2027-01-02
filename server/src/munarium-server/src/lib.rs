@@ -136,6 +136,7 @@ mod model_context;
 mod models;
 mod money_api;
 mod multi_collection;
+mod object_check;
 mod openapi;
 mod ops;
 mod original_api;
@@ -312,6 +313,12 @@ async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("recovery-epoch") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(recovery_epoch::run(&args).await);
+    }
+
+    // Read only, with a report of its own, so it needs no service startup.
+    if std::env::args().nth(1).as_deref() == Some("object-check") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(object_check::run(&args).await);
     }
 
     init_logging();

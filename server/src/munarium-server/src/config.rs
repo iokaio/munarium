@@ -743,7 +743,7 @@ mod extraction_reuse_tests {
 /// otherwise) and `az` under Postgres — production posture without making
 /// every local `docker compose up` reach for Azure, which the compose file
 /// overrides to `pg` explicitly.
-fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> {
+pub(crate) fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> {
     let default = match store {
         StoreKind::Postgres => "az",
         StoreKind::Memory => "mem",

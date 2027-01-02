@@ -48,7 +48,7 @@ it. It opens it once more while it
 [checks the stored claims](../guides/server-1.7.md#check-that-stored-claims-can-be-read),
 and while it builds the indexes for
 [append checks by key](../api/rest.md#append-checks-on-large-versions).
-The commands `recovery-epoch`, `document-defaults`, `artifact-damage`,
+The commands `recovery-epoch`, `object-check`, `document-defaults`, `artifact-damage`,
 `console-fleet`, `replicas` and `platform-enroll` use it as well. If the address is
 missing, Server usually stops at start and names the setting. It does not
 notice if PgBouncer has `extra_float_digits` in `ignore_startup_parameters`,
