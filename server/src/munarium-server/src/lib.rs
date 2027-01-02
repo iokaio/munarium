@@ -790,7 +790,7 @@ impl Listeners {
         tasks: &mut Planes,
         shutdown: &Shutdown,
     ) -> Result<(), String> {
-        let app = rest::router(state.clone());
+        let app = rest_socket::served(rest::router(state.clone()));
         let addr = state.config.http_addr.clone();
         let listener = match tokio::net::TcpListener::bind(&addr).await {
             Ok(l) => l,

@@ -1211,3 +1211,127 @@ async fn a_matrix_reply_waits_for_room_but_not_for_ever() {
     assert_eq!(never.slug, "result-too-large");
     server.abort();
 }
+
+/// One HTTP/1.1 exchange on a connection that stays open: the request, its body
+/// in a write of its own, and the head of the reply in lower case. The body of
+/// the reply is read and dropped. `None` when the connection ends instead.
+async fn exchange_on(
+    client: &mut tokio::net::TcpStream,
+    head: &str,
+    body: &str,
+    chunked: bool,
+) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let framing = match (chunked, body.len()) {
+        (true, _) => "Transfer-Encoding: chunked\r\n".to_owned(),
+        (false, 0) => String::new(),
+        (false, n) => format!("Content-Length: {n}\r\n"),
+    };
+    let head = format!("{head}Host: test\r\nX-Munarium-Uid: tester\r\n{framing}\r\n");
+    client.write_all(head.as_bytes()).await.ok()?;
+    if !body.is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let sent = match chunked {
+            true => format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len()),
+            false => body.to_owned(),
+        };
+        let _ = client.write_all(sent.as_bytes()).await;
+    }
+    let read = async {
+        let mut reply = Vec::new();
+        while !reply.ends_with(b"\r\n\r\n") {
+            reply.push(client.read_u8().await.ok()?);
+        }
+        let reply = String::from_utf8(reply).unwrap().to_ascii_lowercase();
+        let length = reply
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |n| n.parse().unwrap());
+        client.read_exact(&mut vec![0; length]).await.ok()?;
+        Some(reply)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), read)
+        .await
+        .expect("a reply or the end of the connection")
+}
+
+/// A reply given while the request body is unread says that the connection
+/// closes, so that a client does not send its next request on it.
+#[tokio::test]
+async fn a_reply_before_the_end_of_the_request_body_names_the_close() {
+    use tokio::net::{TcpListener, TcpStream};
+
+    let state = state_with(12, 0, 0, static_auth()).await;
+    let app = crate::rest_socket::served(crate::rest::router(state));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(crate::rest_socket::RestListener(listener), app)
+            .await
+            .unwrap()
+    });
+    let json = "Content-Type: application/json\r\n";
+    let next = "GET /version HTTP/1.1\r\n";
+    let search = r#"{"query":"crane"}"#;
+
+    // Refused, and the body is not read.
+    for chunked in [false, true] {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let head = format!("POST /v1.2/search HTTP/1.1\r\nAuthorization: Bearer m\r\n{json}");
+        let reply = exchange_on(&mut client, &head, search, chunked)
+            .await
+            .unwrap();
+        assert!(reply.starts_with("http/1.1 403 "), "{reply}");
+        if !reply.contains("\r\nconnection: close\r\n") {
+            let after = exchange_on(&mut client, next, "", false).await;
+            panic!("no close named, and the next request got {after:?}");
+        }
+        assert!(exchange_on(&mut client, next, "", false).await.is_none());
+    }
+
+    // Accepted with a body, refused after its body was read, and refused
+    // without a body: the connection serves the next request.
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    for (head, body, status) in [
+        (
+            format!(
+                "POST /v1/versions HTTP/1.1\r\nAuthorization: Bearer w\r\n\
+                 Idempotency-Key: kept\r\n{json}"
+            ),
+            "{}",
+            "200",
+        ),
+        (
+            format!("POST /v1/versions HTTP/1.1\r\nAuthorization: Bearer w\r\n{json}"),
+            "{",
+            "400",
+        ),
+        (
+            "GET /v1/reports/sessions HTTP/1.1\r\nAuthorization: Bearer r\r\n".to_owned(),
+            "",
+            "403",
+        ),
+    ] {
+        let reply = exchange_on(&mut client, &head, body, false).await.unwrap();
+        assert!(reply.starts_with(&format!("http/1.1 {status} ")), "{reply}");
+        assert!(!reply.contains("connection: close"), "{reply}");
+    }
+    let reply = exchange_on(&mut client, next, "", false).await.unwrap();
+    assert!(reply.starts_with("http/1.1 200 "), "{reply}");
+    server.abort();
+
+    // HTTP/2 refuses one stream and keeps the connection, and forbids the header.
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1.2/search")
+        .version(axum::http::Version::HTTP_2)
+        .header("authorization", "Bearer m")
+        .header("content-type", "application/json")
+        .body(Body::from(search))
+        .unwrap();
+    let state = state_with(12, 0, 0, static_auth()).await;
+    let app = crate::rest_socket::served(crate::rest::router(state));
+    let reply = tower::ServiceExt::oneshot(app, request).await.unwrap();
+    assert_eq!(reply.status(), 403);
+    assert!(!reply.headers().contains_key("connection"));
+}

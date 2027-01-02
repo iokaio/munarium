@@ -6,10 +6,18 @@
 //! the response on the client. Half-close first, then briefly discard raw
 //! bytes below HTTP and TLS. No rejected body reaches a handler or decoder.
 
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{header::CONNECTION, HeaderValue, Version};
+use axum::middleware::Next;
+use axum::response::Response;
+use axum::Router;
 use std::future::Future;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -26,6 +34,66 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 static CLOSING: Semaphore = Semaphore::const_new(64);
 
 pub struct RestListener(pub TcpListener);
+
+/// The REST router as a socket serves it.
+pub fn served(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(close_after_unread_body))
+}
+
+/// After a reply given while the request body is not read to its end, hyper
+/// closes an HTTP/1 connection unless the rest has already arrived, and does
+/// not say so in the reply. A client that keeps the connection would then lose
+/// its next request, so the reply names the close. The rest of the body is not
+/// read to save the connection.
+async fn close_after_unread_body(request: Request, next: Next) -> Response {
+    if request.version() >= Version::HTTP_2 || http_body::Body::is_end_stream(request.body()) {
+        return next.run(request).await;
+    }
+    let read = Arc::new(AtomicBool::new(false));
+    let request = request.map(|inner| {
+        Body::new(Watched {
+            inner,
+            read: read.clone(),
+        })
+    });
+    let mut response = next.run(request).await;
+    if !read.load(Ordering::Relaxed) {
+        response
+            .headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+/// A request body that records whether its end was reached.
+struct Watched {
+    inner: Body,
+    read: Arc<AtomicBool>,
+}
+
+impl http_body::Body for Watched {
+    type Data = <Body as http_body::Body>::Data;
+    type Error = <Body as http_body::Body>::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let frame = ready!(Pin::new(&mut self.inner).poll_frame(cx));
+        if frame.is_none() || http_body::Body::is_end_stream(&self.inner) {
+            self.read.store(true, Ordering::Relaxed);
+        }
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        http_body::Body::is_end_stream(&self.inner)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::Body::size_hint(&self.inner)
+    }
+}
 
 impl axum::serve::Listener for RestListener {
     type Io = RestSocket;

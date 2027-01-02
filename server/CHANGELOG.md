@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- On HTTP/1, a REST reply given before Server read the whole request body, such
+  as a refused search, now carries `Connection: close`. Server could already
+  close the connection after such a reply without saying so, and a client that
+  kept it then lost its next request.
+
 - A new serving pod could get searches before the network let it reach the
   search Servers, and answered them with 503 during a rollout. A Server that
   asks search Servers is now ready once every listed search Server of each
