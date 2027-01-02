@@ -242,6 +242,17 @@ cases(
     400,
 )
 cases(
+    "evaluation.page",
+    "read a page of evaluations or of an evaluation's questions",
+    "invalid-input",
+    400,
+)
+cases(
+    "evaluation.questions",
+    "upload a larger question file on the console",
+    reason="console page names the limit (422), no problem slug or compiled maximum",
+)
+cases(
     "findings.dedup ledger.attempts",
     "internal loop",
     reason="internal read or retry bound",
@@ -970,7 +981,7 @@ PLAN_ONLY = {
             "load run has no compute worker",
         ),
         (
-            "evidence.accesses mcp.list mcp.turns mcp.evidence_rows console.list console.audit_rows report.console_rows report.list report.endpoints review.page",
+            "evidence.accesses mcp.list mcp.turns mcp.evidence_rows console.list console.audit_rows report.console_rows report.list report.endpoints review.page evaluation.page",
             "page load uses evidence rows and audit reports",
         ),
     )

@@ -325,7 +325,7 @@ class NegativeControls(unittest.TestCase):
             evidence.upload_idle_seconds evidence.upload_seconds
             inference.rerank_document_bytes evidence.artifact_bytes mcp.collections mcp.list mcp.turns mcp.evidence_rows
             report.usage_rows report.console_rows report.list metadata_filter.values metadata_filter.value_bytes
-            curation.text_bytes curation.record_bytes certified.answer_bytes review.page review.reason_bytes""",
+            curation.text_bytes curation.record_bytes certified.answer_bytes review.page review.reason_bytes evaluation.page""",
             (
                 413,
                 "invalid-input",
