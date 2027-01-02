@@ -368,9 +368,13 @@ connection for its heartbeat. One more connection renews all its runbook leases
 and opens only while a run executes. Server chooses the size of the pool from its
 processors and from what PostgreSQL permits, unless `MUNARIUM_DB_MAX_CONNS` is set
 ([pool math](../../../docs/ops/clustering.md#pool-math)). Allow at least
-12 connections per process, for a pool of 10. The installation notes add them up
-for the serving pods at their maximum, the builders and the extra
-pods of an update. PostgreSQL's `max_connections` must be higher than that sum.
+12 primary connections per process for a pool of 10, or 13 on each serving
+pod that joins the Code Mode queue. Of those 10, eight serve requests and two
+serve seals on a queue participant. Set at least four connections in that
+budget with a worker. With `compute.enabled`, the notes budget
+the extra client on all serving pods, including surge. Builders and search
+pods use the base allowance. Add audit export separately. Behind a transaction
+pooler these are [client counts](../../../docs/ops/connection-pooler.md#choose-the-sizes).
 
 **Disruption budget.** It applies to planned disruptions such as a node drain,
 not to updates, which follow `strategy`. With one serving pod,

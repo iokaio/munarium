@@ -191,34 +191,58 @@ impl Run {
             .flatten();
             let mut admitted = None;
             if let Some(transfer) = transfer {
-                let mut db = reg.pool.begin().await.map_err(|_| storage())?;
-                queue::LockedRun::lock(&mut db, reg.owner, invocation)
-                    .await
-                    .map_err(|_| storage())?;
-                let locked = evidence::lock_for_compute(&mut db, &r.admission.tenant_id, &r.id)
-                    .await
-                    .map_err(|_| storage())?;
-                self.release(&mut db, locked.as_ref()).await?;
-                if !locked
-                    .as_ref()
-                    .is_some_and(|e| e.blob_path == artifact.blob_path)
-                {
-                    return Err(problem::mismatch(false));
-                }
-                let now = Instant::now();
-                let ready = transfer.until.saturating_duration_since(now).as_millis() as i32;
-                if now < end
-                    && ready > 200
-                    && claim
-                        .seal(&mut db, ready)
+                // Once bound, waiting for a request connection can lose the
+                // claim. Keep the whole authorization and seal on one backend.
+                // Bind consumed the offer. Ready now sets the worker deadline.
+                let until = transfer.until;
+                let mut committing = false;
+                let seal = async {
+                    let mut client = crate::mcp_compute::registry::QueueClient::acquire(&reg.seals)
                         .await
-                        .map_err(|_| storage())?
-                        .is_some()
-                {
-                    // Even a lost COMMIT reply is terminal. Only the reaper
-                    // may decide what happened to an uncertain fence.
-                    db.commit().await.map_err(|_| storage())?;
-                    admitted = Some((transfer, now));
+                        .map_err(|_| storage())?;
+                    let mut db = sqlx::Connection::begin(&mut *client.db)
+                        .await
+                        .map_err(|_| storage())?;
+                    queue::LockedRun::lock(&mut db, reg.owner, invocation)
+                        .await
+                        .map_err(|_| storage())?;
+                    let locked = evidence::lock_for_compute(&mut db, &r.admission.tenant_id, &r.id)
+                        .await
+                        .map_err(|_| storage())?;
+                    self.release(&mut db, locked.as_ref()).await?;
+                    if !locked
+                        .as_ref()
+                        .is_some_and(|e| e.blob_path == artifact.blob_path)
+                    {
+                        return Err(problem::mismatch(false));
+                    }
+                    let now = Instant::now();
+                    let ready = transfer.until.saturating_duration_since(now).as_millis() as i32;
+                    if now < end
+                        && ready > 200
+                        && claim
+                            .seal(&mut db, ready)
+                            .await
+                            .map_err(|_| storage())?
+                            .is_some()
+                    {
+                        // Even a lost COMMIT reply is terminal. Only the reaper
+                        // may decide what happened to an uncertain fence.
+                        committing = true;
+                        db.commit().await.map_err(|_| storage())?;
+                        client.finished = true;
+                        return Ok(Some(now));
+                    }
+                    db.rollback().await.map_err(|_| storage())?;
+                    client.finished = true;
+                    Ok::<_, Value>(None)
+                };
+                match timeout_at(until, seal).await {
+                    Ok(result) => admitted = result?.map(|now| (transfer, now)),
+                    Err(_) if committing => return Err(storage()),
+                    // No COMMIT was sent. Close the transaction and give
+                    // the claim back just as for a late Bind.
+                    Err(_) => {}
                 }
             }
             if let Some((transfer, start)) = admitted {
@@ -258,8 +282,7 @@ impl Run {
             }
             // The pre-fence Transfer is already closed. PostgreSQL retains
             // the fair round and applies a bounded exponential delay.
-            if claim
-                .give_back(&reg.pool, true)
+            if crate::mcp_compute::registry::give_back(&reg.seals, &claim)
                 .await
                 .map_err(|_| storage())?
             {

@@ -2,7 +2,7 @@
 //! Code Mode queue, protocol v2. No payload crosses this boundary.
 //!
 //! Use a bounded pool configured for READ COMMITTED, finite statement,
-//! lock and idle transaction timeouts. Gate operations take the pool so
+//! lock and idle transaction timeouts. Pass a pool or idle connection so
 //! their implicit transactions end in PostgreSQL before the client replies.
 //! Only admission, authorization and completion share a caller transaction.
 //! A lost commit acknowledgement never authorizes a send.
@@ -161,7 +161,11 @@ impl Owner {
     }
 
     /// Read only the reservation for this owner and exact worker ticket.
-    pub async fn claim(self, pool: &PgPool, offer: &Ticket<'_>) -> sqlx::Result<Option<Claim>> {
+    pub async fn claim<'a>(
+        self,
+        pool: impl sqlx::PgExecutor<'a>,
+        offer: &Ticket<'_>,
+    ) -> sqlx::Result<Option<Claim>> {
         let row: Option<(String, i64, DateTime<Utc>)> =
             sqlx::query_as("SELECT inv,generation,until_at FROM cq_claim_v2($1,$2,$3,$4)")
                 .bind(self.queue)
@@ -178,6 +182,22 @@ impl Owner {
             worker: offer.worker,
             ticket: offer.number,
         }))
+    }
+
+    /// A busy owner row must not stall other tickets on the claim client.
+    /// Lock contention is a transient error, never a signal to retire.
+    pub async fn try_heartbeat(self, db: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT cq_heartbeat_v2($1,$2) FROM (
+            SELECT 1 FROM cq_owner WHERE queue_id=$1 AND owner=$2 AND dead_at IS NULL
+            FOR NO KEY UPDATE NOWAIT
+        ) AS live",
+        )
+        .bind(self.queue)
+        .bind(self.boot)
+        .fetch_optional(db)
+        .await
+        .map(|renewed| renewed.unwrap_or(false))
     }
 
     pub async fn heartbeat(self, pool: &PgPool) -> sqlx::Result<bool> {
@@ -206,7 +226,11 @@ impl Owner {
 impl Claim {
     /// Only abandon after cancelling the Bind locally. Recovery sets
     /// abandoned to false so PostgreSQL also checks the claim deadline.
-    pub async fn give_back(&self, pool: &PgPool, abandoned: bool) -> sqlx::Result<bool> {
+    pub async fn give_back<'a>(
+        &self,
+        pool: impl sqlx::PgExecutor<'a>,
+        abandoned: bool,
+    ) -> sqlx::Result<bool> {
         sqlx::query_scalar("SELECT cq_return_v2($1,$2,$3,$4,$5,$6,$7)")
             .bind(self.owner.queue)
             .bind(&self.invocation)

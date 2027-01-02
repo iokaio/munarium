@@ -63,11 +63,13 @@ before migrations, even when the standby is disabled.
 
 ## Choose the sizes
 
-Every Server opens up to `MUNARIUM_DB_MAX_CONNS` connections to PgBouncer, by
-default [four for each processor](clustering.md#pool-math), one
-for its heartbeat, one more while it executes runbooks, and one for each
-[audit export](audit-export.md) destination plus one. For 50 Servers with 40
-connections each, that is about 2,200.
+At each deployment level, count the [request and seal budget](clustering.md#pool-math)
+plus two clients per Server for the heartbeat and runbook leases. Add one
+client per Server in the Code Mode queue. Include the pods that overlap in
+an update. With a budget of 40, 35 clients serve requests and five serve seals.
+For 50 participating Servers, allow
+2,150 clients before [audit export](audit-export.md). If enabled, add one
+per destination and one coordinator per Server.
 
 The sessions behind PgBouncer have to fit into PostgreSQL:
 
@@ -81,7 +83,8 @@ default_pool_size × PgBouncer instances
 A transaction that waits for a lock or for a file keeps its session. Watch
 `cl_waiting` and `maxwait` in `SHOW POOLS`. If clients wait while PostgreSQL has
 free processors, raise `default_pool_size`. If its processors are busy, more
-sessions do not help. Heartbeats and lease renewals wait with the requests. A
+sessions do not help. Queue claims have their own client, but can still wait
+for a PostgreSQL backend. Heartbeats and lease renewals can also wait. A
 Server whose heartbeat waits too long looks stopped to the others.
 
 `idle_session_timeout` ends sessions that PgBouncer keeps open. Do not set it

@@ -2,7 +2,7 @@
 //! Boot identity and queue recovery. Do not retain AppState or a checked-out
 //! pool connection between ticks. Other owners renew independently.
 use super::queue_settings::QueueSettings;
-use munarium_store_pg::compute::queue::{mark_dead, recover, Owner};
+use munarium_store_pg::compute::queue::{mark_dead, recover, Claim, Owner, Ticket};
 use munarium_store_pg::compute::registry as store;
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -28,6 +28,10 @@ pub(crate) struct Registry {
     pub(super) demand: tokio::sync::watch::Sender<()>,
     pub(super) owner: Owner,
     pub(super) pool: PgPool,
+    // Authorization can block on a lock. Keep it off the client for
+    // claim lookups and owner renewal, and both off the request pool.
+    claims: PgPool,
+    pub(super) seals: PgPool,
     pub(super) environment: String,
     pub(super) name: String,
     current: tokio::sync::watch::Sender<Option<store::CurrentPolicy>>,
@@ -36,11 +40,71 @@ pub(crate) struct Registry {
     pub(super) waiters: std::sync::Mutex<std::collections::HashMap<String, super::links::Waiter>>,
 }
 
+// An interrupted query can keep SQLx waiting for its reply before reuse.
+// Discard that connection even if cancellation drops the entire caller.
+pub(super) struct QueueClient {
+    pub(super) db: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    pub(super) finished: bool,
+}
+
+impl QueueClient {
+    pub(super) async fn acquire(pool: &PgPool) -> sqlx::Result<Self> {
+        Ok(Self {
+            db: pool.acquire().await?,
+            finished: false,
+        })
+    }
+}
+
+impl Drop for QueueClient {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.db.close_on_drop();
+        }
+    }
+}
+
+// PostgreSQL may still hold a cancelled seal's run lock. Give recovery
+// the expired claim if it cannot be returned promptly.
+pub(super) async fn give_back(pool: &PgPool, claim: &Claim) -> sqlx::Result<bool> {
+    let attempt = async {
+        let mut client = QueueClient::acquire(pool).await?;
+        let result = claim.give_back(&mut *client.db, true).await;
+        client.finished = true;
+        result
+    };
+    match tokio::time::timeout(Duration::from_millis(250), attempt).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!("Code Mode claim return timed out, leaving it for recovery");
+            Ok(false)
+        }
+    }
+}
+
 impl Registry {
     /// Registering the queue enables the transport. Installation,
     /// tool-set and tenant authorization still guard each invocation.
     pub(super) async fn register(
         pool: &PgPool,
+        environment: String,
+        policy: &QueueSettings,
+    ) -> sqlx::Result<Arc<Self>> {
+        let beside = |limit| munarium_store_pg::session::beside(pool, limit).min_connections(0);
+        let options = pool.connect_options();
+        let claims = beside(super::CLAIM_CONNECTIONS)
+            .connect_with((*options).clone())
+            .await?;
+        let seals = beside(policy.seals).connect_lazy_with((*options).clone());
+        Self::join(pool, claims, seals, environment, policy).await
+    }
+
+    // Retired owners can still have transfers in flight. Reuse their
+    // existing pools for the new identity as well.
+    async fn join(
+        pool: &PgPool,
+        claims: PgPool,
+        seals: PgPool,
         environment: String,
         policy: &QueueSettings,
     ) -> sqlx::Result<Arc<Self>> {
@@ -100,6 +164,8 @@ impl Registry {
         Ok(Arc::new(Self {
             owner,
             pool: pool.clone(),
+            claims,
+            seals,
             environment,
             name: policy.name.clone(),
             current: policy.current.clone(),
@@ -111,6 +177,40 @@ impl Registry {
             demand: tokio::sync::watch::channel(()).0,
             waiters: Default::default(),
         }))
+    }
+
+    // SQLx checks an idle connection before handing it out and replaces a
+    // broken one. Never retry a missed ticket on the general pool.
+    pub(super) async fn claim(&self, ticket: &Ticket<'_>, expires: Instant) -> Option<Claim> {
+        let lookup = async {
+            let mut client = QueueClient::acquire(&self.claims).await?;
+            let result = self.owner.claim(&mut *client.db, ticket).await;
+            client.finished = true;
+            result
+        };
+        match tokio::time::timeout_at(expires, lookup).await {
+            Ok(Ok(claim)) => return claim,
+            Ok(Err(_)) => tracing::warn!("Code Mode claim lookup failed in PostgreSQL"),
+            Err(_) => tracing::warn!("Code Mode claim lookup timed out"),
+        }
+        None
+    }
+
+    async fn heartbeat(&self) -> sqlx::Result<bool> {
+        loop {
+            let mut client = QueueClient::acquire(&self.claims).await?;
+            let result = self.owner.try_heartbeat(&mut client.db).await;
+            client.finished = true;
+            drop(client);
+            match result {
+                Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03") => {
+                    // A seal can hold the owner row briefly. Let lookups
+                    // use this connection between renewal attempts.
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                other => return other,
+            }
+        }
     }
 
     // Only the first link needs to wake an idle supervisor. While links
@@ -198,7 +298,13 @@ impl Registry {
             let mut delay = Duration::from_millis(250);
             loop {
                 tokio::time::sleep(delay).await;
-                let join = Self::register(&self.pool, self.environment.clone(), &connection.queue);
+                let join = Self::join(
+                    &self.pool,
+                    self.claims.clone(),
+                    self.seals.clone(),
+                    self.environment.clone(),
+                    &connection.queue,
+                );
                 match tokio::time::timeout(Duration::from_secs(2), join).await {
                     Ok(Ok(next)) => {
                         self = next;
@@ -222,9 +328,8 @@ impl Registry {
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            match tokio::time::timeout(Duration::from_secs(2), self.owner.heartbeat(&self.pool))
-                .await
-            {
+            // Bound network waits as well as avoiding owner row lock waits.
+            match tokio::time::timeout(Duration::from_secs(1), self.heartbeat()).await {
                 Ok(Ok(true)) => {}
                 Ok(Ok(false)) => {
                     tracing::warn!("Code Mode owner retired, reconnecting under a new identity");
@@ -256,6 +361,198 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn claim_with_busy_pool(pool: &PgPool, replace: bool) -> sqlx::Result<()> {
+        use munarium_store_pg::compute::queue::{Admission, Enqueue, Reservation};
+
+        let mut policy = QueueSettings::read(&|_| None).unwrap();
+        policy.resolve(1, 16).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let reg = Registry::register(pool, id.clone(), &policy).await?;
+        assert_eq!(reg.claims.options().get_max_connections(), 1);
+        let owner = reg.owner;
+        let worker = Uuid::new_v4();
+        let ticket = Ticket {
+            worker,
+            number: 1,
+            connected: &[owner.boot],
+            fits: &["standard".to_owned()],
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO mcp_invocations
+            (invocation_id,tenant_id,uid,token_jti,request_id,tool,protocol_version,form,instance_id)
+            VALUES ($1,'claim-test','reader','token','req','compute_evidence','v2','compute_run','test')")
+            .bind(&id).execute(&mut *tx).await?;
+        owner
+            .prepare(
+                &mut tx,
+                Admission {
+                    invocation: &id,
+                    evidence: "e",
+                    artifact_hash: "a",
+                    program_sha256: "p",
+                    program_bytes: 10,
+                    remaining_ms: 30000,
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        assert_eq!(
+            owner
+                .enqueue(pool, &id, "standard", 64, true, 30000)
+                .await?,
+            Enqueue::Waiting
+        );
+        store::renew_workers(pool, owner, &[(worker, false)]).await?;
+        assert_eq!(
+            owner.reserve(pool, &ticket, 1).await?,
+            Reservation::Reserved(owner.boot)
+        );
+
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(pool.acquire().await?);
+        }
+        let expires = Instant::now() + Duration::from_secs(2);
+        let claim = reg
+            .claim(&ticket, expires)
+            .await
+            .expect("claim while all request connections are held");
+        assert_eq!(claim.invocation, id);
+        if replace {
+            // Only the direct, isolated database has a stable backend PID.
+            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&reg.claims)
+                .await?;
+            let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 1000)")
+                .bind(pid)
+                .fetch_one(&mut *held[0])
+                .await?;
+            assert!(ended);
+            let again = reg
+                .claim(&ticket, expires)
+                .await
+                .expect("claim after reconnect");
+            assert_eq!(again.invocation, id);
+            assert_eq!(again.generation, claim.generation);
+            let new_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&reg.claims)
+                .await?;
+            assert_ne!(new_pid, pid);
+            use sqlx::Connection;
+            let mut locked = held[0].begin().await?;
+            sqlx::query("SELECT 1 FROM cq_owner WHERE queue_id=$1 AND owner=$2 FOR UPDATE")
+                .bind(owner.queue)
+                .bind(owner.boot)
+                .fetch_one(&mut *locked)
+                .await?;
+            let release = async {
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                assert!(reg.claim(&ticket, expires).await.is_some());
+                locked.rollback().await
+            };
+            let (renewed, released) =
+                tokio::time::timeout_at(expires, async { tokio::join!(reg.heartbeat(), release) })
+                    .await
+                    .expect("renew in the same tick while allowing lookups");
+            released?;
+            assert!(renewed?);
+
+            // Block one seal client on a row. A concurrent claim lookup
+            // and its seal must still fit before the reservation expires.
+            let mut locked = held[0].begin().await?;
+            let lock = "SELECT 1 FROM mcp_invocations WHERE invocation_id=$1 FOR UPDATE";
+            sqlx::query(lock).bind(&id).fetch_one(&mut *locked).await?;
+            let mut blocked = QueueClient::acquire(&reg.seals).await?;
+            let blocked_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *blocked.db)
+                .await?;
+            let other = async {
+                while !sqlx::query_scalar::<_, bool>("SELECT cardinality(pg_blocking_pids($1)) > 0")
+                    .bind(blocked_pid)
+                    .fetch_one(&mut *locked)
+                    .await?
+                {
+                    tokio::task::yield_now().await;
+                }
+                let next = reg
+                    .claim(&ticket, expires)
+                    .await
+                    .expect("lookup while a seal waits");
+                let mut tx = reg.seals.begin().await?;
+                assert!(next.seal(&mut tx, 500).await?.is_some());
+                tx.rollback().await
+            };
+            tokio::select! {
+                result = sqlx::query(lock).bind(&id).fetch_one(&mut *blocked.db) =>
+                    panic!("expected a blocked statement, got {result:?}"),
+                result = tokio::time::timeout_at(expires, other) =>
+                    result.expect("a second seal must progress")?,
+            }
+            drop(blocked);
+            // Simulate a cancelled backend still holding the run lock.
+            sqlx::query("SELECT 1 FROM cq_run WHERE invocation_id=$1 FOR UPDATE")
+                .bind(&id)
+                .fetch_one(&mut *locked)
+                .await?;
+            assert!(
+                !tokio::time::timeout_at(expires, give_back(&reg.seals, &claim))
+                    .await
+                    .expect("a blocked return must yield to recovery")?
+            );
+            let _first = tokio::time::timeout_at(expires, reg.seals.acquire())
+                .await
+                .expect("replace a cancelled client")?;
+            let _second = tokio::time::timeout_at(expires, reg.seals.acquire())
+                .await
+                .expect("replace a cancelled client before releasing its lock")?;
+            locked.rollback().await?;
+        }
+        drop(held);
+        // The interrupted return can still complete on the server.
+        // Either it or this call returns the grant, exactly once.
+        claim.give_back(pool, true).await?;
+        let (state, generation): (String, i64) =
+            sqlx::query_as("SELECT state,gen FROM cq_run WHERE invocation_id=$1")
+                .bind(&id)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(state, "waiting");
+        assert_eq!(generation, claim.generation + 1);
+        reg.claims.close().await;
+        reg.seals.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
+    async fn claim_survives_a_full_pool_and_reconnects() -> sqlx::Result<()> {
+        let (_guard, url) = crate::quota_tests::isolated_database()
+            .await
+            .expect("isolated PostgreSQL");
+        let store = munarium_store_pg::PgStore::connect_with_pool_size(&url, "claim-test", 2)
+            .await
+            .unwrap();
+        claim_with_busy_pool(store.pool(), true).await?;
+        store.pool().close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable database and transaction pooler"]
+    async fn claim_through_a_busy_transaction_pooler() -> sqlx::Result<()> {
+        let store = munarium_store_pg::PgStore::connect_through_pooler(
+            &std::env::var("MUNARIUM_TEST_POOLER_URL").unwrap(),
+            &std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap(),
+            "claim-test",
+            2,
+        )
+        .await
+        .unwrap();
+        claim_with_busy_pool(store.pool(), false).await?;
+        store.pool().close().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_new_policy_keeps_the_old_owner_and_its_occupied_place() -> sqlx::Result<()> {

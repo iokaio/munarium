@@ -294,7 +294,15 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 DatabaseConnections => {
                     let plan = sizing.and_then(|s| s.database.as_ref());
                     source = plan.map_or(source, |plan| plan.pool_source);
-                    state.pg_pool().map(|_| cfg.db_max_conns.into())
+                    // The deployment limit covers requests and seals together.
+                    let seals = plan
+                        .and_then(|p| {
+                            p.other_connections
+                                .iter()
+                                .find(|c| c.part == "compute_seals")
+                        })
+                        .map_or(0, |c| c.connections);
+                    state.pg_pool().map(|_| u64::from(cfg.db_max_conns + seals))
                 }
                 QueryTokens | SelectedCollections => {
                     source = "explicit_policy";

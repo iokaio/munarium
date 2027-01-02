@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The worker supplies capacity. Only its designated lookup owner may
 //! consume a ticket in PostgreSQL. Head is a routing hint, never a grant.
-use super::registry::Registry;
+use super::registry::{give_back, Registry};
 use munarium_compute_wire::{
     queue::{HeadStatus, PROTOCOL_VERSION},
     v2::{
@@ -244,7 +244,7 @@ impl Drop for Grant {
             let pool = self.pool.clone();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
-                    let _ = claim.give_back(&pool, true).await;
+                    let _ = give_back(&pool, &claim).await;
                 });
             }
         }
@@ -414,14 +414,14 @@ impl Link {
                                         cleanups.retain(|_,tx|!tx.is_closed());
                                         let (notify,done)=tokio::sync::oneshot::channel();
                                         cleanups.insert((ticket,claim.generation as u64),notify);
-                                        permit.send(Grant{pool:reg.pool.clone(),payload:Some((claim,BindPermit{live:live.subscribe(),trust:trust.clone(),cutoff},self.channel.clone(),self.hello.clone(),
+                                        permit.send(Grant{pool:reg.seals.clone(),payload:Some((claim,BindPermit{live:live.subscribe(),trust:trust.clone(),cutoff},self.channel.clone(),self.hello.clone(),
                                             self.welcome.clone(),offer.offer.clone(),state.members.clone(),offer.expires,done))});
                                         continue;
                                     }
                                 }
-                                let pool=reg.pool.clone();
+                                let pool=reg.seals.clone();
                                 jobs.spawn(async move {
-                                    let _=claim.give_back(&pool,true).await;
+                                    let _=give_back(&pool,&claim).await;
                                     Job::Cleaned
                                 });
                             }
@@ -472,9 +472,8 @@ impl Link {
                                 let r=reg.clone();
                                 let offer=state.offer(worker)?;
                                 jobs.spawn(async move {
-                                    let claim=tokio::time::timeout_at(offer.expires,
-                                        r.owner.claim(&r.pool,&offer.ticket())).await;
-                                    Job::Claimed(offer.pull.ticket,claim.ok().and_then(Result::ok).flatten())
+                                    let claim=r.claim(&offer.ticket(),offer.expires).await;
+                                    Job::Claimed(offer.pull.ticket,claim)
                                 });
                             }
                             }

@@ -1410,6 +1410,7 @@ class Cluster(ThreadingHTTPServer):
             "httproutes": "HTTPRoute", "grpcroutes": "GRPCRoute",
             "backendtlspolicies": "BackendTLSPolicy",
         },
+        "networking.k8s.io/v1": {"networkpolicies": "NetworkPolicy"},
         "gateway.envoyproxy.io/v1alpha1": {"backendtrafficpolicies": "BackendTrafficPolicy"},
     }
 
@@ -1649,6 +1650,10 @@ class ScalingTests(unittest.TestCase):
         full = notes(*self.AUTO, "--set", "builder.enabled=true")
         self.assertIn("Up to 10 Server processes can run at the same time: 6 serving, 1 building and 3 more", full)
         self.assertIn("at most 120 connections together.", full)
+        queue = notes(*self.AUTO, *COMPUTE, "--set", "builder.enabled=true")
+        self.assertIn("Code Mode claims on each of the 8 serving pods", queue)
+        self.assertIn("8 serve requests and 2 serve seals", queue)
+        self.assertIn("at most 128 connections together.", queue)
         bounded = notes("--set", "strategy.rollingUpdate.maxSurge=0")
         self.assertIn("Up to 2 Server processes", bounded)
 

@@ -7,6 +7,7 @@ use munarium_limits::Limit;
 pub(crate) struct QueueSettings {
     pub(super) revision: i64,
     pub(crate) connections: u32,
+    pub(crate) seals: u32,
     pub(super) inputs: [i32; 3],
     pub(super) per_server: i32,
     pub(crate) current:
@@ -49,6 +50,7 @@ impl QueueSettings {
         };
         Ok(Self {
             revision,
+            seals: 2,
             inputs: [0; 3],
             per_server: 1,
             current: tokio::sync::watch::channel(None).0,

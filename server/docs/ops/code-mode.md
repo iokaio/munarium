@@ -320,6 +320,16 @@ uncertain outcome. A new request creates a new invocation.
 
 ### Changing queue policy
 
+Each Server in the queue reserves [one primary connection](clustering.md#pool-math)
+for claim lookup and the owner heartbeat. The transaction that checks
+authority and seals a run uses a separate share of the existing budget.
+For example, a budget of 10 gives two seal connections and eight ordinary
+request connections. A full request pool cannot delay a granted claim.
+A cancelled statement discards its connection. The pool replaces lost
+connections and never retries a claim on the request pool.
+Reservation, worker capacity updates and recovery stay on the request pool.
+With transaction pooling, also allow enough backends for the dedicated clients.
+
 Set `MUNARIUM_COMPUTE_POLICY_REVISION` to a higher positive integer
 when changing the queue length, tenant share, token limit or wait.
 With automatic length, also raise it when changing the MCP request

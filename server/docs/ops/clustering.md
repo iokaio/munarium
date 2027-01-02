@@ -280,14 +280,33 @@ restore rehearsal.
 ## Pool math
 
 ```
-N_instances × (MUNARIUM_DB_MAX_CONNS + 2)
-    < postgres max_connections (CNPG default 100)
+Servers × (MUNARIUM_DB_MAX_CONNS + 2)
+    + Servers participating in the Code Mode queue
+    + audit export connections across all Servers
+    < usable PostgreSQL connections
 ```
 
 For reads from a physical standby, check the [standby connection budget](../guides/replica-reads.md)
 separately, including the overlap during a rolling update.
 
-Each instance keeps one connection outside the pool for its heartbeat.
+Count the maximum during an update at every deployment level. Add groups
+separately if they have different pool sizes. Each Server allows two extra
+connections for its heartbeat and runbook leases. A Server with MCP enabled
+and a compute worker configured reserves one more for [queue claims](code-mode.md#changing-queue-policy).
+
+With a Code Mode worker, Server reserves one in eight of
+`MUNARIUM_DB_MAX_CONNS` for seal transactions, rounded up, with a minimum of
+two. At least two ordinary request connections must remain. Server refuses
+to start with a worker if the budget is below four. For a budget of 10,
+eight serve requests and two serve seals. Allow 13 primary connections on
+that Server and 12 on each other Server before audit export.
+
+In `GET /v1/reports/scale`, add `sizing.database.pool_connections` (ordinary
+requests) and the entries in `sizing.database.other_connections`. The latter
+include `compute_seals` and `compute_claims` on a participating Server.
+The totals project the reporting Server's configuration across all Servers.
+For mixed roles, count each role separately.
+
 Each [audit export](audit-export.md) destination needs one more connection on
 every Server, plus one for all of them.
 
@@ -515,9 +534,9 @@ the setting.
 - The heartbeat uses one database connection of its own, beside the pool of the
   requests, so a busy replica is not taken for a stopped one.
 
-**Pools.** Busy connections are `open - idle`. Sum `max_connections` across
-every pod, including surge pods, against PostgreSQL `max_connections` (see
-[pool math](#pool-math)). Admission saturation shows as `in_use` at
+**Pools.** Busy request connections are `open - idle`. Add each pod's
+`sizing.database.other_connections` to `db_pool.max_connections`, including
+surge pods, before checking capacity (see [pool math](#pool-math)). Admission saturation shows as `in_use` at
 `capacity` beside `munarium_admission_shed_total` ([admission classes](admission.md)).
 
 **Build queue.** The read is one indexed, read-only count over

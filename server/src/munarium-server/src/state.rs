@@ -698,7 +698,7 @@ impl Ledger {
         }
     }
 
-    async fn initialize(config: &Config) -> Result<Self> {
+    async fn initialize(config: &Config, seals: u32) -> Result<Self> {
         let mut replicas = None;
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
@@ -719,7 +719,7 @@ impl Ledger {
                     .ok()
                     .filter(|url| !url.trim().is_empty())
                 {
-                    let limit = crate::sizing::standby_limit(connections);
+                    let limit = crate::sizing::standby_limit(connections.saturating_add(seals));
                     replicas = Some(munarium_store_pg::position::ReplicaReads::new(
                         &reader,
                         &crate::settings::REPLICA_RECEIVER.text(),
@@ -1100,6 +1100,17 @@ impl AppState {
             .map_err(KernelError::InvalidInput)?;
         // The MCP endpoint (ClearView A1-A9), validated by main the same way.
         let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
+        #[cfg(feature = "code-mode")]
+        let (config, mcp) = {
+            let (mut config, mut mcp) = (config, mcp);
+            if let Some(worker) = mcp.compute.as_mut().filter(|_| mcp.enabled) {
+                let (requests, seals) = crate::sizing::queue_pools(config.db_max_conns)
+                    .map_err(KernelError::InvalidInput)?;
+                config.db_max_conns = requests;
+                worker.queue.seals = seals;
+            }
+            (config, mcp)
+        };
         let extraction_reuse =
             crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
         let proxy = crate::config::console_proxy_from_lookup(
@@ -1297,7 +1308,16 @@ impl AppState {
         let grant_policies = crate::applications::Policies::load(&config.outbound)
             .map_err(KernelError::InvalidInput)?;
         let cleanup = crate::cleanup::plans_from_env(&config, mcp.settings.enabled)?;
-        let ledger = Ledger::initialize(&config).await?;
+        #[cfg(feature = "code-mode")]
+        let seals = mcp
+            .settings
+            .compute
+            .as_ref()
+            .filter(|_| mcp.settings.enabled)
+            .map_or(0, |c| c.queue.seals);
+        #[cfg(not(feature = "code-mode"))]
+        let seals = 0;
+        let ledger = Ledger::initialize(&config, seals).await?;
         let stores = &ledger.stores;
         if let Some(policies) = &grant_policies {
             let pool = ledger.pg_pool().ok_or_else(|| {
@@ -1354,7 +1374,10 @@ impl AppState {
         let inference_settings =
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
         let settings = crate::dashboard::StartupSettings::capture(
-            &config,
+            &Config {
+                db_max_conns: config.db_max_conns.saturating_add(seals),
+                ..config.clone()
+            },
             &console,
             proxy.as_ref(),
             &inference_settings,
@@ -2225,7 +2248,7 @@ mod pooled_replica_tests {
             .unwrap();
         assert!(plan.through_pooler && plan.fits.is_none());
         assert!(plan.standby.is_some());
-        let ledger = Ledger::initialize(&config).await.unwrap();
+        let ledger = Ledger::initialize(&config, 0).await.unwrap();
         let reads = ledger.replicas.unwrap();
         let StoreRegistry::Pg(store) = ledger.stores else {
             panic!("expected postgres")
@@ -2276,7 +2299,7 @@ mod pooled_replica_tests {
     #[ignore = "requires a transaction pooler pointing at a different database"]
     async fn refuses_a_pooler_for_another_database() {
         let config = config("MUNARIUM_TEST_WRONG_POOLER_URL");
-        let Err(KernelError::InvalidInput(reason)) = Ledger::initialize(&config).await else {
+        let Err(KernelError::InvalidInput(reason)) = Ledger::initialize(&config, 0).await else {
             panic!("expected a startup configuration error");
         };
         assert!(

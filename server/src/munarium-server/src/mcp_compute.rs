@@ -6,6 +6,9 @@ mod problem;
 pub(crate) mod queue_metrics;
 mod queue_settings;
 mod registry;
+
+/// An active queue uses one primary connection outside the request pool.
+pub(crate) const CLAIM_CONNECTIONS: u32 = 1;
 pub(crate) use registry::ActiveOwner;
 use registry::Registry;
 mod run;

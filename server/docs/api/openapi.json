@@ -12266,7 +12266,7 @@
           "pool_connections": {
             "type": "integer",
             "format": "int32",
-            "description": "Connections for requests in this process, `database.connections`.",
+            "description": "Request connections after reserving the Code Mode seal clients.",
             "minimum": 0
           },
           "pool_source": {
@@ -12311,7 +12311,7 @@
           },
           "part": {
             "type": "string",
-            "description": "`heartbeat`, `run_leases` or `audit_export`."
+            "description": "`heartbeat`, `run_leases`, `compute_claims`, `compute_seals` or `audit_export`."
           }
         }
       },

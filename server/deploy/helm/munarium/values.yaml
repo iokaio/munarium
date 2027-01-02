@@ -63,7 +63,7 @@ autoscaling:
   enabled: false
   minReplicas: 2
   # Each pod has its own PostgreSQL connections. The notes after an install
-  # show the sum.
+  # include one extra primary client per serving pod with compute enabled.
   maxReplicas: 6
   # Percent of the requested processor time. 0 turns it off. A Server that
   # waits for the database does not use the processor, so add a metric for

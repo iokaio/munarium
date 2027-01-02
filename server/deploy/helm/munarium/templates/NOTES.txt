@@ -11,6 +11,10 @@ only behind a load balancer that terminates TLS.
 {{- end }}
 {{- $serving := include "munarium.maxReplicas" . | int }}
 {{- $extra := include "munarium.surge" (list $serving .Values.strategy) | int }}
+{{- $claims := 0 }}
+{{- if include "munarium.computeEnabled" . }}
+{{- $claims = add $serving $extra | int }}
+{{- end }}
 {{- $builders := 0 }}
 {{- if include "munarium.builderEnabled" . }}
 {{- $builders = include "munarium.builderReplicas" . | int }}
@@ -26,7 +30,12 @@ Up to {{ $all }} Server processes can run at the same time: {{ $serving }} servi
 and {{ $extra }} more during an update. Each opens a pool of connections and
 one connection for its heartbeat.
 One more connection renews all its leases and is open only while a run executes.
-With a pool of 10, these processes use at most {{ mul $all 12 }} connections together.
+{{- if $claims }}
+Allow one more for Code Mode claims on each of the {{ $claims }} serving pods including surge.
+Of a budget of 10 on those pods, 8 serve requests and 2 serve seals. The minimum is 4.
+{{- end }}
+With a pool of 10, these processes use at most {{ add (mul $all 12) $claims }} connections together.
+Add configured audit export connections separately.
 PostgreSQL's max_connections must be higher than that. Unless MUNARIUM_DB_MAX_CONNS
 is set, Server chooses a larger pool if its processors and max_connections allow
 it, and a smaller one if 10 do not fit. GET /v1/reports/scale shows the result.

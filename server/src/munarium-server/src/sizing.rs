@@ -24,7 +24,7 @@ const PLANES: u64 = 2;
 /// Connections that one part of a process can open.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ConnectionUse {
-    /// `heartbeat`, `run_leases` or `audit_export`.
+    /// `heartbeat`, `run_leases`, `compute_claims`, `compute_seals` or `audit_export`.
     pub part: &'static str,
     pub connections: u32,
 }
@@ -49,7 +49,7 @@ pub struct ConnectionPlan {
     pub permitted_connections: Option<u32>,
     /// Whether Server reaches the database through a transaction pooler.
     pub through_pooler: bool,
-    /// Connections for requests in this process, `database.connections`.
+    /// Request connections after reserving the Code Mode seal clients.
     pub pool_connections: u32,
     /// `environment`, `processors`, `database` or `default`.
     pub pool_source: &'static str,
@@ -102,6 +102,17 @@ fn during_update(servers: u32) -> u32 {
 pub(crate) fn standby_limit(primary: u32) -> u32 {
     std::env::var(crate::settings::REPLICA_MAX_CONNS.name)
         .map_or(primary, |v| v.parse().unwrap_or(0))
+}
+
+/// Split the configured budget only for Servers participating in the queue.
+#[cfg(feature = "code-mode")]
+pub(crate) fn queue_pools(total: u32) -> Result<(u32, u32), String> {
+    let seals = total.div_ceil(8).max(2);
+    let requests = total.saturating_sub(seals);
+    if requests < FEWEST {
+        return Err(format!("MUNARIUM_DB_MAX_CONNS={total} is too small for Code Mode. Check the database limit if sized automatically. Allow at least {FEWEST} request connections and {seals} seal connections."));
+    }
+    Ok((requests, seals))
 }
 
 impl ConnectionPlan {
@@ -352,6 +363,17 @@ impl Sizing {
                         connections: crate::runbooks_api::runs::CONNECTIONS,
                     },
                 ];
+                #[cfg(feature = "code-mode")]
+                let queue = set(crate::settings::COMPUTE_URL)
+                    && std::env::var(crate::settings::MCP.name)
+                        .is_ok_and(|s| s.trim() == "enabled");
+                #[cfg(feature = "code-mode")]
+                if queue {
+                    others.push(ConnectionUse {
+                        part: "compute_claims",
+                        connections: crate::mcp_compute::CLAIM_CONNECTIONS,
+                    });
+                }
                 if export_connections > 0 {
                     others.push(ConnectionUse {
                         part: "audit_export",
@@ -374,6 +396,17 @@ impl Sizing {
                         &url,
                         &crate::settings::REPLICA_RECEIVER.text(),
                     );
+                }
+                // A seal uses part of the existing budget. Keep the total
+                // and the default standby limit independent of this split.
+                #[cfg(feature = "code-mode")]
+                if queue {
+                    let (requests, seals) = queue_pools(config.db_max_conns)?;
+                    plan.pool_connections = requests;
+                    plan.other_connections.push(ConnectionUse {
+                        part: "compute_seals",
+                        connections: seals,
+                    });
                 }
                 Some(plan)
             }
@@ -563,7 +596,7 @@ mod tests {
 
     /// Every pool, and every connection taken out of one, is counted above.
     /// Add a new one to [`Sizing::resolve`] before it is added here. The
-    /// store opens the pool for requests, and `beside` the two others. The
+    /// store opens the pool for requests, and `beside` the other pools. The
     /// two detached connections are closed at once. `capacity` is this
     /// module's read at startup. `operator` and the store's `object_check` are
     /// commands of their own process, which no serving process runs, so they
@@ -580,6 +613,7 @@ mod tests {
             [
                 "munarium-server/audit_export.rs session::beside",
                 "munarium-server/evidence_reads.rs detach",
+                "munarium-server/mcp_compute/registry.rs session::beside",
                 "munarium-server/replica_fleet/operator.rs PgPoolOptions::new",
                 "munarium-server/runbooks_api/runs.rs session::beside",
                 "munarium-store-pg/capacity.rs PgConnection::connect_with",
@@ -592,6 +626,17 @@ mod tests {
                 "munarium-store-pg/upkeep.rs PgPoolOptions::new",
             ]
         );
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[test]
+    fn queue_leaves_two_requests_and_rounds_seals_up() {
+        assert!(queue_pools(3)
+            .unwrap_err()
+            .contains("MUNARIUM_DB_MAX_CONNS=3"));
+        assert_eq!(queue_pools(4), Ok((2, 2)));
+        assert_eq!(queue_pools(10), Ok((8, 2)));
+        assert_eq!(queue_pools(17), Ok((14, 3)));
     }
 
     /// The places in production code that open or keep a connection.

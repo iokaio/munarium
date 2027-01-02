@@ -796,6 +796,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.0 (unreleased)
 
+- Code Mode keeps a separate primary connection so ordinary requests cannot
+  occupy every connection needed to claim and seal a run. Allow
+  [one additional client](docs/ops/clustering.md#pool-math) per Server in the queue.
+
 - Servers behind a transaction pooler can now read direct facts and word
   candidates from a [physical standby](docs/guides/replica-reads.md).
   Server checks both primary addresses before migrating. The scaling page
