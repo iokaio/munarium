@@ -30,8 +30,8 @@
 use crate::located::{parse_workbook, workbook_failure, Located, WorkbookFormat};
 use crate::pdf::{PdfTextExtractor, PDF_MEDIA};
 use crate::{
-    Budget, Cancellation, Extracted, ExtractionMethod, ExtractionStatus, FailureClass,
-    TextExtractor,
+    Budget, Cancellation, Extracted, ExtractionMethod, ExtractionStatus, FailureClass, Layout,
+    LineRegion, PageRegions, RegionGap, RegionMissing, TextExtractor,
 };
 use munarium_core::Result;
 use std::collections::VecDeque;
@@ -484,7 +484,10 @@ impl IsolatedPdfExtractor {
             .stderr(Stdio::piped());
         match document {
             Document::Pdf { located: true } => {
-                cmd.arg("--located=1");
+                // The largest result that `drain` keeps. Rectangles that
+                // do not fit beside the text are left out by the child.
+                let frame = self.limits.max_output_bytes.saturating_add(FRAME_OVERHEAD);
+                cmd.arg(format!("--located={frame}"));
             }
             Document::Workbook(format) => {
                 cmd.arg(format!("--workbook={}", format.extension()));
@@ -829,6 +832,7 @@ fn classify(
                 status,
                 method: ExtractionMethod::PdfTextLayer,
                 pages: Vec::new(),
+                layout: Layout::None,
                 note,
                 failure: None,
             },
@@ -836,9 +840,14 @@ fn classify(
                 text,
                 pages,
                 partial,
+                regions,
             }) => {
                 let note = partial.then(|| crate::pdf::page_failure_note(pages.len()));
+                let regions = regions.unwrap_or_else(|| {
+                    PageRegions::missing(text.len(), RegionMissing::TooManyLines)
+                });
                 let mut result = Extracted::ok(text, ExtractionMethod::PdfTextLayer, pages);
+                result.layout = Layout::Measured(Box::new(regions));
                 result.note = note;
                 result
             }
@@ -1092,6 +1101,8 @@ enum Frame {
         partial: bool,
         text: String,
         pages: Vec<crate::PageSpan>,
+        /// `None` when they did not fit into the result.
+        regions: Option<PageRegions>,
     },
     Parser(String),
     OverMemory,
@@ -1130,10 +1141,34 @@ fn encode(frame: &Frame) -> Vec<u8> {
             text,
             pages,
             partial,
+            regions,
         } => {
-            out.push(if *partial { b'I' } else { b'L' });
+            out.push(match (partial, regions) {
+                (false, None) => b'L',
+                (true, None) => b'I',
+                (false, Some(_)) => b'R',
+                (true, Some(_)) => b'S',
+            });
             out.extend_from_slice(&(text.len() as u64).to_le_bytes());
             out.extend_from_slice(text.as_bytes());
+            if let Some(regions) = regions {
+                out.extend_from_slice(&(regions.lines.len() as u64).to_le_bytes());
+                for line in &regions.lines {
+                    for value in <[u32; 7]>::from(*line) {
+                        out.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(&(regions.cuts.len() as u64).to_le_bytes());
+                for cut in &regions.cuts {
+                    out.extend_from_slice(&cut.to_le_bytes());
+                }
+                out.extend_from_slice(&(regions.gaps.len() as u64).to_le_bytes());
+                for gap in &regions.gaps {
+                    out.extend_from_slice(&gap.start.to_le_bytes());
+                    out.extend_from_slice(&gap.end.to_le_bytes());
+                    out.push(gap.reason as u8);
+                }
+            }
             for page in pages {
                 out.extend_from_slice(&(page.number as u64).to_le_bytes());
                 out.extend_from_slice(&(page.start as u64).to_le_bytes());
@@ -1184,9 +1219,13 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
             let n = r.u32()? as usize;
             Frame::Parser(r.utf8(n)?)
         }
-        kind @ (b'L' | b'I') => {
+        kind @ (b'L' | b'I' | b'R' | b'S') => {
             let len = usize::try_from(r.u64()?).map_err(|_| "text length overflows")?;
             let text = r.utf8(len)?;
+            let regions = match kind {
+                b'R' | b'S' => Some(decode_regions(&mut r, &text)?),
+                _ => None,
+            };
             let mut pages = Vec::new();
             let mut previous_end = 0;
             while r.at < bytes.len() {
@@ -1208,7 +1247,8 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
             Frame::Located {
                 text,
                 pages,
-                partial: kind == b'I',
+                partial: matches!(kind, b'I' | b'S'),
+                regions,
             }
         }
         b'M' => Frame::OverMemory,
@@ -1218,6 +1258,46 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
         return Err("trailing bytes after the frame".into());
     }
     Ok(frame)
+}
+
+fn decode_regions(r: &mut Cursor<'_>, text: &str) -> std::result::Result<PageRegions, String> {
+    let invalid = || String::from("invalid rectangle in a PDF frame");
+    let mut regions = PageRegions::default();
+    for _ in 0..r.u64()? {
+        let mut values = [0; 7];
+        for value in &mut values {
+            *value = r.u32()?;
+        }
+        regions.lines.push(LineRegion::from(values));
+    }
+    for _ in 0..r.u64()? {
+        regions.cuts.push(r.u16()?);
+    }
+    for _ in 0..r.u64()? {
+        let (start, end, reason) = (r.u32()?, r.u32()?, r.byte()?);
+        let reason = *RegionMissing::ALL
+            .get(usize::from(reason))
+            .ok_or_else(invalid)?;
+        regions.gaps.push(RegionGap { start, end, reason });
+    }
+    if !regions.fits(text) {
+        return Err(invalid());
+    }
+    regions.lines.shrink_to_fit();
+    regions.cuts.shrink_to_fit();
+    regions.gaps.shrink_to_fit();
+    Ok(regions)
+}
+
+/// Bytes of a located result. Without its rectangles it may be smaller.
+fn located_bytes(text: &str, pages: &[crate::PageSpan], regions: &PageRegions) -> usize {
+    const FIXED: usize = MAGIC.len() + 1 + 4 * size_of::<u64>();
+    FIXED
+        + text.len()
+        + 24 * pages.len()
+        + 28 * regions.lines.len()
+        + 2 * regions.cuts.len()
+        + 9 * regions.gaps.len()
 }
 
 struct Cursor<'a> {
@@ -1239,6 +1319,12 @@ impl<'a> Cursor<'a> {
 
     fn byte(&mut self) -> std::result::Result<u8, String> {
         Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> std::result::Result<u16, String> {
+        let mut b = [0u8; 2];
+        b.copy_from_slice(self.take(2)?);
+        Ok(u16::from_le_bytes(b))
     }
 
     fn u32(&mut self) -> std::result::Result<u32, String> {
@@ -1263,7 +1349,8 @@ struct ChildArgs {
     input_bytes: usize,
     memory_bytes: u64,
     cpu_seconds: u64,
-    located: bool,
+    /// The largest result in bytes, for a located extraction.
+    located: Option<usize>,
     workbook: Option<WorkbookFormat>,
 }
 
@@ -1272,7 +1359,7 @@ impl ChildArgs {
         let mut input_bytes = None;
         let mut memory_bytes = None;
         let mut cpu_seconds = None;
-        let mut located = false;
+        let mut located = None;
         let mut workbook = None;
         for arg in args {
             let arg = arg.to_str().ok_or("arguments must be UTF-8")?;
@@ -1296,11 +1383,13 @@ impl ChildArgs {
                 }
                 "--memory-bytes" => memory_bytes = Some(n),
                 "--cpu-seconds" => cpu_seconds = Some(n),
-                "--located" if n == 1 => located = true,
+                "--located" => {
+                    located = Some(usize::try_from(n).map_err(|_| "output limit too large")?)
+                }
                 _ => return Err(format!("unexpected argument '{key}'")),
             }
         }
-        if located && workbook.is_some() {
+        if located.is_some() && workbook.is_some() {
             return Err("conflicting extraction modes".into());
         }
         Ok(Self {
@@ -1365,13 +1454,22 @@ pub fn run_child(args: &[OsString]) -> i32 {
     }
 
     let frame = match input {
-        Some(input) => match if args.located {
-            PdfTextExtractor.extract_located(&input, &Cancellation::new())
-        } else {
-            PdfTextExtractor.extract(&input)
+        Some(input) => match match args.located {
+            Some(output) => PdfTextExtractor.extract_measured(&input, &Cancellation::new(), output),
+            None => PdfTextExtractor.extract(&input),
         } {
             Ok(e) if !e.pages.is_empty() => Frame::Located {
                 partial: e.note.is_some(),
+                regions: match e.layout {
+                    Layout::Measured(regions)
+                        if args.located.is_some_and(|limit| {
+                            located_bytes(&e.text, &e.pages, &regions) <= limit
+                        }) =>
+                    {
+                        Some(*regions)
+                    }
+                    _ => None,
+                },
                 text: e.text,
                 pages: e.pages,
             },

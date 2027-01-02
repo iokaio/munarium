@@ -688,6 +688,7 @@ mod tests {
                     status: ExtractionStatus::Ok,
                     method: ExtractionMethod::PdfTextLayer,
                     pages: Vec::new(),
+                    layout: munarium_extract::Layout::None,
                     note: None,
                     failure: None,
                 });
@@ -739,6 +740,7 @@ mod tests {
                 start: 0,
                 end: 6,
             }],
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         });
@@ -777,6 +779,7 @@ mod tests {
                     end: 12,
                 },
             ],
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         };
@@ -794,6 +797,7 @@ mod tests {
             method: ExtractionMethod::Text,
             status: ExtractionStatus::Ok,
             pages: vec![],
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         };

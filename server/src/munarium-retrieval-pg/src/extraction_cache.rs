@@ -350,6 +350,7 @@ impl PgRetrieval {
                 status: ExtractionStatus::Ok,
                 method,
                 pages,
+                layout: munarium_extract::Layout::None,
                 note: None,
                 failure: None,
             },
@@ -582,6 +583,7 @@ mod tests {
                 status: ExtractionStatus::Ok,
                 method: ExtractionMethod::Text,
                 pages: Vec::new(),
+                layout: munarium_extract::Layout::None,
                 note: None,
                 failure: None,
             });

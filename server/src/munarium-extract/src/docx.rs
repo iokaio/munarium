@@ -8,7 +8,7 @@
 //! the `para@1` chunker splits on — come out exactly where Word put them.
 
 use crate::{extract_err, Extracted, ExtractionMethod, PageSpan, TextExtractor};
-use crate::{Cancellation, ExtractionMemory, FailureClass};
+use crate::{Cancellation, ExtractionMemory, FailureClass, Layout, PageMissing};
 use munarium_core::Result;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -50,11 +50,15 @@ impl TextExtractor for DocxExtractor {
         self.extract_admitted(bytes, cancel, false, None, Duration::ZERO)
     }
 
+    fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        self.extract_admitted(bytes, cancel, true, None, Duration::ZERO)
+    }
+
     fn extract_admitted(
         &self,
         bytes: &[u8],
         cancel: &Cancellation,
-        _located: bool,
+        located: bool,
         memory: Option<&ExtractionMemory>,
         wait: Duration,
     ) -> Result<Extracted> {
@@ -102,17 +106,62 @@ impl TextExtractor for DocxExtractor {
                     .refusal(MAX_DOCUMENT_XML, Some(MAX_DOCUMENT_XML + 1)),
             ));
         }
-        let (text, pages) = parsed?;
-        Ok(Extracted::ok(text, ExtractionMethod::Docx, pages))
+        let (text, pages, breaks) = parsed?;
+        drop(bounded);
+        let mut result = Extracted::ok(text, ExtractionMethod::Docx, pages);
+        if located {
+            result.layout = saved_layout(breaks, recorded_pages(&mut archive));
+        }
+        Ok(result)
     }
 }
 
+/// The pages of the last save, if the two records of them agree. Programs
+/// that write a file without laying it out leave no page breaks, and some
+/// copy a page count from a template. Neither says where the text stands.
+fn saved_layout(breaks: Option<Vec<u32>>, recorded: Option<usize>) -> Layout {
+    match (breaks, recorded) {
+        (Some(breaks), Some(pages)) if !breaks.is_empty() => {
+            if breaks.len() + 1 == pages {
+                Layout::LastSaved(breaks)
+            } else {
+                Layout::NoPages(PageMissing::RecordsDisagree)
+            }
+        }
+        _ => Layout::NoPages(PageMissing::NotRecorded),
+    }
+}
+
+/// `Pages` from the document properties.
+fn recorded_pages(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Option<usize> {
+    const MAX_PROPERTIES: u64 = 64 * 1024;
+    let mut xml = String::new();
+    archive
+        .by_name("docProps/app.xml")
+        .ok()?
+        .take(MAX_PROPERTIES)
+        .read_to_string(&mut xml)
+        .ok()?;
+    let mut reader = Reader::from_str(&xml);
+    let mut in_pages = false;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) => in_pages = local_name(e.name().as_ref()) == b"Pages",
+            Event::Text(e) if in_pages => return e.decode().ok()?.trim().parse().ok(),
+            Event::End(_) => in_pages = false,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Text, its paragraphs, and the offsets where a new page began. The last
+/// one is `None` when an offset does not fit.
+type Body = (String, Vec<PageSpan>, Option<Vec<u32>>);
+
 /// Walk the body, emitting one blank-line-separated block per `<w:p>` so the
 /// paragraph structure survives into the chunker.
-fn parse_document_xml(
-    xml: impl std::io::BufRead,
-    cancel: &Cancellation,
-) -> Result<(String, Vec<PageSpan>)> {
+fn parse_document_xml(xml: impl std::io::BufRead, cancel: &Cancellation) -> Result<Body> {
     let mut reader = Reader::from_reader(xml);
     let mut buffer = Vec::new();
     reader.config_mut().trim_text(false);
@@ -120,6 +169,17 @@ fn parse_document_xml(
     let mut out = String::new();
     let mut pages: Vec<PageSpan> = Vec::new();
     let mut para = String::new();
+    // Page breaks of the current paragraph, as offsets in its text.
+    let mut para_breaks: Vec<usize> = Vec::new();
+    let mut breaks = Some(Vec::new());
+    let mut place_breaks = |offsets: &mut Vec<usize>, start: usize, len: usize| {
+        for at in offsets.drain(..) {
+            match (u32::try_from(start + at.min(len)), &mut breaks) {
+                (Ok(at), Some(breaks)) => breaks.push(at),
+                _ => breaks = None,
+            }
+        }
+    };
     let mut in_text_run = false;
     // Field instructions (TOC codes etc.) are markup, not prose.
     let mut in_instr = false;
@@ -139,6 +199,7 @@ fn parse_document_xml(
             Event::Start(e) => match local_name(e.name().as_ref()) {
                 b"t" => in_text_run = true,
                 b"instrText" => in_instr = true,
+                b"lastRenderedPageBreak" => para_breaks.push(para.len()),
                 _ => {}
             },
             Event::End(e) => match local_name(e.name().as_ref()) {
@@ -147,6 +208,7 @@ fn parse_document_xml(
                 b"p" => {
                     let block = para.trim_end();
                     if block.is_empty() {
+                        place_breaks(&mut para_breaks, out.len(), 0);
                         para.clear();
                         continue;
                     }
@@ -155,6 +217,7 @@ fn parse_document_xml(
                     }
                     let para_start = out.len();
                     out.push_str(block);
+                    place_breaks(&mut para_breaks, para_start, block.len());
                     para.clear();
                     pages.push(PageSpan {
                         number: pages.len() + 1,
@@ -168,6 +231,7 @@ fn parse_document_xml(
                 // Explicit line break and tab inside a paragraph.
                 b"br" | b"cr" => para.push('\n'),
                 b"tab" => para.push('\t'),
+                b"lastRenderedPageBreak" => para_breaks.push(para.len()),
                 _ => {}
             },
             Event::Text(e) => {
@@ -189,6 +253,7 @@ fn parse_document_xml(
         }
         let start = out.len();
         out.push_str(tail);
+        place_breaks(&mut para_breaks, start, tail.len());
         pages.push(PageSpan {
             number: pages.len() + 1,
             start,
@@ -196,7 +261,8 @@ fn parse_document_xml(
         });
     }
 
-    Ok((out, pages))
+    place_breaks(&mut para_breaks, out.len(), 0);
+    Ok((out, pages, breaks))
 }
 
 /// Strip the `w:` (or any) namespace prefix — DOCX files in the wild use
@@ -229,8 +295,60 @@ mod tests {
         assert_eq!((pages[0].number, pages[0].start, pages[0].end), (1, 0, 5));
         assert_eq!((pages[1].number, pages[1].start, pages[1].end), (2, 7, 12));
     }
+
+    /// Three paragraphs on two pages. The second page begins in the second.
+    const PAGES: &str = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Before</w:t></w:r><w:r><w:lastRenderedPageBreak/><w:t> after</w:t></w:r></w:p><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:body></w:document>"#;
+
+    fn layout(document_xml: &str, pages: Option<&str>) -> Layout {
+        let properties = pages.map(|pages| {
+            format!("<Properties><Template>Normal</Template><Pages>{pages}</Pages></Properties>")
+        });
+        let bytes = docx_with(document_xml, properties.as_deref());
+        let plain = DocxExtractor.extract(&bytes).unwrap();
+        let located = DocxExtractor
+            .extract_located(&bytes, &Cancellation::new())
+            .unwrap();
+        // The pages are an addition. They never change the text.
+        assert_eq!((&plain.text, &plain.pages), (&located.text, &located.pages));
+        assert_eq!(plain.layout, Layout::None);
+        located.layout
+    }
+
+    #[test]
+    fn saved_pages_need_two_records_that_agree() {
+        // "First\n\nBefore" has 13 bytes.
+        assert_eq!(layout(PAGES, Some("2")), Layout::LastSaved(vec![13]));
+        for pages in ["1", "3"] {
+            assert_eq!(
+                layout(PAGES, Some(pages)),
+                Layout::NoPages(PageMissing::RecordsDisagree)
+            );
+        }
+        let none = Layout::NoPages(PageMissing::NotRecorded);
+        assert_eq!(layout(PAGES, None), none);
+        assert_eq!(layout(PAGES, Some("many")), none);
+        // A program that never laid out the text writes no page breaks.
+        let unmarked = PAGES.replace("<w:lastRenderedPageBreak/>", "");
+        assert_eq!(layout(&unmarked, Some("1")), none);
+        assert_eq!(layout(&unmarked, Some("2")), none);
+    }
+
+    #[test]
+    fn a_page_break_in_an_empty_paragraph_stands_before_the_next_text() {
+        let xml = PAGES.replace(
+            "<w:p><w:r><w:t>Last",
+            "<w:p><w:r><w:lastRenderedPageBreak/></w:r></w:p><w:p><w:r><w:t>Last",
+        );
+        // "First\n\nBefore after" has 19 bytes and "Last" begins at 21.
+        assert_eq!(layout(&xml, Some("3")), Layout::LastSaved(vec![13, 19]));
+    }
+
     /// Build a minimal but real .docx in memory.
     fn docx(document_xml: &str) -> Vec<u8> {
+        docx_with(document_xml, None)
+    }
+
+    fn docx_with(document_xml: &str, properties: Option<&str>) -> Vec<u8> {
         let mut buf = Vec::new();
         {
             let mut zw = zip::ZipWriter::new(Cursor::new(&mut buf));
@@ -238,6 +356,10 @@ mod tests {
                 .compression_method(zip::CompressionMethod::Deflated);
             zw.start_file("word/document.xml", opts).expect("start");
             zw.write_all(document_xml.as_bytes()).expect("write");
+            if let Some(properties) = properties {
+                zw.start_file("docProps/app.xml", opts).expect("start");
+                zw.write_all(properties.as_bytes()).expect("write");
+            }
             zw.finish().expect("finish");
         }
         buf

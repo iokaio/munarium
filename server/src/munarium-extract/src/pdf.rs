@@ -7,10 +7,20 @@
 //! the exact signal the OCR fallback keys on, so it comes back `empty` with a
 //! note rather than as an error.
 
-use crate::{extract_err, Cancellation, Extracted, ExtractionMethod, PageSpan, TextExtractor};
+use crate::{
+    extract_err, Cancellation, Extracted, ExtractionMethod, Layout, PageRegions, PageSpan,
+    TextExtractor,
+};
 use munarium_core::Result;
-use pdf_extract::{MediaBox, OutputDev, OutputError, PlainTextOutput, Transform};
+use pdf_extract::{
+    Document, MediaBox, ObjectId, OutputDev, OutputError, PlainTextOutput, Transform,
+};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod region_tests;
+mod regions;
 
 pub const PDF_MEDIA: &str = "application/pdf";
 
@@ -36,11 +46,26 @@ impl TextExtractor for PdfTextExtractor {
     }
 
     fn extract_cancellable(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
-        read_pages(bytes, cancel, false)
+        read_pages(bytes, cancel, None)
     }
 
     fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
-        read_pages(bytes, cancel, true)
+        let output = munarium_limits::Limit::PdfOutput.worker_default(false);
+        self.extract_measured(bytes, cancel, usize::try_from(output).unwrap_or(usize::MAX))
+    }
+}
+
+impl PdfTextExtractor {
+    /// Read the text with its pages and lines. `output` is the largest result
+    /// in bytes that the caller accepts. The records of the lines take at most
+    /// about half of it, and so do the temporary records of one page.
+    pub(crate) fn extract_measured(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        output: usize,
+    ) -> Result<Extracted> {
+        read_pages(bytes, cancel, Some(output / 2))
     }
 }
 
@@ -51,7 +76,9 @@ pub(crate) fn page_failure_note(completed: usize) -> String {
     )
 }
 
-fn read_pages(bytes: &[u8], cancel: &Cancellation, located: bool) -> Result<Extracted> {
+/// `room` is the memory for records of lines, when the pages are wanted.
+fn read_pages(bytes: &[u8], cancel: &Cancellation, room: Option<usize>) -> Result<Extracted> {
+    let located = room.is_some();
     let cancelled = || {
         Extracted::failed(
             ExtractionMethod::PdfTextLayer,
@@ -62,6 +89,30 @@ fn read_pages(bytes: &[u8], cancel: &Cancellation, located: bool) -> Result<Extr
     if cancel.is_cancelled() {
         return Ok(cancelled());
     }
+    let unreadable = |parsed: std::thread::Result<std::result::Result<_, OutputError>>| {
+        parsed
+            .map_err(|_| {
+                extract_err(
+                    "pdf text extraction",
+                    "the parser panicked on this document",
+                )
+            })
+            .and_then(|result| result.map_err(|e| extract_err("pdf text extraction", e)))
+    };
+    let mut document = None;
+    unreadable(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || {
+            let mut loaded = Document::load_mem(bytes)?;
+            if loaded.is_encrypted() {
+                loaded.decrypt("")?;
+            }
+            document = Some(loaded);
+            Ok(())
+        },
+    )))?;
+    let Some(document) = document else {
+        return Err(extract_err("pdf text extraction", "no document"));
+    };
     let page_text = RefCell::new(String::new());
     let mut output = Pages {
         page_text: &page_text,
@@ -73,23 +124,20 @@ fn read_pages(bytes: &[u8], cancel: &Cancellation, located: bool) -> Result<Extr
         number: 0,
         text: String::new(),
         spans: Vec::new(),
+        measure: room.map(|room| Measure {
+            document: &document,
+            pages: document.get_pages(),
+            fonts: regions::Fonts::new(room),
+            page: regions::ReaderPage::new(room),
+            regions: PageRegions::default(),
+            room,
+        }),
     };
     // Keep the output outside the parser's unwind boundary. Discard only
     // the unfinished page if reading a later page fails.
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut document = pdf_extract::Document::load_mem(bytes)?;
-        if document.is_encrypted() {
-            document.decrypt("")?;
-        }
-        pdf_extract::output_doc(&document, &mut output)
-    }))
-    .map_err(|_| {
-        extract_err(
-            "pdf text extraction",
-            "the parser panicked on this document",
-        )
-    })
-    .and_then(|result| result.map_err(|e| extract_err("pdf text extraction", e)));
+    let parsed = unreadable(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || pdf_extract::output_doc(&document, &mut output),
+    )));
     if cancel.is_cancelled() {
         return Ok(cancelled());
     }
@@ -124,7 +172,21 @@ fn read_pages(bytes: &[u8], cancel: &Cancellation, located: bool) -> Result<Extr
     }
     let mut result = Extracted::ok(text, ExtractionMethod::PdfTextLayer, output.spans);
     result.note = note;
+    if let Some(measure) = output.measure {
+        result.layout = Layout::Measured(Box::new(measure.regions));
+        result.layout.shrink();
+    }
     Ok(result)
+}
+
+/// Collects the rectangles of the lines while the pages are read.
+struct Measure<'a> {
+    document: &'a Document,
+    pages: BTreeMap<u32, ObjectId>,
+    fonts: regions::Fonts,
+    page: regions::ReaderPage,
+    regions: PageRegions,
+    room: usize,
 }
 
 struct PageWriter<'a>(&'a RefCell<String>);
@@ -153,6 +215,7 @@ struct Pages<'a> {
     number: u32,
     text: String,
     spans: Vec<PageSpan>,
+    measure: Option<Measure<'a>>,
 }
 
 impl OutputDev for Pages<'_> {
@@ -169,6 +232,9 @@ impl OutputDev for Pages<'_> {
         if self.located {
             self.writer = PlainTextOutput::new(PageWriter(self.page_text));
         }
+        if let Some(measure) = &mut self.measure {
+            measure.page = regions::ReaderPage::new(measure.room);
+        }
         self.writer.begin_page(number, media, art)
     }
 
@@ -180,8 +246,8 @@ impl OutputDev for Pages<'_> {
             self.completed += 1;
             return Ok(());
         }
-        let block = normalize(&page);
-        page.clear();
+        let mut copied = Vec::new();
+        let block = normalize_with(&page, |part| copied.push(part));
         if !block.is_empty() && !self.text.is_empty() {
             self.text.push_str("\n\n");
         }
@@ -192,6 +258,18 @@ impl OutputDev for Pages<'_> {
             start,
             end: self.text.len(),
         });
+        if let Some(measure) = &mut self.measure {
+            if let Some(id) = measure.pages.get(&self.number) {
+                regions::add_page(
+                    &mut measure.regions,
+                    (measure.document, *id, &mut measure.fonts),
+                    (&measure.page, &page),
+                    (start..self.text.len(), &copied),
+                    measure.room,
+                );
+            }
+        }
+        page.clear();
         self.completed += 1;
         Ok(())
     }
@@ -205,10 +283,20 @@ impl OutputDev for Pages<'_> {
         text: &str,
     ) -> std::result::Result<(), OutputError> {
         self.writer
-            .output_character(transform, width, spacing, size, text)
+            .output_character(transform, width, spacing, size, text)?;
+        if let Some(measure) = &mut self.measure {
+            let end = self.page_text.borrow().len();
+            let origin = (transform.m31, transform.m32);
+            let range = end.saturating_sub(text.len())..end;
+            measure.page.character(origin, width, range);
+        }
+        Ok(())
     }
 
     fn begin_word(&mut self) -> std::result::Result<(), OutputError> {
+        if let Some(measure) = &mut self.measure {
+            measure.page.string();
+        }
         self.writer.begin_word()
     }
     fn end_word(&mut self) -> std::result::Result<(), OutputError> {
@@ -223,9 +311,17 @@ impl OutputDev for Pages<'_> {
 /// newlines inside a block to spaces so sentences survive, while keeping
 /// blank lines — the paragraph boundaries `para@1` chunks on.
 fn normalize(raw: &str) -> String {
+    normalize_with(raw, |_| {})
+}
+
+/// [`normalize`], and report where each part of the result came from.
+fn normalize_with(raw: &str, mut copied: impl FnMut(regions::Copied)) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut blank_run = 0usize;
-    for line in raw.lines() {
+    let mut next = 0;
+    for line in raw.split_inclusive('\n') {
+        let start = next;
+        next += line.len();
         let line = line.trim_end();
         if line.trim().is_empty() {
             blank_run += 1;
@@ -239,7 +335,13 @@ fn normalize(raw: &str) -> String {
             }
         }
         blank_run = 0;
-        out.push_str(line.trim_start());
+        let text = line.trim_start();
+        copied(regions::Copied {
+            from: start + line.len() - text.len(),
+            to: out.len(),
+            len: text.len(),
+        });
+        out.push_str(text);
     }
     out
 }

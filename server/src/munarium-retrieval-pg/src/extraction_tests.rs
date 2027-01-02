@@ -180,6 +180,7 @@ async fn parser_failures_keep_the_v14_escalation_rule() {
             status: ExtractionStatus::Ok,
             method: m,
             pages: Vec::new(),
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         },

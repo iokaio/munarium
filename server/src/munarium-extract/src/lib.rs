@@ -38,6 +38,7 @@ use munarium_core::{KernelError, Result};
 
 mod docx;
 pub mod isolated;
+mod layout;
 mod located;
 mod memory;
 pub use memory::ExtractionMemory;
@@ -51,6 +52,7 @@ pub use isolated::{
     DeferredPolicy, IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, IsolatedRun,
     RunReport,
 };
+pub use layout::{Layout, LineRegion, PageMissing, PageRegions, RegionGap, RegionMissing};
 pub use located::{CellSpan, CellValueKind, Coordinates, Located};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrExtractor, OcrModels, DEFAULT_MAX_PAGES};
@@ -176,6 +178,8 @@ pub struct Extracted {
     /// Page or paragraph boundaries, when the format carries them, so a
     /// citation can name *page 14* rather than a character offset.
     pub pages: Vec<PageSpan>,
+    /// Where the text stands in the file, as far as the extractor knows.
+    pub layout: Layout,
     /// Set when the source was recognized but yielded nothing usable.
     pub note: Option<String>,
     /// Set only by the opt-in isolated PDF profile. See [`FailureClass`].
@@ -196,6 +200,7 @@ impl Extracted {
             status,
             method,
             pages,
+            layout: Layout::None,
             note: None,
             failure: None,
         }
@@ -210,6 +215,7 @@ impl Extracted {
             status: ExtractionStatus::Empty,
             method,
             pages: Vec::new(),
+            layout: Layout::None,
             note: Some(note.into()),
             failure: None,
         }
@@ -226,6 +232,7 @@ impl Extracted {
             status: ExtractionStatus::Failed,
             method,
             pages: Vec::new(),
+            layout: Layout::None,
             note: Some(note.into()),
             failure: Some(failure),
         }
@@ -575,6 +582,7 @@ impl ExtractorRegistry {
                         status: ExtractionStatus::Failed,
                         method: ExtractionMethod::Text,
                         pages: Vec::new(),
+                        layout: Layout::None,
                         note: Some(format!("{} failed: {e}", extractor.id())),
                         failure: None,
                     },

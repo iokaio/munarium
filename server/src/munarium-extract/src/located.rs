@@ -68,7 +68,7 @@ impl Located {
 
     pub fn coordinate_bytes(&self) -> usize {
         let Coordinates::Cells(cells) = &self.coordinates else {
-            return 0;
+            return self.extracted.layout.bytes();
         };
         let mut previous = None;
         let names = cells.iter().fold(0usize, |size, cell| {

@@ -775,6 +775,7 @@ impl PgRetrieval {
                     status: munarium_extract::ExtractionStatus::Ok,
                     method: munarium_extract::ExtractionMethod::Ocr,
                     pages: Vec::new(),
+                    layout: munarium_extract::Layout::None,
                     note: Some(analyzed.provider_fingerprint),
                     failure: None,
                 })

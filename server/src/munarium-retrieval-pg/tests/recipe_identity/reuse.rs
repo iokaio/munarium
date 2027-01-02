@@ -409,6 +409,7 @@ impl TextExtractor for TextLayerFixture {
             method: ExtractionMethod::PdfTextLayer,
             status: munarium_extract::ExtractionStatus::Ok,
             pages,
+            layout: munarium_extract::Layout::None,
             note: None,
             failure: None,
         })

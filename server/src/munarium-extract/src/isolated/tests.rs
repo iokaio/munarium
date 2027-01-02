@@ -70,6 +70,7 @@ fn pdf_output_at_256_mib_and_one_byte_over() {
 #[test]
 fn located_worker_reports_a_later_page_failure() {
     let result = successful_worker_output(encode(&Frame::Located {
+        regions: None,
         text: "pier records".into(),
         pages: vec![crate::PageSpan {
             number: 1,
@@ -193,6 +194,7 @@ fn frames_round_trip() {
             text: String::new(),
         },
         Frame::Located {
+            regions: None,
             partial: true,
             text: "écho".into(),
             pages: vec![
@@ -208,11 +210,98 @@ fn frames_round_trip() {
                 },
             ],
         },
+        measured(regions()),
         Frame::Parser("pdf text extraction: bad xref".into()),
         Frame::OverMemory,
     ];
     for f in frames {
         assert_eq!(decode(&encode(&f)).expect("decode"), f);
+    }
+}
+
+fn regions() -> PageRegions {
+    PageRegions {
+        lines: vec![LineRegion::from([0, 5, 10, 20, 30, 40, 0])],
+        cuts: vec![12],
+        gaps: vec![RegionGap {
+            start: 6,
+            end: 8,
+            reason: RegionMissing::TooManyLines,
+        }],
+    }
+}
+
+fn measured(regions: PageRegions) -> Frame {
+    Frame::Located {
+        regions: Some(regions),
+        partial: false,
+        text: "écho ab".into(),
+        pages: vec![crate::PageSpan {
+            number: 1,
+            start: 0,
+            end: 8,
+        }],
+    }
+}
+
+#[test]
+fn rectangles_cross_the_pipe_and_their_size_is_known_before() {
+    let frame = measured(regions());
+    let Frame::Located { text, pages, .. } = &frame else {
+        unreachable!()
+    };
+    assert_eq!(encode(&frame).len(), located_bytes(text, pages, &regions()));
+    let result = successful_worker_output(encode(&frame)).classify(&limits());
+    assert_eq!(result.layout, Layout::Measured(Box::new(regions())));
+}
+
+#[test]
+fn a_result_without_room_for_rectangles_keeps_its_text_and_says_so() {
+    let result = successful_worker_output(encode(&Frame::Located {
+        regions: None,
+        partial: false,
+        text: "pier".into(),
+        pages: vec![crate::PageSpan {
+            number: 1,
+            start: 0,
+            end: 4,
+        }],
+    }))
+    .classify(&limits());
+    assert_eq!(result.text, "pier");
+    assert_eq!(
+        result.layout,
+        Layout::Measured(Box::new(PageRegions::missing(
+            4,
+            RegionMissing::TooManyLines
+        )))
+    );
+}
+
+#[test]
+fn damaged_rectangles_are_refused() {
+    let damage: [fn(&mut PageRegions); 13] = [
+        |r| r.lines[0].first_cut = 2,
+        // The first cut would belong to no line.
+        |r| r.lines[0].first_cut = 1,
+        |r| r.lines.clear(),
+        // Word edges outside the line, or from right to left.
+        |r| r.cuts = vec![21],
+        |r| r.cuts = vec![18, 10],
+        // Nothing, or a line and a gap for the same text.
+        |r| r.lines[0].end = 0,
+        |r| r.lines[0].right = 10,
+        |r| r.lines[0].bottom = 20,
+        |r| r.lines[0].end = 7,
+        |r| r.lines[0].start = 1,
+        |r| r.lines[0].left = 31,
+        |r| r.lines.push(r.lines[0]),
+        |r| r.gaps[0].end = 9,
+    ];
+    for change in damage {
+        let mut regions = regions();
+        change(&mut regions);
+        assert!(decode(&encode(&measured(regions))).is_err());
     }
 }
 
@@ -234,6 +323,7 @@ fn damaged_frames_are_refused() {
     huge.extend_from_slice(&u64::MAX.to_le_bytes());
     assert!(decode(&huge).is_err());
     let invalid_page = encode(&Frame::Located {
+        regions: None,
         partial: false,
         text: "écho".into(),
         pages: vec![crate::PageSpan {
@@ -274,6 +364,7 @@ fn workbook_result_rejects_pdf_frames() {
             text: "text".into(),
         },
         Frame::Located {
+            regions: None,
             partial: false,
             text: "text".into(),
             pages: vec![crate::PageSpan {
@@ -433,7 +524,7 @@ fn child_arguments_parse_strictly() {
             input_bytes: 10,
             memory_bytes: 20,
             cpu_seconds: 3,
-            located: false,
+            located: None,
             workbook: None,
         })
     );
@@ -460,7 +551,7 @@ fn child_arguments_parse_only_one_known_workbook_mode() {
     ] {
         let args = parse(&[option]).unwrap();
         assert_eq!(args.workbook, Some(format));
-        assert!(!args.located);
+        assert_eq!(args.located, None);
         assert_eq!(
             parse(&["--located=1", option]).unwrap_err(),
             "conflicting extraction modes"
