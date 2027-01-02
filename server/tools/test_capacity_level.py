@@ -6,6 +6,7 @@ its own log of every request. They show that the runner counts right. They are
 not measurements of a Server.
 """
 
+import argparse
 import base64
 import contextlib
 import hashlib
@@ -14,6 +15,7 @@ import json
 import multiprocessing
 import os
 import re
+import socket
 import struct
 import sys
 import tempfile
@@ -63,6 +65,13 @@ class StandIn(ThreadingHTTPServer):
         lost_fact="",
         added_fact="",
         same_version=0,
+        unfit_probe=False,
+        missing_vector=0,
+        earlier_index=0,
+        few_passages=0,
+        unscored=0,
+        one_hit=False,
+        latest=False,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
@@ -88,13 +97,35 @@ class StandIn(ThreadingHTTPServer):
             "lost": lost_fact,
             "added": added_fact,
             "version": same_version,
+            "probe": unfit_probe,
+            "vector": missing_vector,
+            "earlier": earlier_index,
+            "few": few_passages,
+            "unscored": unscored,
+            "one_hit": one_hit,
+            "latest": latest,
         }
         self.lock = threading.Lock()
         self.log = {}
         self.records = []
         self.seen = dict.fromkeys(
-            ("search", "append", "read", "turn", "original", "compute"), 0
+            (
+                "search",
+                "append",
+                "read",
+                "turn",
+                "original",
+                "compute",
+                "learned",
+                "taught",
+            ),
+            0,
         )
+        # The sources of learned vectors by their name, what each collection
+        # says of its own, and the builds.
+        self.sources = {}
+        self.bindings = {}
+        self.jobs = {}
         # Uploads that arrived, and the bytes of the documents that each
         # credential has stored.
         self.uploads = 0
@@ -202,6 +233,9 @@ class Handler(BaseHTTPRequestHandler):
         rows = self.server.documents[col]
         asked = re.search(r"folio (\d+)", query)
         found = [r for r in rows if asked and r[0] == int(asked[1])]
+        if self.server.faults["latest"] and col in self.server.bindings:
+            # An index may rank any of its documents first.
+            found = rows[-1:]
         _, source, digest, text, _, name = (found or rows)[0]
         hit = {
             "source_id": source,
@@ -213,12 +247,62 @@ class Handler(BaseHTTPRequestHandler):
         envelope = {
             "index_version": "one",
             "event_watermark": 0,
+            "provider_fingerprint": "local/local-hash@1/256",
             "chunk_ids": [hit["chunk_id"]],
             "source_ids": [source],
             "source_paths": [hit["source_path"]],
             "source_content_hashes": [digest],
         }
+        held = self.server.bindings.get(col)
+        if held and held["state"] == "enrolled":
+            envelope["index_version"] = held["active_index_id"]
+            envelope["provider_fingerprint"] = f"endpoint/{self.space(held)}/768"
         return hit, envelope
+
+    def space(self, held):
+        """The semantic space of a binding: other for another source."""
+        source = self.server.sources[held["provider_config"]].encode()
+        return "sem-" + cap.sha(source)[:8]
+
+    def binding(self, col):
+        """What a collection says of its learned vectors."""
+        held = self.server.bindings.get(col)
+        if not held:
+            return self.problem(404, "not-found")
+        said = {k: v for k, v in held.items() if k != "known"}
+        said.update(
+            embedding={"model": cap.EMBED},
+            rerank={"model": cap.RERANK},
+            stages=[
+                {
+                    "stage": "embedding",
+                    "state": "ready",
+                    "policy": "require",
+                    "identity": self.space(held),
+                },
+                {
+                    "stage": "reranking",
+                    "state": "ready",
+                    "policy": held.get("policy", "require"),
+                },
+            ],
+        )
+        self.reply(200, said)
+
+    def vectors(self, col, count):
+        """Ask the source of a collection for `count` vectors, 32 at a time
+        as the Server does, and say how many it gave."""
+        held = self.server.bindings[col]
+        origin = cap.target(self.server.sources[held["provider_config"]], None)
+        texts = [f"{col} passage {n}" for n in range(count)]
+        given = 0
+        for at in range(0, count, 32):
+            part = {"model": cap.EMBED, "input": texts[at : at + 32]}
+            with contextlib.closing(cap.connect(origin, 10)) as conn:
+                conn.request("POST", "/v1/embeddings", json.dumps(part))
+                rows = json.loads(conn.getresponse().read())["data"]
+            given += sum(len(row["embedding"]) == cap.DIMENSIONS for row in rows)
+        return given
 
     def bearer(self):
         return self.headers["Authorization"].removeprefix("Bearer ")
@@ -252,13 +336,22 @@ class Handler(BaseHTTPRequestHandler):
             n = server.number("original")
             with server.lock:
                 found = [r for r in server.documents.get(col, []) if r[1] == source]
-            if not found or found[0][2] != digest or query != "index_version=one":
+            known = {"one", *server.bindings.get(col, {}).get("known", ())}
+            if (
+                not found
+                or found[0][2] != digest
+                or query.removeprefix("index_version=") not in known
+            ):
                 return self.problem(404, "not-found")
             data = found[0][4]
             if n == server.faults["original"]:
                 data = data[:-1] + b"!"
             status = 206 if n == server.faults["partial"] else 200
             self.reply(status, data, content="application/octet-stream", digest=digest)
+        elif path.startswith("/v1/collections/") and path.endswith("/inference"):
+            self.binding(path.split("/")[3])
+        elif path.startswith("/v1/index-build-jobs/"):
+            self.reply(200, server.jobs[path.split("/")[3]])
         elif path.endswith("/facts"):
             n = server.number("read")
             if path.split("/")[3] not in server.facts:
@@ -297,11 +390,89 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.problem(404, "not-found")
 
+    def do_PUT(self):
+        """The source of the learned vectors of a collection is named."""
+        server = self.server
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        col = self.path.split("/")[3]
+        if (
+            not self.path.endswith("/inference")
+            or col in server.bindings
+            or body["expected_revision"]
+            or body["provider_config"] not in server.sources
+        ):
+            return self.problem(409, "inference-not-qualified")
+        server.bindings[col] = {
+            "collection_id": "id-" + col,
+            "state": "bound",
+            "revision": 1,
+            "provider_config": body["provider_config"],
+            "semantic_index_id": None,
+            "semantic_chunks": 0,
+            "semantic_vectors": 0,
+            "prior_index_id": None,
+            "active_index_id": "one",
+            "known": [],
+        }
+        self.binding(col)
+
     def do_POST(self):
         server = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         path = self.path
-        if path == "/v1/ingest":
+        if path.endswith("/inference-probe"):
+            fit = not server.faults["probe"]
+            self.reply(200, {"passed": fit, "embed_dimensions": cap.DIMENSIONS})
+        elif path == "/v1/index-build-jobs":
+            # A build beside the index in use, done when the call returns.
+            col = body["collection_id"].removeprefix("id-")
+            n = server.number("learned")
+            held = server.bindings[col]
+            with server.lock:
+                chunks = 10 * len(server.documents[col])
+            vectors = self.vectors(col, chunks) - (n == server.faults["vector"])
+            made = f"learned-{n}"
+            with server.lock:
+                held.update(
+                    semantic_index_id=made,
+                    semantic_chunks=chunks,
+                    semantic_vectors=vectors,
+                )
+            job = {
+                "job_id": f"job-{n}",
+                "state": "succeeded",
+                "result": {
+                    "index_version_id": made,
+                    "chunks": chunks,
+                    "vectors": vectors,
+                    "complete": vectors == chunks,
+                },
+            }
+            server.jobs[job["job_id"]] = job
+            self.reply(200, job)
+        elif path.endswith(("/inference/enroll", "/inference/rollback")):
+            col, step = path.split("/")[3], path.split("/")[5]
+            held = server.bindings[col]
+            with server.lock:
+                # Into use only from the index without learned vectors, and
+                # back only from the one with them.
+                fits = body["expected_revision"] == held["revision"] and (
+                    held["state"] == "enrolled"
+                ) == (step == "rollback")
+                if fits and step == "enroll":
+                    held.update(
+                        state="enrolled",
+                        prior_index_id="one",
+                        active_index_id=held["semantic_index_id"],
+                    )
+                    held["known"].append(held["semantic_index_id"])
+                elif fits:
+                    held.update(state="bound", active_index_id="one")
+                held["revision"] += fits
+            if not fits:
+                return self.problem(409, "inference-not-qualified")
+            self.binding(col)
+        elif path == "/v1/ingest":
             data = base64.b64decode(body["content_base64"])
             with server.lock:
                 server.uploads += 1
@@ -345,7 +516,21 @@ class Handler(BaseHTTPRequestHandler):
             if body["collection"] not in server.documents:
                 return self.problem(404, "not-found")
             hit, envelope = self.passage(body["collection"], body["query"])
-            self.reply(200, {"hits": [hit], "envelope": envelope})
+            # The nth search in a collection with learned vectors is answered
+            # from its earlier index.
+            if (
+                envelope["index_version"] != "one"
+                and server.number("taught") == server.faults["earlier"]
+            ):
+                envelope["index_version"] = "one"
+            hits = [hit]
+            # A collection with learned vectors has two passages to score.
+            col = body["collection"]
+            enrolled = server.bindings.get(col, {}).get("state") == "enrolled"
+            if enrolled and not server.faults["one_hit"]:
+                hits.append(dict(hit, chunk_id=hit["chunk_id"] + "-b"))
+                envelope["chunk_ids"].append(hits[1]["chunk_id"])
+            self.reply(200, {"hits": hits, "envelope": envelope})
         elif path == "/v1/access-tokens":
             with server.lock:
                 n = len(server.log)
@@ -399,7 +584,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/v1/providers":
             with server.lock:
-                server.providers.append(body["spec"]["endpoint"])
+                if body["spec"]["provider"] == "openai-compatible":
+                    name = body["metadata"]["name"]
+                    server.sources[name] = body["spec"]["endpoint"]
+                else:
+                    server.providers.append(body["spec"]["endpoint"])
             self.reply(200, {})
         elif path == "/v1/versions":
             with server.lock:
@@ -483,6 +672,25 @@ class Handler(BaseHTTPRequestHandler):
             }
             if body["complete"]:
                 result["completion"] = {"text": server.answer, "model": "orchard"}
+            # Both stages of every collection whose learned vectors are in
+            # use. The scores of one with too few passages among the first
+            # are not applicable; a stage that is left out is a fault.
+            stages = []
+            for col, _, envelope in found:
+                if not envelope["provider_fingerprint"].startswith("endpoint/"):
+                    continue
+                stage = {"collection": col, "applied": True, "state": "ready"}
+                stages.append(dict(stage, stage="embedding"))
+                if n == server.faults["few"]:
+                    stage.update(
+                        applied=False,
+                        state="not_applicable",
+                        reason="too_few_candidates",
+                    )
+                if n != server.faults["unscored"]:
+                    stages.append(dict(stage, stage="reranking"))
+            if stages:
+                result["execution"] = {"version": 1, "stages": stages}
             self.reply(200, result)
         else:
             self.problem(404, "not-found")
@@ -575,11 +783,14 @@ class Run:
         documents=1,
         server=None,
         fixture=None,
+        port=None,
         **faults,
     ):
         """`server` is a stand-in that outlives the run and `fixture` the file
-        of a built fixture: the run builds it, or uses what the file names."""
+        of a built fixture: the run builds it, or uses what the file names.
+        `port` is another port for the runner's own stand-in."""
         self.levels = []
+        self.port = port
         self.documents = documents
         self.named_tenants = named
         self.settings = settings
@@ -604,9 +815,17 @@ class Run:
         origin = cap.target(f"http://127.0.0.1:{self.server.server_port}", None)
         pairs = [{"rw": f"rw{i}", "mgmt": f"mgmt{i}"} for i in range(case["tenants"])]
         self.client = client = cap.Client(origin, pairs)
-        fixture = types.SimpleNamespace(answer=self.server.answer, server_port=9)
         store = self.fixture and cap.Built(self.fixture, case)
-        with contextlib.closing(client):
+        # The stand-in of the runner, at the port of the run that built the
+        # fixture unless the test names another.
+        port = self.port
+        if port is None and store and store.saved and store.saved["vectors"]:
+            port = int(store.saved["vectors"]["endpoint"].rsplit(":", 1)[1])
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.closing(client))
+            fixture = stack.enter_context(cap.stand_in(("127.0.0.1", port or 0)))
+            self.server.answer = fixture.answer
+            self.endpoint = cap.endpoint(fixture)
             tenants = []
             if store and store.saved:
                 tenants = cap.reuse(case, pairs, client, fixture, data, store)
@@ -633,6 +852,7 @@ class Run:
                     tenant.name = f"tenant{i}"
                 tenant.kb = case["document_kb"]
                 tenant.split(case["turn_collections"])
+                tenant.learned = [cols[j] for j in plan.learned_of(i)]
                 if self.settings is None:
                     row = cap.installed(case, client, tenant)
                     data.setdefault("settings", []).append(row)
@@ -645,6 +865,8 @@ class Run:
                 self.runbooks(tenant)
                 tenants.append(tenant)
             data["fixture"] = {"largest_collection": 10}
+            if any(t.learned for t in tenants):
+                data["fixture"]["vectors"] = cap.teach(client, tenants, fixture)
             data.update(prefix="orchard", verified_chunks=case["chunks"])
             if self.settings is not None:
                 data["settings"] = self.settings
@@ -697,8 +919,12 @@ def sketch(case):
             top=size,
         )
         books.append(book)
+    learned = [cols[j] for j in cap.arranged(case).learned_of(0)]
+    tenant = types.SimpleNamespace(
+        cols=cols, sources=sources, learned=learned, guard=threading.Lock()
+    )
     level = types.SimpleNamespace(
-        tenants=[types.SimpleNamespace(cols=cols, sources=sources)],
+        tenants=[tenant],
         lineages=[[f"v{n}" for n in range(len(books))]],
         books=[books],
     )
@@ -706,7 +932,20 @@ def sketch(case):
         "prefix": "orchard",
         "verified_chunks": 30,
         "facts_loaded": 16,
-        "fixture": {"largest_collection": 10, "largest_lineage": 10, "writers": 1},
+        "fixture": {
+            "largest_collection": 10,
+            "largest_lineage": 10,
+            "writers": 1,
+            "vectors": {
+                "source": cap.STAND_IN,
+                "endpoint": "http://127.0.0.1:9",
+                "dimensions": cap.DIMENSIONS,
+                "collections": len(cap.arranged(case).learned),
+                "passages": 10,
+                "build_ms": 1,
+                "spaces": {col: "sem-orchard" for col in learned},
+            },
+        },
         "started_utc": "2027-01-01T00:00:00Z",
     }
     return level, data
@@ -725,10 +964,12 @@ class Reuse(unittest.TestCase):
                 (False, 0, 0),
             )
             saved = json.loads(file.read_bytes())
-            sent = sum(
+            # The documents of the two windows, and the one of the build in
+            # the sustained window.
+            sent = 1 + sum(
                 cap.planned(case, p)[0]["document"] for p in ("sustained", "peak")
             )
-            self.assertGreater(sent, 0)
+            self.assertGreater(sent, 1)
             self.assertEqual(
                 (saved["runs"], saved["next_document"]), (0, case["documents"] + sent)
             )
@@ -776,7 +1017,7 @@ class Reuse(unittest.TestCase):
                 len(second.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 2
             )
             self.assertEqual(len(server.facts), lineages)
-            self.assertEqual(server.providers, ["http://127.0.0.1:9"])
+            self.assertEqual(server.providers, [second.endpoint])
             numbers = [r[0] for rows in server.documents.values() for r in rows]
             self.assertEqual(len(numbers), ingested + sent)
             self.assertEqual(len(numbers), len(set(numbers)))
@@ -894,7 +1135,7 @@ class Reuse(unittest.TestCase):
 
         # A file of an earlier form of the tool has another layout. It is
         # refused under its own name, whatever else it holds.
-        for form in (3, 2, 1):
+        for form in (4, 3, 2, 1):
             with self.assertRaises(cap.Broken) as caught:
                 changed(lambda saved, form=form: saved.update(schema=form))
             self.assertEqual(str(caught.exception), "fixture of an older layout")
@@ -906,10 +1147,10 @@ class Reuse(unittest.TestCase):
             # file that agrees with itself,
             (True, moved),
             # a form of the file that no form of this tool wrote,
-            (True, lambda saved: saved.update(schema=5)),
+            (True, lambda saved: saved.update(schema=6)),
             (True, lambda saved: saved.update(schema=0)),
             (True, lambda saved: saved.update(schema=-3)),
-            (True, lambda saved: saved.update(schema=4.0)),
+            (True, lambda saved: saved.update(schema=5.0)),
             (True, lambda saved: saved.update(schema=True)),
             # With the digest made anew: one lineage named twice,
             (
@@ -947,6 +1188,7 @@ class Reuse(unittest.TestCase):
         case = small(10, 5)
         step = sum(cap.planned(case, p)[0]["document"] for p in ("sustained", "peak"))
         self.assertEqual(step, 2)
+        # Each run takes one number more, for the build in its window.
         with tempfile.TemporaryDirectory() as folder:
             store = cap.Built(Path(folder) / "fixture.json", case)
             level, data = sketch(case)
@@ -960,7 +1202,7 @@ class Reuse(unittest.TestCase):
                 store = cap.Built(store.path, case)
                 note = store.reserve(case, level)
                 taken.append((note["runs_before"], next(level.numbers), level.mark))
-            self.assertEqual(taken, [(0, 3, ""), (1, 5, "r1."), (2, 7, "r2.")])
+            self.assertEqual(taken, [(0, 3, ""), (1, 6, "r1."), (2, 9, "r2.")])
             # A reservation that cannot be written leaves the one before.
             whole = store.path.read_bytes()
             with (
@@ -1132,8 +1374,10 @@ class Sizes(unittest.TestCase):
             self.assertEqual(volume["windows"]["stored_before"], [12050, 12050])
             # The busy tenant ingests more in the windows than the other.
             rose = [n - 12050 for n in volume["windows"]["stored_after"]]
-            self.assertNotEqual(rose[0], rose[1])
             self.assertEqual(sum(rose), volume["windows"]["documents_accepted"])
+            # Without the one document of the build in the sustained window.
+            rose[first.receipt["vectors"]["renewed"]["tenant"]] -= 1000
+            self.assertNotEqual(rose[0], rose[1])
             # A run on the built fixture loads nothing and says so.
             second = Run(case, server=server, fixture=file)
             self.assertEqual(second.receipt["state"], "complete")
@@ -2316,6 +2560,346 @@ class Cases(unittest.TestCase):
         self.assertLess(cap.clock() - began, 1)
 
 
+class Vectors(unittest.TestCase):
+    """Learned vectors: from the runner's stand-in, built with the fixture,
+    built once more in the sustained window, and counted apart."""
+
+    def test_the_stand_in_gives_each_text_its_vector_and_no_model_is_behind_it(self):
+        def ask(origin, path, body=None):
+            with contextlib.closing(cap.connect(origin, 10)) as conn:
+                conn.request("POST" if body else "GET", path, body and json.dumps(body))
+                return json.loads(conn.getresponse().read())
+
+        with cap.stand_in() as fixture:
+            origin = cap.target(cap.endpoint(fixture), None)
+            models = ask(origin, "/v1/models")["data"]
+            self.assertEqual(
+                {(m["id"], m["stage"], m.get("dimensions")) for m in models},
+                {(cap.EMBED, "embedding", 768), (cap.RERANK, "reranking", None)},
+            )
+            texts = ["cedar", "harvest", "cedar"]
+            rows = ask(origin, "/v1/embeddings", {"model": cap.EMBED, "input": texts})
+            first, second, again = (row["embedding"] for row in rows["data"])
+            self.assertEqual([row["index"] for row in rows["data"]], [0, 1, 2])
+            self.assertEqual((len(first), first), (768, again))
+            self.assertNotEqual(first, second)
+            self.assertTrue(all(-1 <= value < 1 for value in first))
+            body = {"model": cap.RERANK, "query": "cedar", "documents": texts}
+            scores = ask(origin, "/v1/rerank", body)["results"]
+            self.assertEqual(sorted(s["index"] for s in scores), [0, 1, 2])
+            by = {s["index"]: s["relevance_score"] for s in scores}
+            self.assertEqual(by[0], by[2])
+            self.assertEqual(scores, ask(origin, "/v1/rerank", body)["results"])
+            # Counted apart from the answers of the turns.
+            self.assertEqual((fixture.embedded, fixture.reranked), ([3], [3, 3]))
+            self.assertEqual(len(fixture.times), 0)
+        # The same vector from another stand-in, at another port.
+        with cap.stand_in() as other:
+            origin = cap.target(cap.endpoint(other), None)
+            rows = ask(origin, "/v1/embeddings", {"model": cap.EMBED, "input": texts})
+            self.assertEqual(rows["data"][0]["embedding"], first)
+
+    def test_a_run_builds_the_vectors_and_once_more_in_the_sustained_window(self):
+        run = Run(small(4, 2))
+        receipt, server = run.receipt, run.server
+        self.assertEqual((run.exit, receipt["state"]), (0, "complete"))
+        # The fixture: one collection of the tenant, every passage with a
+        # vector from the stand-in at the address of the run.
+        self.assertEqual(
+            {k: v for k, v in receipt["fixture"]["vectors"].items() if k != "build_ms"},
+            {
+                "source": cap.STAND_IN,
+                "endpoint": run.endpoint,
+                "dimensions": 768,
+                "collections": 1,
+                "passages": 10,
+                "spaces": {"t0c1": "sem-" + cap.sha(run.endpoint.encode())[:8]},
+            },
+        )
+        self.assertEqual(list(server.sources.values()), [run.endpoint])
+        # The build in the window gave the collection one more document, made
+        # a second index with every passage and put it into use.
+        held = server.bindings["t0c1"]
+        self.assertEqual(
+            (held["state"], held["active_index_id"], held["known"]),
+            ("enrolled", "learned-2", ["learned-1", "learned-2"]),
+        )
+        learned = receipt["vectors"]
+        renewed = learned["renewed"]
+        self.assertEqual(
+            (
+                renewed["collection"],
+                renewed["passages_before"],
+                renewed["passages"],
+                renewed["within_the_window"],
+            ),
+            (1, 10, 20, True),
+        )
+        self.assertGreaterEqual(renewed["started_s"], 1)
+        self.assertEqual(len(server.documents["t0c1"]), 2)
+        self.assertEqual(learned["stand_in"]["vectors"], 30)
+        # Every second search goes to that collection, and every turn.
+        for phase in ("sustained", "peak"):
+            searches = run.rows(kind="search", phase=phase)
+            mine = [r for r in searches if r.get("learned")]
+            self.assertEqual(len(mine) * 2, len(searches))
+            self.assertEqual(
+                learned["windows"][phase]["search"]["completed"], len(mine)
+            )
+            self.assertTrue(all(r["learned"] for r in run.rows(kind="turn_answer")))
+        reasons = [entry.get("reason") for entry in receipt["level"]["not_reached"]]
+        self.assertNotIn(cap.NO_VECTORS, reasons)
+        self.assertNotIn(cap.NO_RENEWAL, reasons)
+        self.assertEqual(receipt["level"]["notes"], [*cap.NOTES, cap.VECTOR_NOTE])
+        self.assertEqual(learned["searches_without_scores"], 0)
+
+    def test_a_case_without_such_collections_says_that_it_shows_nothing_of_them(self):
+        run = Run(dict(small(3, 1), vector_collections=0))
+        receipt = run.receipt
+        self.assertEqual((run.exit, receipt["state"]), (0, "complete"))
+        self.assertTrue(run.named(what="fixture", reason=cap.NO_VECTORS))
+        self.assertNotIn("vectors", receipt)
+        self.assertNotIn("vectors", receipt["fixture"])
+        self.assertEqual(receipt["level"]["notes"], list(cap.NOTES))
+        self.assertFalse(run.server.bindings)
+
+    def test_vectors_that_are_not_whole_or_not_fit_fail_the_build(self):
+        for fault in ({"unfit_probe": True}, {"missing_vector": 1}):
+            run = Run(small(3, 1), **fault)
+            self.assertEqual(
+                (run.receipt["state"], run.receipt["failure"]), ("failed", "vectors")
+            )
+            # Nothing was put into use.
+            states = [held["state"] for held in run.server.bindings.values()]
+            self.assertEqual(states, [] if "unfit_probe" in fault else ["bound"])
+        # The build in the window: the earlier vectors stay in use.
+        run = Run(small(4, 2), missing_vector=2)
+        self.assertEqual(
+            (run.receipt["state"], run.receipt["failure"]), ("failed", "vectors")
+        )
+        self.assertEqual(run.server.bindings["t0c1"]["active_index_id"], "learned-1")
+
+    def test_an_answer_without_the_learned_vectors_is_a_failed_assertion(self):
+        # A search that another index answered, outside the moment of the
+        # change in the window; the first such search is made before the
+        # windows.
+        run = Run(small(4, 2), earlier_index=2)
+        self.assertEqual(run.receipt["state"], "failed")
+        self.assertEqual(
+            [r["kind"] for r in run.receipt["raw"] if r.get("rule") == "vectors"],
+            ["search"],
+        )
+        self.assertEqual(run.receipt["objectives"]["failed_assertions"], "missed")
+        # A turn that leaves out the scores of such a collection.
+        run = Run(small(4, 2), unscored=1)
+        rules = [r["kind"] for r in run.receipt["raw"] if r.get("rule") == "vectors"]
+        self.assertEqual((run.receipt["state"], len(rules)), ("failed", 1))
+        self.assertTrue(rules[0].startswith("turn"))
+        # Too few passages of it among the first of a turn is no fault, and
+        # it is counted.
+        run = Run(small(4, 2), few_passages=1)
+        self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+        self.assertEqual(run.receipt["vectors"]["turns_without_scores"], 1)
+
+    def test_a_fixture_keeps_its_vectors_only_at_the_address_of_its_build(self):
+        case = small(3, 1, document=1000)
+        with serving() as server, tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "fixture.json"
+            first = Run(case, server=server, fixture=file)
+            self.assertEqual((first.exit, first.receipt["state"]), (0, "complete"))
+            saved = json.loads(file.read_bytes())
+            self.assertEqual(saved["vectors"], first.receipt["fixture"]["vectors"])
+            port = int(first.endpoint.rsplit(":", 1)[1])
+            sent = len(server.log)
+            # Another port: refused by name before anything is sent.
+            with socket.socket() as taken:
+                taken.bind(("127.0.0.1", 0))
+                other = taken.getsockname()[1]
+            moved = Run(case, server=server, fixture=file, port=other)
+            self.assertEqual(
+                (moved.receipt["state"], moved.receipt["failure"]),
+                ("failed", cap.MOVED),
+            )
+            self.assertEqual(len(server.log), sent)
+            self.assertEqual(json.loads(file.read_bytes()), saved)
+            # The runner itself starts nothing for such a file.
+            with patch.object(cap, "execute") as execute:
+                args = argparse.Namespace(fixture=file, stand_in_port=other)
+                with self.assertRaises(cap.Broken) as raised:
+                    cap.level_execute(case, args, {})
+                self.assertEqual(str(raised.exception), cap.MOVED)
+                execute.assert_not_called()
+                args.stand_in_port = port
+                cap.level_execute(case, args, {})
+                execute.assert_called_once()
+            # The port of the build: the vectors are found in use and no
+            # vector of the fixture is asked for again.
+            again = Run(case, server=server, fixture=file, port=port)
+            receipt = again.receipt
+            self.assertEqual((again.exit, receipt["state"]), (0, "complete"))
+            self.assertEqual(receipt["fixture"]["vectors"], saved["vectors"])
+            self.assertEqual(again.endpoint, first.endpoint)
+            self.assertEqual(len(server.jobs), 3)
+            # A file that says nothing of the vectors of such a case is no
+            # fixture of this tool.
+            for change in (
+                {"vectors": None},
+                {"vectors": dict(saved["vectors"], collections=2)},
+                {"vectors": dict(saved["vectors"], dimensions=384)},
+                {"vectors": dict(saved["vectors"], spaces={})},
+            ):
+                bad = dict(json.loads(file.read_bytes()), **change)
+                bad["sha256"] = cap.Built.seal(bad)
+                wrong = Path(folder) / "wrong.json"
+                wrong.write_bytes(cap.canonical(bad))
+                with self.assertRaises(cap.Broken) as raised:
+                    cap.Built(wrong, case)
+                self.assertEqual(str(raised.exception), "fixture")
+
+    def test_a_later_run_takes_what_an_earlier_one_added_and_no_other_source(self):
+        case = small(4, 2)
+        with serving() as server, tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "fixture.json"
+            first = Run(case, server=server, fixture=file)
+            self.assertEqual((first.exit, first.receipt["state"]), (0, "complete"))
+            [tenant] = json.loads(file.read_bytes())["tenants"]
+            [(path, _, _)] = tenant["added"]
+            # The index now gives the document that the window added.
+            self.assertEqual(path, "t0c1/" + server.documents["t0c1"][-1][5])
+            server.faults["latest"] = True
+            again = Run(case, server=server, fixture=file)
+            self.assertEqual((again.exit, again.receipt["state"]), (0, "complete"))
+            [tenant] = json.loads(file.read_bytes())["tenants"]
+            self.assertEqual(len(tenant["added"]), 2)
+            # The same name of a source with another space behind it.
+            [name] = server.sources
+            server.sources[name] += "/other"
+            other = Run(case, server=server, fixture=file)
+            self.assertEqual(
+                (other.receipt["state"], other.receipt["failure"]),
+                ("failed", "fixture"),
+            )
+            # Scores that are only preferred can be left out of a search.
+            server.sources[name] = server.sources[name].removesuffix("/other")
+            server.bindings["t0c1"]["policy"] = "prefer"
+            other = Run(case, server=server, fixture=file)
+            self.assertEqual(
+                (other.receipt["state"], other.receipt["failure"]),
+                ("failed", "fixture"),
+            )
+
+    def test_answers_while_vectors_change_come_from_the_old_or_the_new_index(self):
+        tenant = cap.Tenant(
+            None, ("rw", "writer", 0), ("mgmt", "manager", 0), ["a", "b"], [], 1
+        )
+        tenant.learned = ["a", "b"]
+        tenant.indexes = {"a": "old", "b": "kept"}
+        tenant.spaces = {"a": "s", "b": "s"}
+        tenant.priors = {"a": "one", "b": "one"}
+        now = [0.0]
+
+        def search(index, sent, source="endpoint/s/768"):
+            env = {"index_version": index, "provider_fingerprint": source}
+            return tenant.staged(["a"], env=env, sent=sent)
+
+        def refused(call, *args, **kwargs):
+            with self.assertRaises(cap.Broken) as raised:
+                call(*args, **kwargs)
+            self.assertEqual(str(raised.exception), "vectors")
+
+        hashed = "local/local-hash@1/256"
+        with patch.object(cap, "clock", lambda: now[0]):
+            now[0] = 10
+            refused(search, "new", 9)
+            refused(search, "one", 9, hashed)
+            tenant.switching("a", "new")
+            # Requests that ran across the change, in any order of answers.
+            self.assertTrue(search("old", 9))
+            self.assertFalse(search("one", 9, hashed))
+            self.assertTrue(search("new", 9))
+            self.assertTrue(search("old", 10))
+            # Across the change too, only the index without learned vectors
+            # answers without them.
+            refused(search, "new", 9, hashed)
+            refused(search, "old", 9, hashed)
+            refused(search, "new", 9, "endpoint/other/768")
+            stage = {"collection": "a", "stage": "embedding"}
+            part = [dict(stage, applied=True, state="ready")]
+            envs = {"a": {"index_version": "new"}}
+            refused(tenant.staged, ["a"], part, envs=envs, sent=9)
+            now[0] = 12
+            tenant.switched("a")
+            now[0] = 13
+            self.assertTrue(search("old", 11))
+            self.assertFalse(search("one", 11, hashed))
+            # A request sent after the change has the new index only.
+            self.assertTrue(search("new", 12.5))
+            refused(search, "old", 12.5)
+            refused(search, "one", 12.5, hashed)
+            refused(search, "new", 12.5, "endpoint/other/768")
+            # A turn over a second collection, whose vectors did not change.
+            ready = {"applied": True, "state": "ready"}
+            stages = [
+                dict(ready, collection="a", stage=stage)
+                for stage in ("embedding", "reranking")
+            ]
+            envs = {"a": {"index_version": "new"}, "b": {"index_version": "kept"}}
+            refused(tenant.staged, ["a", "b"], stages, envs=envs, sent=12.5)
+            both = stages + [dict(s, collection="b") for s in stages]
+            self.assertTrue(tenant.staged(["a", "b"], both, envs=envs, sent=12.5))
+            envs["b"] = {"index_version": "new"}
+            refused(tenant.staged, ["a", "b"], both, envs=envs, sent=12.5)
+
+    def test_an_upload_without_a_reply_is_taken_when_an_index_returns_it(self):
+        def lost(*args, **kwargs):
+            raise OSError("no reply")
+
+        tenant = cap.Tenant(
+            lost, ("rw", "writer", 0), ("mgmt", "manager", 0), ["a", "b"], [], 1
+        )
+        tenant.learned = ["a"]
+        for col, n in (("a", 1000), ("a", 1001), ("b", 1002)):
+            with self.assertRaises(OSError):
+                tenant.ingest(col, n)
+
+        def answer(col, n, content, also=()):
+            hit = {
+                "source_path": f"{col}/{n}.txt",
+                "source_id": f"source-{n}",
+                "source_content_hash": content,
+                "chunk_id": f"chunk-{n}",
+                "text": cap.passages(1, n)[0],
+            }
+            env = {"index_version": "new", "event_watermark": 0}
+            for key in ("chunk_id", "source_id", "source_path"):
+                env[key + "s"] = [hit[key]]
+            env["source_content_hashes"] = [content]
+            # A turn checks one hit at a time against the envelope of all.
+            env["source_paths"] += [f"{col}/{m}.txt" for m in also]
+            tenant.verify([hit], env, col)
+
+        digest = cap.sha(cap.document(1, 1000, None))
+        answer("a", 1000, digest, also=(1001,))
+        # Another digest than the one sent, and a collection without learned
+        # vectors, whose uploads are not kept.
+        for col, n, rule in (("a", 1001, "provenance"), ("b", 1002, "tenant")):
+            with self.assertRaises(cap.Broken) as raised:
+                answer(col, n, digest)
+            self.assertEqual(str(raised.exception), rule)
+        # A later run is told of both, with the source where one is known.
+        with tempfile.TemporaryDirectory() as folder:
+            store = cap.Built(Path(folder) / "fixture.json", small(3, 1))
+            self.assertEqual(
+                [row[:2] for row in store.added(tenant)],
+                [["a/1000.txt", "source-1000"], ["a/1001.txt", None]],
+            )
+
+    def test_a_search_with_one_hit_is_not_counted_as_scored(self):
+        run = Run(small(4, 2), one_hit=True)
+        self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+        self.assertGreater(run.receipt["vectors"]["searches_without_scores"], 0)
+
+
 class FactReads(unittest.TestCase):
     """A fact read is compared with what this run wrote to its lineage."""
 
@@ -2488,7 +3072,9 @@ class Citations(unittest.TestCase):
 
     def test_a_turn_with_a_wrong_completion_leaves_no_citation(self):
         tenant, hits = self.tenant, self.hits
-        level = types.SimpleNamespace(fixture=types.SimpleNamespace(answer="Cedar"))
+        level = types.SimpleNamespace(
+            fixture=types.SimpleNamespace(answer="Cedar"), used=lambda learned: None
+        )
         slot = {"id": "s1", "actor": tenant.readers[0], "group": 0}
         for text, kept in (("Birch", 0), ("Cedar", 2)):
             self.replies = [
@@ -2554,6 +3140,10 @@ class ShortRuns(unittest.TestCase):
                 "turn": 10,
                 "original": 11,
                 "compute": 16,
+                # The build of learned vectors and the one in the sustained
+                # window, and the searches that they answered.
+                "learned": 2,
+                "taught": 33,
             },
         )
         # Records of one instant fall on two pages, and some are not ours.
@@ -2562,6 +3152,8 @@ class ShortRuns(unittest.TestCase):
         for phase, seconds in (("sustained", 10), ("peak", 3)):
             self.assertGreaterEqual(receipt["phases"][phase]["seconds"], seconds)
             self.assertGreaterEqual(receipt["phases"][phase]["drain_seconds"], 0)
+        learned = receipt["fixture"].pop("vectors")
+        self.assertEqual((learned["collections"], learned["passages"]), (1, 10))
         self.assertEqual(
             receipt["fixture"],
             {"largest_collection": 10, "largest_lineage": 10, "writers": 1},
@@ -2609,8 +3201,11 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(len(receipt["raw"]), 12 + 8)
         self.assertEqual(
             server.seen,
-            # The two reads are those of the lineages after the build.
-            dict.fromkeys(server.seen, 0) | {"search": 20, "read": 2},
+            # The two reads are those of the lineages after the build. Half of
+            # the searches go to the collection with learned vectors, which is
+            # built with the fixture and once more in the sustained window.
+            dict.fromkeys(server.seen, 0)
+            | {"search": 20, "read": 2, "learned": 2, "taught": 10},
         )
         named = {e["variant"]: e for e in run.named(what="variant")}
         self.assertEqual(list(named), list(cap.VARIANTS))

@@ -184,20 +184,37 @@ def vary(case, run):
 
 # Where the fixture differs from the level it stands for.
 FIXTURE_LIMITS = (
+    "the state of the fact read statement and the keyed gates is not checked",
+)
+# What every receipt of a level says of the run. A note keeps no run from
+# showing its level; it belongs to every sentence that is written about one.
+NOTES = (
     (
         "a document has ten passages whatever its size: the fixture can show upload, "
         "storage and reading of originals at the size of the run, and of indexing "
         "the work of ten passages a document"
     ),
     "lineages and facts are written through the API, not built in place",
-    "no index build and no learned vectors during the run",
-    "the state of the fact read statement and the keyed gates is not checked",
+    "answers come from the stand-in of the runner: no result holds the time of an answering model",
 )
+VECTOR_NOTE = (
+    "learned vectors and scores come from the stand-in of the runner, not from a "
+    "model: the run shows the Server and the database with vectors of that "
+    "size, and neither the quality of answers nor the time of a model"
+)
+# What a run without them does not show.
+NO_VECTORS = (
+    "no collection with learned vectors: the run shows nothing of searches with them"
+)
+NO_RENEWAL = "no build of learned vectors within the sustained window"
 # Only a divided case has so few collections.
 TURN_LIMIT = "a tenant with fewer public collections than a turn searches has turns over all it has"
 # A fixture file that an earlier form of this tool wrote. Its collections are
 # spread over the tenants in another way, so no run of this tool uses it.
 OLDER = "fixture of an older layout"
+# Learned vectors belong to the address of their source, so another address
+# would leave the built ones unfit.
+MOVED = "fixture with learned vectors from another address of the stand-in"
 # What a run on a fixture of an earlier run does not see.
 REUSE_LIMIT = (
     "facts of earlier runs below the newest 50 of each lineage are not read again"
@@ -838,15 +855,15 @@ def timetable(counts, seconds):
     return heapq.merge(*(times(i, k, counts.get(k, 0)) for i, k in enumerate(KINDS)))
 
 
-def offer_mix(rows, phase, counts, seconds, workers, place, request):
+def offer_mix(rows, phase, counts, seconds, workers, place, request, start=None):
     """Offer a level's mix. A request that cannot start on time is not sent late.
 
     `request(row, latest)` is a context that finds what the request depends on
     before `latest`, or raises Unstarted. Such a row stays not started and says
     why. The window is waited out; the time the last answers took after it is
-    returned beside it.
+    returned beside it. The window begins at `start`, or now.
     """
-    start = clock()
+    start = clock() if start is None else start
     slack = seconds / max(1, sum(counts.values()))
     slots = []
 
@@ -891,6 +908,9 @@ def offer_mix(rows, phase, counts, seconds, workers, place, request):
 
 SEARCH = "/v1.2/search"
 QUERY = "orchard cedar harvest"
+# What a turn says of the scores of a collection with too few passages among
+# its first ones.
+FEW = ("not_applicable", "too_few_candidates")
 
 
 def audit(call, manager, expected, wait=10, *, lost=None, maybe=None, deep=False):
@@ -987,8 +1007,24 @@ class Tenant:
         self.kb = None
         # The collections of each runbook; a turn searches those of one.
         self.groups = [collections]
-        # The collections that the level gives learned vectors.
+        # The collections that the level gives learned vectors, the ones of
+        # them whose vectors were put into use again, the semantic space of
+        # each, and the answers that came from an earlier index meanwhile.
         self.learned = []
+        self.switches = {}
+        self.spaces = {}
+        self.priors = {}
+        # Uploads to such a collection that no reply has answered: their
+        # path and digest.
+        self.pending = {}
+        self.plain = 0
+        # Searches of such a collection with too few hits for the scores.
+        self.thin = 0
+        # Turns in which such a collection had too few passages among the
+        # first for the scores.
+        self.unscored = 0
+        # The index of each of them that was put into use.
+        self.indexes = {}
         # Bytes of the documents in the uploads that were sent whole, bytes
         # of their base64 form, and bytes of the documents that the Server
         # accepted. A refused upload counts in the first two only.
@@ -1020,16 +1056,22 @@ class Tenant:
             and type(env.get("event_watermark")) is int,
             "provenance",
         )
+        # A document whose upload no reply answered can be at the Server all
+        # the same, and an index built later can name it.
         for path in env.get("source_paths", []):
+            with self.guard:
+                held = path in self.sources or path in self.pending
             require(
-                path.startswith(col + "/") and path in self.sources,
+                path.startswith(col + "/") and held,
                 "user"
                 if path.startswith(self.cols[-1] + "/") and col != self.cols[-1]
                 else "tenant",
             )
         for hit in hits:
             path = hit.get("source_path", "")
-            require(path.startswith(col + "/") and path in self.sources, "tenant")
+            with self.guard:
+                source, sent = self.sources.get(path), self.pending.get(path)
+            require(path.startswith(col + "/") and (source or sent), "tenant")
             for k in ("chunk_id", "source_id", "source_path", "source_content_hash"):
                 require(
                     hit.get(k)
@@ -1042,8 +1084,10 @@ class Tenant:
                     ),
                     "provenance",
                 )
+            # Of an upload without a reply the digest that was sent is known.
+            named = (hit["source_id"], hit["source_content_hash"])
             require(
-                self.sources[path] == (hit["source_id"], hit["source_content_hash"]),
+                source == named if source else sent == named[1],
                 "provenance",
             )
             n = int(path.split("/")[-1].split(".")[0])
@@ -1051,6 +1095,11 @@ class Tenant:
                 hit.get("text") and hit["text"] in passages(self.seed, n),
                 "provenance",
             )
+            # Only a hit that passed gives such a document its source.
+            if not source:
+                with self.guard:
+                    self.sources.setdefault(path, named)
+                    self.pending.pop(path, None)
             if cites is not None and col != self.cols[-1]:
                 cites.append((col, env["index_version"], n, *self.sources[path]))
 
@@ -1062,7 +1111,121 @@ class Tenant:
                     self.known.add(cite[:1] + cite[3:4])
                     self.cites.append(cite)
 
-    def search(self, actor, col, pin=None, query=QUERY, *, timed=False):
+    def switching(self, col, new):
+        """From now the vectors of `col` are put into use again, with the
+        index `new`: until that is done the Server may answer from the
+        earlier index, from the one without learned vectors or from `new`."""
+        with self.guard:
+            self.switches[col] = {
+                "old": self.indexes[col],
+                "prior": self.priors[col],
+                "new": new,
+                "began": clock(),
+                "ended": None,
+            }
+
+    def switched(self, col):
+        with self.guard:
+            self.switches[col]["ended"] = clock()
+
+    def answered_by(self, col, index, learned, sent):
+        """Whether learned vectors answered for `col`, by the index and what
+        the answer says of its vectors, to a request sent at `sent`. False is
+        the index without learned vectors while they were put into use
+        again. Any other answer fails."""
+        now = clock()
+        with self.guard:
+            switch = self.switches.get(col)
+            current = self.indexes.get(col)
+        if switch is None:
+            require(learned and index == current, "vectors")
+            return True
+        ended = switch["ended"]
+        # The request ran while the index in use was changed.
+        across = now >= switch["began"] and (ended is None or sent <= ended)
+        if not learned:
+            require(across and index == switch["prior"], "vectors")
+            return False
+        require(
+            (index == switch["new"] and now >= switch["began"])
+            or (index == switch["old"] and (ended is None or sent <= ended)),
+            "vectors",
+        )
+        return True
+
+    def staged(self, cols, stages=(), env=None, envs=None, sent=None):
+        """Whether an answer over `cols` used learned vectors, for each such
+        collection in the index that was then in use. A search in one
+        collection shows it in its envelope: the index, and vectors from an
+        endpoint in the collection's space with the stand-in's number of
+        values. The envelope does not say whether scores were applied. A
+        turn names the stages of every such collection: the vectors as
+        applied, and the scores as applied or as not applicable because too
+        few of its passages were among the first of the turn, which is
+        counted. While the vectors of a collection are put into use again,
+        it may answer from the index without them: that answer is counted
+        and does not fail."""
+        mine = [col for col in cols if col in self.learned]
+        if not mine:
+            return False
+        sent = clock() if sent is None else sent
+        if env is not None:
+            col = mine[0]
+            source = env.get("provider_fingerprint") or ""
+            space = self.spaces.get(col)
+            learned = (
+                source.startswith("endpoint/")
+                and source.endswith(f"/{DIMENSIONS}")
+                and space in (None, source.split("/")[1])
+            )
+            full = self.answered_by(col, env.get("index_version"), learned, sent)
+        else:
+            said = {(s.get("collection"), s.get("stage")): s for s in stages}
+            full, few = True, False
+            for col in mine:
+                vectors = said.get((col, "embedding"), {})
+                scores = said.get((col, "reranking"), {})
+                applied = (vectors.get("applied"), vectors.get("state")) == (
+                    True,
+                    "ready",
+                )
+                if (scores.get("state"), scores.get("reason")) == FEW:
+                    few = True
+                else:
+                    applied &= (scores.get("applied"), scores.get("state")) == (
+                        True,
+                        "ready",
+                    )
+                index = (envs or {}).get(col, {}).get("index_version")
+                full &= self.answered_by(col, index, applied, sent)
+            if full and few:
+                with self.guard:
+                    self.unscored += 1
+        if not full:
+            with self.guard:
+                self.plain += 1
+        return full
+
+    def fitted(self, col, space):
+        """Refuse a collection of a built fixture whose vectors or scores have
+        another source than the one the fixture was built with."""
+        held = self.bound(col)
+        said = {s.get("stage"): s for s in held.get("stages") or []}
+        vectors, scores = said.get("embedding", {}), said.get("reranking", {})
+        require(
+            held.get("provider_config") == self.cols[0] + "-vectors"
+            and (held.get("embedding") or {}).get("model") == EMBED
+            and (held.get("rerank") or {}).get("model") == RERANK
+            and vectors.get("identity") == space
+            and vectors.get("state") == scores.get("state") == "ready"
+            # A stage that is only preferred can be left out of a search.
+            and vectors.get("policy") == scores.get("policy") == "require",
+            "fixture",
+        )
+        self.taught(col, held)
+        self.spaces[col] = space
+
+    def search(self, actor, col, pin=None, query=QUERY, *, timed=False, mark=None):
         body = {"collection": col, "query": query, "top_k": 4}
         if pin:
             body["index_version"] = pin
@@ -1074,6 +1237,14 @@ class Tenant:
         # A citation is kept only when the whole answer has passed.
         cites = []
         self.verify(hits, env, col, cites)
+        if not pin:
+            learned = self.staged([col], env=env, sent=start)
+            # The Server scores only two hits or more.
+            if learned and len(hits) < 2:
+                with self.guard:
+                    self.thin += 1
+            if mark:
+                mark(learned)
         self.keep(cites)
         if timed:
             return elapsed
@@ -1185,6 +1356,128 @@ class Tenant:
             },
         )
 
+    def vectors(self, endpoint):
+        """Where the learned vectors and the scores of this tenant come
+        from: the stand-in, declared as what it is. The Server must have
+        found it fit before anything is built with it. The name and the
+        text are the same in every run on a fixture, because a change of
+        either would make the built vectors unfit."""
+        name = self.cols[0] + "-vectors"
+        self.apply(
+            "providers",
+            "ProviderConfig",
+            {
+                "provider": "openai-compatible",
+                "endpoint": endpoint,
+                "models": {"embed": [EMBED], "rerank": [RERANK]},
+                "inference": {
+                    "embedDimensions": DIMENSIONS,
+                    "maxBatch": 32,
+                    "maxRequestBytes": 65536,
+                    "maxAttempts": 2,
+                    "allowTestBackend": True,
+                },
+                "budgets": {"dailyTotalTokens": VECTOR_TOKENS},
+            },
+            name,
+        )
+        probe = self.call(self.manager, f"/v1/providers/{name}/inference-probe", {})
+        require(
+            probe.get("passed") is True and probe.get("embed_dimensions") == DIMENSIONS,
+            "vectors",
+        )
+        return name
+
+    def bound(self, col):
+        """What the Server says of the learned vectors of a collection."""
+        return self.call(self.manager, f"/v1/collections/{col}/inference")
+
+    def embed(self, col, drain=None, least=None):
+        """One build of the learned vectors of a collection, in a job of the
+        Server, and its result. Every passage of the collection gets its
+        vector from the stand-in, in a new index beside the one in use."""
+        start = clock()
+        held = self.bound(col)
+        job = self.call(
+            self.rw,
+            "/v1/index-build-jobs",
+            {"kind": "semantic", "collection_id": held["collection_id"]},
+        )
+        path = "/v1/index-build-jobs/" + job["job_id"]
+        # A request for 32 passages a time; far more time than that takes.
+        limit = start + 600 + self.counts[col]
+        while job["state"] in ("pending", "running"):
+            require(clock() < limit, "vectors")
+            time.sleep(2)
+            job = self.call(self.rw, path)
+            if drain:
+                drain()
+        result = job.get("result") or {}
+        require(
+            job["state"] == "succeeded"
+            and result.get("complete") is True
+            and result.get("chunks") == result.get("vectors")
+            and result["chunks"] >= (self.counts[col] if least is None else least),
+            "vectors",
+        )
+        return {
+            "index": result["index_version_id"],
+            "chunks": result["chunks"],
+            "ms": (clock() - start) * 1000,
+        }
+
+    def enroll(self, col, index, least=None):
+        """Put the built vectors of a collection into use and see that they
+        are: the index in use is the built one and covers every passage."""
+        path = f"/v1/collections/{col}/inference"
+        held = self.bound(col)
+        if held["state"] == "enrolled":
+            # The Server puts a newer index into use only from the earlier
+            # one without learned vectors.
+            held = self.call(
+                self.manager,
+                path + "/rollback",
+                {"expected_revision": held["revision"]},
+            )
+        held = self.call(
+            self.manager, path + "/enroll", {"expected_revision": held["revision"]}
+        )
+        self.taught(col, held, index, least)
+
+    def taught(self, col, held, index=None, least=None):
+        require(
+            held["state"] == "enrolled"
+            and held.get("semantic_index_id")
+            and held["semantic_index_id"] == held.get("active_index_id")
+            and index in (None, held["semantic_index_id"])
+            and held.get("semantic_chunks") == held.get("semantic_vectors")
+            and held["semantic_chunks"]
+            >= (self.counts[col] if least is None else least),
+            "vectors",
+        )
+        self.indexes[col] = held["semantic_index_id"]
+        # The index without learned vectors, which a rollback restores.
+        self.priors[col] = held.get("prior_index_id")
+
+    def learn(self, col, provider, drain=None):
+        """Learned vectors for one collection of the fixture: name their
+        source, build them and put them into use."""
+        self.call(
+            self.manager,
+            f"/v1/collections/{col}/inference",
+            {
+                "expected_revision": 0,
+                "provider_config": provider,
+                "embedding": {"model": EMBED},
+                "rerank": {"model": RERANK, "max_candidates": 20},
+                "timeout_ms": 5000,
+            },
+            method="PUT",
+        )
+        built = self.embed(col, drain)
+        self.enroll(col, built["index"])
+        return built
+
     def reader(self, uid, life):
         """A token of a user who may read what every user may read."""
         grant = self.call(
@@ -1255,6 +1548,9 @@ class Tenant:
                 self.sent[0] += len(data)
                 self.sent[1] += len(encoded)
 
+        if col in self.learned:
+            with self.guard:
+                self.pending[path] = digest
         result = self.call(
             self.rw,
             "/v1/ingest",
@@ -1275,6 +1571,7 @@ class Tenant:
         )
         with self.guard:
             self.sources[path] = (result["source_id"], digest)
+            self.pending.pop(path, None)
             self.counts[col] += 10
             self.sent[2] += len(data)
         return digest
@@ -1362,19 +1659,105 @@ class Tenant:
         }
 
 
+# The stand-in's models for learned vectors and for reranking, and the number
+# of values of a vector, which is the one of Lens.
+EMBED, RERANK, DIMENSIONS = "orchard-embed", "orchard-rerank", 768
+# Tokens of a day that a tenant may spend at the stand-in. The Server asks
+# for a limit; this one no run reaches.
+VECTOR_TOKENS = 10**12
+STAND_IN = "stand-in of the runner, no model"
+# What a fixture says of its learned vectors.
+VECTORS = (
+    "source",
+    "endpoint",
+    "dimensions",
+    "collections",
+    "passages",
+    "build_ms",
+    "spaces",
+)
+
+
+@functools.cache
+def units():
+    """Every value that a vector of the stand-in can hold, as JSON text."""
+    return [f"{(n - 32768) / 32768:.6f}" for n in range(65536)]
+
+
+def learned_vector(text):
+    """The stand-in's vector of a text, as JSON text: the same for the same
+    text, with the number of values of a real one. It says nothing about
+    the meaning of the text."""
+    raw = hashlib.shake_256(text.encode()).digest(2 * DIMENSIONS)
+    return "[" + ",".join(map(units().__getitem__, memoryview(raw).cast("H"))) + "]"
+
+
+def relevance(query, text):
+    """The stand-in's score of a passage for a query, from 0 to 1: the same
+    for the same pair."""
+    return int(sha((query + "\n" + text).encode())[:13], 16) / 16**13
+
+
+def tokens(texts):
+    return sum(len(text) // 4 + 1 for text in texts)
+
+
 @contextlib.contextmanager
-def stand_in():
+def stand_in(address=("127.0.0.1", 0)):
+    """The stand-in for the models of a run, at one address.
+
+    It answers the completions of the turns, and for the collections with
+    learned vectors the three routes of an inference endpoint: the list of
+    its models, vectors for texts and scores for passages. No model is
+    behind any of them. A run with it measures the Server and the database
+    and neither the answers nor the time of a model. It keeps the time
+    that each of its answers took, apart for each route.
+    """
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
+        def answer(self, raw, times, start):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            self.wfile.flush()
+            times.append((clock() - start) * 1000)
+
+        def do_GET(self):
+            if self.path != "/v1/models":
+                self.send_error(404)
+                return
+            shared = {"object": "model", "owned_by": "capacity", "backend": "stand-in"}
+            models = [
+                dict(shared, id=EMBED, stage="embedding", dimensions=DIMENSIONS),
+                dict(shared, id=RERANK, stage="reranking"),
+            ]
+            for model in models:
+                # What it is: no model for retrieval.
+                model["retrieval_model"] = False
+            self.answer(canonical({"object": "list", "data": models}), [], clock())
+
         def do_POST(self):
             start = clock()
             size = int(self.headers.get("Content-Length", 0))
-            if self.path != "/api/chat" or not 0 < size < 1000000:
+            routes = {
+                "/api/chat": self.chat,
+                "/v1/embeddings": self.embeddings,
+                "/v1/rerank": self.rerank,
+            }
+            if self.path not in routes or not 0 < size < 1000000:
                 self.send_error(400)
                 return
-            request = json.loads(self.rfile.read(size))
+            try:
+                routes[self.path](json.loads(self.rfile.read(size)), start)
+            except (ValueError, LookupError, TypeError, AttributeError):
+                self.send_error(400)
+
+        def chat(self, request, start):
             self.server.prompt_sizes.append(
                 sum(len(m["content"]) for m in request.get("messages", []))
             )
@@ -1388,17 +1771,50 @@ def stand_in():
                     "eval_count": 4,
                 }
             )
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.server.times.append((clock() - start) * 1000)
-            self.wfile.write(raw)
+            self.answer(raw, self.server.times, start)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        def embeddings(self, request, start):
+            texts = request["input"]
+            if request["model"] != EMBED or not all(isinstance(t, str) for t in texts):
+                raise ValueError
+            rows = ",".join(
+                f'{{"object":"embedding","index":{i},"embedding":{learned_vector(text)}}}'
+                for i, text in enumerate(texts)
+            )
+            used = tokens(texts)
+            raw = (
+                f'{{"object":"list","model":"{EMBED}","data":[{rows}],'
+                f'"usage":{{"prompt_tokens":{used},"total_tokens":{used}}}}}'
+            ).encode()
+            self.server.embedded.append(len(texts))
+            self.answer(raw, self.server.embed_times, start)
+
+        def rerank(self, request, start):
+            query, texts = request["query"], request["documents"]
+            if request["model"] != RERANK or not isinstance(query, str):
+                raise ValueError
+            used = tokens([query, *texts])
+            raw = canonical(
+                {
+                    "model": RERANK,
+                    "results": [
+                        {"index": i, "relevance_score": relevance(query, text)}
+                        for i, text in enumerate(texts)
+                    ],
+                    "usage": {"prompt_tokens": used, "total_tokens": used},
+                }
+            )
+            self.server.reranked.append(len(texts))
+            self.answer(raw, self.server.rerank_times, start)
+
+    with ThreadingHTTPServer(address, Handler) as server:
         server.answer = "Cedar " + secrets.token_hex(8)
         server.times = []
         server.prompt_sizes = []
+        # The texts of each request for vectors and the passages of each
+        # request for scores, and the time of each answer.
+        server.embedded, server.embed_times = [], []
+        server.reranked, server.rerank_times = [], []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -2188,6 +2604,12 @@ class Level:
             "session",
         )
         cites = t.cited(result, slot["group"])
+        stages = (result.get("execution") or {}).get("stages", [])
+        envs = {
+            e.get("collection"): e.get("envelope") or {}
+            for e in result.get("envelopes") or []
+        }
+        self.used(t.staged(t.groups[slot["group"]], stages, envs=envs, sent=start))
         reply = result.get("completion")
         if complete:
             require(
@@ -2206,9 +2628,17 @@ class Level:
     def turn_retrieval(self, t, i, n, held):
         return self.turn(t, held[0], False)
 
+    def used(self, learned):
+        """Say of the request of this thread whether learned vectors
+        answered it."""
+        self.client.local.learned = learned
+
     def search(self, t, i, n, held):
         return t.search(
-            t.readers[n % len(t.readers)], t.cols[n % (len(t.cols) - 1)], timed=True
+            t.readers[n % len(t.readers)],
+            t.cols[n % (len(t.cols) - 1)],
+            timed=True,
+            mark=self.used,
         )
 
     def original(self, t, i, n, held):
@@ -2337,10 +2767,13 @@ class Level:
 
         def go():
             self.client.local.trace = trace = []
+            self.client.local.learned = False
             try:
                 return getattr(self, row["kind"])(self.tenants[i], i, n, held)
             finally:
                 self.client.local.trace = None
+                if self.client.local.learned:
+                    row["learned"] = True
                 self.proof[row["id"]] = trace
 
         try:
@@ -2371,6 +2804,88 @@ class Level:
         return unrecorded, len(lost)
 
 
+def p95(times):
+    """The time that 95 of 100 took, of at least twenty."""
+    times = sorted(times)
+    return times[math.ceil(len(times) * 0.95) - 1] if len(times) >= 20 else None
+
+
+class Renewal(threading.Thread):
+    """One build of learned vectors while the sustained window runs.
+
+    A quarter into the window the first collection with learned vectors
+    gets one new document and is built again, beside the index in use: the
+    Server builds a new index only for other documents than the one in use
+    has, and it asks for the vector of every passage again. Then the new
+    index is put into use. The Server does that from the index without
+    learned vectors only, so for that moment the collection answers from
+    it; those answers are counted apart.
+    """
+
+    def __init__(self, level, wait, began, store=None):
+        super().__init__(daemon=True)
+        self.level = level
+        self.store = store
+        self.tenant = next(t for t in level.tenants if t.learned)
+        self.col = self.tenant.learned[0]
+        # Both from the start of the window.
+        self.wait = wait
+        self.began = began
+        self.result = None
+        self.failure = None
+
+    def run(self):
+        t, col = self.tenant, self.col
+        try:
+            time.sleep(max(0, self.began + self.wait - clock()))
+            held = t.bound(col)
+            before = held["semantic_chunks"]
+            with self.level.lock:
+                number = next(self.level.numbers)
+            t.ingest(col, number)
+            start = clock()
+            built = t.embed(col, least=before + 10)
+            require(built["index"] != held["semantic_index_id"], "vectors")
+            # Before the new index can answer, the file names the documents
+            # that a later run may get from it.
+            if self.store:
+                self.store.keep_added(self.level.tenants)
+            switch = clock()
+            t.switching(col, built["index"])
+            t.enroll(col, built["index"], least=before + 10)
+            t.switched(col)
+            end = clock()
+            self.result = {
+                "tenant": t.rw[2],
+                "collection": t.cols.index(col),
+                "passages_before": before,
+                "passages": built["chunks"],
+                "started_s": start - self.began,
+                "build_ms": built["ms"],
+                "switch_ms": (end - switch) * 1000,
+                "ended_s": end - self.began,
+            }
+        except (
+            Broken,
+            Problem,
+            OSError,
+            http.client.HTTPException,
+            ValueError,
+            LookupError,
+            TypeError,
+        ) as e:
+            self.failure = e
+
+    def ended(self, seconds):
+        """What the build did, once it has ended. A build that failed fails
+        the run."""
+        self.join()
+        if self.failure:
+            raise Broken("vectors") from self.failure
+        self.result["within_the_window"] = self.result["ended_s"] <= seconds
+        return self.result
+
+
 def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
     """The mix at the sustained rate and then at the peak, with every kind counted."""
     level = Level(case, tenants, fixture, client)
@@ -2399,9 +2914,27 @@ def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
             counts, seconds = planned(case, phase)
             rate = sum(counts.values()) / seconds
             workers = min(512, max(8, 3 * math.ceil(rate)))
-            elapsed, drain = offer_mix(
-                rows, phase, counts, seconds, workers, level.place, level.send
-            )
+            renewal = None
+            began = clock()
+            if phase == "sustained" and any(t.learned for t in tenants):
+                renewal = Renewal(level, seconds / 4, began, store)
+                renewal.start()
+            try:
+                elapsed, drain = offer_mix(
+                    rows,
+                    phase,
+                    counts,
+                    seconds,
+                    workers,
+                    level.place,
+                    level.send,
+                    start=began,
+                )
+            finally:
+                if renewal:
+                    renewal.join()
+            if renewal:
+                data.setdefault("vectors", {})["renewed"] = renewal.ended(seconds)
             data["phases"][phase] = {
                 "seconds": elapsed,
                 "drain_seconds": drain,
@@ -2411,6 +2944,23 @@ def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
     finally:
         windows.update(sent(tenants), originals_verified=level.read)
         level.close()
+        if any(t.learned for t in tenants):
+            # What the stand-in was asked for since the run began, the build
+            # of the fixture included, and the time that its answers took.
+            data.setdefault("vectors", {}).update(
+                source=STAND_IN,
+                stand_in={
+                    "vector_requests": len(fixture.embedded),
+                    "vectors": sum(fixture.embedded),
+                    "vector_p95_ms": p95(fixture.embed_times),
+                    "score_requests": len(fixture.reranked),
+                    "scored_passages": sum(fixture.reranked),
+                    "score_p95_ms": p95(fixture.rerank_times),
+                },
+                answers_from_the_earlier_index=sum(t.plain for t in tenants),
+                turns_without_scores=sum(t.unscored for t in tenants),
+                searches_without_scores=sum(t.thin for t in tenants),
+            )
     if store:
         store.record(level)
     # How many documents the run could open and how many it did open. With few
@@ -2538,6 +3088,29 @@ def level_grade(case, data):
     if run:
         missing.append({"what": "run", "reason": "a variant run is not the level"})
     missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
+    learned = data.get("vectors") or {}
+    if not case["vector_collections"]:
+        missing.append({"what": "fixture", "reason": NO_VECTORS})
+    elif not (learned.get("renewed") or {}).get("within_the_window"):
+        missing.append({"what": "fixture", "reason": NO_RENEWAL})
+    if case["vector_collections"]:
+        # The requests that learned vectors answered, apart for each window.
+        learned["windows"] = {
+            phase: {
+                kind: summary(
+                    [
+                        r
+                        for r in rows
+                        if r["phase"] == phase
+                        and r.get("kind") == kind
+                        and r.get("learned")
+                    ]
+                )
+                for kind in ("search", "turn_retrieval", "turn_answer")
+            }
+            for phase in ("sustained", "peak")
+        }
+        data["vectors"] = learned
     if min(arranged(case).cols) - 1 < case["turn_collections"]:
         missing.append({"what": "fixture", "reason": TURN_LIMIT})
     if data.get("fixture", {}).get("reused"):
@@ -2568,6 +3141,7 @@ def level_grade(case, data):
         "shown": complete and not missing and "missed" not in outcomes.values(),
         "windows": windows,
         "not_reached": missing,
+        "notes": [*NOTES, *([VECTOR_NOTE] if case["vector_collections"] else [])],
     }
     return outcomes
 
@@ -3260,9 +3834,9 @@ class Built:
         the build.
         """
         form = saved["schema"] if type(saved["schema"]) is int else None
-        require(not (form in (1, 2, 3) and saved["kind"] == self.KIND), OLDER)
+        require(not (form in (1, 2, 3, 4) and saved["kind"] == self.KIND), OLDER)
         require(
-            form == 4
+            form == 5
             and saved["kind"] == self.KIND
             and saved["case"] == self.sizes
             and saved["sha256"] == self.seal(saved)
@@ -3278,6 +3852,23 @@ class Built:
         numbers, names, ids, widest = [], [], [], 0
         plan = arranged(case)
         require(len(tenants) == count, "fixture")
+        # Learned vectors where the level gives any, and what the build said
+        # of them.
+        learned = saved["vectors"]
+        require(
+            (learned is None) == (not plan.learned)
+            and (
+                learned is None
+                or set(learned) == set(VECTORS)
+                and isinstance(learned["endpoint"], str)
+                and learned["dimensions"] == DIMENSIONS
+                and learned["collections"] == len(plan.learned)
+                and isinstance(learned["spaces"], dict)
+                and len(learned["spaces"]) == len(plan.learned)
+                and all(isinstance(v, str) and v for v in learned["spaces"].values())
+            ),
+            "fixture",
+        )
         for i, held in enumerate(tenants):
             require(len(held["collections"]) == plan.cols[i], "fixture")
             for j, col in enumerate(held["collections"]):
@@ -3297,6 +3888,27 @@ class Built:
                     )
                     numbers.append(n)
                     digest.update(self.line(i, j, n, source, content))
+            # Vectors are of the collections that the layout gives them, and
+            # what the windows added to one has a number that a run took.
+            mine = [held["collections"][j]["name"] for j in plan.learned_of(i)]
+            require(
+                learned is None or all(name in learned["spaces"] for name in mine),
+                "fixture",
+            )
+            added = []
+            for path, source, content in held["added"]:
+                name, _, file = path.partition("/")
+                number = int(file.split(".")[0])
+                require(
+                    name in mine
+                    and case["documents"] <= number < following
+                    and path == f"{name}/{number}.{'docx' if kb else 'txt'}"
+                    and (source is None or isinstance(source, str) and source)
+                    and re.fullmatch("[a-f0-9]{64}", content),
+                    "fixture",
+                )
+                added.append(path)
+            require(len(set(added)) == len(added), "fixture")
             due = sizes[i::count]
             require(len(held["lineages"]) == len(due), "fixture")
             for proof, size in zip(held["lineages"], due):
@@ -3394,11 +4006,12 @@ class Built:
                 {
                     "collections": [{"name": c, "documents": held[c]} for c in t.cols],
                     "lineages": self.lineages(level, i),
+                    "added": [],
                 }
             )
         self.write(
             {
-                "schema": 4,
+                "schema": 5,
                 "kind": self.KIND,
                 "case": self.sizes,
                 "prefix": data["prefix"],
@@ -3412,6 +4025,7 @@ class Built:
                     "started_utc": data["started_utc"],
                 },
                 "tenants": tenants,
+                "vectors": data["fixture"].get("vectors"),
                 "next_document": case["documents"],
                 "runs": -1,
             }
@@ -3427,11 +4041,38 @@ class Built:
         saved = dict(self.saved)
         run, first = saved["runs"] + 1, saved["next_document"]
         count = sum(planned(case, p)[0]["document"] for p in ("sustained", "peak"))
+        # And the one document of the build in the sustained window.
+        count += bool(arranged(case).learned)
         saved.update(runs=run, next_document=first + count)
         self.write(saved)
         level.numbers = itertools.count(first)
         level.mark = f"r{run}." if run else ""
         return {"runs_before": run, "documents_before": first - case["documents"]}
+
+    def added(self, tenant):
+        """The documents that windows added to the collections with learned
+        vectors. A later run can get them from the index that is in use."""
+        with tenant.guard:
+            # An upload without a reply has no source yet.
+            held = {path: (None, content) for path, content in tenant.pending.items()}
+            held.update(tenant.sources)
+            sources = sorted(held.items())
+        found = []
+        for path, (source, content) in sources:
+            col, _, name = path.partition("/")
+            number = int(name.split(".")[0])
+            if col in tenant.learned and number >= self.sizes["documents"]:
+                found.append([path, source, content])
+        return found
+
+    def keep_added(self, tenants):
+        """Write those documents into the file."""
+        saved = dict(self.saved)
+        saved["tenants"] = [
+            dict(held, added=self.added(t))
+            for held, t in zip(saved["tenants"], tenants)
+        ]
+        self.write(saved)
 
     def record(self, level):
         """After the windows: what this run knows of every lineage. A run
@@ -3439,8 +4080,8 @@ class Built:
         the facts above that as they are."""
         saved = dict(self.saved)
         saved["tenants"] = [
-            dict(held, lineages=self.lineages(level, i))
-            for i, held in enumerate(saved["tenants"])
+            dict(held, lineages=self.lineages(level, i), added=self.added(t))
+            for i, (held, t) in enumerate(zip(saved["tenants"], level.tenants))
         ]
         self.write(saved)
 
@@ -3459,6 +4100,9 @@ def reuse(case, credentials, client, fixture, data, store):
     """
     saved = store.saved
     prefix, built = saved["prefix"], saved["built"]
+    learned = saved["vectors"]
+    if learned and learned["endpoint"] != endpoint(fixture):
+        raise Broken(MOVED)
     data.update(
         prefix=prefix, settings=[], loaded=0, verified_chunks=built["verified_chunks"]
     )
@@ -3475,12 +4119,19 @@ def reuse(case, credentials, client, fixture, data, store):
         tenant.learned = [cols[j] for j in arranged(case).learned_of(i)]
         data["settings"].append(installed(case, client, tenant))
         queries = {}
+        for path, source, content in held["added"]:
+            if source is None:
+                tenant.pending[path] = content
+            else:
+                tenant.sources[path] = (source, content)
         for col in held["collections"]:
             for n, source, content in col["documents"]:
                 tenant.sources[tenant.path(col["name"], n)] = (source, content)
                 tenant.counts[col["name"]] += 10
                 queries.setdefault(col["name"], words(tenant.seed, n))
         try:
+            for col in tenant.learned:
+                tenant.fitted(col, learned["spaces"][col])
             for col, query in queries.items():
                 tenant.search(rw, col, query=query)
             store.books.append([Level.known(tenant, p) for p in held["lineages"]])
@@ -3490,6 +4141,8 @@ def reuse(case, credentials, client, fixture, data, store):
         tenants.append(tenant)
         asked.append(queries)
     data["fixture"].update(laid_out(tenants))
+    if learned:
+        data["fixture"]["vectors"] = learned
     data["users_per_tenant"] = user_counts(case)
     for t, size, queries in zip(tenants, data["users_per_tenant"], asked):
         t.provider(f"http://127.0.0.1:{fixture.server_port}")
@@ -3515,6 +4168,47 @@ def laid_out(tenants):
         "collections_of_tenants": [len(t.cols) for t in tenants],
         "vector_collections_of_tenants": [len(t.learned) for t in tenants],
         "vector_passages": [min(sizes), max(sizes)] if sizes else [],
+    }
+
+
+def endpoint(fixture):
+    """Where the Servers reach the stand-in of this run."""
+    host, port = fixture.server_address[:2]
+    return f"http://{host}:{port}"
+
+
+def teach(client, tenants, fixture):
+    """Learned vectors for the collections that the level gives them, one
+    collection after the other, and what the fixture then says of them. The
+    vectors come from the stand-in, and the stand-in has counted a request
+    for every passage."""
+    start, before = clock(), sum(fixture.embedded)
+    passages, spaces = 0, {}
+    for t in tenants:
+        if not t.learned:
+            continue
+        name = t.vectors(endpoint(fixture))
+        for col in t.learned:
+            passages += t.learn(col, name, lambda t=t: client.drain(t.manager))[
+                "chunks"
+            ]
+            said = t.bound(col).get("stages") or []
+            space = next(
+                (s.get("identity") for s in said if s.get("stage") == "embedding"),
+                None,
+            )
+            require(space, "vectors")
+            t.spaces[col] = spaces[col] = space
+        client.drain(t.manager)
+    require(sum(fixture.embedded) - before >= passages, "vectors")
+    return {
+        "source": STAND_IN,
+        "endpoint": endpoint(fixture),
+        "dimensions": DIMENSIONS,
+        "collections": sum(len(t.learned) for t in tenants),
+        "passages": passages,
+        "build_ms": (clock() - start) * 1000,
+        "spaces": spaces,
     }
 
 
@@ -3599,6 +4293,8 @@ def setup(case, credentials, client, fixture, data):
             data["verified_chunks"] += sum(t.counts.values())
         data["build_ms"] = (clock() - start) * 1000
         require(data["verified_chunks"] == case["chunks"], "chunks")
+        if any(t.learned for t in tenants):
+            data.setdefault("fixture", {})["vectors"] = teach(client, tenants, fixture)
     except BaseException:
         # What was sent is said also when the build of the fixture fails.
         if case.get("largest_collection"):
@@ -3754,7 +4450,8 @@ def execute(
         counters_before=counters(ops),
         stage="setup",
     )
-    with contextlib.closing(client), stand_in() as fixture:
+    port = getattr(args, "stand_in_port", None) or 0
+    with contextlib.closing(client), stand_in(("127.0.0.1", port)) as fixture:
         tenants = (prepare or setup)(case, creds, client, fixture, data)
         foreign = (creds[1]["rw"], data["prefix"] + "-other", 1)
         if scenario:
@@ -3790,6 +4487,11 @@ def level_execute(case, args, data):
             return reuse(*parts, store)
         return setup(*parts)
 
+    # A fixture with learned vectors at another address of the stand-in is
+    # refused before the first request.
+    if store and store.saved and store.saved["vectors"]:
+        port = getattr(args, "stand_in_port", None)
+        require(store.saved["vectors"]["endpoint"] == f"http://127.0.0.1:{port}", MOVED)
     execute(case, args, data, scenario=named, prepare=prepare)
 
 
@@ -3835,6 +4537,13 @@ def main():
         default=1,
         help="level cases: processes that write the fixture side by side",
     )
+    parser.add_argument(
+        "--stand-in-port",
+        type=int,
+        help="level cases: the loopback port of the stand-in. Learned vectors "
+        "belong to the address of their source, so a fixture with them is used "
+        "again only at the port of the run that built it",
+    )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
@@ -3855,8 +4564,10 @@ def main():
         parser.error("invalid build or hardware identity")
     shape = (args.divide, args.seconds, args.peak_seconds, args.variant)
     shape += (args.tenant_prefix, args.fixture)
-    shape += (args.document_kb, args.turn_collections)
-    if args.name in NAMES and (shape != (1, *[None] * 7) or args.generators != 1):
+    shape += (args.document_kb, args.turn_collections, args.stand_in_port)
+    if args.stand_in_port is not None and not 0 < args.stand_in_port < 65536:
+        parser.error("invalid port")
+    if args.name in NAMES and (shape != (1, *[None] * 8) or args.generators != 1):
         parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:

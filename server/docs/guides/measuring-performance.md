@@ -1119,10 +1119,49 @@ document. In a divided case where it does not, every collection but the
 largest holds an even part of what the largest leaves, with learned vectors
 or without; medium divided by 21 is such a case. The first tenant of a
 divided case may also have no room for such a collection beside its largest
-and its private one, and then the next tenant has it. This form of the
-runner builds no learned vectors: the layout gives these collections their
-place and size, and the receipt names the missing vectors under
-`not_reached`.
+and its private one, and then the next tenant has it.
+
+The runner gives these collections their vectors itself, from its own
+stand-in. No model is called. The stand-in answers the three routes of an
+[inference endpoint](inference-endpoints.md) on loopback: it computes each
+vector from the text alone, 768 values as Lens gives, so the same text has
+the same vector in every run, and each score from the question and the
+passage. After the index of the fixture is built, the runner names the
+stand-in as the source of each tenant in a provider configuration that is
+declared as a test backend, lets the Server check it, binds each such
+collection to it, builds the vectors in an index build job and puts them
+into use. The installation needs `MUNARIUM_INFERENCE=enabled` on every
+Server, one Server that builds (`MUNARIUM_DATASTORE_BUILDER=enabled`) and
+`MUNARIUM_OUTBOUND_TLS=optional`, because the stand-in speaks plain HTTP.
+A run with such collections shows the Server and the database with vectors
+of that size. It shows neither the quality of answers nor the time of a
+model, and `level.notes` in the receipt says so.
+
+A quarter into the sustained window the runner builds the vectors of one
+such collection once more: the first one of the first tenant that has any
+gets one new document, a job builds a new index for it beside the index in
+use, with the vector of every passage asked for again, and the runner puts
+the new index into use. The Server does that from the index without learned
+vectors only, so for the moment of the change the collection may answer from
+the earlier index, from the index without learned vectors or from the new
+one. An answer from the index without learned vectors is counted apart
+and fails nothing then. A request that was sent after the change ended has the new index only.
+Any other answer from such a collection that learned vectors of the index in
+use did not give fails the check of content. A search shows it in its
+envelope, which names the index and vectors of 768 values in the semantic
+space of the collection. The envelope does not say whether scores were
+applied: the collection requires them, and the Server scores two hits or
+more only, so searches with fewer hits are counted under
+`searches_without_scores`. A turn names both stages for each such
+collection, the scores as applied or as not applicable where too few of its
+passages were among the first of the turn.
+
+`--stand-in-port N` fixes the loopback port of the stand-in. The Server
+counts the address of a source into the identity of its vectors, so a
+fixture with learned vectors is used again only by a run whose stand-in
+listens at the port of the run that built it. Any other run is refused as
+`fixture with learned vectors from another address of the stand-in` before
+it sends anything. Name the port in the run that builds a fixture you keep.
 
 `--document-kb N` and `--turn-collections N` set another value for a run.
 The receipt then names each under `not_reached` with the stated and the run
@@ -1204,12 +1243,21 @@ what the replies to their appends showed, which is the number of facts, the
 highest sequence number and the newest 50 facts. It holds no credential; it
 names things of that installation, so keep it with the receipts. Every later
 run that names the file ingests no document of the fixture again and builds
-no index. Its windows ingest their own documents, as in any run. The file
+none of its indexes. Its windows ingest their own documents and build the
+vectors of one collection once more, as in any run. The file lists what the
+windows of each run added to the collections with learned vectors, also
+uploads that no reply answered, so that a later run knows those documents
+when an index gives them. The file
 also holds the two sizes above, and a run with another document size or
 another number of collections for a turn does not fit it. A file that an
 earlier form of the runner wrote is refused as `fixture of an older layout`:
-its collections are spread over the tenants in another way, so build the
-fixture again.
+its collections are spread over the tenants in another way, or it says
+nothing of their learned vectors, so build the fixture again. A later run
+finds the learned vectors in use at the Server and asks for none of them
+again; only its build in the sustained window does. It refuses, with
+`fixture`, a collection whose source, models, stages or semantic space at
+the Server are not the ones of the build, or whose stages are not both
+required.
 
 Such a run first checks the file by itself: it is of the same level, divisor
 and sizes, every tenant has the collections that the level gives it, every
@@ -1333,7 +1381,29 @@ from its case, a shortened window, each variant with what was run of it and each
 place where the fixture differs from the level.
 `level.shown` is true only when that list is empty and no objective was
 missed. `capacity_statement` and `capacity_number` stay as for every other
-case.
+case. `level.notes` states what holds for every run of a level and belongs
+to every sentence that is written about one: ten passages a document, facts
+written through the API, answers from the stand-in and, with learned
+vectors, vectors and scores from the stand-in. A note keeps no run from
+showing its level.
+
+`fixture.vectors` states the learned vectors of the fixture: their source,
+its address, the values of a vector, the collections, the passages, the
+time of their build and the semantic space of each collection. `vectors` states what the run did with them. `renewed`
+is the build in the sustained window: tenant and collection, the passages
+before and after, when it started and ended in seconds from the start of
+the window, the time of the build, the time of the change and, as
+`within_the_window`, whether it ended before the window did. `stand_in`
+counts what the stand-in was asked for since the run began and gives the
+time that 95 of 100 of its answers took. `windows` holds for each window
+the searches and turns that learned vectors answered, counted as every
+kind is. `answers_from_the_earlier_index` counts the answers during the
+change, `turns_without_scores` the turns in which too few passages of
+such a collection were among the first, and `searches_without_scores` the
+searches of such a collection with fewer than two hits. A case without such collections has
+no `vectors`, and `level.not_reached` says that the run shows nothing of
+searches with them; a build that did not end within the window is named
+there too.
 
 Limits of the present runner:
 
@@ -1370,6 +1440,12 @@ Limits of the present runner:
   of the runner, and the rest of its size is filler. Times of extraction
   and the number of passages for a byte are those of this fixture, not of
   a deployer's documents.
+- Learned vectors and scores come from the stand-in. Its vectors have the
+  size of those of Lens and no meaning: passages that say the same are not
+  near each other. The time of a search then holds the work of the Server
+  and the database for vectors of that size and a few milliseconds of the
+  stand-in, and no time of a model. The vectors of the fixture are built
+  one collection after the other.
 - It writes lineages and facts through the API, which is slow at full size.
   `--generators` divides that work among processes of one machine, and
   `--fixture` lets later runs use what one run built. The run holds a row
