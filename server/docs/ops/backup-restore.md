@@ -491,7 +491,11 @@ or purge object-store artifacts, hydrated caches, exports or external backups.
 Server 1.3 retains a [source-denial journal](source-retention.md), but restore
 does not automatically replay later denials. Export every page independently,
 replay holds before denials, requeue applicable cleanup and verify completeness
-before serving. This is not an all-copy erasure guarantee. Preserve and reconcile
+before serving. Server cannot tell whether an export is complete. Holds and denials
+that were ordered after the last export are missing, unless the restored database
+already has them. Collect these orders from your own records and repeat all of them
+in the same order; repeating one that is there is safe. Admit callers only then.
+This is not an all-copy erasure guarantee. Preserve and reconcile
 [guarded command claims](command-recovery.md) as well; a missing claim in an old
 backup is not evidence that the command never executed. The [retention inventory](retention-inventory.md) separates retained
 history from current eligibility and records the remaining restore coverage.
