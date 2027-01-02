@@ -211,20 +211,22 @@ class DatabaseAddressTests(unittest.TestCase):
     def test_a_pooler_takes_the_requests_and_the_cluster_keeps_the_migrations(self):
         cluster = "secretKeyRef: { name: munarium-cell-a-app, key: uri }"
 
-        def addresses(*args: str) -> list[dict[str, str]]:
-            """For each Server group, its database settings and their Secrets."""
+        def addresses(*args: str) -> dict[str, dict[str, str]]:
+            """For each Server group and the migrate job, its database settings and their Secrets."""
             docs = [d for d in documents("--set", "builder.enabled=true", *args)
                     if "name: MUNARIUM_DATABASE_URL" in d]
             pair = re.compile(r"- name: (MUNARIUM_(?:DATABASE_\w+|REPLICA_URL))\n\s+valueFrom:\n\s+(.*\})")
-            return [dict(pair.findall(d)) for d in docs]
+            return {re.search(r"^  name: (.+)$", d, re.MULTILINE)[1]: dict(pair.findall(d)) for d in docs}
+
+        names = ["munarium-builder", "munarium-migrate", "munarium-server"]
 
         for plain in ([], ["--set", "database=null"]):
-            self.assertEqual(addresses(*plain), [{"MUNARIUM_DATABASE_URL": cluster}] * 2)
+            self.assertEqual(addresses(*plain), dict.fromkeys(names, {"MUNARIUM_DATABASE_URL": cluster}))
         pooled = addresses("--set", "database.poolerSecretName=bouncer,database.poolerSecretKey=url")
-        self.assertEqual(pooled, [{
+        self.assertEqual(pooled, dict.fromkeys(names, {
             "MUNARIUM_DATABASE_URL": 'secretKeyRef: { name: "bouncer", key: "url" }',
             "MUNARIUM_DATABASE_DIRECT_URL": cluster,
-        }] * 2)
+        }))
 
     def test_only_the_api_group_gets_the_standby_settings(self):
         for pooler in ("", "bouncer"):
@@ -269,12 +271,14 @@ class BuilderGroupTests(unittest.TestCase):
             self.assertEqual(out.stdout, default.stdout, args)
 
     def test_both_groups_require_an_image_and_name_the_published_one(self):
-        for template, other in (("deployment", "builder"), ("builder", "deployment")):
+        templates = ("deployment", "builder", "migrate")
+        for template in templates:
             with self.subTest(template), tempfile.TemporaryDirectory() as scratch:
-                # Helm reports one template's error, so leave the other out.
+                # Helm reports one template's error, so leave the others out.
                 chart = Path(scratch) / "munarium"
                 shutil.copytree(CHART, chart)
-                (chart / "templates" / f"{other}.yaml").unlink()
+                for other in set(templates) - {template}:
+                    (chart / "templates" / f"{other}.yaml").unlink()
                 out = render("--set", "image.repository=", "--set", "builder.enabled=true", chart=chart)
                 self.assertNotEqual(out.returncode, 0, "an image repository is required")
                 self.assertIn(f"templates/{template}.yaml", out.stderr)
@@ -452,7 +456,8 @@ class LegacyUpgradeTests(unittest.TestCase):
             # 1.6.0 serves TLS by default, on Server and on the gateway; the
             # v1.4 render is reproduced only with both explicit opt-outs. The
             # only differences are Server's opt-out entry with its comment, the
-            # dropped capabilities, temporary disk, stated count and gateway routes.
+            # dropped capabilities, temporary disk, stated count, gateway routes,
+            # startup probe and the migrate job that runs before an upgrade.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -467,11 +472,29 @@ class LegacyUpgradeTests(unittest.TestCase):
                 after = render(*extra, "--set", "tls.enabled=false", "--set", "gateway.tls.enabled=false")
                 self.assertEqual(before.returncode, 0, before.stderr)
                 self.assertEqual(after.returncode, 0, after.stderr)
-                expected = without_dropped_capabilities(without_tls_opt_out(after.stdout))
+                expected = without_startup_probe(without_migrate_job(after.stdout))
+                expected = without_dropped_capabilities(without_tls_opt_out(expected))
                 expected = without_replica_count(without_temporary_disk(expected))
                 expected = without_http2_name(expected)
                 self.assertEqual(without_routes(expected), without_routes(before.stdout), extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
+
+
+def without_migrate_job(rendered: str) -> str:
+    """The render without the job that migrates the database before an upgrade."""
+    docs = rendered.split("---\n")
+    kept = [d for d in docs if "\nkind: Job\nmetadata:\n  name: munarium-migrate\n" not in d]
+    if len(docs) - len(kept) != 1:
+        raise AssertionError("expected one migrate job in the render")
+    return "---\n".join(kept)
+
+
+def without_startup_probe(rendered: str) -> str:
+    """The render without the probe that holds the other probes back at a start."""
+    rendered, found = re.subn(r"          startupProbe:\n(?:            .*\n)+", "", rendered)
+    if found != 1:
+        raise AssertionError("expected one startupProbe in the render")
+    return rendered
 
 
 def without_tls_opt_out(rendered: str) -> str:
@@ -1010,11 +1033,13 @@ class RestrictedPodTests(unittest.TestCase):
     def test_every_pod_has_the_settings_that_restricted_asks_for(self):
         found = self.workloads()
         names = sorted(re.search(r"^  name: (.+)$", d, re.MULTILINE)[1] for d in found)
-        self.assertEqual(names, ["munarium-builder", "munarium-compute", "munarium-search", "munarium-server"])
+        self.assertEqual(names, ["munarium-builder", "munarium-compute", "munarium-migrate",
+                                 "munarium-search", "munarium-server"])
         # A template with a pod that these values leave out would escape the check.
         templates = (CHART / "templates").glob("*.yaml")
         with_pods = [t.name for t in templates if "containers:" in t.read_text(encoding="utf-8")]
-        self.assertEqual(sorted(with_pods), ["builder.yaml", "compute.yaml", "deployment.yaml", "search.yaml"])
+        self.assertEqual(sorted(with_pods), ["builder.yaml", "compute.yaml", "deployment.yaml",
+                                             "migrate.yaml", "search.yaml"])
         for name, doc in zip(names, sorted(found, key=lambda d: re.search(r"^  name: (.+)$", d, re.MULTILINE)[1])):
             with self.subTest(workload=name):
                 self.assertEqual(restricted_gaps(doc), [])
@@ -1108,10 +1133,14 @@ class TemporaryDiskTests(unittest.TestCase):
     BARE = ["--set", "tls.enabled=false", "--set", "gateway.enabled=false"]
 
     def servers(self, *args: str) -> dict[str, str]:
-        """Every pod that runs Server: all but the compute worker, which writes no file."""
+        """Every pod that serves: all but the compute worker and the migrate job, which write no file."""
         docs = [d for d in documents(*COMPUTE, *args) if "\n      containers:\n" in d]
         pods = {re.search(r"^  name: (.+)$", d, re.MULTILINE)[1]: d for d in docs}
         self.assertNotIn("emptyDir", pods.pop("munarium-compute"))
+        job = pods.pop("munarium-migrate")
+        # It runs Server's image for `migrate` alone, which only talks to PostgreSQL.
+        self.assertIn("\n          args:\n            - migrate\n", job)
+        self.assertNotIn("emptyDir", job)
         return pods
 
     def test_every_server_pod_can_write_to_tmp_within_its_limit(self):
