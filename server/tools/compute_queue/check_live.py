@@ -31,7 +31,8 @@ def require(ok, step):
 def request(path, token, body):
     context = ssl.create_default_context(cafile=os.environ["CQ_CA"])
     client = http.client.HTTPSConnection(
-        "localhost", int(os.environ["CQ_HTTPS_PORT"]), timeout=100, context=context
+        os.environ.get("CQ_HTTPS_HOST", "localhost"), int(os.environ["CQ_HTTPS_PORT"]),
+        timeout=100, context=context,
     )
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
     if path == "/v1/evidence":
