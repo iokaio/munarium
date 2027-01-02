@@ -704,29 +704,34 @@ impl Ledger {
                     .map_err(KernelError::InvalidInput)?;
                 let (tenant, connections) =
                     (munarium_store_pg::DEFAULT_TENANT, config.db_max_conns);
+                if let Some(reader) = std::env::var(crate::settings::REPLICA_URL.name)
+                    .ok()
+                    .filter(|url| !url.trim().is_empty())
+                {
+                    let limit = crate::sizing::standby_limit(connections);
+                    replicas = Some(munarium_store_pg::position::ReplicaReads::new(
+                        &reader,
+                        &crate::settings::REPLICA_RECEIVER.text(),
+                        limit,
+                    ));
+                }
+                if replicas.as_ref().is_some_and(|reads| !reads.enabled()) {
+                    tracing::warn!("invalid replica settings, using the primary for all reads");
+                }
                 let store = match crate::settings::direct_database_url() {
                     None => {
-                        if let Some(reader) = std::env::var(crate::settings::REPLICA_URL.name)
-                            .ok()
-                            .filter(|url| !url.trim().is_empty())
-                        {
-                            let limit = crate::sizing::standby_limit(connections);
-                            replicas = Some(munarium_store_pg::position::ReplicaReads::new(
-                                &reader,
-                                &crate::settings::REPLICA_RECEIVER.text(),
-                                limit,
-                            ));
-                        }
-                        if replicas.as_ref().is_some_and(|reads| !reads.enabled()) {
-                            tracing::warn!(
-                                "invalid replica settings, using the primary for all reads"
-                            );
-                        }
                         PgStore::connect_with_replica(&url, tenant, connections, replicas.as_ref())
                             .await?
                     }
                     Some(direct) => {
-                        PgStore::connect_through_pooler(&url, &direct, tenant, connections).await?
+                        PgStore::connect_through_pooler_with_replica(
+                            &url,
+                            &direct,
+                            tenant,
+                            connections,
+                            replicas.as_ref(),
+                        )
+                        .await?
                     }
                 };
                 StoreRegistry::Pg(store.with_gate_reads(reads))
@@ -2138,5 +2143,94 @@ mod outbound_warning_tests {
         // of twenty from a line continuation.
         assert!(!text.contains("   "), "no space runs: {text}");
         assert!(!logged(&OutboundPolicy::required()).contains("outbound TLS"));
+    }
+}
+
+#[cfg(test)]
+mod pooled_replica_tests {
+    use super::*;
+    use munarium_core::{ledger::FactQuery, storage::NewClaim, types::ClaimType};
+
+    // Run in an isolated process with the direct writer and standby settings
+    // in the environment. The wrong pool reaches a second disposable database.
+    fn config(address: &str) -> Config {
+        assert!(crate::settings::direct_database_url().is_some());
+        assert!(std::env::var("MUNARIUM_REPLICA_URL").is_ok_and(|s| !s.is_empty()));
+        crate::providers_api::usage_tests::test_config(
+            Some(std::env::var(address).unwrap()),
+            AuthMode::Disabled,
+            false,
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a transaction pooler and a streaming physical standby"]
+    async fn pooled_primary_reads_current_and_pinned_facts_on_the_standby() {
+        let mut config = config("MUNARIUM_TEST_POOLER_URL");
+        let plan = crate::sizing::Sizing::resolve(&mut config, 0)
+            .await
+            .unwrap()
+            .database
+            .unwrap();
+        assert!(plan.through_pooler && plan.fits.is_none());
+        assert!(plan.standby.is_some());
+        let ledger = Ledger::initialize(&config).await.unwrap();
+        let reads = ledger.replicas.unwrap();
+        let StoreRegistry::Pg(store) = ledger.stores else {
+            panic!("expected postgres")
+        };
+        let version = store.create_version(None, None).await.unwrap();
+        let first = store
+            .append_claim(&version, NewClaim::fact("hero", "home", "Oslo"), None)
+            .await
+            .unwrap();
+        let mut correction = NewClaim::fact("hero", "home", "Rome");
+        correction.claim_type = ClaimType::Correction;
+        correction.supersedes_id = Some(first.id);
+        let last = store
+            .append_claim(&version, correction, None)
+            .await
+            .unwrap();
+        let count = || {
+            reads
+                .counters()
+                .find(|(event, _)| *event == "fact_read")
+                .unwrap()
+                .1
+        };
+        for (pin, city) in [(None, "Rome"), (Some(first.seq), "Oslo")] {
+            let query = FactQuery {
+                as_of_seq: pin,
+                ..Default::default()
+            };
+            let before = count();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let (facts, head) = store.facts_and_head(&version, &query).await.unwrap();
+                    assert_eq!(head, last.seq);
+                    assert_eq!(facts.len(), 1);
+                    assert_eq!(facts[0].value, city);
+                    if count() == before + 1 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("no verified standby answer");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a transaction pooler pointing at a different database"]
+    async fn refuses_a_pooler_for_another_database() {
+        let config = config("MUNARIUM_TEST_WRONG_POOLER_URL");
+        let Err(KernelError::InvalidInput(reason)) = Ledger::initialize(&config).await else {
+            panic!("expected a startup configuration error");
+        };
+        assert!(
+            reason.contains("MUNARIUM_DATABASE_URL")
+                && reason.contains("MUNARIUM_DATABASE_DIRECT_URL")
+        );
     }
 }

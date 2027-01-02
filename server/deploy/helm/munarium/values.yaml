@@ -21,6 +21,12 @@ replicas: 2
 database:
   poolerSecretName: ""
   poolerSecretKey: uri
+  # Optional physical standby or its own transaction pooler. Use a separate
+  # read-only login. The empty connection limit inherits the primary pool size.
+  replicaSecretName: ""
+  replicaSecretKey: uri
+  replicaReceiver: replica_ops.receiver
+  replicaMaxConns: ""
 
 # An empty strategy uses one surge pod and zero unavailable in queue mode.
 # Otherwise it keeps the Kubernetes default (25% surge). Surge pods

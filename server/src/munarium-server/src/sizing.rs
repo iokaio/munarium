@@ -163,9 +163,7 @@ impl ConnectionPlan {
     }
 
     fn plan_standby(&mut self, pool: u32, url: &str, receiver: &str) {
-        if !self.through_pooler
-            && munarium_store_pg::position::ReplicaReads::valid_settings(url, receiver, pool)
-        {
+        if munarium_store_pg::position::ReplicaReads::valid_settings(url, receiver, pool) {
             let total = |servers: u32| u64::from(servers) * u64::from(pool);
             self.standby = Some(StandbyPlan {
                 pool_connections: pool,
@@ -173,6 +171,46 @@ impl ConnectionPlan {
                 update_connections: total(during_update(self.planned_servers)),
             });
         }
+    }
+
+    /// Pooler clients and PostgreSQL sessions have different ceilings. The
+    /// startup log and the scaling page must not imply that either fits.
+    pub(crate) fn connection_summary(&self) -> String {
+        let kind = if self.through_pooler {
+            "pooler clients"
+        } else {
+            "primary connections"
+        };
+        let mut text = format!(
+            "{} Servers can open {} {kind}, {} during an update. ",
+            self.planned_servers, self.planned_connections, self.update_connections
+        );
+        if self.through_pooler {
+            text.push_str(
+                "Fit unknown. Compare clients with PgBouncer max_client_conn and SHOW POOLS. \
+                 Check backend pools and direct startup sessions against PostgreSQL max_connections, \
+                 reservations, role and database limits.",
+            );
+        } else if let Some(limit) = self.permitted_connections {
+            let fit = if self.fits == Some(true) {
+                "fits"
+            } else {
+                "does not fit"
+            };
+            text.push_str(&format!(
+                "The update {fit} within the primary limit of {limit}."
+            ));
+        } else {
+            text.push_str("Fit unknown. Check PostgreSQL max_connections, reservations, role and database limits.");
+        }
+        if let Some(standby) = &self.standby {
+            text.push_str(&format!(
+                " Standby clients separately: {} per Server, {} planned, {} during an update. \
+                 Fit unknown. Check the standby and read role limits and any reader pooler.",
+                standby.pool_connections, standby.planned_connections, standby.update_connections
+            ));
+        }
+        text
     }
 
     /// The sentence for the log and the console, when the plan does not fit.
@@ -300,6 +338,10 @@ impl Sizing {
                     Some(url) => permitted(&url).await?,
                     None => None,
                 };
+                if through_pooler {
+                    tracing::info!(direct_primary_permits = permitted,
+                        "direct PostgreSQL session limit for the startup role, separate from pooler clients");
+                }
                 let mut others = vec![
                     ConnectionUse {
                         part: "heartbeat",
@@ -354,6 +396,9 @@ impl Sizing {
                 .and_then(|d| d.permitted_connections),
             "sized for this machine and database"
         );
+        if let Some(plan) = &sizing.database {
+            tracing::info!("{}", plan.connection_summary());
+        }
         if let Some(standby) = sizing.database.as_ref().and_then(|d| d.standby.as_ref()) {
             tracing::info!(
                 standby_pool_connections = standby.pool_connections,
@@ -478,9 +523,33 @@ mod tests {
             (db.planned_connections, db.update_connections, db.fits),
             (48, 60, Some(true))
         );
-        let mut pooled = plan(|i| i.through_pooler = true);
+        let mut pooled = plan(|i| {
+            i.through_pooler = true;
+            i.permitted = None;
+            i.servers = 4;
+            i.pool = Some(10);
+        });
         pooled.plan_standby(20, url, receiver);
-        assert_eq!(pooled.standby, None);
+        assert_eq!(pooled.standby, db.standby);
+        assert_eq!(
+            (
+                pooled.planned_connections,
+                pooled.update_connections,
+                pooled.fits
+            ),
+            (48, 60, None)
+        );
+        let summary = pooled.connection_summary();
+        for part in [
+            "48 pooler clients",
+            "60 during",
+            "max_client_conn",
+            "80 planned",
+            "100 during",
+            "Fit unknown",
+        ] {
+            assert!(summary.contains(part), "{summary}");
+        }
     }
 
     #[test]

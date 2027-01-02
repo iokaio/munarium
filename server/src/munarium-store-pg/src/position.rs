@@ -26,12 +26,15 @@ const PAUSE: Duration = Duration::from_secs(1);
 
 /// Uncorrelated subquery, evaluated under the decision snapshot. The
 /// insert position covers every commit already visible to this statement.
-pub const ADMISSION: &str = "(SELECT jsonb_build_array(h.marker,pg_current_wal_insert_lsn()::text)
-    FROM replica_history h JOIN server_installation i USING (singleton,installation_id,recovery_epoch)
-    WHERE h.database_name=current_database()
-      AND h.database_oid=(SELECT oid::bigint FROM pg_database WHERE datname=current_database())
-      AND h.timeline=left(pg_walfile_name(pg_current_wal_insert_lsn()),8)
-      AND NOT pg_is_in_recovery()) AS replica_position";
+// Keep the WAL read outside the marker lookup. Even if there is no matching
+// marker, recovery must fail the decision instead of returning a null proof.
+pub const ADMISSION: &str = "(SELECT jsonb_build_array(
+    (SELECT h.marker FROM replica_history h
+     JOIN server_installation i USING (singleton,installation_id,recovery_epoch)
+     WHERE h.database_name=current_database()
+       AND h.database_oid=(SELECT oid::bigint FROM pg_database WHERE datname=current_database())
+       AND h.timeline=left(pg_walfile_name(pg_current_wal_insert_lsn()),8)),
+    pg_current_wal_insert_lsn()::text)) AS replica_position";
 
 #[derive(Clone)]
 pub struct LogPosition {
@@ -44,12 +47,9 @@ type Identity = (i64, String, i64, String);
 /// Only errors of an optional capability justify a second admission.
 /// A lost connection, timeout or overload must keep its original error.
 pub fn proof_unavailable(error: &sqlx::Error) -> bool {
-    error.as_database_error().is_some_and(|db| {
-        matches!(
-            db.code().as_deref(),
-            Some("42501" | "42883" | "42P01" | "55000")
-        )
-    })
+    error
+        .as_database_error()
+        .is_some_and(|db| matches!(db.code().as_deref(), Some("42501" | "42883" | "42P01")))
 }
 
 fn data_error(error: sqlx::Error) -> Event {
@@ -416,24 +416,68 @@ impl ReplicaReads {
                         "primary connection is in recovery".into(),
                     ));
                 }
-                if reads.enabled() {
-                    let id = sqlx::query_as::<_, Identity>(
-                        "SELECT (pg_control_system()).system_identifier, current_database()::text,
-                          oid::bigint, left(pg_walfile_name(pg_current_wal_insert_lsn()),8)
-                          FROM pg_database WHERE datname=current_database()",
-                    )
-                    .fetch_one(&mut *conn)
-                    .await;
-                    match id {
-                        Ok(id) if reads.identity.get_or_init(|| id.clone()) == &id => {}
-                        Ok(_) => reads.disable(),
-                        Err(error) if proof_unavailable(&error) => reads.disable(),
-                        Err(error) => return Err(error),
-                    }
-                }
-                Ok(())
+                reads.identify(conn).await
             })
         })
+    }
+
+    async fn identify(&self, conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+        if self.enabled() {
+            let id = sqlx::query_as::<_, Identity>(
+                "SELECT (pg_catalog.pg_control_system()).system_identifier, current_database()::text,
+                  oid::bigint, left(pg_walfile_name(pg_current_wal_insert_lsn()),8)
+                  FROM pg_catalog.pg_database WHERE datname=current_database()",
+            )
+            .fetch_one(conn)
+            .await;
+            match id {
+                Ok(id) if self.identity.get_or_init(|| id.clone()) == &id => {}
+                Ok(_) => self.disable(),
+                Err(error) if proof_unavailable(&error) => {
+                    tracing::warn!("Primary identity unavailable, using the primary for all reads");
+                    self.disable();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the two addresses before migrating or writing a marker. The
+    /// postmaster start time distinguishes running clusters even when a role
+    /// cannot read the system identifier. The pooler must serve one writer.
+    pub(crate) async fn check_writer_pair(
+        direct: &PgPool,
+        pooled: &PgPool,
+        reads: Option<&Self>,
+    ) -> munarium_core::Result<()> {
+        async fn writer(
+            conn: &mut sqlx::PgConnection,
+        ) -> sqlx::Result<Option<(String, i64, String)>> {
+            sqlx::query_as(
+                "SELECT current_database()::text, oid::bigint,
+                        extract(epoch from pg_postmaster_start_time())::text
+                   FROM pg_catalog.pg_database WHERE datname=current_database()
+                    AND NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean",
+            )
+            .fetch_optional(conn)
+            .await
+        }
+        let mut direct = direct.acquire().await.map_err(crate::connect_err)?;
+        let mut pooled = pooled.acquire().await.map_err(crate::connect_err)?;
+        let target = writer(&mut direct).await.map_err(crate::connect_err)?;
+        if target.is_none() || target != writer(&mut pooled).await.map_err(crate::connect_err)? {
+            return Err(munarium_core::KernelError::InvalidInput(
+                "MUNARIUM_DATABASE_URL (pooler) and MUNARIUM_DATABASE_DIRECT_URL must reach the same writable PostgreSQL primary and database".into(),
+            ));
+        }
+        if let Some(reads) = reads {
+            reads
+                .identify(&mut direct)
+                .await
+                .map_err(crate::connect_err)?;
+        }
+        Ok(())
     }
 
     /// A singleton shared by all processes on this writer. The random value

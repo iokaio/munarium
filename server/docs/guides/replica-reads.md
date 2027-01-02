@@ -61,6 +61,38 @@ for up to 300 entries per configured standby connection, one minute of
 statement timeouts at 200 ms each. At capacity the earliest expiry is evicted. Losing the record
 only permits another attempt.
 
+## With a primary transaction pooler
+
+Follow [the PgBouncer setup](../ops/connection-pooler.md). Point
+`MUNARIUM_DATABASE_URL` at a pool for just one database on the fenced
+writer. Point `MUNARIUM_DATABASE_DIRECT_URL` at that same database directly.
+Use the same Server role. Give both paths the primary permissions below.
+At every pooled startup, before migrating, Server checks that both addresses
+reach a writable primary with the same database name, OID and PostgreSQL
+start time. A mismatch stops startup. These checks catch configuration
+mistakes. They cannot enforce the pooler's choice of backend after startup.
+If the direct role cannot read the system identifier, Server disables
+standby reads. The direct connection registers the history marker
+and closes. Each pooled admission checks the marker, epoch, database and
+timeline again. Never mix writers or route primary clients to a reader.
+
+The read URI can reach the physical standby directly or through its own
+transaction pooler. On the scaling page and in the startup log, compare
+the primary client totals including update overlap with `max_client_conn`
+and `SHOW POOLS`. Server cannot see the pooler's limits or how many clients
+share its backends. Check the sum of backend and reserve pools across
+instances plus direct startup sessions against the PostgreSQL limit logged
+for the direct role. Budget standby clients separately as described above.
+
+For the [Helm chart](../../deploy/helm/munarium/README.md#connect-through-pgbouncer)
+set both `database.poolerSecretName` and `database.replicaSecretName`.
+For local Compose, provide the three URI settings above through the process
+environment. Use disposable databases with the example's development
+credentials only. From `server/` run
+`docker compose -f docker-compose.yml -f docker-compose.replica.yml up`.
+The overlay configures both Server groups. It does not provision PgBouncer
+or replication. The base example still starts its local PostgreSQL service.
+
 ## Installation
 
 For an existing word search installation, run the following on the primary.
@@ -130,8 +162,9 @@ and checkpoint timelines. Flush and replay must both cover the position.
 A transaction pooler must pin the same backend through commit. Statement
 pooling is unsupported. On each standby transaction Server checks the actual
 backend and its marker, even on a reused pool connection. Use a transaction
-pooler that supports protocol-level prepared statements. The primary must be
-a direct connection for replica routing. A pooled primary serves all reads.
+pooler that supports protocol-level prepared statements. Use the same
+read-only role on every backend of the standby pooler. A pooler that switches
+sessions within a transaction could separate the proof from the data read.
 
 On a warm pool, a read uses six commands in five exchanges. The first sends
 `BEGIN` and a transaction-local statement timeout together. The next four
@@ -154,7 +187,15 @@ after a second without a successful word read. Watch
 wrong-history connections, timeouts, paused requests, probes and disabling.
 
 Fence the old writer and reconcile acknowledged commits before failover.
-Restart Server on the verified writer after a promotion or restore. A new
+Drain Server traffic and stop the old pooler sessions first. After fencing
+and promotion, change the direct address first, point the pooler at the
+same new writer and reconnect its backends. Keep traffic drained until both
+agree. Restart Server on the verified writer after a promotion or restore.
+An existing process can use the new writer as soon as the pooler does.
+An admission that requests a WAL position on a recovering server fails.
+A different marker or timeline sends reads to the primary until Server
+restarts and registers the new history. Keep traffic drained during the
+switch because other primary queries rely on the pooler to reach the writer. A new
 timeline or recovery epoch needs a new marker. Never let two independent
 writers use the same history. A standby following a promoted writer may
 still report the old checkpoint timeline until a restart point. Allow minutes

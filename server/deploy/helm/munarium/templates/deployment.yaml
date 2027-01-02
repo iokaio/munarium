@@ -142,6 +142,19 @@ spec:
             - { name: ops, containerPort: 9090 }
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
+            {{- $database := .Values.database | default dict }}
+            {{- with $database.replicaSecretName }}
+            - name: MUNARIUM_REPLICA_URL
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: {{ $database.replicaSecretKey | default "uri" | quote }} }
+            - { name: MUNARIUM_REPLICA_RECEIVER, value: {{ $database.replicaReceiver | default "replica_ops.receiver" | quote }} }
+            {{- if and (hasKey $database "replicaMaxConns") (ne (toString $database.replicaMaxConns) "") }}
+            {{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $database.replicaMaxConns))) (gt (len (toString $database.replicaMaxConns)) 10) (gt (int64 $database.replicaMaxConns) 4294967295) }}
+            {{- fail "database.replicaMaxConns must be a positive 32-bit integer" }}
+            {{- end }}
+            - { name: MUNARIUM_REPLICA_MAX_CONNS, value: {{ $database.replicaMaxConns | quote }} }
+            {{- end }}
+            {{- end }}
             {{- with include "munarium.searchClientEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}

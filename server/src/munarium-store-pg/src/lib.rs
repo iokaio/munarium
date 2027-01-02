@@ -286,18 +286,39 @@ impl PgStore {
         tenant_id: &str,
         max_conns: u32,
     ) -> Result<Self> {
+        Self::connect_through_pooler_with_replica(
+            pooler_url, direct_url, tenant_id, max_conns, None,
+        )
+        .await
+    }
+
+    /// The direct connection owns migrations and registers the writer. Never
+    /// set session options on a connection that a pooler can reassign.
+    pub async fn connect_through_pooler_with_replica(
+        pooler_url: &str,
+        direct_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+    ) -> Result<Self> {
         let direct = session::pool_options()
             .max_connections(1)
             .connect(direct_url)
             .await
             .map_err(connect_err)?;
-        migrate(&direct).await?;
-        direct.close().await;
         let pool = session::connect_pooler(pooler_url, max_conns)
             .await
             .map_err(connect_err)?
             .map_err(KernelError::InvalidInput)?;
-        Self::open(pool, tenant_id).await
+        position::ReplicaReads::check_writer_pair(&direct, &pool, reads.map(AsRef::as_ref)).await?;
+        migrate(&direct).await?;
+        if let Some(reads) = reads {
+            reads.register(&direct).await;
+        }
+        direct.close().await;
+        let mut store = Self::open(pool, tenant_id).await?;
+        store.replicas = reads.cloned();
+        Ok(store)
     }
 
     async fn open(pool: PgPool, tenant_id: &str) -> Result<Self> {

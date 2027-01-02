@@ -708,6 +708,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.0 (unreleased)
 
+- Servers behind a transaction pooler can now read direct facts and word
+  candidates from a [physical standby](docs/guides/replica-reads.md).
+  Server checks both primary addresses before migrating. The scaling page
+  shows separate client totals for the primary and the standby and names
+  the limits to check on each pooler.
+
 - The policy for MCP tool sets can now limit ledger lineages as well as
   collections. Version 2 of the file lists the sets that may read the facts
   of each lineage through a runbook, a stored session or a trace. Version 1

@@ -531,6 +531,12 @@ pub fn health_section(report: &ScaleReport) -> String {
         ));
     }
     let connections = report.sizing.as_ref().and_then(|s| s.database.as_ref());
+    if let Some(plan) = connections {
+        note.push_str(&format!(
+            r#"<div class="notice">{}</div>"#,
+            esc(&plan.connection_summary())
+        ));
+    }
     let connections = connections.and_then(crate::sizing::ConnectionPlan::warning);
     for warning in [report.memory.warning(), connections].into_iter().flatten() {
         note.push_str(&format!(

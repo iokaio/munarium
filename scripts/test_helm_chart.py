@@ -215,7 +215,7 @@ class DatabaseAddressTests(unittest.TestCase):
             """For each Server group, its database settings and their Secrets."""
             docs = [d for d in documents("--set", "builder.enabled=true", *args)
                     if "name: MUNARIUM_DATABASE_URL" in d]
-            pair = re.compile(r"- name: (MUNARIUM_DATABASE_\w+)\n\s+valueFrom:\n\s+(.*\})")
+            pair = re.compile(r"- name: (MUNARIUM_(?:DATABASE_\w+|REPLICA_URL))\n\s+valueFrom:\n\s+(.*\})")
             return [dict(pair.findall(d)) for d in docs]
 
         for plain in ([], ["--set", "database=null"]):
@@ -225,6 +225,28 @@ class DatabaseAddressTests(unittest.TestCase):
             "MUNARIUM_DATABASE_URL": 'secretKeyRef: { name: "bouncer", key: "url" }',
             "MUNARIUM_DATABASE_DIRECT_URL": cluster,
         }] * 2)
+
+    def test_only_the_api_group_gets_the_standby_settings(self):
+        for pooler in ("", "bouncer"):
+            with self.subTest(pooler=pooler):
+                docs = documents(*SearchServerTests.ON, *BUILDER, "--set",
+                                 f"database.poolerSecretName={pooler},database.replicaSecretName=reader,"
+                                 "database.replicaSecretKey=readonly,database.replicaMaxConns=12,"
+                                 "database.replicaReceiver=ops.receiver")
+                api = named(docs, "Deployment", "munarium-server")
+                self.assertIn("name: MUNARIUM_REPLICA_URL", api)
+                self.assertIn('secretKeyRef: { name: "reader", key: "readonly" }', api)
+                self.assertIn('MUNARIUM_REPLICA_RECEIVER, value: "ops.receiver"', api)
+                self.assertIn('MUNARIUM_REPLICA_MAX_CONNS, value: "12"', api)
+                for other in (named(docs, "Deployment", "munarium-builder"),
+                              named(docs, "StatefulSet", "munarium-search")):
+                    for key in ("URL", "RECEIVER", "MAX_CONNS"):
+                        self.assertNotIn("MUNARIUM_REPLICA_" + key, other)
+                    self.assertNotIn('name: "reader"', other)
+                for group in (api, named(docs, "Deployment", "munarium-builder"),
+                              named(docs, "StatefulSet", "munarium-search")):
+                    self.assertEqual("MUNARIUM_DATABASE_DIRECT_URL" in group, bool(pooler))
+                    self.assertIn("MUNARIUM_DATABASE_URL", group)
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")

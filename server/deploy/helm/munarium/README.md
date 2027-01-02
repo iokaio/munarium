@@ -79,6 +79,8 @@ digest value; use a Helm post-renderer to replace the image with
 | `zones.enabled` | `false` | [Spread replicas and require synchronous database writes](#losing-a-zone) |
 | `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`: the most Server processes that may share the database. Omitted or `auto`: `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when the builder group is enabled. A positive integer: that number. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
 | `database.poolerSecretName` / `database.poolerSecretKey` | _(empty)_ / `uri` | Secret and key with the connection URI of PgBouncer. Empty: Server connects to PostgreSQL itself. See [PgBouncer](#connect-through-pgbouncer) |
+| `database.replicaSecretName` / `database.replicaSecretKey` | _(empty)_ / `uri` | Secret and key for a physical standby or its pooler. Empty disables standby reads |
+| `database.replicaReceiver` / `database.replicaMaxConns` | `replica_ops.receiver` / _(empty)_ | Receiver function and standby connections per Server. Empty limit inherits the primary pool limit |
 | `resources` | `{}` | container resources of the serving pods, rendered verbatim. Without a memory limit Server uses 1 GiB for large requests, with one half of the limit, but at least 1 GiB. The program and its caches come on top, so set a limit of `2Gi` or more |
 | `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
 | `podDisruptionBudget.*` | disabled | zone mode always enables this budget. Set one limit for voluntary disruptions, `maxUnavailable` (`1`) or `minAvailable` |
@@ -159,6 +161,15 @@ transaction mode. The chart does not install it.
 
 Requests then go through PgBouncer. Migrations still use the URI of the
 CNPG secret.
+
+To [read from a physical standby](../../../docs/guides/replica-reads.md),
+set `database.replicaSecretName` to a separate Secret with the read-only URI.
+`database.replicaSecretKey` defaults to `uri` and `database.replicaReceiver`
+defaults to `replica_ops.receiver`. Set `database.replicaMaxConns` to limit
+connections per serving pod. Only the API Deployment receives these settings.
+Builder and search pods receive no read Secret. An empty value inherits
+the primary request pool limit. This works with or without PgBouncer on
+the primary. The read URI may point to its own transaction pooler.
 
 Since 1.6.0 the direct gRPC LoadBalancer reaches Server's TLS listener; clients
 trust the CA that signed `tls.secretName`. With `tls.enabled=false` it exposes a

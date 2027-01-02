@@ -18,9 +18,9 @@ all green on 2026-08-17).
 
 Scalability posture, stated honestly: this makes scale-OUT *correct*, not
 yet *fast*. Many Servers can share fewer database sessions
-[through PgBouncer](connection-pooler.md). There is no replica-read routing and no
-dedicated retrieval tier — those remain design targets in
-architecture.md §4/§11. Scale-UP works today: raise `MUNARIUM_DB_MAX_CONNS`
+[through PgBouncer](connection-pooler.md). Direct fact reads and word
+candidates can also use a [physical standby](../guides/replica-reads.md).
+Scale-UP works today: raise `MUNARIUM_DB_MAX_CONNS`
 and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
 
 ## What is shared (in PostgreSQL — correct across instances by construction)

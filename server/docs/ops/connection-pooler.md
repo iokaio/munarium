@@ -56,7 +56,10 @@ so remove that entry.
 
 With the Helm chart, set
 [`database.poolerSecretName`](../../deploy/helm/munarium/README.md#connect-through-pgbouncer)
-instead. It sets both addresses.
+instead. It sets both addresses. For a separate read pool, see
+[physical standby reads](../guides/replica-reads.md#with-a-primary-transaction-pooler).
+Server checks that both primary addresses reach the same writable database
+before migrations, even when the standby is disabled.
 
 ## Choose the sizes
 
