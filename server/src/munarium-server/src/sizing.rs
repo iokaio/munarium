@@ -496,7 +496,9 @@ mod tests {
     /// Add a new one to [`Sizing::resolve`] before it is added here. The
     /// store opens the pool for requests, and `beside` the two others. The
     /// two detached connections are closed at once. `capacity` is this
-    /// module's read at startup, and `operator` a command of its own process.
+    /// module's read at startup. `operator` and the store's `object_check` are
+    /// commands of their own process, which no serving process runs, so they
+    /// are not part of its plan.
     #[test]
     fn no_other_code_opens_database_connections() {
         let found = connections::found(&[
@@ -512,6 +514,7 @@ mod tests {
                 "munarium-server/replica_fleet/operator.rs PgPoolOptions::new",
                 "munarium-server/runbooks_api/runs.rs session::beside",
                 "munarium-store-pg/capacity.rs PgConnection::connect_with",
+                "munarium-store-pg/object_check.rs PgPoolOptions::new",
                 // The lazy read pool counts against the standby alone.
                 "munarium-store-pg/position.rs PgPoolOptions::new",
                 "munarium-store-pg/session.rs PgPoolOptions::new",

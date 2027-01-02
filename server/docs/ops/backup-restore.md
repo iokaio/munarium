@@ -368,6 +368,11 @@ two pages of rows, so it can also run on a standby or beside a serving installat
 It needs the right to list the bucket. Without it, some stores answer "forbidden"
 for an object that is absent.
 
+The command opens up to one database connection for each processor that it can
+use, and up to 2 on a single processor. The database needs that many free beside
+those of a serving installation, whose own plan does not count them. A processor
+limit on the container of the command lowers the number.
+
 - `--mode presence` compares the size of each object with its row. It does not
   see other bytes of equal size.
 - `--mode digest` also reads every byte and compares the SHA-256. Its time is at
