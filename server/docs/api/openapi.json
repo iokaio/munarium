@@ -19608,6 +19608,20 @@
             "description": "One-based physical page, when the cited chunk lies on one known page.",
             "minimum": 0
           },
+          "page_basis": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`document` for a page of the file itself, or `last_saved_layout` for a\nWord file, whose pages can differ in another program."
+          },
+          "page_missing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `page` is null: `several_pages` (the chunk crosses a page break),\n`older_extraction` (the index version has no such record),\n`not_measured` (no position was recorded), `no_fixed_layout` (the\nformat has no fixed pages), `not_recorded` (a Word file records no page\nbreaks of its last save) or `records_disagree` (its breaks do not match\nits page count)."
+          },
           "parent_collection_id": {
             "type": [
               "string",
@@ -19627,9 +19641,23 @@
               },
               {
                 "$ref": "#/components/schemas/PageRegion",
-                "description": "Bounds in points from the top-left of the page, if measured."
+                "description": "Bounds in points from the top-left of the page, if measured. Set only\nwhen this rectangle contains no text outside the cited chunk."
               }
             ]
+          },
+          "region_missing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `region` is null. `regions` can still hold the lines, as with\n`part_of_line` (the chunk begins or ends within a line and that line has\nno certain rectangle), `other_text_inside` (one rectangle would cover\ntext that is not cited) and `other_text_unplaced` (other text of the page\nhas no known place). The other values: `several_pages`,\n`older_extraction`, `not_measured`, `no_fixed_layout`, `rotated_page`,\n`rotated_text`, `vertical_text` (the page or line is not upright),\n`font_metrics_missing` (no character sizes), `unsupported_text_operator`\n(a text command that the reader skips), `readings_differ` (two readings\nfound different text), `text_outside_page` (outside the page or hidden),\n`clipped_text` (partly hidden by an outline that is no upright rectangle)\nand `too_many_lines` (more lines than a citation or a document holds)."
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageRegion"
+            },
+            "description": "One rectangle for each line of the cited chunk, in reading order."
           },
           "source_content_hash": {
             "type": "string"

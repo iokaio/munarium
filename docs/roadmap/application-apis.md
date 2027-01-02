@@ -25,8 +25,11 @@ stores and serves the original file bytes itself.
 **Design.**
 - **Retrieval.** `GET` the original bytes of a document version, checked
   against the caller's access like any evidence read, and audited.
-- **Locators.** For PDFs and Office files, a citation carries a page
-  number and a region, as well as the existing paragraph or cell locator
+- **Locators.** For a PDF with text, a citation carries a page number and
+  the rectangles of the cited lines. An Office file records no position of a
+  line, so its citations carry no rectangle: a Word citation adds the page
+  of the last save when the file records it consistently, and a workbook
+  citation names the cell. Each missing part is named with its reason
   ([citation locators](../../server/docs/reference/citation-locators.md)).
 - **Retention.** When retention removes the bytes, the original is no
   longer served, matching evidence purge behavior.

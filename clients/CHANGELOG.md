@@ -5,6 +5,8 @@
 - The complete Server API has `ListEvaluations` and `GetEvaluation`, which return
   the [evaluations run in the console](../server/docs/guides/console-evaluations.md)
   to the management role.
+- The generated answer reference models have `regions`, `region_missing`,
+  `page_basis` and `page_missing`. See [citation locators](../server/docs/reference/citation-locators.md#open-a-cited-page).
 
 - The generated models have `multi_collection` in the requests and replies of
   collection queries and composed answers. It returns

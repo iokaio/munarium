@@ -1570,6 +1570,11 @@ vector:
   that one has the same embedding space.
 - Later jobs keep the parts of unchanged documents. If a part is small or almost
   a third of it changed, the job builds it again and pays for its passages again.
+- A later release that changes the extraction profile costs money again. The
+  next job seals the documents whose passage records change into new parts. It
+  pays for their passages again, and a document that only a document intelligence
+  service can read goes to that service again. The update to 1.7 is not such a
+  case, because no earlier release keeps passages only in parts.
 - PostgreSQL keeps the vectors of the part that is being built, and finished
   parts are kept. A job that starts again pays only for the request that was
   interrupted. A new job with other documents or another `watermark_seq` uses

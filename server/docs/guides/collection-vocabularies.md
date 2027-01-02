@@ -472,7 +472,9 @@ Offsets are zero-based, half-open spans in extracted text. UTF-8 offsets count b
 character offsets count Unicode scalar values, not JavaScript/.NET UTF-16 code units.
 Location numbers are the extractor's one-based page numbers for PDF and paragraph
 numbers for DOCX (`unit:"paragraph"`), never invented Word page numbers. Plain text has
-no original page numbers. A chunk may span multiple pages. Normalized, noncontiguous
+no original page numbers. Answer references to an `exact@1` index also return the page,
+the [rectangles of the cited lines](../reference/citation-locators.md#open-a-cited-page),
+and the reason when one of them is unknown. A chunk may span multiple pages. Normalized, noncontiguous
 chunks have a null location; the server does not guess offsets. No arbitrary document
 or chunk tags are introduced; keep application labels keyed by source ID.
 

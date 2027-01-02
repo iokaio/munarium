@@ -2879,9 +2879,13 @@ public sealed record SourceReference
     [JsonPropertyName("index_version")] public required string IndexVersion { get; init; }
     [JsonPropertyName("metadata")] public JsonElement? Metadata { get; init; }
     [JsonPropertyName("page")] public ulong? Page { get; init; }
+    [JsonPropertyName("page_basis")] public string? PageBasis { get; init; }
+    [JsonPropertyName("page_missing")] public string? PageMissing { get; init; }
     [JsonPropertyName("parent_collection_id")] public string? ParentCollectionId { get; init; }
     [JsonPropertyName("publication_id")] public string? PublicationId { get; init; }
     [JsonPropertyName("region")] public PageRegion? Region { get; init; }
+    [JsonPropertyName("region_missing")] public string? RegionMissing { get; init; }
+    [JsonPropertyName("regions")] public List<PageRegion>? Regions { get; init; }
     [JsonPropertyName("source_content_hash")] public required string SourceContentHash { get; init; }
     [JsonPropertyName("source_id")] public required string SourceId { get; init; }
     [JsonPropertyName("source_path")] public required string SourcePath { get; init; }

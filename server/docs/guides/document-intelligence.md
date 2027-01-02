@@ -243,7 +243,9 @@ enable paid OCR.
 Both local PDF text-layer extractors process pages independently in this
 profile. A blank page preserves its original page number and contributes
 an extraction gap. The isolated worker's configured output bound also
-limits the page coordinates returned with its text. Legacy extraction
+limits the page coordinates returned with its text. Line rectangles use what
+remains of that bound. If they do not fit, the document keeps its text and
+pages, and its citations say `too_many_lines`. Legacy extraction
 keeps its existing PDF normalization. The library's raster OCR profile reports
 coverage as incomplete because it returns coordinates only for pages that
 yield text. Provider-extracted text supplies global text offsets when its

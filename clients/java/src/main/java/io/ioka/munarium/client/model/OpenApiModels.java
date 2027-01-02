@@ -2816,9 +2816,13 @@ public final class OpenApiModels {
             @JsonProperty("index_version") String indexVersion,
             @JsonProperty("metadata") JsonNode metadata,
             @JsonProperty("page") BigInteger page,
+            @JsonProperty("page_basis") String pageBasis,
+            @JsonProperty("page_missing") String pageMissing,
             @JsonProperty("parent_collection_id") String parentCollectionId,
             @JsonProperty("publication_id") String publicationId,
             @JsonProperty("region") PageRegion region,
+            @JsonProperty("region_missing") String regionMissing,
+            @JsonProperty("regions") List<PageRegion> regions,
             @JsonProperty("source_content_hash") String sourceContentHash,
             @JsonProperty("source_id") String sourceId,
             @JsonProperty("source_path") String sourcePath) {

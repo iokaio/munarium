@@ -271,6 +271,17 @@ If the table stays as it is, a warning gives the reason. Everything works as bef
 - `claims has additions`: your own indexes, statistics, views, triggers, publications, policies or rights on
   columns refer to the table. Remove them and create them again after the division.
 
+## Build exact indexes again for rectangles
+
+Citations into a PDF can return a rectangle for each cited line. Existing
+`exact@1` versions, also those that 1.6 built, keep working without them, and a
+citation into a PDF says `older_extraction`. A new build adds the rectangles.
+Request one for each scope that needs them. The
+[update guide](update-1.6-to-1.7.md#what-happens-to-each-kind-of-data) says how
+long the first such build takes and what it takes from the version before.
+[Citation locators](../reference/citation-locators.md#upgrade-an-exact-index-for-rectangles)
+gives the conditions and the cost of the rectangles.
+
 ## Session turns in ranges
 
 Server 1.7.0 divides the table `session_turns` by the time at which a session started.

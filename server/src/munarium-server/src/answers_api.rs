@@ -83,15 +83,45 @@ pub struct SourceReference {
     pub metadata: Option<serde_json::Value>,
     /// One-based physical page, when the cited chunk lies on one known page.
     pub page: Option<u64>,
-    /// Bounds in points from the top-left of the page, if measured.
+    /// `document` for a page of the file itself, or `last_saved_layout` for a
+    /// Word file, whose pages can differ in another program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_basis: Option<String>,
+    /// Why `page` is null: `several_pages` (the chunk crosses a page break),
+    /// `older_extraction` (the index version has no such record),
+    /// `not_measured` (no position was recorded), `no_fixed_layout` (the
+    /// format has no fixed pages), `not_recorded` (a Word file records no page
+    /// breaks of its last save) or `records_disagree` (its breaks do not match
+    /// its page count).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_missing: Option<String>,
+    /// Bounds in points from the top-left of the page, if measured. Set only
+    /// when this rectangle contains no text outside the cited chunk.
     pub region: Option<PageRegion>,
+    /// Why `region` is null. `regions` can still hold the lines, as with
+    /// `part_of_line` (the chunk begins or ends within a line and that line has
+    /// no certain rectangle), `other_text_inside` (one rectangle would cover
+    /// text that is not cited) and `other_text_unplaced` (other text of the page
+    /// has no known place). The other values: `several_pages`,
+    /// `older_extraction`, `not_measured`, `no_fixed_layout`, `rotated_page`,
+    /// `rotated_text`, `vertical_text` (the page or line is not upright),
+    /// `font_metrics_missing` (no character sizes), `unsupported_text_operator`
+    /// (a text command that the reader skips), `readings_differ` (two readings
+    /// found different text), `text_outside_page` (outside the page or hidden),
+    /// `clipped_text` (partly hidden by an outline that is no upright rectangle)
+    /// and `too_many_lines` (more lines than a citation or a document holds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_missing: Option<String>,
+    /// One rectangle for each line of the cited chunk, in reading order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<PageRegion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_collection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publication_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct PageRegion {
     pub x: f64,
     pub y: f64,
@@ -124,11 +154,130 @@ impl SourceReference {
                     }
                 })
                 .filter(|n| *n > 0);
+        }
+        self.measured();
+        if let Some(location) = self
+            .metadata
+            .as_mut()
+            .and_then(|m| m.get_mut("location"))
+            .and_then(|l| l.as_object_mut())
+        {
             location.entry("page").or_insert(serde_json::Value::Null);
             location.entry("region").or_insert(serde_json::Value::Null);
         }
         self
     }
+
+    /// Return what the index recorded about the place on the page, and name
+    /// what it did not record.
+    fn measured(&mut self) {
+        let metadata = self.metadata.take().unwrap_or_default();
+        let location = &metadata["location"];
+        let page = &location["page"];
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        if self.page.is_some() {
+            self.page_basis = text(&page["basis"]).or_else(|| Some("document".into()));
+        } else {
+            self.page_missing =
+                text(&location["page_missing"]).or_else(|| Some(no_page(&metadata).into()));
+        }
+        self.regions = page["lines"]
+            .as_str()
+            .and_then(parse_lines)
+            .unwrap_or_default();
+        self.region_missing = text(&page["region_missing"]);
+        if self.regions.is_empty() && self.region_missing.is_none() {
+            self.region_missing = Some(no_region(&metadata, self.page.is_some()).into());
+        }
+        if self.region_missing.is_none() {
+            self.region = enclosing(&self.regions);
+        }
+        self.metadata = (!metadata.is_null()).then_some(metadata);
+    }
+}
+
+/// Whether the file itself has pages that stay the same in every program.
+fn has_fixed_pages(metadata: &serde_json::Value) -> bool {
+    matches!(
+        metadata["extraction_method"].as_str(),
+        None | Some("pdf-text" | "ocr")
+    ) && !matches!(
+        metadata["location"]["unit"].as_str(),
+        Some("paragraph" | "line" | "cell")
+    )
+}
+
+fn crosses_pages(location: &serde_json::Value) -> bool {
+    location["unit"] == "page" && location["numbers"].as_array().is_some_and(|n| n.len() > 1)
+}
+
+fn no_page(metadata: &serde_json::Value) -> &'static str {
+    let location = &metadata["location"];
+    if crosses_pages(location) {
+        "several_pages"
+    } else if metadata["extraction_method"] == "docx" {
+        // Only an exact index records pages. An exact record without one and
+        // without a reason is from before these records were kept.
+        if location["profile"] == "exact@1" {
+            "older_extraction"
+        } else {
+            "not_measured"
+        }
+    } else if has_fixed_pages(metadata) {
+        "not_measured"
+    } else {
+        "no_fixed_layout"
+    }
+}
+
+fn no_region(metadata: &serde_json::Value, page: bool) -> &'static str {
+    if !has_fixed_pages(metadata) {
+        "no_fixed_layout"
+    } else if crosses_pages(&metadata["location"]) {
+        "several_pages"
+    } else if page && metadata["extraction_method"] == "pdf-text" {
+        "older_extraction"
+    } else {
+        "not_measured"
+    }
+}
+
+/// The record that an exact build writes: `x y width height;...` in points.
+fn parse_lines(record: &str) -> Option<Vec<PageRegion>> {
+    record
+        .split(';')
+        .map(|line| {
+            let mut values = line.split(' ').map(|value| value.parse::<f64>().ok());
+            let mut next = || values.next().flatten().filter(|value| value.is_finite());
+            let region = PageRegion {
+                x: next()?,
+                y: next()?,
+                width: next()?,
+                height: next()?,
+            };
+            values.next().is_none().then_some(region)
+        })
+        .collect()
+}
+
+/// The smallest rectangle around all lines, in tenths of a point as they are.
+fn enclosing(lines: &[PageRegion]) -> Option<PageRegion> {
+    let tenth = |value: f64| (value * 10.).round() / 10.;
+    let first = lines.first()?;
+    let (mut left, mut top) = (first.x, first.y);
+    let (mut right, mut bottom) = (left, top);
+    for line in lines {
+        left = left.min(line.x);
+        top = top.min(line.y);
+        right = right.max(line.x + line.width);
+        bottom = bottom.max(line.y + line.height);
+    }
+    Some(PageRegion {
+        x: left,
+        y: top,
+        width: tenth(right - left),
+        height: tenth(bottom - top),
+    })
 }
 
 fn cited_references(
@@ -549,7 +698,11 @@ pub async fn answer(
                 chunk_id: hit.chunk_id.clone(),
                 metadata: hit.metadata.clone(),
                 page: None,
+                page_basis: None,
+                page_missing: None,
                 region: None,
+                region_missing: None,
+                regions: Vec::new(),
                 parent_collection_id: None,
                 publication_id: None,
             },
@@ -1172,7 +1325,11 @@ mod tests {
             chunk_id: "chunk-1".into(),
             metadata: None,
             page: None,
+            page_basis: None,
+            page_missing: None,
             region: None,
+            region_missing: None,
+            regions: Vec::new(),
             parent_collection_id: None,
             publication_id: None,
         };
@@ -1200,6 +1357,113 @@ mod tests {
                 assert!(loc.get("page").unwrap().is_null());
             }
         }
+        let rect = |x, y, width, height| PageRegion {
+            x,
+            y,
+            width,
+            height,
+        };
+        let project = |method: &str, location: serde_json::Value| {
+            let mut r = reference.clone();
+            r.metadata = Some(serde_json::json!({"extraction_method":method,"location":location}));
+            r.located()
+        };
+        // Lines and one rectangle around them, from a measured page.
+        let page = |extra: serde_json::Value| {
+            let mut page =
+                serde_json::json!({"number":4,"lines":"72 90.1 400 12;72 104.5 41.3 12"});
+            page.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::json!({"unit":"page","page":page})
+        };
+        let measured = project("pdf-text", page(serde_json::json!({})));
+        assert_eq!(measured.page_basis.as_deref(), Some("document"));
+        assert_eq!(
+            measured.regions,
+            [rect(72., 90.1, 400., 12.), rect(72., 104.5, 41.3, 12.)]
+        );
+        assert_eq!(measured.region, Some(rect(72., 90.1, 400., 26.4)));
+        assert_eq!(
+            (measured.page_missing, measured.region_missing),
+            (None, None)
+        );
+        // The one rectangle would hold text that is not cited.
+        let wide = project(
+            "pdf-text",
+            page(serde_json::json!({"region_missing":"other_text_inside"})),
+        );
+        assert_eq!((wide.regions.len(), wide.region), (2, None));
+        assert_eq!(wide.region_missing.as_deref(), Some("other_text_inside"));
+        // A damaged record is no rectangle.
+        for lines in [
+            "",
+            "72 90.1 400",
+            "72 90.1 400 12 3",
+            "a b c d",
+            "NaN 1 1 1",
+        ] {
+            let damaged = project("pdf-text", page(serde_json::json!({"lines":lines})));
+            assert!(
+                damaged.region.is_none() && damaged.regions.is_empty(),
+                "{lines}"
+            );
+            assert!(damaged.region_missing.is_some());
+        }
+        let saved = project(
+            "docx",
+            serde_json::json!({"unit":"paragraph","numbers":[9],
+                "page":{"number":2,"basis":"last_saved_layout"}}),
+        );
+        assert_eq!(
+            (saved.page, saved.page_basis.as_deref()),
+            (Some(2), Some("last_saved_layout"))
+        );
+        assert_eq!(saved.region_missing.as_deref(), Some("no_fixed_layout"));
+        let paragraph = serde_json::json!({"unit":"paragraph","numbers":[9]});
+        let mut unrecorded = paragraph.clone();
+        unrecorded["page_missing"] = "records_disagree".into();
+        for (method, location, page, region) in [
+            ("docx", unrecorded, "records_disagree", "no_fixed_layout"),
+            // An exact record of 1.6 names its profile.
+            (
+                "docx",
+                serde_json::json!({"profile":"exact@1","unit":"paragraph","numbers":[9]}),
+                "older_extraction",
+                "no_fixed_layout",
+            ),
+            ("docx", paragraph.clone(), "not_measured", "no_fixed_layout"),
+            ("text", paragraph, "no_fixed_layout", "no_fixed_layout"),
+            (
+                "table",
+                serde_json::json!({"unit":"cell","cell":{"address":"B2"}}),
+                "no_fixed_layout",
+                "no_fixed_layout",
+            ),
+            (
+                "pdf-text",
+                serde_json::json!({"unit":"page","numbers":[3,4]}),
+                "several_pages",
+                "several_pages",
+            ),
+            (
+                "ocr",
+                serde_json::json!({"unit":null}),
+                "not_measured",
+                "not_measured",
+            ),
+        ] {
+            let r = project(method, location);
+            assert_eq!(r.page_missing.as_deref(), Some(page), "{method}");
+            assert_eq!(r.region_missing.as_deref(), Some(region), "{method}");
+            assert!(r.page.is_none() && r.region.is_none() && r.regions.is_empty());
+        }
+        let older = project(
+            "pdf-text",
+            serde_json::json!({"profile":"exact@1","unit":"page","page":{"number":4}}),
+        );
+        assert_eq!(older.page, Some(4));
+        assert_eq!(older.region_missing.as_deref(), Some("older_extraction"));
         let mut verified = HashMap::from([("a".into(), reference.clone())]);
         verified.insert(
             "uncited".into(),

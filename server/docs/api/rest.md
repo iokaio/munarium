@@ -1179,8 +1179,11 @@ date.
 A date belongs to the index version that was built with it. To apply a new,
 changed or removed date, build the collection index again. A new
 [semantic index](../guides/inference-endpoints.md#build-the-semantic-index)
-requests vectors for all its chunks from the endpoint, also when only a date
-changed, so state the dates of a collection before you build. During a
+copies the vectors of unchanged chunks from an earlier version in the same
+vector space and requests vectors only for the other chunks, so a changed date
+alone causes no requests. An index that keeps its
+passages only in the parts has
+[its own rule](../guides/datastore.md#passages-only-in-the-parts-of-an-index). During a
 rolling upgrade, replicas of the earlier release ignore dates, so upload
 dated files after the last replica is upgraded.
 

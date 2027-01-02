@@ -73,6 +73,36 @@ def test_generated_views_preserve_unknown_labels_and_fields():
         assert cls.model_validate(body).model_dump(exclude_unset=True) == body
 
 
+def test_a_reference_names_the_lines_of_its_passage():
+    earlier = {
+        "id": "s1",
+        "collection_id": "c",
+        "collection_name": "harbor",
+        "index_version": "i",
+        "source_id": "src",
+        "source_path": "a.pdf",
+        "source_content_hash": "00",
+        "chunk_id": "k",
+    }
+    body = {
+        **earlier,
+        "page": 2,
+        "page_basis": "document",
+        "region_missing": "other_text_inside",
+        "regions": [{"x": 72.0, "y": 90.5, "width": 400.0, "height": 12.0}],
+    }
+    reference = models_generated.SourceReference.model_validate(body)
+    assert reference.page == 2
+    assert reference.regions is not None
+    assert (reference.regions[0].y, reference.regions[0].width) == (90.5, 400.0)
+    assert reference.region is None
+    assert reference.region_missing == "other_text_inside"
+    assert reference.model_dump(exclude_unset=True) == body
+    # A server from before these fields sends none of them.
+    older = models_generated.SourceReference.model_validate(earlier)
+    assert (older.regions, older.region_missing, older.page_basis) == (None, None, None)
+
+
 def test_known_labels_round_trip():
     for key, alias in [
         ("claim_type", models.ClaimType),

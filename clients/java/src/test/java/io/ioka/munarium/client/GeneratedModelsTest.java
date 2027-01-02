@@ -48,6 +48,31 @@ class GeneratedModelsTest {
     }
 
     @Test
+    void aReferenceNamesTheLinesOfItsPassage() throws Exception {
+        var type = OpenApiModels.SourceReference.class;
+        var reference = Json.MAPPER.readValue("""
+                {"id":"s1","collection_id":"c","collection_name":"harbor","index_version":"i",
+                 "source_id":"src","source_path":"a.pdf","source_content_hash":"00","chunk_id":"k",
+                 "page":2,"page_basis":"document","region":null,"region_missing":"other_text_inside",
+                 "regions":[{"x":72.0,"y":90.5,"width":400.0,"height":12.0}]}
+                """, type);
+        assertEquals(BigInteger.TWO, reference.page());
+        assertEquals("document", reference.pageBasis());
+        assertEquals(1, reference.regions().size());
+        assertEquals(90.5, reference.regions().get(0).y());
+        assertNull(reference.region());
+        assertEquals("other_text_inside", reference.regionMissing());
+
+        // A server from before these fields sends none of them.
+        var older = Json.MAPPER.readValue("""
+                {"id":"s1","collection_id":"c","collection_name":"harbor","index_version":"i",
+                 "source_id":"src","source_path":"a.pdf","source_content_hash":"00","chunk_id":"k"}
+                """, type);
+        assertNull(older.regions());
+        assertNull(older.regionMissing());
+    }
+
+    @Test
     void exactUnsignedBoundaries() throws Exception {
         var head = Json.MAPPER.readValue("""
                 {"head_seq":9007199254740993}

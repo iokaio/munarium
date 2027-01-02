@@ -2341,9 +2341,13 @@ class SourceReference(_Model):
     index_version: str
     metadata: Any | None = None
     page: UInt64 | None = None
+    page_basis: str | None = None
+    page_missing: str | None = None
     parent_collection_id: str | None = None
     publication_id: str | None = None
     region: PageRegion | None = None
+    region_missing: str | None = None
+    regions: list[PageRegion] | None = None
     source_content_hash: str
     source_id: str
     source_path: str

@@ -45,6 +45,34 @@ public class GeneratedModelsTests
     }
 
     [Fact]
+    public void AReferenceNamesTheLinesOfItsPassage()
+    {
+        const string body = """
+            {"id":"s1","collection_id":"c","collection_name":"harbor","index_version":"i",
+             "source_id":"src","source_path":"a.pdf","source_content_hash":"00","chunk_id":"k",
+             "page":2,"page_basis":"document","region":null,"region_missing":"other_text_inside",
+             "regions":[{"x":72.0,"y":90.5,"width":400.0,"height":12.0}]}
+            """;
+        var schema = OpenApiJsonContext.Default.SourceReference;
+        var reference = JsonSerializer.Deserialize(body, schema)!;
+        Assert.Equal(2UL, reference.Page);
+        Assert.Equal("document", reference.PageBasis);
+        var line = Assert.Single(reference.Regions!);
+        Assert.Equal((72.0, 90.5, 400.0, 12.0), (line.X, line.Y, line.Width, line.Height));
+        Assert.Null(reference.Region);
+        Assert.Equal("other_text_inside", reference.RegionMissing);
+
+        // A server from before these fields sends none of them.
+        const string earlier = """
+            {"id":"s1","collection_id":"c","collection_name":"harbor","index_version":"i",
+             "source_id":"src","source_path":"a.pdf","source_content_hash":"00","chunk_id":"k"}
+            """;
+        var older = JsonSerializer.Deserialize(earlier, schema)!;
+        Assert.Null(older.Regions);
+        Assert.Null(older.RegionMissing);
+    }
+
+    [Fact]
     public void ExactUnsignedBoundaries()
     {
         var head = JsonSerializer.Deserialize(

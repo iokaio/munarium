@@ -11,6 +11,21 @@ for registry availability, digests and public signing instructions. The detailed
   as a refused search, now carries `Connection: close`. Server could already
   close the connection after such a reply without saying so, and a client that
   kept it then lost its next request.
+- Citations of a PDF now return the [rectangles of the cited lines](docs/reference/citation-locators.md#open-a-cited-page)
+  in `regions`, and one rectangle around them in `region` if it covers no
+  other text. Citations of a Word file return the page of the last save when
+  the file records it consistently. `page_missing` and `region_missing` name
+  the reason when a part is unknown. Office files record no line positions and
+  get no rectangle. This needs an `exact@1` index built by this release.
+  Existing versions keep their answers, and nothing is built without a request.
+  [The next requested build](docs/reference/citation-locators.md#upgrade-an-exact-index-for-rectangles)
+  of an `exact@1` scope makes a new, complete version. It takes text that a
+  document service recovered, and vectors of unchanged chunks, from the
+  previous one. Reading a large PDF takes about twice as long as before.
+
+- A new version of a semantic index copies the vectors of unchanged chunks from
+  an earlier version in the same vector space, the newest one that was in use,
+  and requests vectors only for the other chunks.
 
 - A new serving pod could get searches before the network let it reach the
   search Servers, and answered them with 503 during a rollout. A Server that

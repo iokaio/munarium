@@ -3644,11 +3644,19 @@ pub struct SourceReference {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_basis: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_missing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_collection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publication_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<PageRegion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_missing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub regions: Option<Vec<PageRegion>>,
     pub source_content_hash: String,
     pub source_id: String,
     pub source_path: String,
