@@ -14,8 +14,9 @@ since is lost.
 **All data of 1.6.0 stays readable.** The migrations rewrite one table, `gate_findings`.
 Every other format changes later, by itself in the background or when you ask for it.
 
-Times on this page marked **(c)** are calculated, not measured. Nobody has updated a
-database of the size of a level. Rehearse on a restored copy and take the time there.
+Times on this page marked **(c)** are calculated, not measured. Only the data of a small
+installation has been [updated at its size](#measured-on-the-data-of-a-small-installation). Of medium,
+[a tenth](#measured-on-a-tenth-of-medium) has been updated. Rehearse on a restored copy and take the time there.
 
 ## The same order for every level
 
@@ -40,6 +41,12 @@ database of the size of a level. Rehearse on a restored copy and take the time t
    If the table of audit records is larger than `effective_cache_size` of PostgreSQL and not prepared, neither this
    command nor a 1.7 Server changes anything. Prepare it, or run `migrate --unprepared` in a maintenance window.
    Only the command accepts this option, so the chart cannot do it for you.
+   Stop the 1.6 Servers before you run it. A 1.6 Server that keeps running cannot serve while the command works. In
+   one run on the data of a small installation, with six requests a second, the command took 154 seconds: 168 of
+   924 requests failed, and the longest wait was 45 seconds. Every write that had been acknowledged was stored once.
+   One turn was answered with 500 after 30 seconds and was stored all the same, without its audit record. 1.6 takes
+   no idempotency key for a turn, so look in the session before you send such a turn again. With the large tables
+   prepared, no request failed: see [the measurement](#measured-on-the-data-of-a-small-installation).
 
    If the requests come with a role that does not own the tables, then after the migration and before the first
    1.7 Server takes requests, run as the owner the statements of the
@@ -97,12 +104,70 @@ They assume one year at the [full load of the level](../scaling/README.md#the-fo
 | 0142 | `interactions` | three reads of the table at the speed of your storage | every audited request |
 
 0114, 0116 and 0138 build indexes on `mcp_operations`, `runbook_runs`, `index_build_jobs`
-and `command_receipts`. The levels give no row counts for these. In
+and `command_receipts`, and 0175 on `index_versions`, `index_artifacts`, `index_build_attempts`
+and `source_retention`. The levels give no row counts for these. In
 [one test](server-1.7.md#allow-for-blocked-queries) four indexes on tables with a million rows each took 4.3 seconds.
+With a million narrow test rows in each of its four tables, 0175 took 9 seconds without preparation and under
+0.1 seconds with it.
 
-The preparation does the same work beside your users, in small parts, and therefore takes
-longer. We have not measured it at the size of a level. Allow hours for it, and watch free
-disk space, the WAL and the delay of replicas.
+### Measured on the data of a small installation
+
+Two updates of the same data: 91 million rows with one year of history, 22 million audit records among them. The
+audit table has 15 GB, and 61 GB with the bodies that PostgreSQL stores beside it. The Server was a debug build on
+48 processors with an NVMe disk, other work ran on the machine, and a 1.6 Server answered six requests a second.
+One run each way gives no upper limit for your machine.
+
+| Migration | Calculated for small, not prepared | Measured, not prepared | Measured, prepared |
+|---|---|---|---|
+| 0118 | 0.3 to 1.6 minutes | 45 seconds | 1 second |
+| 0104 | 0.1 to 0.5 minutes | 4 seconds | under 0.5 seconds |
+| 0121 | 0.1 to 0.5 minutes | 2 seconds | under 0.5 seconds |
+| 0162 | 0.1 to 0.3 minutes | 3 seconds | under 0.5 seconds |
+| 0145 | 0.2 to 0.5 minutes | 3 seconds | under 0.5 seconds |
+| 0142 | 6 to 28 minutes | 94 seconds | under 0.5 seconds |
+| All migrations | | 153 seconds | 2 seconds |
+| The stop: `migrate` from start to end | | 154 seconds | 4 seconds |
+| Requests that failed in the stop | | 168 of 924 | none |
+| The longest wait of a request | | 45 seconds | 0.7 seconds |
+
+0142 was faster than calculated because the calculation counts the bodies, and its three reads do not touch them.
+
+The prepared run did this before the stop, while the 1.6 Server answered: the audit index 77 seconds, the audit
+constraint 3 seconds, its check 26 seconds and `migrate --prepare` 155 seconds. No request failed, and none waited
+more than 0.4 seconds. The database grew from 100 to 105 GB, and the preparation and migration wrote 10 GB of WAL.
+
+### Measured on a tenth of medium
+
+Two updates of the same data: a tenth of a medium installation, 90 million rows, 22 million audit records among
+them, in a database of 100 GB. The Server was a debug build on 48 processors with an NVMe disk, other work ran on
+the machine, and a 1.6 Server answered six requests a second. One run each way gives no upper limit, and these
+runs do not say how long medium takes at its full size.
+
+| | Measured, not prepared | Measured, prepared |
+|---|---|---|
+| 0118 | 54 seconds | 1 second |
+| 0104 | 4 seconds | under 0.5 seconds |
+| 0121 | 2 seconds | under 0.5 seconds |
+| 0162 | 3 seconds | under 0.5 seconds |
+| 0145 | 4 seconds | under 0.5 seconds |
+| 0184 | 24 seconds | under 0.5 seconds |
+| 0142 | 126 seconds | under 0.5 seconds |
+| All migrations | 218 seconds | 2 seconds |
+| The stop: `migrate` from start to end | 221 seconds | 4 seconds |
+| Requests that failed in the stop | 281 of 1,326 | none of 24 |
+| The longest wait of a request | 53 seconds | 0.8 seconds |
+
+The failed requests of the run without preparation were answered with 409 or 500, and the MCP searches among them
+with a problem in the answer. None of the refused writes was stored by its first attempt.
+
+The prepared run did this before the stop, while the 1.6 Server answered: the audit index 105 seconds, the audit
+constraint 0.2 seconds, its check 26 seconds and `migrate --prepare` 275 seconds. One of 2,436 requests failed, a
+write answered with 409 that succeeded when sent again, and none waited more than 1.3 seconds. The database grew
+from 100 to 105 GB and took 11 GB of WAL; without preparation it grew to 102 GB and took 6 GB. The prepared run
+was made before 0175 existed; on the rows of these data 0175 takes under 0.5 seconds.
+
+The preparation at the full size of medium, large and extra large has not been measured. It does its work beside
+your users, in small parts, and can take hours there. Watch free disk space, the WAL and the delay of replicas.
 
 ## What happens to each kind of data
 
@@ -159,8 +224,14 @@ kubectl -n <namespace> rollout status deployment/munarium-server
 ```
 
 Then update. In one trial on Kubernetes 1.34.11, with two pods and one write and one read every half second, no
-request failed with the delay; without it, 9 did. The delay stays on the 1.7 Deployment. If your 1.7 chart has a
-shutdown delay of its own, remove this one, or both add up (this removal was not tried):
+request failed with the delay; without it, 9 did.
+
+The delay stays on the 1.7 Deployment, and the 1.7 chart has a delay of its own: `shutdownDelaySecs`, 10 seconds by
+default. The two add up. A serving pod that is told to end then waits 10 seconds in the added delay, answers for 10
+more seconds, and then finishes the requests in progress for up to 20 seconds (`MUNARIUM_SHUTDOWN_GRACE_SECS`). That
+is 40 seconds, the whole termination grace that the chart gives the pod, so nothing is left: a request that uses all
+of the 20 seconds can be cut off. With Code Mode the grace is longer than these times by 5 seconds. Remove the added
+delay when no 1.6 pod is left (this removal was not tried):
 
 ```bash
 kubectl -n <namespace> patch deployment munarium-server --type=json -p '[{"op":"remove","path":"/spec/template/spec/containers/0/lifecycle"}]'
