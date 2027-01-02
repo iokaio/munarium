@@ -347,6 +347,26 @@ returned to eight within 0.78 seconds of the resume request.
 The driver returned expired claims immediately. Server
 waits for its next recovery pass, so a caller can wait longer.
 
+With the same queue setup and quiet storage, the following trials measured
+one tenant and 16 tenants with even arrivals. Target, offered and completed
+rates are in runs per second. CPU is the share of the four database CPUs
+used during the measurement interval.
+
+| Tenants | Target | Offered | Completed | Added delay median / p95 (ms) | Database CPU | Pending | Expired claims |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 400 | 420 | 420.000 | 1.570 / 1.966 | 49.18% | 12 to 12 | 0 |
+| 16 | 300 | 315 | 315.008 | 1.558 / 1.909 | 36.49% | 9 to 9 | 0 |
+| 16 | 400 | 420 | 420.017 | 1.554 / 1.945 | 47.33% | 12 to 11.5 | 0 |
+| 16 | 500 | 525 | 524.975 | 1.607 / 2.063 | 61.07% | 15 to 16 | 0 |
+
+The 500 runs per second trial exceeded the 50% CPU usage ceiling that keeps
+half the database CPU budget free. Higher rates were not run. With four
+database CPUs, queue SQL met the 400 runs per second target within that
+budget. The [extra-large level](../scaling/README.md#the-four-levels) calls
+for 150 runs per second over an hour and 300 at the ten-minute peak. Choose
+database processors for the combined load and check that half the CPU
+budget remains free under representative storage activity.
+
 A full queue, a tenant or token at its limit, or an expired wait with a linked worker returns
 `overloaded` with a retry hint. Nothing ran. If no compatible worker is linked when the wait expires,
 Server returns `compute-unavailable`. A worker that refuses before
