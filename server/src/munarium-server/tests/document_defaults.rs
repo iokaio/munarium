@@ -32,6 +32,23 @@ async fn document_defaults_require_the_reviewed_effect() {
     result.unwrap();
 }
 
+// A failed exit code names the line of the call in the test.
+#[track_caller]
+fn preview_at(url: &str, flag: &str) -> Value {
+    command(url, flag, None, 0)
+}
+
+#[track_caller]
+fn accept_at(url: &str, flag: &str, review: &Value, expected: i32) -> Value {
+    command(
+        url,
+        flag,
+        Some(review["review"].as_str().unwrap()),
+        expected,
+    )
+}
+
+#[track_caller]
 fn command(url: &str, flag: &str, review: Option<&str>, expected: i32) -> Value {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_munarium-server"));
     for (k, _) in std::env::vars() {
@@ -84,14 +101,10 @@ async fn check(url: String) {
     ).execute(pool).await.unwrap();
     let workers = "larger_workers";
     let cache = "larger_cache";
-    let preview = |flag| command(&url, flag, None, 0);
-    let accept = |flag, review: &Value, code| {
-        command(&url, flag, Some(review["review"].as_str().unwrap()), code)
-    };
-    let absent = preview(workers);
+    let absent = preview_at(&url, workers);
     assert_eq!(absent["effect"]["live"], 0);
     assert_eq!(absent["effect"]["impact"]["collections"], "unknown");
-    assert!(accept(workers, &absent, 3)
+    assert!(accept_at(&url, workers, &absent, 3)
         .to_string()
         .contains("shortfall"));
 
@@ -112,7 +125,7 @@ async fn check(url: String) {
         .execute(&mut *upload)
         .await
         .unwrap();
-    let first = preview(workers);
+    let first = preview_at(&url, workers);
     upload.rollback().await.unwrap();
     assert_eq!(first["effect"]["impact"]["collections"], 1);
     assert_eq!(first["effect"]["impact"]["documents"], 1);
@@ -130,17 +143,23 @@ async fn check(url: String) {
     )
     .await
     .unwrap();
-    assert_eq!(preview(workers)["effect"]["impact"]["documents"], "unknown");
+    assert_eq!(
+        preview_at(&url, workers)["effect"]["impact"]["documents"],
+        "unknown"
+    );
     sql("UPDATE index_versions SET manifest='{\"extractors\":\"extract@1[new-pdf]\"}' WHERE id='idx-2'").await.unwrap();
-    assert_eq!(preview(workers)["effect"]["impact"]["documents"], 1);
+    assert_eq!(
+        preview_at(&url, workers)["effect"]["impact"]["documents"],
+        1
+    );
     sql("UPDATE index_versions SET manifest='{\"extractors\":\"extract@1[old-pdf]\"}' WHERE id='idx-2'").await.unwrap();
     sql("INSERT INTO collection_sources (tenant_id,collection_id,source_id) VALUES ('lake','col-new','src-1')").await.unwrap();
-    let shared = preview(workers);
+    let shared = preview_at(&url, workers);
     assert_eq!(shared["effect"]["impact"]["documents"], 3);
     assert_eq!(shared["effect"]["impact"]["recorded_ocr"], 2);
     assert_eq!(shared["effect"]["impact"]["bytes"], 33);
     sql("INSERT INTO source_retention (tenant_id,source_id,path,denied) VALUES ('lake','src-1','first.pdf',true)").await.unwrap();
-    let denied = preview(workers);
+    let denied = preview_at(&url, workers);
     assert_eq!(denied["effect"]["impact"]["documents"], 1);
     assert_eq!(denied["effect"]["impact"]["recorded_ocr"], 0);
     sql("DELETE FROM source_retention").await.unwrap();
@@ -148,12 +167,18 @@ async fn check(url: String) {
         .await
         .unwrap();
     sql("UPDATE server_replica_heartbeats SET document_next_identity='pinned' WHERE replica_id='r-b'").await.unwrap();
-    assert_eq!(preview(workers)["effect"]["impact"]["documents"], "unknown");
-    assert!(accept(workers, &preview(workers), 3)
+    assert_eq!(
+        preview_at(&url, workers)["effect"]["impact"]["documents"],
+        "unknown"
+    );
+    assert!(accept_at(&url, workers, &preview_at(&url, workers), 3)
         .to_string()
         .contains("inconsistent"));
     sql("UPDATE server_replica_heartbeats SET document_worker_identity='old-pdf;slots=2', document_next_identity='old-pdf;slots=4'").await.unwrap();
-    assert_eq!(preview(workers)["effect"]["impact"]["documents"], 1);
+    assert_eq!(
+        preview_at(&url, workers)["effect"]["impact"]["documents"],
+        1
+    );
     sql("UPDATE server_replica_heartbeats SET document_worker_identity='old-pdf',document_next_identity='new-pdf'").await.unwrap();
     sql("UPDATE sources SET content_hash=repeat('c',64);")
         .await
@@ -161,13 +186,13 @@ async fn check(url: String) {
     sql("UPDATE server_replica_heartbeats SET last_seen_at=clock_timestamp()")
         .await
         .unwrap();
-    assert_eq!(first["review"], preview(workers)["review"]);
+    assert_eq!(first["review"], preview_at(&url, workers)["review"]);
     sql("UPDATE server_replica_heartbeats SET document_pool_bytes=document_pool_bytes+1 WHERE replica_id='r-a'").await.unwrap();
-    let changed_pool = accept(workers, &first, 3);
+    let changed_pool = accept_at(&url, workers, &first, 3);
     assert_eq!(changed_pool["reason"], "stale preview");
     sql("UPDATE server_replica_heartbeats SET document_pool_bytes=document_pool_bytes-1 WHERE replica_id='r-a'").await.unwrap();
     sql("INSERT INTO collection_sources (tenant_id,collection_id,source_id) VALUES ('lake','col-piers','src-2')").await.unwrap();
-    let refused = accept(workers, &first, 3);
+    let refused = accept_at(&url, workers, &first, 3);
     assert_eq!(refused["effect"]["impact"]["documents"], 2);
     assert_eq!(refused["effect"]["impact"]["bytes"], 20);
     assert_ne!(first["review"], refused["review"]);
@@ -179,7 +204,6 @@ async fn check(url: String) {
         ("document_worker_bytes=5000000000", "5000000000"),
         ("running_larger_workers=NULL", "running"),
         ("document_pool_bytes=100", "2952798208"),
-        ("replica_count=3", "configured"),
         ("environment_id='other'", "environment"),
         ("expires_at=now()", "shortfall"),
     ] {
@@ -189,7 +213,9 @@ async fn check(url: String) {
         .execute(pool)
         .await
         .unwrap();
-        let refused = accept(workers, &preview(workers), 3).to_string();
+        // Shown when the test fails: which change was being tried.
+        eprintln!("r-b: {change}");
+        let refused = accept_at(&url, workers, &preview_at(&url, workers), 3).to_string();
         assert!(refused.contains(reason), "{refused}");
         if reason != "shortfall" {
             assert!(refused.contains("r-b"));
@@ -198,12 +224,24 @@ async fn check(url: String) {
              running_larger_workers=false, replica_count=2, environment_id='local', expires_at=now()+interval '1 hour' WHERE replica_id='r-b'").await.unwrap();
     }
 
+    // The count that a Server states in MUNARIUM_REPLICA_COUNT is not compared,
+    // so that an autoscaler can run: only the number of live Servers is.
+    sql("UPDATE server_replica_heartbeats SET replica_count=3 WHERE replica_id='r-b'")
+        .await
+        .unwrap();
+    let other_count = preview_at(&url, workers);
+    assert_eq!(other_count["effect"]["replicas"][1]["replica_count"], 3);
+    assert_eq!(other_count["effect"]["refusals"], serde_json::json!([]));
+    sql("UPDATE server_replica_heartbeats SET replica_count=2 WHERE replica_id='r-b'")
+        .await
+        .unwrap();
+
     sql("INSERT INTO index_build_jobs (tenant_id,job_id,kind,scope_kind,scope_id,state,requested_by)
         VALUES ('lake','bjob-active','direct','collection','col-piers','running','test')").await.unwrap();
-    let busy = accept(workers, &preview(workers), 3);
+    let busy = accept_at(&url, workers, &preview_at(&url, workers), 3);
     assert!(busy.to_string().contains("bjob-active"));
     assert!(busy.to_string().contains("lake"));
-    let sizes = preview(cache);
+    let sizes = preview_at(&url, cache);
     assert_eq!(sizes["effect"]["impact"]["collections"], 0);
     assert_eq!(sizes["effect"]["impact"]["paid"], 0);
     assert_eq!(
@@ -215,7 +253,7 @@ async fn check(url: String) {
         .execute(&mut *held)
         .await
         .unwrap();
-    accept(cache, &sizes, 0);
+    accept_at(&url, cache, &sizes, 0);
     held.rollback().await.unwrap();
     let flags = || {
         sqlx::query_as::<_, (bool, bool)>(
@@ -225,20 +263,22 @@ async fn check(url: String) {
     };
     assert_eq!(flags().await.unwrap(), (true, false));
     assert_eq!(
-        preview(cache)["effect"]["replicas"][0]["restart_required"],
+        preview_at(&url, cache)["effect"]["replicas"][0]["restart_required"],
         true
     );
-    accept(cache, &sizes, 3);
+    accept_at(&url, cache, &sizes, 3);
     sql("UPDATE index_build_jobs SET state='pending'")
         .await
         .unwrap();
-    let ready = preview(workers);
+    let ready = preview_at(&url, workers);
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT larger_workers FROM document_defaults FOR KEY SHARE")
         .execute(&mut *tx)
         .await
         .unwrap();
-    assert!(accept(workers, &ready, 3).to_string().contains("build"));
+    assert!(accept_at(&url, workers, &ready, 3)
+        .to_string()
+        .contains("build"));
     tx.rollback().await.unwrap();
     // An audit write failure rolls the switch back too.
     sql("ALTER TABLE document_defaults_history ADD CONSTRAINT test_audit_failure CHECK (switch_name <> 'larger_workers')").await.unwrap();
@@ -253,20 +293,20 @@ async fn check(url: String) {
     sql("UPDATE index_versions SET manifest='{}' WHERE id='idx-1'")
         .await
         .unwrap();
-    let unknown = accept(workers, &ready, 3);
+    let unknown = accept_at(&url, workers, &ready, 3);
     assert_eq!(unknown["reason"], "stale preview");
     assert_eq!(unknown["effect"]["impact"]["collections"], "unknown");
-    let ready = preview(workers);
+    let ready = preview_at(&url, workers);
     let version = || {
         sqlx::query_scalar::<_, String>("SELECT xmin::text FROM index_versions WHERE id='idx-1'")
             .fetch_one(pool)
     };
     let original = version().await.unwrap();
-    accept(workers, &ready, 0);
+    accept_at(&url, workers, &ready, 0);
     assert_eq!(version().await.unwrap(), original);
     assert_eq!(flags().await.unwrap(), (true, true));
     assert_eq!(
-        preview(workers)["effect"]["replicas"][1]["restart_required"],
+        preview_at(&url, workers)["effect"]["replicas"][1]["restart_required"],
         true
     );
     let rows=sqlx::query("SELECT switch_name, operator_label, database_role=current_user AS attributed, reviewed_effect, review_sha256
