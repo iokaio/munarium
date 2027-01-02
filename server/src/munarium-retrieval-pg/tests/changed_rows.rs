@@ -219,7 +219,7 @@ async fn a_version_with_changed_rows_reads_as_a_complete_one() {
         "source_path": cited.3, "source_hash": hashes[&sources[5]],
         "chunk_id": passage, "body": cited.1}]);
     let valid: Vec<serde_json::Value> = sqlx::query_scalar(include_str!(
-        "../../munarium-server/src/certified/passages.sql"
+        "../../munarium-store-pg/src/certified_answers/passages.sql"
     ))
     .bind(&tenant)
     .bind(cited)
