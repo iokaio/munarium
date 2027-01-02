@@ -11,12 +11,64 @@ measuring, not as a capacity.
 A collection is searched in PostgreSQL or in an index of sealed parts that a
 Server holds on its own disk ([Datastore guide](../guides/datastore.md)).
 
-**Search in PostgreSQL** serves small, medium and small collections at every
-level. A search by learned vectors there scans one index version exactly:
-about 1 GB for 250,000 passages and about 8 GB for 2 million (c: a vector of
-1,024 numbers of four bytes for each passage). The boundary above which a
-collection belongs in parts is assumed at 100,000 passages for learned
-vectors and 2 million for words (a) until it is measured.
+**Search in PostgreSQL** is the way of small, of small collections at every
+level and of a medium installation that wants no object store. Keep a
+collection that is searched there at 100,000 passages at most with learned
+vectors and 250,000 with words (m). These are the largest sizes measured whose
+searches stayed within 1,000 ms at the 95th percentile; for words, what a
+larger one needs depends on how common the words of a search are. A search by
+learned vectors there scans one index version: about 1 GB for 250,000 passages
+(c: a vector of 1,024 numbers of four bytes for each passage).
+
+A collection above the boundary belongs in parts. To keep its passages only
+there, set `MUNARIUM_INDEX_PASSAGES_IN_PARTS_FROM` to the boundary, under the
+conditions of
+[passages only in the parts of an index](../guides/datastore.md#passages-only-in-the-parts-of-an-index).
+It is one number for both kinds of index, so a deployer with learned vectors
+sets 100,000. It is off by default.
+
+**One search, measured** (m: 768 numbers, one search at a time, warm, one
+Server of 4 processors and 3 GiB, PostgreSQL with 4 processors, 4 GiB and
+default settings). Processor seconds and p95. The words of a search stand in
+at most ten passages, in a tenth of them or in every one; the ranges cover the
+three. The learned searches served from parts are the exception: they were
+measured with exact vectors and with words that no passage holds, so that the
+vectors alone answer.
+
+| Collection | Searched in PostgreSQL: processor seconds of the database; p95 | Served from parts: Server and database; p95 |
+|---|---|---|
+| Words, 91,660 passages | 0.01 to 0.39; 16 to 386 ms | about 0.006 and 0.005; 13 ms |
+| Words, 250,000 passages | 0.02 to 0.72; 29 to 749 ms | about 0.006 and 0.005; 13 ms |
+| Learned, 100,000 passages | 0.58 to 1.26; 245 to 905 ms | 0.018 and 0.012; 44 ms |
+| Learned, 250,000 passages | 1.30 to 2.11; 488 to 1,382 ms | 0.029 and 0.012; 55 ms |
+
+**Processors for the searches of a level** (c, from the figures above and the
+rates of the level; searches alone, without the other requests). The ordinary
+words of a level are half in at most ten passages, four tenths in a tenth of
+the passages and one tenth in every passage (a).
+
+| Level and way | Words | Primary, hour / peak | All Servers together, hour / peak |
+|---|---|---|---|
+| Small, PostgreSQL | none in every passage | 1.6 / 3.2 | — |
+| Small, PostgreSQL | every search in every passage | 3.6 / 7.1 | — |
+| Medium, parts | ordinary | 0.3 / 0.7 | 0.4 / 0.8 |
+| Medium, parts | every search in every passage | 0.4 / 0.7 | 0.5 / 0.9 |
+| Medium, PostgreSQL | ordinary | 13.1 / 26.3 | 0.8 / 1.6 |
+| Medium, PostgreSQL | every search in every passage | 30.0 / 60.1 | 0.8 / 1.6 |
+
+Small's 16 processors carry either. On 8, a peak of searches with words of
+every passage leaves less than one processor for everything else, which is not
+shown to suffice. Medium in PostgreSQL needs a primary of 32 processors, which
+run out at the peak when about a quarter of all searches use words of every
+passage. The collection of 2 million passages was not measured: its time is
+taken from that of 250,000 (a).
+
+**Index files at medium.** One version of every collection takes about 21 GiB
+on each Server (c, from the bytes a passage measured). A version stays on disk
+while it may still be read: the one in use, and those that sessions or the
+horizon of the [rollout](../guides/datastore.md#6-prewarm-promote-and-select-datastore-serving)
+keep. Three versions of every collection that share no part would take about
+63 GiB (c).
 
 **Learned vectors in parts: exact, or a graph.** A build of fewer than 500,000
 passages keeps its vectors exact: a search compares every passage and finds
@@ -110,6 +162,17 @@ pooler by the rule on its page. A Server behind a pooler reads from a
 standby when it has the
 [direct address of the primary](../guides/replica-reads.md#with-a-primary-transaction-pooler);
 budget the standby's connections separately.
+
+**More load than the installation carries.** A request of a client that sets
+no deadline waits inside the Server, for processor time and for a database
+connection. `MUNARIUM_MAX_CONCURRENCY` bounds the requests in flight on each
+Server and plane; the next one is refused at once, with 503 `overloaded` on
+REST and `RESOURCE_EXHAUSTED` on gRPC ([admission](../ops/admission.md)). Its
+default, 128 for each processor as far as the memory for audit records allows,
+and at least 512, allows a long wait. To hold the wait near what you accept, set it
+to about the requests a second that a Server completes at its limit, measured,
+times the seconds of wait that you accept. Setting it turns the default bound
+on heavy requests off: set `MUNARIUM_HEAVY_CONCURRENCY` with it.
 
 ## Code Mode workers
 

@@ -88,9 +88,10 @@ No move asks a customer to upload a document again.
 
 **Small to medium.** Move the originals to an object store or a shared mount
 first, then add a second Server, then give PostgreSQL its own machine with a
-standby. Several Servers must see the same bytes: the `file` store works
-only on a shared mount, and Server warns about it but cannot tell a private
-disk from a shared one ([clustering](../ops/clustering.md)).
+standby, then move search to index parts. Several Servers must see the same
+bytes: the `file` store works only on a shared mount, and Server warns about
+it but cannot tell a private disk from a shared one
+([clustering](../ops/clustering.md)).
 
 The move of the originals copies and verifies while the installation
 serves, then pauses uploads only, compares a last time and restarts the
@@ -107,10 +108,26 @@ account or endpoint of a cloud store is not part of this move while the
 index artifacts use the same account. Changing the primary stops protected
 reads and writes for seconds to a few minutes (a).
 
-**Medium to large.** Indexes in parts are built in the background, compared
-with the search in PostgreSQL and switched collection by collection
-([Datastore guide](../guides/datastore.md)). The pooler is a setting; with
-it, reads from a standby also need the direct address of the primary
+The step to parts: give every Server a disk for its index files, and an
+object store or shared mount for the artifacts; run the builders with
+`MUNARIUM_DATASTORE_BUILDER=enabled`; and start every serving Server with
+`MUNARIUM_RETRIEVAL_MODE=datastore` while the selectors of the collections
+still say `postgres`, so that PostgreSQL goes on answering. For each
+collection, build and verify the parts of every version that serving requires:
+the one in use and those that sessions or the horizon keep
+([backfill and verify](../guides/datastore.md#5-backfill-and-verify-existing-indexes)).
+Promote them all. Then ask your questions, keep the answers, which PostgreSQL
+gave, and set the selector to `datastore`; it is refused while a required
+version is not promoted
+([promote and select](../guides/datastore.md#6-prewarm-promote-and-select-datastore-serving)).
+Ask the same questions again and compare; setting the selector back to
+`postgres` undoes the switch.
+Afterwards a new version of a collection is built, verified and promoted before
+it is activated. A medium installation that keeps its search in PostgreSQL
+skips this step.
+
+**Medium to large.** The pooler is a setting; with it, reads from a standby
+also need the direct address of the primary
 ([replica reads](../guides/replica-reads.md#with-a-primary-transaction-pooler)).
 Search Servers are
 added before the switch to two roles. As designed, a new index version

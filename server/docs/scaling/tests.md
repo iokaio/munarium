@@ -55,7 +55,11 @@ A passed part does not close a gap in the other. The series:
 The runner is [`server/tools/capacity.py`](../../tools/capacity.py) with a
 level case; [Run a level case](../guides/measuring-performance.md#run-a-level-case)
 has the commands and the receipt. One invocation is one run: the mix, or one
-run of one variant.
+run of one variant. Small is tested with its search in PostgreSQL. Medium is
+tested as it is meant to run, with every collection served from index parts
+([run a level case](../guides/measuring-performance.md#run-a-level-case));
+the fixture and the build of the sustained window then include the parts and
+the switch, and the receipt says from where the searches were answered.
 
 - **It does:** build the fixture, with several local writing processes if
   asked, or use a built one from its file; draw the words of searches and
@@ -125,10 +129,10 @@ calculated from the schedule below (c). Other machines change the hours.
 | Extra large: the one primary alone, before the documents are loaded | 2 database, 16 serving Servers, 2 search, 4 load machines | loading the facts 6 to 14, then 4 to 8 |
 | Extra large, whole | 4 database, 6 object store in three zones, 16 serving Servers, 8 search Servers, 20 workers, 4 builders, 4 load machines | loading 11 to 51, then 26 to 39 |
 
-Not in the lists: machines for Lens, since the tests build without learned
-vectors; a graphics processor for the search reference; and Code Mode tests
-with up to 50 Servers and up to 128 workers, which nobody has assigned to
-machines yet.
+Not in the lists: machines for Lens, since the tests make learned vectors with
+a stand-in and no model; a graphics processor for the search reference; and
+Code Mode tests with up to 50 Servers and up to 128 workers, which nobody has
+assigned to machines yet.
 
 **The schedule behind the hours (a).**
 

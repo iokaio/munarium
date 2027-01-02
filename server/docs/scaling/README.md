@@ -60,9 +60,11 @@ gives the calculations.
 
 ### Small
 
-- **Runs on** one machine of 8 to 16 processors and 32 GB: one Server,
+- **Runs on** one machine of 16 processors and 32 GB: one Server,
   PostgreSQL, the originals in PostgreSQL or on a disk and, if wanted, one
-  Code Mode worker of 4 processors.
+  Code Mode worker of 4 processors. Search runs in PostgreSQL. Eight
+  processors are shown by calculation for ordinary words only
+  ([sizing](sizing.md#search)).
 - **A failure** of the machine stops the service until a restart or a restore.
 - **Ends** at its one machine, and earlier for search by learned vectors in
   PostgreSQL: one such search reads about 1 GB in a collection of 250,000
@@ -70,9 +72,17 @@ gives the calculations.
 
 ### Medium
 
-- **Runs on** 2 to 3 Servers behind a gateway, a PostgreSQL primary with a
-  standby, the originals in an object store or on a shared mount, one Code
-  Mode worker of 8 processors on the shared queue, and separate builders.
+- **Runs on** 2 to 3 Servers behind a gateway, a PostgreSQL primary of 16
+  processors with a standby, the originals and the index parts in an object
+  store or on a shared mount, one Code Mode worker of 8 processors on the
+  shared queue, and separate builders.
+- **Search** is served from [index parts](../guides/datastore.md#indexes-in-parts)
+  on the Servers' own disks, for all collections. Learned vectors are exact
+  there. Each Server holds the parts of every collection, about 21 GiB for one
+  version of each (c).
+- **Without an object store** a medium installation can keep its search in
+  PostgreSQL. It then needs 32 processors for the primary, which run out when
+  about a quarter of all searches use words that every passage holds (c).
 - **A failure** of a Server: the others keep serving. Of the primary:
   protected reads and writes stop until the standby has taken over. Of a
   standby: run two and require one of them (`ANY 1`), as the chart's zone
@@ -81,10 +91,12 @@ gives the calculations.
   someone who accepts that every request stops, reads included, until it returns
   or the setting is changed
   ([standbys](../ops/clustering.md#standbys-and-the-loss-of-a-database-machine)).
-- **Ends** where every search still runs in PostgreSQL on the primary: about
-  300 retrievals a second arrive at large (c: 200 searches, and 33 turns
-  that each search three collections), and a search by learned vectors reads
-  about 8 GB in a collection of 2 million passages (c).
+- **Ends** where each Server can no longer hold and search every collection
+  by itself: large has six times the passages, about 300 retrievals a second
+  (c: 200 searches, and 33 turns that each search three collections) and
+  collections of 10 million passages, whose learned vectors are searched by a
+  graph, not exactly. A medium installation that searches in PostgreSQL ends
+  at its primary.
 
 ### Large
 
@@ -165,7 +177,7 @@ together is still to come.
 | All claims of an installation are in one table, and the id of a claim says nothing about where it is stored | Claims in partitions by a bucket that the ids of new claims carry. Claims written by 1.6 keep their ids and stay in a partition of their own; no id is rewritten | extra large | Implemented, not measured at this size. [Choose the number of parts](../guides/server-1.7.md#claims-in-parts) before the upgrade |
 | A routine cleanup could remove objects that a restored database still names; restore times by size are unknown | A cleanup by Server removes an object only after the [recovery window](../ops/backup-restore.md#recovery-window), with the limits named there; a restore procedure with times measured by size | large | Implemented: the recovery window and a [timed restore rehearsal](../ops/backup-restore.md#rehearse-a-restore) on a disposable installation. Missing: restore times at large and extra large |
 | Data formats of 1.6 | Migration of every changed format, for each level | all | In work. [Update the data, by level](../guides/update-1.6-to-1.7.md) says what each format needs, and the [upgrade guide](../guides/server-1.7.md) has the preparation that runs beside the service and a local timing of some migrations. Missing: a rehearsal for each level on a filled installation |
-| The load tool covered small workloads only | [Level cases](../guides/measuring-performance.md#run-a-level-case) with variants and a reusable fixture, one run at a time | all | Implemented: level cases, variants, reusable fixtures, several local writing processes for a fixture, a check of the configured number of Servers in the Server-count runs, a check of each Server named to the runner (one process answered with the check of appends on, and over the windows it counted reads by key and no whole or comparison read, whoever wrote), and receipts that name what a run did not show. Not run: that check against two real Servers, and any level at full size. In work: requests from several processes and machines, and putting the receipts of a series together. See [the level tests](tests.md#what-the-runner-does-today) |
+| The load tool covered small workloads only | [Level cases](../guides/measuring-performance.md#run-a-level-case) with variants and a reusable fixture, one run at a time | all | Implemented: level cases, variants, reusable fixtures, several local writing processes for a fixture, a check of the configured number of Servers in the Server-count runs, a medium run served from index parts, a check of each Server named to the runner (one process answered with the check of appends on, and over the windows it counted reads by key and no whole or comparison read, whoever wrote), and receipts that name what a run did not show. Not run: that check against two real Servers, and any level at full size. In work: requests from several processes and machines, and putting the receipts of a series together. See [the level tests](tests.md#what-the-runner-does-today) |
 
 Two further changes were assessed and are not part of 1.7.0: less queue work
 on the database that owns Code Mode, and the ledger of one tenant over
