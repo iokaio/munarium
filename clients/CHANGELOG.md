@@ -7,6 +7,10 @@
   [possible conflicts between collections](README.md#multi-collection-answers)
   for a single question.
 
+- One batch and one chunk of a bulk upload can have 5,000 files instead of 500.
+  The clients refuse only larger ones. Server 1.6 accepts at most 500, so
+  update every Server before you send more.
+
 - The OpenAPI models contain the new `QuotaChange` for `PUT /v1/quotas`.
   The model `Change`, which the document named for that request, has the
   fields of a review decision and is now called `ReviewChange`. Rename it

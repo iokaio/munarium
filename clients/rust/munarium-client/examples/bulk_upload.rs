@@ -63,7 +63,7 @@ async fn main() -> munarium_client::Result<()> {
         open.needed.len()
     );
 
-    // 2. Upload ONLY what is owed (≤500 files per chunk).
+    // 2. Upload ONLY what is owed (≤5,000 files per chunk).
     if !open.needed.is_empty() {
         let chunk: Vec<_> = docs
             .iter()

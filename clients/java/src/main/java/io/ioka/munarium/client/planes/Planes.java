@@ -110,13 +110,13 @@ public final class Planes {
         /** One document via the file plane (ingest scope required). */
         Ingesting.IngestResult ingest(Ingesting.IngestFile file);
 
-        /** 1..=500 files, per-item outcomes — one bad file never fails the batch. */
+        /** 1..=5,000 files, per-item outcomes — one bad file never fails the batch. */
         List<Ingesting.IngestResult> ingestBatch(List<Ingesting.IngestFile> files);
 
         /** Open a bulk session; {@code needed} is the upload work list. REST-only. */
         Ingesting.BulkOpenResult bulkOpen(List<Ingesting.BulkManifestEntry> files, String label);
 
-        /** 1..=500 files per chunk (a larger list is a typed LOCAL error). REST-only. */
+        /** 1..=5,000 files per chunk (a larger list is a typed LOCAL error). REST-only. */
         Ingesting.BulkChunkResult bulkChunk(String bulkId, List<Ingesting.IngestFile> files);
 
         Ingesting.BulkStatus bulkStatus(String bulkId, boolean includeNeeded);

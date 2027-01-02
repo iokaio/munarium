@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public final class Wire {
     /** The server's per-call file cap on batch ingest and bulk chunks. */
-    public static final int MAX_FILES_PER_CHUNK = 500;
+    public static final int MAX_FILES_PER_CHUNK = 5_000;
 
     /**
      * The promise statuses the server matches on. It FILTERS an

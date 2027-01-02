@@ -990,7 +990,7 @@ spec:
     };
 
     // CLIENT-side guard: an over-cap chunk never leaves the process.
-    let oversized: Vec<dto::IngestFileRequest> = (0..501)
+    let oversized: Vec<dto::IngestFileRequest> = (0..5_001)
         .map(|i| file(&format!("bulkdocs/f{i}.md"), "x"))
         .collect();
     match loader.ingest.bulk_chunk("blk-any", oversized).await {
@@ -1002,7 +1002,7 @@ spec:
         }
         other => {
             return Err(format!(
-                "501-file chunk must be a typed local error, got {other:?}"
+                "5,001-file chunk must be a typed local error, got {other:?}"
             ))
         }
     }

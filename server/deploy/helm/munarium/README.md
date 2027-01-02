@@ -206,7 +206,7 @@ turns. Server ends other work itself:
 |---|---|
 | Raw evidence upload | 60 seconds without data, 540 seconds in all |
 | One model request | 300 seconds, and more for retries; a turn can make several |
-| Extraction of one PDF | 120 seconds of waiting and 600 seconds of work, adjustable; a batch can hold 500 files |
+| Extraction of one PDF | 120 seconds of waiting and 600 seconds of work, adjustable; a batch can hold 5,000 files |
 | MCP tool call | `MUNARIUM_MCP_CALL_DEADLINE_SECS`, 300 seconds by default and at most 3,600 |
 | Code Mode | 15 seconds, or 45 seconds for large tables |
 

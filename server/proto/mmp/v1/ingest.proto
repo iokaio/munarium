@@ -46,7 +46,7 @@ message RecordIngestResponse {
 // -- Ingest plane (gRPC twin of the REST route) ------------------------------
 // Data-plane auth: capability JWT with the ingest scope + `munarium-uid`
 // metadata (twin of X-Munarium-Uid). Content rides as native bytes (no base64
-// on this plane). One file is a batch of one; up to 500 files per call with
+// on this plane). One file is a batch of one; up to 5,000 files per call with
 // per-item outcomes — one bad file never fails the batch.
 
 message IngestFile {

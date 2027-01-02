@@ -134,8 +134,8 @@ public interface IIngestPlane
 
     /// <summary>The server's per-chunk file cap on <see cref="BulkChunkAsync"/>
     /// (and batch ingest) — an over-cap list is a typed client-side error,
-    /// not a server round-trip.</summary>
-    const int BulkMaxFilesPerChunk = 500;
+    /// not a server round-trip. Server 1.6 accepts 500 and refuses more.</summary>
+    const int BulkMaxFilesPerChunk = 5_000;
 
     /// <summary>Ingest ONE document through the file plane (base64 body,
     /// declarative collection auto-binding via runbook <c>sources:</c>
@@ -144,7 +144,7 @@ public interface IIngestPlane
     /// IngestFiles with a single entry.</summary>
     Task<IngestResult> IngestAsync(IngestFile file, CancellationToken ct = default);
 
-    /// <summary>Batch ingest (1..=500 files) with per-item outcomes — one
+    /// <summary>Batch ingest (1..=5,000 files) with per-item outcomes — one
     /// failed file does not fail the batch; check each result's
     /// <see cref="IngestResult.Error"/>.</summary>
     Task<IReadOnlyList<IngestResult>> IngestBatchAsync(

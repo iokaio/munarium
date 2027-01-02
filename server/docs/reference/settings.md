@@ -351,7 +351,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `request.working_bytes` | bytes | 0 | 2097152 | 2097152 | refused | fixed in Server | Per-request working allowance outside the shared memory pool |
 | `request.idle_seconds` | seconds | 1 | 60 | none | refused | deployment operator | Time waiting for the next nonempty part of a REST, gRPC, MCP or console request body |
 | `request.bytes` | bytes | 0 | 8388608 | 8388608 | refused | fixed in Server | Ordinary JSON request body |
-| `upload.batch_files` | files | 1 | 500 | 500 | refused | fixed in Server | Files per batch or bulk chunk |
+| `upload.batch_files` | files | 1 | 5000 | 5000 | refused | fixed in Server | Files per batch or bulk chunk |
 | `upload.bulk_documents` | documents | 1 | 100000 | 100000 | refused | fixed in Server | Entries in one bulk manifest |
 | `upload.bulk_session_documents` | documents | 1 | 1000000 | 1000000 | refused | deployment operator | Documents declared for a multipart bulk upload session |
 | `pdf.memory_bytes` | bytes | 16777216 | 2147483648 | none | refused | deployment operator | Isolated PDF worker address space |

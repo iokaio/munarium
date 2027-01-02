@@ -44,8 +44,8 @@ public class PlatformTests
 
     [Theory]
     [InlineData("batch", 0)]
-    [InlineData("batch", 501)]
-    [InlineData("bulk chunk", 501)]
+    [InlineData("batch", 5001)]
+    [InlineData("bulk chunk", 5001)]
     public void OverCapFileListsAreRejectedLocally(string what, int count)
     {
         // The guard fires before 256 MiB ships to a server that will refuse

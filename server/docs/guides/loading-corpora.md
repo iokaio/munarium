@@ -61,7 +61,7 @@ curl localhost:8080/v1/sources/src-1a2b3c4d5e6f7890 "${H[@]}"
 # -> filename, content_hash, storage_backend, blob_uri, extraction_status
 ```
 
-Batches take up to 500 files. Both ingest routes accept bodies up to 256 MiB
+Batches take up to 5,000 files. Both ingest routes accept bodies up to 256 MiB
 (base64 is 4/3, so budget ~190 MB of document bytes per request). Send a larger
 document with `PUT /v1/sources`, which needs no base64 and takes up to
 [1 GiB or more](../ops/admission.md#large-documents).
@@ -73,7 +73,7 @@ every document. Keep the session ID printed by the command.
 
 ```bash
 mmctl bulk upload --dir sources/corpus_text --prefix rev/ --label history-core
-# hashes every file, opens the session, streams <=500-file chunks,
+# hashes every file, opens the session, streams chunks of 400 files,
 # finalizes, and prints the completion report.
 mmctl bulk status <bulk-id> --needed     # progress + remaining work list
 mmctl bulk upload --dir ... --prefix rev/ --resume <bulk-id>   # after any failure
@@ -126,7 +126,9 @@ Use the same relative filenames, contents and prefix. The directory itself
 may move. While the list is unfinished, `--resume` rebuilds accepted parts
 in order, using their original sizes. If a part differs, start a new session
 and cancel the old list. After sealing, the CLI reads the remaining names in
-pages and sends chunks of at most 500 files.
+pages and sends the files in chunks. A chunk has 400 files, or the
+number that `--chunk-files` gives, up to 5,000. Larger chunks save requests
+when the files are small. Server 1.6 accepts at most 500.
 
 A matching source hash and document date save an upload unless a collection should receive
 the document and it is still unbound. Completion rechecks stored hashes and

@@ -2020,7 +2020,7 @@ pub struct BulkOpenResponse {
 }
 
 /// One chunk of files for an open session. The envelope and limits match
-/// `POST /v1/ingest/batch` (at most 500 files, base64 content).
+/// `POST /v1/ingest/batch` (at most 5,000 files, base64 content).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BulkChunkRequest {
     pub files: Vec<IngestFileRequest>,

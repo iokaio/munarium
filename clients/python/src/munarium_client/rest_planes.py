@@ -211,7 +211,7 @@ class RestIngest:
         return self._t.run(s.ingest(m.coerce(m.IngestFile, file)))
 
     def ingest_batch(self, files: list[m.IngestFile | dict[str, Any]]) -> list[m.IngestResult]:
-        """Batch ingest (1..=500 files, client-guarded) with per-item
+        """Batch ingest (1..=5,000 files, client-guarded) with per-item
         outcomes — one failed file does not fail the batch."""
         return self._t.run(s.ingest_batch([m.coerce(m.IngestFile, f) for f in files]))
 
@@ -938,7 +938,7 @@ class AsyncRestIngest:
     async def ingest_batch(
         self, files: list[m.IngestFile | dict[str, Any]]
     ) -> list[m.IngestResult]:
-        """Batch ingest (1..=500 files, client-guarded) with per-item
+        """Batch ingest (1..=5,000 files, client-guarded) with per-item
         outcomes — one failed file does not fail the batch."""
         return await self._t.run(s.ingest_batch([m.coerce(m.IngestFile, f) for f in files]))
 

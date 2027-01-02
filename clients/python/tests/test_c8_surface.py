@@ -74,7 +74,7 @@ def test_lifecycle_409s_map_to_invalid_input(slug: str) -> None:
 
 
 def test_bulk_cap_guard_names_the_surface_and_the_cap() -> None:
-    with pytest.raises(InvalidInputError, match=r"bulk chunk .*500.*\(got 501\)"):
+    with pytest.raises(InvalidInputError, match=r"bulk chunk .*5000.*\(got 5001\)"):
         check_bulk_files("bulk chunk", BULK_MAX_FILES_PER_CHUNK + 1)
     with pytest.raises(InvalidInputError, match=r"batch .*\(got 0\)"):
         check_bulk_files("batch", 0)

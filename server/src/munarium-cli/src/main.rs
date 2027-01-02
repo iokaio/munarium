@@ -1258,7 +1258,7 @@ fn main() {
 /// Files sent in one batch, and a warning if that is fewer than asked for.
 fn files_per_batch(asked: usize) -> (usize, Option<String>) {
     // `upload.batch_files` on Server.
-    const MOST: usize = 500;
+    const MOST: usize = 5_000;
     let warning = (asked > MOST).then(|| {
         format!(
             "warning: upload.batch_files permits {MOST} files in one batch, so mmctl sends {MOST} instead of \
@@ -1276,15 +1276,15 @@ mod tls_tests {
 
     #[test]
     fn a_larger_batch_than_server_accepts_gets_a_warning() {
-        for asked in [1, 400, 500] {
+        for asked in [1, 400, 5_000] {
             assert_eq!(super::files_per_batch(asked), (asked, None));
         }
-        let (used, warning) = super::files_per_batch(501);
-        assert_eq!(used, 500);
+        let (used, warning) = super::files_per_batch(5_001);
+        assert_eq!(used, 5_000);
         let warning = warning.unwrap();
         for part in [
-            "upload.batch_files permits 500 files",
-            "--chunk-files 501",
+            "upload.batch_files permits 5000 files",
+            "--chunk-files 5001",
             "1.8",
         ] {
             assert!(warning.contains(part), "{warning}");

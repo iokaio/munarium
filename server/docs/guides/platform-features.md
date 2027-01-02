@@ -304,7 +304,7 @@ Rules worth knowing:
 - Upload is keyed by tenant and logical path; replaying the same path and bytes
   reports `existed: true`, while changed bytes replace the current source. An
   optional `sha256` field is verified before commit.
-- Batches (≤ 500 files) report per-item results — one bad file never fails
+- Batches (≤ 5,000 files) report per-item results — one bad file never fails
   the batch, so check each result's `error`, not just the HTTP status.
 - New files become searchable after the next `buildIndex`+`cutover` run
   (re-run the runbook; indexes are immutable versions, never mutated in

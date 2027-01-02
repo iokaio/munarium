@@ -351,7 +351,7 @@ def check_promise_status(status: str | None) -> None:
 
 
 #: The server's per-chunk file cap on bulk_chunk (and batch ingest).
-BULK_MAX_FILES_PER_CHUNK = 500
+BULK_MAX_FILES_PER_CHUNK = 5_000
 
 
 def check_bulk_files(what: str, n: int) -> None:

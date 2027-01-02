@@ -592,12 +592,12 @@ public class PlatformSmokes
         };
 
         // CLIENT-side guard: an over-cap chunk never leaves the process.
-        var oversized = Enumerable.Range(0, 501)
+        var oversized = Enumerable.Range(0, 5001)
             .Select(i => File($"bulkdocs/f{i}.md", "x"))
             .ToArray();
         var capError = await Assert.ThrowsAsync<InvalidInputException>(() =>
             loader.Ingest.BulkChunkAsync("blk-any", oversized));
-        Expect(capError.Message.Contains("500"), $"cap error must name the cap: {capError.Message}");
+        Expect(capError.Message.Contains("5000"), $"cap error must name the cap: {capError.Message}");
 
         // Manifest validation server-side: duplicates rejected whole.
         await Assert.ThrowsAsync<InvalidInputException>(() =>

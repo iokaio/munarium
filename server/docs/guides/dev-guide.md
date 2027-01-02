@@ -9183,7 +9183,7 @@ ingest, at runbook apply, and again at the start of every run.
 
 The batch route uses the same contract and returns per-file results. One
 bad file never fails the batch. The route is `POST /v1/ingest/batch`, with
-a limit of 500 files. This example is abridged; both remaining documents
+a limit of 5,000 files. This example is abridged; both remaining documents
 came back with `"bound_to": []`. (For whole corpora there is a third,
 higher-level surface layered on the same storage path — **bulk upload
 sessions**, 2026-08-19: `POST /v1/ingest/bulk` opens a session from a

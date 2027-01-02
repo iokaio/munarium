@@ -468,13 +468,13 @@ class PlatformSmokesTest {
 
             // CLIENT-side guard: an over-cap chunk never leaves the process.
             var oversized = new ArrayList<Ingesting.IngestFile>();
-            for (int i = 0; i < 501; i++) {
+            for (int i = 0; i < 5_001; i++) {
                 oversized.add(Ingesting.IngestFile.ofText("bulkdocs/f" + i + ".md",
                         "text/markdown", "x"));
             }
             var cap = assertThrows(InvalidInputException.class,
                     () -> loader.ingest.bulkChunk("blk-any", oversized));
-            assertTrue(cap.getMessage().contains("500"), "cap error names the cap");
+            assertTrue(cap.getMessage().contains("5000"), "cap error names the cap");
 
             // Manifest validation server-side: duplicates rejected whole.
             assertThrows(InvalidInputException.class, () -> loader.ingest.bulkOpen(

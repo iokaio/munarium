@@ -94,6 +94,11 @@ for registry availability, digests and public signing instructions. The detailed
   accepted only when every Server supports it. Read
   [what to check first](docs/ops/admission.md#large-documents).
 
+- One batch and one chunk of a bulk upload can now have 5,000 files instead of
+  500. The request still has at most 256 MiB. Update every Server before you send
+  more than 500 files at once, also with `mmctl bulk upload --chunk-files`. See
+  [upgrading request limits](docs/api/rest.md#upgrading-request-limits).
+
 - A bulk upload with its manifest in parts can no longer start while a Server of an
   earlier release runs. That Server could not find the session, so a long upload
   could fail in the middle. The refusal names it. See

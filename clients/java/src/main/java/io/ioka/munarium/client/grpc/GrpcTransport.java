@@ -963,7 +963,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
             var req = reqB.build();
             // Content-addressed and per-item idempotent, but a batch can
             // partially apply — send once, like the REST file plane.
-            // DEADLINE-EXEMPT like the REST file/bulk sends: a 500-file body
+            // DEADLINE-EXEMPT like the REST file/bulk sends: a 5,000-file body
             // runs to the 256 MiB ceiling.
             var resp = once(() -> prepare(IngestServiceGrpc.newBlockingStub(channel), null, false)
                     .ingestFiles(req));

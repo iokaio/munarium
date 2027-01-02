@@ -901,7 +901,7 @@ impl GrpcTransport {
             let msg = pb::IngestFilesRequest { files: to_send };
             // Content-addressed and per-item idempotent, but a batch can
             // partially apply — send once, like the REST file plane. And
-            // DEADLINE-EXEMPT like the REST file/bulk sends: a 500-file body
+            // DEADLINE-EXEMPT like the REST file/bulk sends: a 5,000-file body
             // runs to the 256 MiB ceiling.
             let mut req = tonic::Request::new(msg);
             self.apply_auth(&mut req);

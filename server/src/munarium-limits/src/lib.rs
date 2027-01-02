@@ -329,7 +329,7 @@ limits! {
     WorkingBytes, "request.working_bytes", "bytes", SharedResource, Fixed, 0, 2_097_152, Some(2_097_152), "Per-request working allowance outside the shared memory pool";
     RequestIdle, "request.idle_seconds", "seconds", SharedResource, Deployment, 1, 60, None, "Time waiting for the next nonempty part of a REST, gRPC, MCP or console request body";
     RequestBytes, "request.bytes", "bytes", Acceptance, Fixed, 0, 8_388_608, Some(8_388_608), "Ordinary JSON request body";
-    BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 500, Some(500), "Files per batch or bulk chunk";
+    BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 5_000, Some(5_000), "Files per batch or bulk chunk";
     BulkDocuments, "upload.bulk_documents", "documents", Acceptance, Fixed, 1, 100_000, Some(100_000), "Entries in one bulk manifest";
     BulkSessionDocuments, "upload.bulk_session_documents", "documents", Acceptance, Deployment, 1, 1000000, Some(1_000_000), "Documents declared for a multipart bulk upload session";
     PdfMemory, "pdf.memory_bytes", "bytes", Identity, Deployment, 16_777_216, 2048 * 1_048_576, None, "Isolated PDF worker address space";

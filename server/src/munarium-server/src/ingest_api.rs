@@ -270,7 +270,7 @@ pub async fn ingest_file(
     Ok(Json(ingest_one(&state, &access, &runbooks, &req).await?))
 }
 
-/// POST /v1/ingest/batch — up to 500 files; per-item outcomes.
+/// POST /v1/ingest/batch — up to 5,000 files; per-item outcomes.
 #[utoipa::path(post, path = "/v1/ingest/batch",
     request_body = dto::IngestBatchRequest,
     responses((status = 200, body = dto::IngestBatchResponse)),

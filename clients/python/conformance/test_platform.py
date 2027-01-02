@@ -528,8 +528,8 @@ spec:
     c = f"Bulk document gamma {n}: the assembly dissolved."
 
     # CLIENT-side guard: an over-cap chunk never leaves the process.
-    oversized = [ingest_file(f"bulkdocs/f{i}.md", "x") for i in range(501)]
-    with pytest.raises(InvalidInputError, match="500"):
+    oversized = [ingest_file(f"bulkdocs/f{i}.md", "x") for i in range(5_001)]
+    with pytest.raises(InvalidInputError, match="5000"):
         loader.ingest.bulk_chunk("blk-any", oversized)
 
     # Manifest validation server-side: duplicates rejected whole.

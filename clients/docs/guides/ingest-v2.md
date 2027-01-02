@@ -111,11 +111,11 @@ REST would give cannot be recovered there. Two more transport facts:
 
 ## Batch: per-item outcomes on BOTH transports
 
-`ingest_batch` takes 1..=500 files and reports **per item** — one bad file
+`ingest_batch` takes 1..=5,000 files and reports **per item** — one bad file
 (a mangled base64 body, a hash mismatch, a forbidden collection) never
 fails the batch; its result row carries `error` while its neighbors land.
-The 500-file cap is enforced client-side as a typed error before any bytes
-ship. This contract holds on gRPC too: the twin is `IngestFiles` (the
+The 5,000-file cap is enforced client-side as a typed error before any bytes
+ship. Server 1.6 accepts 500 files and refuses a larger batch as a whole. This contract holds on gRPC too: the twin is `IngestFiles` (the
 transport decodes base64 back to raw bytes for the wire, and a per-item
 decode failure becomes that item's error, not the batch's). The
 `collections: []` sentinel above is not a per-item server outcome, so on
@@ -266,7 +266,7 @@ Notes:
   bodies run to 256 MiB) — only your cancellation bounds them; they are
   sent once, never auto-retried (re-running them is safe by content
   address, which is what bulk's `needed` diff automates for you). The gRPC
-  `IngestFiles` twin (single + batch) is deadline-exempt too — a 500-file
+  `IngestFiles` twin (single + batch) is deadline-exempt too — a 5,000-file
   message runs to the same ceiling.
 - **.NET, caller-supplied `HttpClient`:** the client never mutates a
   handed-in `HttpClient`, so its own `Timeout` (default 100 s) still caps
