@@ -19,6 +19,7 @@ use munarium_providers::{
     resolve_complete_model, resolve_config_credential, ModelTier, ProviderConfigDoc, RateBudget,
     DEFAULT_PROVIDER_PRIORITY,
 };
+use munarium_store_pg::provider_configs::PgProviderConfigs;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -337,19 +338,9 @@ impl ProviderRegistry {
             crate::state::request_hash(yaml.as_bytes()),
         );
         if let Some(pool) = &self.pool {
-            sqlx::query(
-                "INSERT INTO provider_configs (tenant_id, name, yaml) VALUES ($1, $2, $3)
-                 ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml,
-                     text_changed_at = CASE WHEN provider_configs.yaml = EXCLUDED.yaml
-                                            THEN provider_configs.text_changed_at
-                                            ELSE now() END",
-            )
-            .bind(tenant)
-            .bind(&name)
-            .bind(yaml)
-            .execute(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+            PgProviderConfigs::new(pool, tenant)
+                .put(&name, yaml)
+                .await?;
         }
         Ok(name)
     }
@@ -472,13 +463,8 @@ impl ProviderRegistry {
             }
         }
         if let Some(pool) = &self.pool {
-            let rows: Vec<(String,)> =
-                sqlx::query_as("SELECT yaml FROM provider_configs WHERE tenant_id = $1")
-                    .bind(tenant)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| KernelError::Storage(e.to_string()))?;
-            for (yaml,) in rows {
+            for config in PgProviderConfigs::new(pool, tenant).list().await? {
+                let yaml = config.yaml;
                 let hash = crate::state::request_hash(yaml.as_bytes());
                 let parsed = parse_provider_config(&yaml);
                 if let Err(e) = &parsed {

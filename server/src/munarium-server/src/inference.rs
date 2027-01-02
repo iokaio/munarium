@@ -45,6 +45,7 @@ use munarium_retrieval::inference::{
     RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
 };
 use munarium_retrieval::{Retrieval, SemanticSpace, SEMANTIC_DIMENSIONS};
+use munarium_store_pg::provider_configs::PgProviderConfigs;
 use sqlx::{PgPool, Row};
 use tokio::sync::Semaphore;
 
@@ -407,15 +408,30 @@ pub(crate) async fn load_config(
     tenant: &str,
     name: &str,
 ) -> Result<Option<std::result::Result<LoadedConfig, &'static str>>> {
-    let row: Option<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id = $1 AND name = $2",
-    )
-    .bind(tenant)
-    .bind(name)
-    .fetch_optional(pool)
-    .await
-    .map_err(storage)?;
-    Ok(row.map(|(yaml, text_changed_at)| LoadedConfig::parse(&yaml, text_changed_at)))
+    let stored = PgProviderConfigs::new(pool, tenant).get(name).await?;
+    Ok(stored.map(|c| LoadedConfig::parse(&c.yaml, c.text_changed_at)))
+}
+
+/// Every stored configuration of an inference endpoint, by name, and how many
+/// could not be read. Other kinds of provider are left out.
+pub(crate) async fn load_configs(
+    pool: &PgPool,
+    tenant: &str,
+) -> Result<(Vec<LoadedConfig>, usize)> {
+    let stored = PgProviderConfigs::new(pool, tenant).list().await?;
+    let mut unreadable = 0;
+    let configs = stored
+        .iter()
+        .filter_map(|c| match LoadedConfig::parse(&c.yaml, c.text_changed_at) {
+            Ok(config) => Some(config),
+            Err("config_kind") => None,
+            Err(_) => {
+                unreadable += 1;
+                None
+            }
+        })
+        .collect();
+    Ok((configs, unreadable))
 }
 
 struct Resolution {

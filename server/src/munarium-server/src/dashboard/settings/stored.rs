@@ -3,9 +3,10 @@
 
 use super::{esc, states, Panel, INFERENCE};
 use crate::dashboard::{inference as console_inference, link, AdminCtx, DOCS_BASE};
-use crate::inference::{inference_status_for_config, LoadedConfig};
+use crate::inference::inference_status_for_config;
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
+use munarium_store_pg::provider_configs::PgProviderConfigs;
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
 struct RecordType {
@@ -302,23 +303,18 @@ async fn providers(state: &AppState, tenant: &str) -> String {
         return html;
     };
     let changed = match state.pg_pool() {
-        Some(pool) => {
-            let dates = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-                "SELECT name, text_changed_at FROM provider_configs WHERE tenant_id = $1",
-            )
-            .bind(tenant)
-            .fetch_all(pool)
-            .await;
-            match dates {
-                Ok(dates) => dates.into_iter().collect::<BTreeMap<_, _>>(),
-                Err(_) => {
-                    html.push_str(&read_error(
-                        "Provider configuration timestamps are unavailable.",
-                    ));
-                    BTreeMap::new()
-                }
+        Some(pool) => match PgProviderConfigs::new(pool, tenant).list().await {
+            Ok(stored) => stored
+                .into_iter()
+                .map(|config| (config.name, config.text_changed_at))
+                .collect::<BTreeMap<_, _>>(),
+            Err(_) => {
+                html.push_str(&read_error(
+                    "Provider configuration timestamps are unavailable.",
+                ));
+                BTreeMap::new()
             }
-        }
+        },
         None => BTreeMap::new(),
     };
     let rows = configs
@@ -387,38 +383,15 @@ pub(super) async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> String
         return html;
     };
     let tenant = &admin.tenant.tenant_id;
-    let configs: Vec<(String, DateTime<Utc>)> = match sqlx::query_as(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id = $1 ORDER BY name",
-    )
-    .bind(tenant)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(_) => {
-            html.push_str(&read_error("Could not read stored inference endpoints."));
-            return html;
-        }
+    let Ok((configs, unreadable)) = crate::inference::load_configs(pool, tenant).await else {
+        html.push_str(&read_error("Could not read stored inference endpoints."));
+        return html;
     };
-    let mut invalid = false;
-    let configs = configs
-        .into_iter()
-        .filter_map(
-            |(yaml, changed)| match LoadedConfig::parse(&yaml, changed) {
-                Ok(config) => Some(config),
-                Err("config_kind") => None,
-                Err(_) => {
-                    invalid = true;
-                    None
-                }
-            },
-        )
-        .collect::<Vec<_>>();
-    if invalid {
+    if unreadable > 0 {
         html.push_str(&read_error("A stored provider configuration is invalid."));
     }
     if configs.is_empty() {
-        if !invalid {
+        if unreadable == 0 {
             html.push_str(
                 &Panel::Empty {
                     appears: "Endpoint settings",

@@ -3,7 +3,7 @@
 //! of fields. Never serialize a management DTO, database error or source label.
 use crate::{
     error::ApiError,
-    inference::{self, report::inference_window, LoadedConfig, StatusState},
+    inference::{self, report::inference_window, StatusState},
     mcp_tools::{decode_cursor, encode_cursor, DEFAULT_PAGE},
     reports_api,
     state::AppState,
@@ -204,23 +204,11 @@ async fn matrix(state: &AppState) -> Value {
 // The management status read checks readiness and model inventory only. It
 // cannot submit a prompt or run a probe. Bound total time across all endpoints.
 async fn endpoints(state: &AppState, tenant: &str) -> Option<Value> {
-    let configs = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id=$1 ORDER BY name",
-    )
-    .bind(tenant)
-    .fetch_all(state.pg_pool()?)
-    .await
-    .ok()?;
-    let (mut ready, mut unready, mut missing) = (0, 0, 0);
-    for (yaml, changed) in configs {
-        let config = match LoadedConfig::parse(&yaml, changed) {
-            Ok(c) => c,
-            Err("config_kind") => continue,
-            Err(_) => {
-                missing += 1;
-                continue;
-            }
-        };
+    let (configs, mut missing) = inference::load_configs(state.pg_pool()?, tenant)
+        .await
+        .ok()?;
+    let (mut ready, mut unready) = (0, 0);
+    for config in configs {
         match inference::inference_status_for_config(&state.inference, tenant, &config).await {
             Ok(v) if matches!(v.readiness.state, StatusState::Ready) => ready += 1,
             Ok(v) if matches!(v.readiness.state, StatusState::NotReady) => unready += 1,

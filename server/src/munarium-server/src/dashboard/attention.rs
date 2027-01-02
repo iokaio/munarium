@@ -565,31 +565,11 @@ async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> (String, Vec<Chec
     };
     let tenant = &admin.tenant.tenant_id;
     let deadline = tokio::time::Instant::now() + BUDGET;
-    let configs = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id = $1 ORDER BY name",
-    )
-    .bind(tenant)
-    .fetch_all(pool);
     let mut checks = Vec::new();
-    let mut configs_available = true;
-    let configs: Vec<_> = match tokio::time::timeout_at(deadline, configs).await {
-        Ok(Ok(rows)) => rows
-            .iter()
-            .filter_map(
-                |(yaml, changed)| match LoadedConfig::parse(yaml, *changed) {
-                    Ok(config) => Some(config),
-                    Err("config_kind") => None,
-                    Err(_) => {
-                        configs_available = false;
-                        None
-                    }
-                },
-            )
-            .collect(),
-        _ => {
-            configs_available = false;
-            Vec::new()
-        }
+    let configs = crate::inference::load_configs(pool, tenant);
+    let (configs, configs_available) = match tokio::time::timeout_at(deadline, configs).await {
+        Ok(Ok((configs, unreadable))) => (configs, unreadable == 0),
+        _ => (Vec::new(), false),
     };
     if !configs_available {
         checks.push(Check::new(

@@ -342,31 +342,11 @@ async fn endpoints(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
 }
 
 async fn endpoint_rows(state: &AppState, pool: &PgPool, tenant: &str) -> Result<String> {
-    let configs: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT yaml, text_changed_at FROM provider_configs WHERE tenant_id = $1 ORDER BY name",
-    )
-    .bind(tenant)
-    .fetch_all(pool)
-    .await
-    .map_err(crate::inference::storage)?;
-    let mut invalid = false;
-    let configs: Vec<_> = configs
-        .iter()
-        .filter_map(
-            |(yaml, changed)| match LoadedConfig::parse(yaml, *changed) {
-                Ok(config) => Some(config),
-                Err("config_kind") => None,
-                Err(_) => {
-                    invalid = true;
-                    None
-                }
-            },
-        )
-        .collect();
-    let invalid = if invalid {
-        error_panel("One or more stored provider configurations could not be read.")
-    } else {
+    let (configs, unreadable) = crate::inference::load_configs(pool, tenant).await?;
+    let invalid = if unreadable == 0 {
         String::new()
+    } else {
+        error_panel("One or more stored provider configurations could not be read.")
     };
     if configs.is_empty() {
         if !invalid.is_empty() {

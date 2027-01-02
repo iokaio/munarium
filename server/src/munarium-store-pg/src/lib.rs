@@ -92,6 +92,7 @@ pub mod original_writers;
 pub mod partitions;
 pub mod platform_authority;
 pub mod position;
+pub mod provider_configs;
 pub mod provider_rate;
 pub mod quota;
 pub mod report_windows;
