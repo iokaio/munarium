@@ -307,6 +307,46 @@ waiting and execution share the available time. A prompt start can still
 succeed. Exhausting the call deadline returns `compute-timeout`.
 Disconnecting while waiting cancels the call and frees its place.
 
+A worker reservation gives Server up to two seconds to claim the run.
+The clock starts in PostgreSQL before the reservation commits. A disk
+stall of two seconds or longer can expire a claim before Server sees it.
+For example, after a two- to four-second stall, recovery returns the same
+invocation to the queue if the owning Server is still live and the wait
+has time left. A new reservation can then serve it once. The expired claim
+cannot start a second execution. A long stall can exhaust the wait itself.
+
+For sustained queue traffic, put the PostgreSQL write-ahead log (WAL)
+on a dedicated disk. Keep other heavy writers off the data disk as well.
+If a managed service controls disk placement, reserve write capacity for
+the database that other workloads cannot consume. Monitor write latency
+and disk queue length alongside PostgreSQL waits for `WALWrite`, `WALSync`
+and `DataFileExtend`. Storage stalls can delay commits even when the
+database has CPU capacity to spare.
+
+**Queue sizing example.** A [scripted trial](../../tools/compute_queue/README.md)
+met the target of 300 completed runs per second for one tenant when other
+work did not stall WAL writes. PostgreSQL 16 had four CPUs and synchronous
+commits. Four driver processes simulated 16 Servers and 32 workers with
+eight places each. The initial queue held 128 jobs. Each trial offered 315
+runs per second and measured 120 seconds after a ten-second warm-up.
+The trials measured queue SQL, excluding evidence reads and program
+execution. The delay column shows the measured time added before each SQL
+call. Pending counts are the medians of the first and last 30 seconds.
+
+| Disk activity | Delay median / p95 (ms) | Completed runs/s | SQL calls/s | Database CPU | Pending | Expired claims |
+|---|---:|---:|---:|---:|---:|---:|
+| Other writers | 1.628 / 2.217 | 315.017 | 2,520.017 | 44.0% | 10 to 10 | 0 |
+| Other writers | 2.791 / 3.562 | 310.658 | 2,485.600 | 45.6% | 18 to 1,796.5 | 7 |
+| Quiet | 2.552 / 2.933 | 314.975 | 2,519.883 | 37.5% | 12 to 11 | 0 |
+| Quiet with a one-second database pause | 1.538 / 1.924 | 315.000 | 2,520.000 | 38.0% | 9 to 9 | 0 |
+
+The second busy-disk trial failed because pending work grew and seven
+claims expired. Each affected invocation completed once. In the pause trial
+the median backlog over the first 15 seconds was eight. Pending work
+returned to eight within 0.78 seconds of the resume request.
+The driver returned expired claims immediately. Server
+waits for its next recovery pass, so a caller can wait longer.
+
 A full queue, a tenant or token at its limit, or an expired wait with a linked worker returns
 `overloaded` with a retry hint. Nothing ran. If no compatible worker is linked when the wait expires,
 Server returns `compute-unavailable`. A worker that refuses before
