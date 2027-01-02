@@ -279,11 +279,22 @@ impl KnownReplicas {
                 .all(|r| r.capabilities.iter().any(|c| c == capability))
     }
 
+    /// A Server without the capability. The log names its instance. A reply to
+    /// a caller must not, because that name can be the one of a host.
     fn without(&self, capability: &str) -> Option<&LiveReplica> {
-        self.live
+        let old = self
+            .live
             .iter()
             .chain(&self.unconfirmed)
-            .find(|r| !r.capabilities.iter().any(|c| c == capability))
+            .find(|r| !r.capabilities.iter().any(|c| c == capability))?;
+        tracing::warn!(
+            capability,
+            replica_id = %old.replica_id,
+            instance_id = %old.instance_id,
+            version = %old.version,
+            "this Server holds back a request"
+        );
+        Some(old)
     }
 }
 

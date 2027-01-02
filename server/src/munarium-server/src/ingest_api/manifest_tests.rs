@@ -745,9 +745,11 @@ async fn a_list_in_parts_waits_for_the_last_older_server() {
     let refused = c.request("/manifest", json!({"total":2}), 400).await;
     let detail = refused["detail"].as_str().unwrap();
     assert!(
-        detail.contains("r-old on node-7, version 1.6.0") && detail.contains("100000"),
+        detail.contains("r-old, version 1.6.0") && detail.contains("100000"),
         "{detail}"
     );
+    // An instance name can be a host name. Operators find it in the log.
+    assert!(!detail.contains("node-7"), "{detail}");
     sqlx::query("DELETE FROM server_replica_heartbeats WHERE environment_id=$1")
         .bind(&c.tenant)
         .execute(pool)

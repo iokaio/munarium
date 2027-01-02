@@ -63,9 +63,8 @@ async fn open(
     // to some of the parts of a long upload.
     if let Some(old) = crate::replica_fleet::without_bulk_parts(state).await? {
         return Err(invalid(format!(
-            "a manifest in parts needs a Server that supports it on every replica. Replica {} on {}, version {}, does not. Finish the update, or send a manifest of up to {} documents in one request to POST /v1/ingest/bulk",
+            "a manifest in parts needs a Server that supports it on every replica. Replica {}, version {}, does not. Finish the update, or send a manifest of up to {} documents in one request to POST /v1/ingest/bulk",
             old.replica_id,
-            old.instance_id,
             old.version,
             Limit::BulkDocuments.max(),
         )));
