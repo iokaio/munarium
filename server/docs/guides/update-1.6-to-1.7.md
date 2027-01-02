@@ -120,6 +120,9 @@ disk space, the WAL and the delay of replicas.
 
 ## While both versions run
 
+- The audit report of 1.6 reads and sorts all audit records for each page. On the data of a small installation,
+  with 22 million records, one page took 30 to 45 seconds. 1.7.0 reads them in the order of an index, so ask a
+  1.7 Server for this report.
 - New index versions stay complete until the last 1.6 Server is gone, so that it can read
   them. An index in parts would be refused by 1.6.
 - 1.6 does not know the new access limits. It accepts a token with a list of MCP tool sets

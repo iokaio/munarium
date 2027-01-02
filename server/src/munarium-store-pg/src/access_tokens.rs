@@ -114,7 +114,7 @@ impl Tokens<'_> {
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR uid = $2)
             AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
-          ORDER BY issued_at DESC LIMIT $4",
+          ORDER BY access_tokens.issued_at DESC LIMIT $4",
         )
         .bind(self.tenant)
         .bind(self.uid)
@@ -140,7 +140,7 @@ impl Tokens<'_> {
             AND ($2::text IS NULL OR uid = $2)
             AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
             AND ($4::timestamptz IS NULL OR (issued_at, jti) < ($4, $5::text))
-          ORDER BY issued_at DESC, jti DESC LIMIT $6"
+          ORDER BY access_tokens.issued_at DESC, access_tokens.jti DESC LIMIT $6"
         ))
         .bind(self.tenant)
         .bind(self.uid)

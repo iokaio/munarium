@@ -125,7 +125,7 @@ impl Drafts<'_> {
             "SELECT draft_id, name, state, pattern_id, created_by, updated_at::text
                FROM authoring_drafts
               WHERE tenant_id = $1 AND status = 'active'
-              ORDER BY updated_at DESC",
+              ORDER BY authoring_drafts.updated_at DESC",
         )
         .bind(self.tenant)
         .fetch_all(self.pool)

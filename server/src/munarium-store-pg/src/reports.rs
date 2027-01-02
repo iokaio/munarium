@@ -325,13 +325,9 @@ pub async fn read_only(pool: &PgPool) -> Result<Transaction<'static, Postgres>> 
         .map_err(storage_err)
 }
 
-pub async fn interactions(
-    db: impl PgExecutor<'_>,
-    tenant: &str,
-    q: &Interactions<'_>,
-) -> Result<Vec<Interaction>> {
-    sqlx::query_as(
-        "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
+/// The audit page. Order by the column and not by its name alone: the list casts
+/// `created_at` to text, and a bare name would sort by that text, which no index serves.
+const INTERACTIONS_SQL: &str = "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
                 token_jti, status, latency_ms,
                 CASE WHEN $12 THEN request END AS request,
                 CASE WHEN $12 THEN response END AS response, created_at::text,
@@ -346,23 +342,29 @@ pub async fn interactions(
             AND ($8::timestamptz IS NULL OR created_at <  $8)
             AND (NOT $9 OR status >= 400)
             AND ($10::timestamptz IS NULL OR (created_at,id)<($10,$11))
-          ORDER BY created_at DESC,id DESC LIMIT $7",
-    )
-    .bind(tenant)
-    .bind(q.uid)
-    .bind(q.session_id)
-    .bind(q.runbook)
-    .bind(q.span.0)
-    .bind(q.span.1)
-    .bind(q.limit)
-    .bind(q.before)
-    .bind(q.errors_only)
-    .bind(q.after.map(|k| k.0))
-    .bind(q.after.map(|k| k.1))
-    .bind(q.bodies)
-    .fetch_all(db)
-    .await
-    .map_err(storage_err)
+          ORDER BY audit_interactions.created_at DESC,audit_interactions.id DESC LIMIT $7";
+
+pub async fn interactions(
+    db: impl PgExecutor<'_>,
+    tenant: &str,
+    q: &Interactions<'_>,
+) -> Result<Vec<Interaction>> {
+    sqlx::query_as(INTERACTIONS_SQL)
+        .bind(tenant)
+        .bind(q.uid)
+        .bind(q.session_id)
+        .bind(q.runbook)
+        .bind(q.span.0)
+        .bind(q.span.1)
+        .bind(q.limit)
+        .bind(q.before)
+        .bind(q.errors_only)
+        .bind(q.after.map(|k| k.0))
+        .bind(q.after.map(|k| k.1))
+        .bind(q.bodies)
+        .fetch_all(db)
+        .await
+        .map_err(storage_err)
 }
 
 /// ID, runbook, state and time of the newest runs.
@@ -375,13 +377,28 @@ pub async fn recent_runs(
         "SELECT id, runbook_ref, state, created_at::text
            FROM runbook_runs
           WHERE tenant_id = $1
-          ORDER BY created_at DESC LIMIT $2",
+          ORDER BY runbook_runs.created_at DESC LIMIT $2",
     )
     .bind(tenant)
     .bind(limit)
     .fetch_all(pool)
     .await
     .map_err(storage_err)
+}
+
+/// The page of findings; see [`INTERACTIONS_SQL`] for the qualified sort.
+fn findings_sql() -> String {
+    format!(
+        "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text,
+            to_char(recorded_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL}) AS at
+       FROM gate_findings
+      WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
+        AND ($4::text IS NULL OR rule_id LIKE $4 || '%')
+        AND ($5::timestamptz IS NULL OR recorded_at <= $5)
+      ORDER BY gate_findings.recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
+               severity DESC, scope_path DESC NULLS LAST, message DESC
+      LIMIT $3 OFFSET $6"
+    )
 }
 
 #[derive(sqlx::FromRow)]
@@ -415,26 +432,16 @@ impl Findings<'_> {
         skip: i64,
         limit: i64,
     ) -> Result<Vec<Finding>> {
-        sqlx::query_as(&format!(
-            "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text,
-                to_char(recorded_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL}) AS at
-           FROM gate_findings
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
-            AND ($4::text IS NULL OR rule_id LIKE $4 || '%')
-            AND ($5::timestamptz IS NULL OR recorded_at <= $5)
-          ORDER BY recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
-                   severity DESC, scope_path DESC NULLS LAST, message DESC
-          LIMIT $3 OFFSET $6"
-        ))
-        .bind(tenant)
-        .bind(self.severity)
-        .bind(limit)
-        .bind(self.rule_prefix)
-        .bind(until)
-        .bind(skip)
-        .fetch_all(pool)
-        .await
-        .map_err(storage_err)
+        sqlx::query_as(&findings_sql())
+            .bind(tenant)
+            .bind(self.severity)
+            .bind(limit)
+            .bind(self.rule_prefix)
+            .bind(until)
+            .bind(skip)
+            .fetch_all(pool)
+            .await
+            .map_err(storage_err)
     }
 
     pub async fn count(&self, pool: &PgPool, tenant: &str) -> Result<i64> {
@@ -843,4 +850,80 @@ pub async fn work(
         .fetch_all(pool)
         .await
         .map_err(storage_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::own_database::Database;
+
+    /// The plan of a statement that Server sends, without sequential reads, so
+    /// that an empty table shows which index the statement can use.
+    async fn plan(pool: &PgPool, sql: &str, binds: usize) -> Vec<String> {
+        let mut db = pool.acquire().await.unwrap();
+        sqlx::query("SET enable_seqscan = off")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let sql = format!("EXPLAIN (COSTS OFF) {sql}");
+        let query = sqlx::query_scalar(&sql).bind("tenant");
+        let query = match binds {
+            12 => query
+                .bind(None::<&str>)
+                .bind(None::<&str>)
+                .bind(None::<&str>)
+                .bind(None::<DateTime<Utc>>)
+                .bind(None::<DateTime<Utc>>)
+                .bind(51i64)
+                .bind(None::<DateTime<Utc>>)
+                .bind(false)
+                .bind(None::<DateTime<Utc>>)
+                .bind(None::<&str>)
+                .bind(true),
+            _ => query
+                .bind(None::<&str>)
+                .bind(51i64)
+                .bind(None::<&str>)
+                .bind(None::<DateTime<Utc>>)
+                .bind(0i64),
+        };
+        let plan: Vec<String> = query.fetch_all(&mut *db).await.unwrap();
+        sqlx::query("RESET enable_seqscan")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        plan
+    }
+
+    fn sorts_by_text(plan: &[String]) -> bool {
+        plan.iter()
+            .any(|line| line.contains("Sort Key") && line.contains("_at)::text"))
+    }
+
+    #[tokio::test]
+    async fn the_audit_page_reads_in_the_order_of_the_time_index() {
+        let Some((db, store)) = Database::create().await else {
+            return;
+        };
+        let plan = plan(store.pool(), INTERACTIONS_SQL, 12).await;
+        let text = plan.join("\n");
+        assert!(!sorts_by_text(&plan), "{text}");
+        assert!(
+            plan.iter().any(|line| line.contains("Index")
+                && (line.contains("created_at_idx") || line.contains("tenant_created"))),
+            "{text}"
+        );
+        db.drop(store).await;
+    }
+
+    /// `gate_findings` has no index on its time, so only the sort is checked.
+    #[tokio::test]
+    async fn the_findings_page_sorts_by_the_time_and_not_by_its_text() {
+        let Some((db, store)) = Database::create().await else {
+            return;
+        };
+        let plan = plan(store.pool(), &findings_sql(), 6).await;
+        assert!(!sorts_by_text(&plan), "{}", plan.join("\n"));
+        db.drop(store).await;
+    }
 }

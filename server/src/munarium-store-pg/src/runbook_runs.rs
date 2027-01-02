@@ -181,7 +181,7 @@ pub async fn recent(
     sqlx::query_as(
         "SELECT id, runbook_ref, state, created_at::text FROM runbook_runs
           WHERE tenant_id = $1 AND (runbook_ref = $2 OR split_part(runbook_ref, '@', 1) = $2)
-          ORDER BY created_at DESC LIMIT $3",
+          ORDER BY runbook_runs.created_at DESC LIMIT $3",
     )
     .bind(tenant)
     .bind(name_or_ref)

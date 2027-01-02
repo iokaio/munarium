@@ -29,7 +29,7 @@ pub async fn index_versions(
     sqlx::query_as(
         "SELECT id, active, watermark_seq, built_at::text, manifest FROM index_versions
           WHERE tenant_id = $1 AND collection_id = $2 AND ($3::text IS NULL OR id = $3)
-          ORDER BY built_at DESC LIMIT $4",
+          ORDER BY index_versions.built_at DESC LIMIT $4",
     )
     .bind(tenant)
     .bind(collection)

@@ -7,6 +7,14 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- The audit report of a large installation was slow, in 1.6 too: its statement sorted
+  by the text of the time, so that PostgreSQL read and sorted every audit record. It
+  now reads the index on the time. On 22 million records a page took 91 seconds with
+  bodies and 37 seconds without; now it takes 0.1 seconds with
+  bodies and 0.06 seconds without, and the next page the same. The lists of findings, runs,
+  tokens, drafts and index versions sorted the same way and are corrected. The findings report has no index on its time and still reads
+  all findings of the tenant.
+
 - A failed automatic vocabulary generation now names the class of its error in
   the warning (`error_class`, for example `provider-error` or `timeout`), without the
   error text.
