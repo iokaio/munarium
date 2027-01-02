@@ -1371,6 +1371,8 @@ pub async fn call(
     request_id: &str,
     params: &Value,
 ) -> Result<Value, RpcFailure> {
+    // A call is a large future. On the heap, each scope around it moves a pointer
+    // and not the call, which would not fit the stack of a thread.
     // The Code Mode task already owns its deadline and observes disconnect.
     if service.state.pg_pool().is_some()
         && params.get("name").and_then(Value::as_str) != Some("compute_evidence")
@@ -1383,7 +1385,7 @@ pub async fn call(
                 crate::mcp_set_policy::scope(
                     &set,
                     &caller.access.tenant_id,
-                    call_in_scope(
+                    Box::pin(call_in_scope(
                         &service,
                         &caller,
                         &set,
@@ -1391,7 +1393,7 @@ pub async fn call(
                         &rpc_id,
                         &request_id,
                         &params,
-                    ),
+                    )),
                 )
                 .await
             })),
@@ -1402,7 +1404,9 @@ pub async fn call(
     crate::mcp_set_policy::scope(
         set,
         &caller.access.tenant_id,
-        call_in_scope(service, caller, set, revision, rpc_id, request_id, params),
+        Box::pin(call_in_scope(
+            service, caller, set, revision, rpc_id, request_id, params,
+        )),
     )
     .await
 }
