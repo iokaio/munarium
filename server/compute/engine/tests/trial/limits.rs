@@ -176,7 +176,9 @@ pub fn adjust(name: &str, profile: &Profile, req: &mut Input) {
             }
             req.expected_rows = Some(profile.rows);
             if name == "full epoch" {
-                req.limits.deadline_ms = profile.deadline_ms / 10;
+                // The interrupt must come before a fast machine has used up
+                // the work and after a slow one has started the program.
+                req.limits.deadline_ms = profile.deadline_ms / 20;
             }
         }
         "extra row" => req.table.extend(b"\n".repeat(profile.rows as usize)),
