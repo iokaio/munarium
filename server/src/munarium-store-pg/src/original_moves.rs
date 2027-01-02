@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Only the isolated operator command scans the installation across tenants.
 //! The serving read path never consults these receipts.
-use super::*;
+use sqlx::PgPool;
+use uuid::Uuid;
+type Result<T> = std::result::Result<T, &'static str>;
+
+pub struct Catalog {
+    pub id: Uuid,
+    pub pass: Uuid,
+    pub pool: PgPool,
+    pub copy: bool,
+}
 
 const DB: &str = "move catalog unavailable or incompatible";
-pub(super) async fn isolated(pool: &PgPool) -> Result<()> {
+pub async fn isolated(pool: &PgPool) -> Result<()> {
     let busy: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM server_replica_heartbeats
         WHERE expires_at>statement_timestamp()-make_interval(secs=>$1::double precision))",
     )
-    .bind(crate::replica_fleet::UNCONFIRMED_SECS as f64)
+    .bind(crate::fleet::UNCONFIRMED_SECS as f64)
     .fetch_one(pool)
     .await
     .map_err(|_| DB)?;
@@ -20,8 +29,8 @@ pub(super) async fn isolated(pool: &PgPool) -> Result<()> {
     }
 }
 
-impl Pass {
-    pub(super) async fn initialize(&self, source: String, target: String) -> Result<String> {
+impl Catalog {
+    pub async fn initialize(&self, source: String, target: String) -> Result<(String, bool)> {
         if self.copy {
             sqlx::query(
                 "INSERT INTO original_moves(move_id,source_identity,target_identity)
@@ -40,19 +49,19 @@ impl Pass {
         let token = format!("{}:{marker}", self.id);
         self.phase(if self.copy { "copying" } else { "verifying" })
             .await?;
-        self.target
-            .check_move_target(&token, self.copy && !initialized)
-            .await
-            .map_err(|_| "destination must be empty on creation or carry this move's marker")?;
+        Ok((token, self.copy && !initialized))
+    }
+
+    pub async fn initialized(&self) -> Result<()> {
         sqlx::query("UPDATE original_moves SET initialized=true WHERE move_id=$1")
             .bind(self.id)
             .execute(&self.pool)
             .await
             .map_err(|_| DB)?;
-        Ok(token)
+        Ok(())
     }
 
-    pub(super) async fn phase(&self, value: &str) -> Result<()> {
+    pub async fn phase(&self, value: &str) -> Result<()> {
         sqlx::query("UPDATE original_moves SET phase=$2,updated_at=now() WHERE move_id=$1")
             .bind(self.id)
             .bind(value)
@@ -62,7 +71,12 @@ impl Pass {
         Ok(())
     }
 
-    pub(super) async fn page(&self, kind: &str, after: &(String, String)) -> Result<Vec<Item>> {
+    pub async fn page(
+        &self,
+        kind: &str,
+        after: &(String, String),
+        backend: &str,
+    ) -> Result<Vec<Item>> {
         let sql = if kind == "source" {
             "SELECT s.tenant_id tenant,s.source_id id,'source' kind,s.filename path,s.content_hash hash,
                s.media_type media,s.bytes_len len,s.storage_backend backend,coalesce(r.denied,false) denied,
@@ -82,14 +96,14 @@ impl Pass {
         };
         let mut query = sqlx::query_as(sql).bind(&after.0).bind(&after.1);
         if kind == "evidence" {
-            query = query.bind(self.source.backend_id())
+            query = query.bind(backend)
         }
         query.fetch_all(&self.pool).await.map_err(|_| DB)
     }
 
     // Both obligations and the loss of any old proof commit BEFORE a PUT,
     // including one whose outcome is unknown to this process.
-    pub(super) async fn intent(&self, item: &Item) -> Result<()> {
+    pub async fn intent(&self, item: &Item) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(|_| DB)?;
         let n=sqlx::query("INSERT INTO original_move_locations AS m
             (move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type)
@@ -105,7 +119,7 @@ impl Pass {
         tx.commit().await.map_err(|_| DB)
     }
 
-    pub(super) async fn receipt(&self, item: &Item) -> Result<()> {
+    pub async fn receipt(&self, item: &Item) -> Result<()> {
         let n=sqlx::query("UPDATE original_move_locations SET verified_pass=$1
             WHERE move_id=$2 AND tenant_id=$3 AND kind=$4 AND object_id=$5 AND path=$6
             AND bytes_len=$7 AND sha256=$8 AND media_type=$9 AND retired_at IS NULL AND purge_requested_at IS NULL")
@@ -118,7 +132,7 @@ impl Pass {
         Ok(())
     }
 
-    pub(super) async fn extra(&self, keys: Vec<String>) -> Result<i64> {
+    pub async fn extra(&self, keys: Vec<String>) -> Result<i64> {
         sqlx::query_scalar("SELECT count(*) FROM unnest($1::text[]) AS listed(key)
           WHERE NOT EXISTS (SELECT FROM original_move_locations WHERE move_id=$2 AND location='target'
              AND tenant_id=split_part(key,'/',1) AND path=substr(key,strpos(key,'/')+1)
@@ -126,7 +140,7 @@ impl Pass {
             .bind(keys).bind(self.id).bind(self.pass).fetch_one(&self.pool).await.map_err(|_|DB)
     }
 
-    pub(super) async fn outstanding(&self) -> Result<(i64, i64, i64)> {
+    pub async fn outstanding(&self) -> Result<(i64, i64, i64)> {
         sqlx::query_as(
             "SELECT count(*),count(*) FILTER (WHERE purge_requested_at IS NOT NULL),
             count(*) FILTER (WHERE verified_pass IS DISTINCT FROM $2)
@@ -138,4 +152,74 @@ impl Pass {
         .await
         .map_err(|_| DB)
     }
+}
+
+pub async fn lock(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    // One transaction-scoped lock per catalog. Receipts commit separately
+    // so a lost process cannot lose a successful or uncertain PUT.
+    let mut lock = pool.begin().await.map_err(|_| "database unavailable")?;
+    sqlx::query("LOCK TABLE original_moves IN SHARE UPDATE EXCLUSIVE MODE NOWAIT")
+        .execute(&mut *lock)
+        .await
+        .map_err(|_| "another move is active or migration 0155 is missing")?;
+    sqlx::query("LOCK TABLE sources, source_blobs, source_retention, evidence_artifacts, evidence_grants IN SHARE MODE NOWAIT")
+        .execute(&mut *lock).await.map_err(|_|"catalog in use")?;
+
+    Ok(lock)
+}
+pub async fn check_lock(lock: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::query("SELECT 1")
+        .execute(lock)
+        .await
+        .map_err(|_| "catalog lock lost")?;
+    Ok(())
+}
+pub async fn finish(
+    mut lock: sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    ok: bool,
+) -> Result<()> {
+    sqlx::query("UPDATE original_moves SET phase=$2,updated_at=now() WHERE move_id=$1")
+        .bind(id)
+        .bind(if ok { "verified" } else { "blocked" })
+        .execute(&mut *lock)
+        .await
+        .map_err(|_| "catalog lock lost")?;
+    lock.commit().await.map_err(|_| "lock release failed")?;
+    Ok(())
+}
+
+pub async fn blockers(pool: &PgPool) -> Result<(i64, bool)> {
+    let denied = sqlx::query_scalar(
+        "SELECT count(*) FROM source_retention WHERE denied AND cleanup_state<>'completed'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|_| "denial count unavailable")?;
+    let expired: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM evidence_artifacts WHERE purged_at IS NULL
+        AND NOT legal_hold AND expires_at<=statement_timestamp())",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|_| "expiry count unavailable")?;
+    Ok((denied, expired))
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Item {
+    pub tenant: String,
+    pub id: String,
+    pub kind: String,
+    pub path: String,
+    pub media: String,
+    pub len: i64,
+    pub hash: String,
+    pub backend: String,
+    pub denied: bool,
+    pub held: bool,
+    pub purged: bool,
+    pub expired: bool,
+    pub pending: bool,
+    pub spent: bool,
 }

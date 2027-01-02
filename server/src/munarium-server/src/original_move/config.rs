@@ -70,15 +70,15 @@ pub(super) fn source(pool: &PgPool) -> Result<(Arc<dyn SourceStore>, String)> {
 }
 
 pub(super) fn target() -> Result<(ObjectSourceStore, String)> {
-    let bucket = required("MUNARIUM_MOVE_BUCKET")?;
-    let endpoint = || required("MUNARIUM_MOVE_ENDPOINT");
-    let (store, identity) = match required("MUNARIUM_MOVE_STORE")?.as_str() {
+    let bucket = required(crate::settings::MOVE_BUCKET.name)?;
+    let endpoint = || required(crate::settings::MOVE_ENDPOINT.name);
+    let (store, identity) = match required(crate::settings::MOVE_STORE.name)?.as_str() {
         "s3" => {
             let endpoint = endpoint()?;
-            let region = required("MUNARIUM_MOVE_REGION")?;
+            let region = required(crate::settings::MOVE_REGION.name)?;
             let identity = format!("s3\0{endpoint}\0{region}\0{bucket}");
-            let access_key_id = std::env::var("MUNARIUM_MOVE_ACCESS_KEY_ID").ok();
-            let secret_access_key = secret("MUNARIUM_MOVE_SECRET_KEY_REF")?;
+            let access_key_id = std::env::var(crate::settings::MOVE_ACCESS_KEY_ID.name).ok();
+            let secret_access_key = secret(crate::settings::MOVE_SECRET_KEY_REF.name)?;
             (
                 ObjectSourceStore::s3(S3Config {
                     bucket,
@@ -93,12 +93,12 @@ pub(super) fn target() -> Result<(ObjectSourceStore, String)> {
         }
         "az" => {
             let endpoint = endpoint()?;
-            let account = required("MUNARIUM_MOVE_ACCOUNT")?;
+            let account = required(crate::settings::MOVE_ACCOUNT.name)?;
             let identity = format!("az\0{endpoint}\0{account}\0{bucket}");
-            let auth = match secret("MUNARIUM_MOVE_SAS_REF")? {
+            let auth = match secret(crate::settings::MOVE_SAS_REF.name)? {
                 Some(token) => AzureAuth::Sas { token },
                 None => AzureAuth::ManagedIdentity {
-                    client_id: std::env::var("MUNARIUM_MOVE_CLIENT_ID").ok(),
+                    client_id: std::env::var(crate::settings::MOVE_CLIENT_ID.name).ok(),
                 },
             };
             (
@@ -116,7 +116,7 @@ pub(super) fn target() -> Result<(ObjectSourceStore, String)> {
             (
                 ObjectSourceStore::gcs(GcsConfig {
                     bucket,
-                    service_account_json: secret("MUNARIUM_MOVE_CREDENTIALS_REF")?,
+                    service_account_json: secret(crate::settings::MOVE_CREDENTIALS_REF.name)?,
                 }),
                 identity,
             )

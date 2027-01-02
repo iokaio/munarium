@@ -297,6 +297,21 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_LOG_REDACT_TENANT` | boolean | false | no | yes | Use a per-process keyed hash for tenant IDs in logs and spans. |
 | `MUNARIUM_TRACE_TRUST_INBOUND` | boolean | false | no | yes | Follow an inbound W3C trace parent only behind a trusted ingress. |
 
+## Originals command
+
+| Setting | Type | Default | Secret | Restart | Description |
+|---|---|---|---|---|---|
+| `MUNARIUM_MOVE_STORE` | choice | unset | no | yes | Destination store for the originals command. Choose s3, az or gcs. |
+| `MUNARIUM_MOVE_BUCKET` | text | unset | no | yes | Destination bucket or Azure container. |
+| `MUNARIUM_MOVE_ENDPOINT` | URL | unset | no | yes | Destination S3 or Azure service endpoint. |
+| `MUNARIUM_MOVE_REGION` | text | unset | no | yes | Destination S3 region. |
+| `MUNARIUM_MOVE_ACCESS_KEY_ID` | credential | unset | yes | yes | Destination S3 access key identifier. |
+| `MUNARIUM_MOVE_SECRET_KEY_REF` | credential reference | unset | reference | yes | Reference to the destination S3 secret. |
+| `MUNARIUM_MOVE_ACCOUNT` | text | unset | no | yes | Destination Azure storage account. |
+| `MUNARIUM_MOVE_SAS_REF` | credential reference | unset | reference | yes | Reference to the destination Azure SAS credential. |
+| `MUNARIUM_MOVE_CLIENT_ID` | text | unset | no | yes | Destination Azure managed identity client ID. |
+| `MUNARIUM_MOVE_CREDENTIALS_REF` | credential reference | unset | reference | yes | Reference to the destination Google Cloud service account credentials. |
+
 ## Compatibility and bootstrap
 
 | Setting | Type | Default | Secret | Restart | Description |

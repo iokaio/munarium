@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Offline rehearsal and operator-controlled write drain. No serving switch.
-mod catalog;
+use munarium_store_pg::original_moves::{self as catalog, Catalog, Item};
 mod config;
 use config::Request;
 use munarium_core::sources::{SourceKey, SourceStore};
@@ -40,10 +40,7 @@ pub(crate) async fn run(args: &[String]) -> i32 {
 }
 
 struct Pass {
-    id: Uuid,
-    pass: Uuid,
-    pool: PgPool,
-    copy: bool,
+    db: Catalog,
     source: Arc<dyn SourceStore>,
     target: ObjectSourceStore,
 }
@@ -130,20 +127,14 @@ async fn rehearse(
     to: String,
 ) -> Result<()> {
     catalog::isolated(&pool).await?;
-    // One transaction-scoped lock per catalog. Receipts commit separately
-    // so a lost process cannot lose a successful or uncertain PUT.
-    let mut lock = pool.begin().await.map_err(|_| "database unavailable")?;
-    sqlx::query("LOCK TABLE original_moves IN SHARE UPDATE EXCLUSIVE MODE NOWAIT")
-        .execute(&mut *lock)
-        .await
-        .map_err(|_| "another move is active or migration 0155 is missing")?;
-    sqlx::query("LOCK TABLE sources, source_blobs, source_retention, evidence_artifacts, evidence_grants IN SHARE MODE NOWAIT")
-        .execute(&mut *lock).await.map_err(|_|"catalog in use")?;
+    let mut lock = catalog::lock(&pool).await?;
     let pass = Arc::new(Pass {
-        id: req.id,
-        pass: Uuid::new_v4(),
-        copy: req.copy,
-        pool,
+        db: Catalog {
+            id: req.id,
+            pass: Uuid::new_v4(),
+            copy: req.copy,
+            pool,
+        },
         source,
         target,
     });
@@ -153,17 +144,11 @@ async fn rehearse(
         tokio::select! {
             result=&mut work=>break result?,
             _=tokio::time::sleep(Duration::from_secs(10))=>{
-                sqlx::query("SELECT 1").execute(&mut *lock).await.map_err(|_|"catalog lock lost")?;
+                catalog::check_lock(&mut lock).await?;
             }
         }
     };
-    sqlx::query("UPDATE original_moves SET phase=$2,updated_at=now() WHERE move_id=$1")
-        .bind(req.id)
-        .bind(if ok { "verified" } else { "blocked" })
-        .execute(&mut *lock)
-        .await
-        .map_err(|_| "catalog lock lost")?;
-    lock.commit().await.map_err(|_| "lock release failed")?;
+    catalog::finish(lock, req.id, ok).await?;
     if ok {
         println!("isolated comparison verified");
         Ok(())
@@ -173,7 +158,12 @@ async fn rehearse(
 }
 
 async fn compare(pass: &Arc<Pass>, req: &Request, from: String, to: String) -> Result<bool> {
-    let marker = pass.initialize(from, to).await?;
+    let (marker, initialize) = pass.db.initialize(from, to).await?;
+    pass.target
+        .check_move_target(&marker, initialize)
+        .await
+        .map_err(|_| "destination must be empty on creation or carry this move's marker")?;
+    pass.db.initialized().await?;
     let mut totals = pass.walk(req).await?;
     let extras = std::sync::atomic::AtomicI64::new(0);
     pass.target
@@ -181,7 +171,7 @@ async fn compare(pass: &Arc<Pass>, req: &Request, from: String, to: String) -> R
             let sum = &extras;
             let p = &pass;
             async move {
-                match p.extra(batch).await {
+                match p.db.extra(batch).await {
                     Ok(n) => {
                         sum.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                         true
@@ -197,21 +187,10 @@ async fn compare(pass: &Arc<Pass>, req: &Request, from: String, to: String) -> R
         .check_move_target(&marker, false)
         .await
         .map_err(|_| "marker changed")?;
-    catalog::isolated(&pass.pool).await?;
-    let (open, purge, unverified) = pass.outstanding().await?;
-    totals.denied = sqlx::query_scalar(
-        "SELECT count(*) FROM source_retention WHERE denied AND cleanup_state<>'completed'",
-    )
-    .fetch_one(&pass.pool)
-    .await
-    .map_err(|_| "denial count unavailable")?;
-    let expired: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM evidence_artifacts WHERE purged_at IS NULL
-        AND NOT legal_hold AND expires_at<=statement_timestamp())",
-    )
-    .fetch_one(&pass.pool)
-    .await
-    .map_err(|_| "expiry count unavailable")?;
+    catalog::isolated(&pass.db.pool).await?;
+    let (open, purge, unverified) = pass.db.outstanding().await?;
+    let (denied, expired) = catalog::blockers(&pass.db.pool).await?;
+    totals.denied = denied;
     let ok = totals.failed == 0
         && totals.denied == 0
         && !expired
@@ -222,24 +201,11 @@ async fn compare(pass: &Arc<Pass>, req: &Request, from: String, to: String) -> R
     Ok(ok)
 }
 
-#[derive(sqlx::FromRow)]
-struct Item {
-    tenant: String,
-    id: String,
-    kind: String,
-    path: String,
-    media: String,
-    len: i64,
-    hash: String,
-    backend: String,
-    denied: bool,
-    held: bool,
-    purged: bool,
-    expired: bool,
-    pending: bool,
-    spent: bool,
+trait Revision {
+    fn key(&self, backend: &str) -> Result<SourceKey>;
+    fn matches(&self, bytes: &[u8]) -> bool;
 }
-impl Item {
+impl Revision for Item {
     fn key(&self, backend: &str) -> Result<SourceKey> {
         let key =
             SourceKey::new(&self.tenant, &self.path, &self.hash).map_err(|_| "invalid key")?;
@@ -311,8 +277,8 @@ impl Pass {
         } else {
             false
         };
-        if self.copy {
-            self.intent(item).await?;
+        if self.db.copy {
+            self.db.intent(item).await?;
             if !same {
                 self.target
                     .put(&key, &item.media, &bytes)
@@ -331,7 +297,7 @@ impl Pass {
         } else if !same {
             return Err("missing or inconsistent destination");
         }
-        self.receipt(item).await?;
+        self.db.receipt(item).await?;
         Ok(if same { "matched" } else { "copied" })
     }
 
@@ -343,7 +309,7 @@ impl Pass {
         for kind in ["source", "evidence"] {
             let mut after = (String::new(), String::new());
             loop {
-                let page = self.page(kind, &after).await?;
+                let page = self.db.page(kind, &after, self.source.backend_id()).await?;
                 let Some(last) = page.last() else { break };
                 after = (last.tenant.clone(), last.id.clone());
                 for item in page {

@@ -263,6 +263,18 @@ settings! {
         LOG_REDACT_TENANT: Boolean, "false", Value, "Use a per-process keyed hash for tenant IDs in logs and spans.";
         TRACE_TRUST_INBOUND: Boolean, "false", Value, "Follow an inbound W3C trace parent only behind a trusted ingress.";
     }
+    "Originals command" [false] => {
+        MOVE_STORE: Choice, UNSET, Value, "Destination store for the originals command. Choose s3, az or gcs.";
+        MOVE_BUCKET: Text, UNSET, Value, "Destination bucket or Azure container.";
+        MOVE_ENDPOINT: Url, UNSET, Url, "Destination S3 or Azure service endpoint.";
+        MOVE_REGION: Text, UNSET, Value, "Destination S3 region.";
+        MOVE_ACCESS_KEY_ID: Credential, UNSET, Secret, "Destination S3 access key identifier.";
+        MOVE_SECRET_KEY_REF: CredentialReference, UNSET, Reference, "Reference to the destination S3 secret.";
+        MOVE_ACCOUNT: Text, UNSET, Value, "Destination Azure storage account.";
+        MOVE_SAS_REF: CredentialReference, UNSET, Reference, "Reference to the destination Azure SAS credential.";
+        MOVE_CLIENT_ID: Text, UNSET, Value, "Destination Azure managed identity client ID.";
+        MOVE_CREDENTIALS_REF: CredentialReference, UNSET, Reference, "Reference to the destination Google Cloud service account credentials.";
+    }
     "Compatibility and bootstrap" [false] => {
         MATRIX_ADMIN_URL: Url, UNSET, Url, "Legacy Matrix console address. The former link has been retired.";
         CONSOLE_BOOTSTRAP: Choice, "disabled", Value, "Enables a one-time management sign-in token for a new PostgreSQL-backed installation.";
@@ -275,4 +287,44 @@ pub(crate) const CONSOLE_EXCLUSIONS: &[(Spec, &str)] = &[
         "Legacy Matrix console link; removed with the standalone console.",
     ),
     (CONSOLE_BOOTSTRAP, "Bootstrap sign-in is delivered by S-07."),
+    (
+        MOVE_STORE,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_BUCKET,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_ENDPOINT,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_REGION,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_ACCESS_KEY_ID,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_SECRET_KEY_REF,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_ACCOUNT,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_SAS_REF,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_CLIENT_ID,
+        "Only the originals command reads the destination settings.",
+    ),
+    (
+        MOVE_CREDENTIALS_REF,
+        "Only the originals command reads the destination settings.",
+    ),
 ];
