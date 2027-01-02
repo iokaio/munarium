@@ -159,6 +159,7 @@ mod tests {
         );
         let body = body_string(resp).await;
         assert!(body.contains("munarium_build_info{version="), "{body}");
+        assert!(body.contains("munarium_process_info{process="), "{body}");
         assert!(
             body.contains(r#"munarium_http_requests_total{plane="rest",route="/healthz",method="GET",status_class="2xx"} 1"#),
             "healthz request must be counted:\n{body}"

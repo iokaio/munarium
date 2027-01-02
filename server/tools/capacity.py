@@ -183,9 +183,18 @@ def vary(case, run):
 
 
 # Where the fixture differs from the level it stands for.
-FIXTURE_LIMITS = (
-    "the state of the fact read statement and the keyed gates is not checked",
-)
+# What `munarium_gate_reads_total` counts: how a Server read a lineage for the
+# checks of an append. A level is measured with reads by key alone.
+READS = ("keyed", "whole", "equal", "different")
+NOT_ASKED = "no Server was asked how it reads facts and checks appends"
+NOT_KEYED = {
+    "unchecked": "fact reads read whole lineages: stored claims are not checked yet",
+    "unknown": "the Server does not say how it checks appends",
+    "process": "no process of its own answered for the Server before and after the windows",
+    "different": "a read by key differed from the whole read",
+    "other": "appends were not checked by key alone",
+    "none": "no append was checked by this Server in the windows",
+}
 # What every receipt of a level says of the run. A note keeps no run from
 # showing its level; it belongs to every sentence that is written about one.
 NOTES = (
@@ -1936,6 +1945,96 @@ def counters(origin):
     return totals
 
 
+def added(rows):
+    """The counters of every Server, added up."""
+    totals = dict(rows[0], signals=dict(rows[0]["signals"]))
+    for row in rows[1:]:
+        for name, value in row.items():
+            if name == "signals":
+                for key, sample in value.items():
+                    totals[name][key] = totals[name].get(key, 0) + sample
+            else:
+                totals[name] += value
+    return totals
+
+
+def append_state(origin):
+    """What one Server says of its fact reads and of its reads for the checks
+    of appends. A value that it does not give is None."""
+    wanted = (
+        "munarium_claims_checked ",
+        "munarium_gate_reads_total{",
+        "munarium_process_info{",
+    )
+    found = dict(
+        line.rsplit(" ", 1) for line in metric_lines(origin) if line.startswith(wanted)
+    )
+    process = next((k for k in found if k.startswith("munarium_process_info{")), None)
+    try:
+        checked = found.get("munarium_claims_checked")
+        state = {
+            "process": process,
+            "claims_checked": None if checked is None else int(checked),
+        }
+        for read in READS:
+            value = found.get(f'munarium_gate_reads_total{{read="{read}"}}')
+            state[read] = None if value is None else int(value)
+    except ValueError:
+        raise Broken("metrics") from None
+    return state
+
+
+def append_checks(before, after):
+    """Of one Server, for the time between two of its states."""
+    if before["process"] is None or before["process"] != after["process"]:
+        # What the first process counted in the windows is gone. The count of a
+        # later one is of this run; without a name nothing says whose it is.
+        replaced = None not in (before["process"], after["process"])
+        gone = dict.fromkeys(("claims_checked", *READS))
+        different = after["different"] if replaced else None
+        return dict(gone, one_process=False, different=different)
+    checked = (before["claims_checked"], after["claims_checked"])
+    row = {
+        "one_process": True,
+        "claims_checked": None if None in checked else checked == (1, 1),
+    }
+    for read in READS:
+        both = (before[read], after[read])
+        row[read] = None if None in both else both[1] - both[0]
+        require(row[read] is None or row[read] >= 0, "metrics")
+    return row
+
+
+def window_checks(before, after):
+    """Of every Server, for the time between the two states taken of each. A
+    process that answers for two ops addresses leaves another Server unseen."""
+    rows = [append_checks(b, a) for b, a in zip(before, after)]
+    for states in (before, after):
+        named = [state["process"] for state in states]
+        for row, process in zip(rows, named):
+            if named.count(process) > 1:
+                gone = ("claims_checked", "keyed", "whole", "equal")
+                row.update(dict.fromkeys(gone), one_process=False)
+    return rows
+
+
+def not_keyed(row):
+    """Why a run on this Server shows no level, or None."""
+    if row["different"]:
+        return NOT_KEYED["different"]
+    if not row["one_process"]:
+        return NOT_KEYED["process"]
+    if any(row[read] is None for read in READS) or row["claims_checked"] is None:
+        return NOT_KEYED["unknown"]
+    if not row["claims_checked"]:
+        return NOT_KEYED["unchecked"]
+    if row["whole"] or row["equal"]:
+        return NOT_KEYED["other"]
+    if not row["keyed"]:
+        return NOT_KEYED["none"]
+    return None
+
+
 def check_loss(before, after):
     for name in ("interactions_dropped_total", "interactions_insert_failures_total"):
         require(before[name] == after[name], "audit")
@@ -2886,7 +2985,9 @@ class Renewal(threading.Thread):
         return self.result
 
 
-def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
+def level_scenarios(
+    case, tenants, foreign, fixture, data, client, store=None, servers=()
+):
     """The mix at the sustained rate and then at the peak, with every kind counted."""
     level = Level(case, tenants, fixture, client)
     rows = data["raw"]
@@ -2909,6 +3010,7 @@ def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
     windows = data.setdefault("bytes", {"fixture": None})["windows"] = {}
     try:
         windows["stored_before"] = [stored(client, t) for t in tenants]
+        states = [append_state(origin) for origin in servers]
         for phase in ("sustained", "peak"):
             data["stage"] = level.phase = phase
             counts, seconds = planned(case, phase)
@@ -2941,6 +3043,9 @@ def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
                 "workers": workers,
             }
         windows["stored_after"] = [stored(client, t) for t in tenants]
+        data["append_checks"] = window_checks(
+            states, [append_state(origin) for origin in servers]
+        )
     finally:
         windows.update(sent(tenants), originals_verified=level.read)
         level.close()
@@ -3087,7 +3192,13 @@ def level_grade(case, data):
         missing.append(entry)
     if run:
         missing.append({"what": "run", "reason": "a variant run is not the level"})
-    missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
+    checks = data.get("append_checks") or []
+    if not checks:
+        missing.append({"what": "server", "reason": NOT_ASKED})
+    for number, row in enumerate(checks, 1):
+        reason = not_keyed(row)
+        if reason:
+            missing.append({"what": "server", "server": number, "reason": reason})
     learned = data.get("vectors") or {}
     if not case["vector_collections"]:
         missing.append({"what": "fixture", "reason": NO_VECTORS})
@@ -3120,6 +3231,10 @@ def level_grade(case, data):
         outcomes["lost_audit"] = "missed"
     elif complete:
         outcomes["lost_audit"] = "met"
+    # One read by key that differs from the whole read is a fault in the
+    # checks of an append. Of a Server whose process did not answer for the
+    # whole of the windows, nothing shows that there was none.
+    broken = broken or any(row["different"] or not row["one_process"] for row in checks)
     if broken:
         outcomes["failed_assertions"] = "missed"
     elif complete:
@@ -4411,6 +4526,22 @@ def scenarios(case, tenants, foreign, fixture, data):
     data["checks"]["provenance"] = "passed"
 
 
+def ops_targets(args):
+    """The ops address of every Server, each once."""
+    given = args.ops if isinstance(args.ops, list) else [args.ops]
+    origins = [target(address, args.allow_host) for address in given]
+    require(len(set(given)) == len(given), "inputs")
+    return origins
+
+
+def one_each(case, origins):
+    """A level's ops addresses: one for each Server of the run, and no two
+    that answer for one process."""
+    require(len(origins) == servers(case), "inputs")
+    named = [p for p in (append_state(o)["process"] for o in origins) if p]
+    require(len(set(named)) == len(named), "inputs")
+
+
 def execute(
     case, args, data, *, credentials=None, extra=None, scenario=None, prepare=None
 ):
@@ -4435,7 +4566,10 @@ def execute(
     client = Client(target(args.target, args.allow_host), creds)
     data["pre_capture_refusals"] = client.early
     data["refusals_without_record"] = client.bare
-    ops = target(args.ops, args.allow_host)
+    ops = ops_targets(args)
+    if case.get("name") in LEVELS:
+        one_each(case, ops)
+    first = [counters(origin) for origin in ops]
     data.update(
         server_sha256=args.server_sha256,
         cache=args.cache,
@@ -4447,7 +4581,7 @@ def execute(
         server_version=client.call((creds[0]["rw"], "capacity", 0), "/version")[
             "version"
         ],
-        counters_before=counters(ops),
+        counters_before=added(first),
         stage="setup",
     )
     port = getattr(args, "stand_in_port", None) or 0
@@ -4462,8 +4596,12 @@ def execute(
         for i, pair in enumerate(creds):
             client.drain((pair["mgmt"], "observer", i))
         data["audited"] = client.checked
-        data["counters_after"] = counters(ops)
-        check_loss(data["counters_before"], data["counters_after"])
+        last = [counters(origin) for origin in ops]
+        data["counters_after"] = added(last)
+        # Server by Server: a loss on one must not be hidden by another that
+        # was restarted and counts from nothing again.
+        for before, after in zip(first, last):
+            check_loss(before, after)
         if extra:
             extra(client, tenants, fixture)
             data["audited"] = client.checked
@@ -4480,7 +4618,7 @@ def level_execute(case, args, data):
         prefix = getattr(args, "tenant_prefix", None)
         for i, tenant in enumerate(tenants):
             tenant.name = prefix and f"{prefix}{i}"
-        level_scenarios(case, tenants, *rest, store=store)
+        level_scenarios(case, tenants, *rest, store=store, servers=ops_targets(args))
 
     def prepare(*parts):
         if store and store.saved:
@@ -4547,7 +4685,12 @@ def main():
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
-    parser.add_argument("--ops", required=True)
+    parser.add_argument(
+        "--ops",
+        action="append",
+        required=True,
+        help="the ops address of a Server; once for each Server",
+    )
     parser.add_argument("--allow-host")
     parser.add_argument("--credentials", type=Path)
     parser.add_argument("--output", type=Path, required=True)

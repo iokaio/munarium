@@ -136,6 +136,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Build metadata; value is always 1.",
     ),
     (
+        "munarium_process_info",
+        "gauge",
+        "Names this process with a value that is new after each start; value is always 1.",
+    ),
+    (
         "munarium_http_requests_total",
         "counter",
         "Requests served, by plane, route template, method, and status class.",
@@ -706,6 +711,13 @@ pub fn render_with(
     out.push_str(&format!(
         "munarium_build_info{{version=\"{}\"}} 1\n",
         env!("CARGO_PKG_VERSION")
+    ));
+
+    static PROCESS: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::now_v7);
+    help_type_once(&mut out, "munarium_process_info", &mut emitted);
+    out.push_str(&format!(
+        "munarium_process_info{{process=\"{}\"}} 1\n",
+        PROCESS.simple()
     ));
 
     help_type_once(&mut out, "munarium_log_dropped_lines_total", &mut emitted);

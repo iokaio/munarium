@@ -102,6 +102,7 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | Metric or family | What it measures | Interpretation |
 |---|---|---|
 | `munarium_build_info` | Build metadata | Record with the image digest and deployment revision |
+| `munarium_process_info` | A name for the process, new after each start | A changed value means that the counters start at zero again |
 | `munarium_http_requests_total` | Request outcomes by plane, route template, method and status class | Includes the gRPC plane under the same family; inspect plane/status mapping |
 | `munarium_http_request_duration_seconds` | Request duration histogram by plane and route | No success-only label; failures/refusals affect the distribution |
 | `munarium_db_pool_connections`, `munarium_db_pool_idle` | Open/idle SQLx connections | Busy connections are their difference, not a pool-wait measurement |
@@ -1062,6 +1063,25 @@ python server/tools/capacity.py level-small --target http://127.0.0.1:8080 \
 credentials is the prefix followed by i, counted from 0. Without it, or on an
 installation that does not offer Code Mode, the Code Mode runs do not start
 and the run misses their rate; the limits below say what they need.
+
+For a level give `--ops` once for each Server of the run: one, or N in a run
+`--variant servers-N`. The runner refuses another number, and two addresses
+that answer for one process (`munarium_process_info`). It adds the counters
+together and looks for lost audit records Server by Server.
+A level is measured with `MUNARIUM_GATE_READS=keyed` on every Server; the
+default is `full`. Before and after the two windows the runner asks each
+Server whether its stored claims are checked (`munarium_claims_checked`) and
+how it read lineages for the checks of appends
+(`munarium_gate_reads_total`). `append_checks` in the receipt gives both for
+each Server, in the order of `--ops`. `level.not_reached` names a Server on
+which the claims were not checked, an append was not checked by key alone, no
+append check was recorded, or no process of its own answered before and after
+the windows. A run with such an entry shows a shape, no level. The last of
+these also fails the run, because a Server that was replaced, or that another
+address answers for, may have counted a difference that is not seen. Before
+the first measured run of a level, run the same fixture once with `compare`:
+`equal` rises and `different` stays 0. A read by key that differs from the
+whole read fails the run.
 
 `--divide N` divides the sizes and the rates by N. `--seconds` and
 `--peak-seconds` shorten the two windows. Such a run keeps the ratios of the

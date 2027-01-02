@@ -72,6 +72,9 @@ class StandIn(ThreadingHTTPServer):
         unscored=0,
         one_hit=False,
         latest=False,
+        reads_as="keyed",
+        checked=1,
+        replaced=False,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
@@ -104,7 +107,13 @@ class StandIn(ThreadingHTTPServer):
             "unscored": unscored,
             "one_hit": one_hit,
             "latest": latest,
+            "reads_as": reads_as,
+            "checked": checked,
+            "replaced": replaced,
         }
+        self.scraped = 0
+        # How the checks of each append read the lineage.
+        self.reads = dict.fromkeys(cap.READS, 0)
         self.lock = threading.Lock()
         self.log = {}
         self.records = []
@@ -310,7 +319,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         server = self.server
         path, _, query = self.path.partition("?")
-        if path == "/v1/reports/audit":
+        if path == "/metrics":
+            with server.lock:
+                server.scraped += 1
+                process = server.scraped if server.faults["replaced"] else 0
+                lines = [
+                    f"munarium_claims_checked {server.faults['checked']}",
+                    f'munarium_process_info{{process="{process}"}} 1',
+                ] + [
+                    f'munarium_gate_reads_total{{read="{read}"}} {count}'
+                    for read, count in server.reads.items()
+                ]
+            text = "\n".join(["# HELP text", *lines, ""]).encode()
+            self.reply(200, text, record=None, content="text/plain")
+        elif path == "/v1/reports/audit":
             fields = dict(pair.split("=") for pair in query.split("&"))
             size = int(fields["limit"])
             with server.lock:
@@ -606,6 +628,7 @@ class Handler(BaseHTTPRequestHandler):
                 if n == server.faults["append"]:
                     return self.problem(500, "storage")
             with server.lock:
+                server.reads[server.faults["reads_as"]] += 1
                 server.fills += body["key"].startswith("k")
                 kept = body["key"] != server.faults["lost"]
                 facts = server.facts[path.split("/")[3]]
@@ -833,7 +856,14 @@ class Run:
                     tenant.name = f"tenant{i}"
                     self.runbooks(tenant)
                 return cap.level_scenarios(
-                    case, tenants, None, fixture, data, client, store=store
+                    case,
+                    tenants,
+                    None,
+                    fixture,
+                    data,
+                    client,
+                    store=store,
+                    servers=[origin],
                 )
             plan = cap.arranged(case)
             # Which document of a build belongs to each collection.
@@ -872,7 +902,14 @@ class Run:
                 data["settings"] = self.settings
             cap.loaded(data, client, tenants)
             cap.level_scenarios(
-                case, tenants, None, fixture, data, client, store=store or None
+                case,
+                tenants,
+                None,
+                fixture,
+                data,
+                client,
+                store=store or None,
+                servers=[origin],
             )
 
     def runbooks(self, tenant):
@@ -1013,9 +1050,7 @@ class Reuse(unittest.TestCase):
                 Path(cap.__file__).read_bytes().replace(b"\r\n", b"\n")
             )
             self.assertEqual(receipt["tool_sha256"], tool.hexdigest())
-            self.assertEqual(
-                len(second.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 2
-            )
+            self.assertEqual(len(second.named(what="fixture")), 2)
             self.assertEqual(len(server.facts), lineages)
             self.assertEqual(server.providers, [second.endpoint])
             numbers = [r[0] for rows in server.documents.values() for r in rows]
@@ -3098,6 +3133,95 @@ class Citations(unittest.TestCase):
             self.assertEqual(len(tenant.cites), kept)
 
 
+class AppendChecks(unittest.TestCase):
+    """How each Server read for its appends decides whether a run can show
+    its level."""
+
+    def test_a_server_that_does_not_check_by_key_alone_shows_no_level(self):
+        before = {"process": "a", "claims_checked": 1, **dict.fromkeys(cap.READS, 5)}
+        for changed, reason in (
+            ({"keyed": 9}, None),
+            ({"keyed": 9, "whole": 6}, "other"),
+            ({"equal": 9}, "other"),
+            ({"different": 6}, "different"),
+            ({}, "none"),
+            ({"keyed": 9, "claims_checked": 0}, "unchecked"),
+            ({"keyed": 9, "whole": None}, "unknown"),
+            # Another process, with counts that alone would pass.
+            ({"keyed": 9, "different": 0, "process": "b"}, "process"),
+            ({"keyed": 9, "process": "b"}, "different"),
+            # Without a name an earlier count is not one of this run.
+            ({"keyed": 9, "process": None}, "process"),
+        ):
+            row = cap.append_checks(before, dict(before, **changed))
+            self.assertEqual(
+                cap.not_keyed(row), reason and cap.NOT_KEYED[reason], changed
+            )
+        # Two Servers, and both addresses answer for one after the windows.
+        two = [before, dict(before, process="b")]
+        read = [dict(state, keyed=9) for state in two]
+        self.assertEqual(
+            [cap.not_keyed(r) for r in cap.window_checks(two, read)], [None, None]
+        )
+        for row in cap.window_checks(two, [read[0], read[0]]):
+            self.assertEqual((row["one_process"], row["keyed"]), (False, None))
+        # Of one process a count cannot fall.
+        with self.assertRaises(cap.Broken):
+            cap.append_checks(before, dict(before, keyed=4))
+
+    def test_a_read_that_differed_is_a_failed_assertion(self):
+        run = Run(small(3, 1), reads_as="different")
+        self.assertEqual(run.receipt["state"], "failed")
+        self.assertEqual(run.receipt["objectives"]["failed_assertions"], "missed")
+        self.assertEqual(run.exit, 1)
+        self.assertEqual(
+            [(e["server"], e["reason"]) for e in run.named(what="server")],
+            [(1, cap.NOT_KEYED["different"])],
+        )
+
+    def test_a_server_that_was_replaced_fails_the_run(self):
+        run = Run(small(3, 1), replaced=True)
+        self.assertEqual(run.receipt["objectives"]["failed_assertions"], "missed")
+        self.assertEqual(run.exit, 1)
+        self.assertEqual(
+            [(e["server"], e["reason"]) for e in run.named(what="server")],
+            [(1, cap.NOT_KEYED["process"])],
+        )
+
+    def test_every_server_is_counted_and_each_is_named_once(self):
+        one = {"signals": {"a": 1}, "load_shed_total": 2}
+        two = {"signals": {"a": 3, "b": 1}, "load_shed_total": 5}
+        self.assertEqual(
+            cap.added([one, two]),
+            {"signals": {"a": 4, "b": 1}, "load_shed_total": 7},
+        )
+        self.assertEqual(one["signals"], {"a": 1})
+        # A level: one address for each Server of the run, each another process.
+        pair = {"variant": "servers-2"}
+        for case, states, refused in (
+            ({}, ["a"], False),
+            (pair, ["a", "b"], False),
+            (pair, ["a", "a"], True),
+            (pair, ["a"], True),
+            ({}, ["a", "b"], True),
+        ):
+            with patch.object(
+                cap, "append_state", side_effect=[{"process": p} for p in states]
+            ):
+                if refused:
+                    with self.assertRaises(cap.Broken):
+                        cap.one_each(case, states)
+                else:
+                    cap.one_each(case, states)
+        args = types.SimpleNamespace(ops="http://127.0.0.1:9090", allow_host=None)
+        self.assertEqual(len(cap.ops_targets(args)), 1)
+        args.ops = [args.ops, "http://127.0.0.1:9091"]
+        self.assertEqual(len(cap.ops_targets(args)), 2)
+        args.ops[1] = args.ops[0]
+        with self.assertRaises(cap.Broken):
+            cap.ops_targets(args)
+
+
 class ShortRuns(unittest.TestCase):
     def test_counts_equal_what_the_stand_in_answered(self):
         case = small(10, 3)
@@ -3184,7 +3308,23 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(
             [e["variant"] for e in run.named(what="variant")], list(cap.VARIANTS)
         )
-        self.assertEqual(len(run.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 1)
+        self.assertEqual(len(run.named(what="fixture")), 1)
+        # Every append of the two windows, and none of the build, was checked
+        # by key, so nothing about the Server keeps the run from its level.
+        self.assertEqual(
+            receipt["append_checks"],
+            [
+                {
+                    "one_process": True,
+                    "claims_checked": True,
+                    "keyed": 11,
+                    "whole": 0,
+                    "equal": 0,
+                    "different": 0,
+                }
+            ],
+        )
+        self.assertFalse(run.named(what="server"))
         self.assertTrue(run.named(what="duration"))
         for what in ("rate", "not started", "unavailable", "size"):
             self.assertFalse(run.named(what=what), what)
