@@ -63,7 +63,7 @@ pub async fn record(pool: &PgPool, turn: &NewTurn<'_>) -> sqlx::Result<Option<i3
 }
 
 async fn record_once(pool: &PgPool, turn: &NewTurn<'_>) -> sqlx::Result<Option<i32>> {
-    let row = insert(
+    let statement = insert(
         "WITH numbered AS (
              UPDATE sessions
                 SET last_turn_at = now(),
@@ -80,10 +80,31 @@ async fn record_once(pool: &PgPool, turn: &NewTurn<'_>) -> sqlx::Result<Option<i
            FROM numbered
          RETURNING ordinal",
         turn,
-    )
-    .fetch_optional(pool)
-    .await?;
-    row.map(|row| row.try_get(0)).transpose()
+    );
+    if crate::audit_split::receipts::current().is_none() {
+        return statement
+            .fetch_optional(pool)
+            .await?
+            .map(|row| row.try_get(0))
+            .transpose();
+    }
+    let mut tx = pool.begin().await?;
+    let ordinal: Option<i32> = statement
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|row| row.try_get(0))
+        .transpose()?;
+    if let Some(n) = ordinal {
+        crate::audit_split::receipts::record(
+            &mut tx,
+            turn.tenant,
+            &format!("turn:{}:{n}", turn.session),
+            "turn",
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(ordinal)
 }
 
 /// Record turn 1 of a session of this user and runbook that is open and has no
@@ -113,8 +134,17 @@ pub async fn record_first(
         turn,
     )
     .bind(runbook)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
+    if done.rows_affected() == 1 && crate::audit_split::receipts::current().is_some() {
+        crate::audit_split::receipts::record(
+            conn,
+            turn.tenant,
+            &format!("turn:{}:1", turn.session),
+            "turn",
+        )
+        .await?;
+    }
     Ok(done.rows_affected() == 1)
 }
 

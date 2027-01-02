@@ -11,11 +11,14 @@ pub(crate) mod bodies;
 pub(crate) mod client;
 mod durable;
 #[cfg(test)]
+mod paired_tests;
+#[cfg(test)]
 mod range_tests;
 pub(crate) mod ranges;
 mod refusals;
 use durable::Write as Pending;
 pub(crate) use durable::{unavailable, Ticket};
+use munarium_store_pg::audit_split::receipts::{Reconciler, Route};
 use munarium_store_pg::interactions::{self as store, Entry, Phase};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
@@ -143,6 +146,7 @@ struct Inputs {
 }
 
 pub struct InteractionQueue {
+    route: Option<Route>,
     // Absent without PostgreSQL, where no record is stored.
     admission: Option<durable::Admission>,
     // All handles share the only sender. Taking it closes admission even
@@ -321,13 +325,31 @@ impl InteractionRecord {
 /// a record keeps. Together they decide whether a request can be recorded.
 pub(crate) async fn start(
     workers: &crate::lifecycle::Workers,
-    pool: Option<sqlx::PgPool>,
+    source: (Option<sqlx::PgPool>, Option<Route>),
     metrics: Arc<crate::metrics::Metrics>,
     instance_id: String,
     memory: &Arc<crate::body_budget::Budget>,
     body_max: usize,
     storage: Option<bodies::Storage>,
 ) -> munarium_core::Result<InteractionSender> {
+    let (mut pool, route) = source;
+    if let Some(active) = route.clone() {
+        pool = Some(active.destination().clone());
+        workers.start(async move {
+            let mut worker = Reconciler::default();
+            loop {
+                let wait = match worker.step(&active).await {
+                    Ok(0) => 1000,
+                    Ok(_) => 10,
+                    Err(_) => {
+                        tracing::warn!("Audit receipt confirmation is delayed");
+                        1000
+                    }
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            }
+        });
+    }
     let (space, admission) = match &pool {
         Some(pool) => {
             let (space, admission) = durable::Admission::start(
@@ -372,10 +394,12 @@ pub(crate) async fn start(
     // cancellation on startup failure and unexpected task exit.
     let (lifetime, guard) = tokio::sync::watch::channel(());
     let counters = metrics.clone();
+    let writer_route = route.clone();
     let writer = workers.start(async move {
         let _guard = guard;
         let _space = (space, upload_space);
         let writer = Writer {
+            route: writer_route,
             pool,
             metrics,
             instance_id,
@@ -391,6 +415,7 @@ pub(crate) async fn start(
         }
     });
     Ok(Arc::new(InteractionQueue {
+        route,
         admission,
         online,
         sender: Mutex::new(Some(tx)),
@@ -402,6 +427,7 @@ pub(crate) async fn start(
 }
 
 struct Writer {
+    route: Option<Route>,
     pool: Option<sqlx::PgPool>,
     metrics: Arc<crate::metrics::Metrics>,
     instance_id: String,
@@ -416,6 +442,7 @@ impl Writer {
         storage: Option<bodies::Storage>,
     ) {
         let Self {
+            route,
             pool,
             metrics,
             instance_id,
@@ -470,6 +497,13 @@ impl Writer {
             if rows.is_empty() {
                 continue;
             }
+            if let Some(route) = route {
+                for item in &mut rows {
+                    if let Err(_err) = resolve_owner(&route.pair.work, item).await {
+                        item.failed = true;
+                    }
+                }
+            }
             if let Some(store) = storage.as_ref() {
                 if bodies::prepare(store, pool, &mut rows).await.is_err() {
                     for item in &mut rows {
@@ -482,7 +516,9 @@ impl Writer {
             let mut later = Vec::new();
             loop {
                 let ok = !rows.iter().any(|r| r.failed)
-                    && persist(pool, instance_id, &rows, available).await.is_ok();
+                    && persist(pool, instance_id, &rows, available, route.as_ref())
+                        .await
+                        .is_ok();
                 if !ok && rows.len() > 1 {
                     later.push(rows.split_off(rows.len() / 2));
                     continue;
@@ -519,11 +555,13 @@ async fn persist(
     instance: &str,
     rows: &[Pending],
     online: &AtomicBool,
+    route: Option<&Route>,
 ) -> Result<(), sqlx::Error> {
     let mut repaired = false;
     let mut delay = std::time::Duration::from_millis(25);
     loop {
-        match insert(pool, instance, rows).await {
+        match write_batch(pool, instance, rows, route).await {
+            Err(e @ sqlx::Error::Protocol(_)) if route.is_some() => return Err(e),
             Ok(()) => {
                 online.store(true, Ordering::Release);
                 return Ok(());
@@ -571,21 +609,57 @@ async fn persist(
 pub(crate) static LOOKED_UP: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-async fn insert(pool: &sqlx::PgPool, instance: &str, rows: &[Pending]) -> Result<(), sqlx::Error> {
+async fn resolve_owner(work: &sqlx::PgPool, item: &mut Pending) -> sqlx::Result<()> {
+    let r = &mut item.row;
+    if item.phase != Phase::Result
+        || r.owner.is_some()
+        || !r
+            .token_jti
+            .as_deref()
+            .is_some_and(crate::applications::is_application_token)
+    {
+        return Ok(());
+    }
+    r.owner = munarium_store_pg::audit_split::receipts::owner(
+        work,
+        &r.tenant_id,
+        &r.uid,
+        r.token_jti.as_deref().unwrap_or_default(),
+    )
+    .await?
+    .map(|(application, subject)| Owner {
+        application,
+        subject,
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+async fn insert(pool: &sqlx::PgPool, instance: &str, rows: &[Pending]) -> sqlx::Result<()> {
+    write_batch(pool, instance, rows, None).await
+}
+
+async fn write_batch(
+    pool: &sqlx::PgPool,
+    instance_id: &str,
+    rows: &[Pending],
+    route: Option<&Route>,
+) -> Result<(), sqlx::Error> {
     // The check of an application token normally leaves its owner with the
     // request. Only a record without it needs the issuance.
-    let lookup = rows.iter().any(|item| {
-        let token = item.row.token_jti.as_deref();
-        item.phase == Phase::Result
-            && item.row.owner.is_none()
-            && token.is_some_and(crate::applications::is_application_token)
-    });
+    let lookup = route.is_none()
+        && rows.iter().any(|item| {
+            let token = item.row.token_jti.as_deref();
+            item.phase == Phase::Result
+                && item.row.owner.is_none()
+                && token.is_some_and(crate::applications::is_application_token)
+        });
     #[cfg(test)]
     if lookup {
         let mut seen = LOOKED_UP.lock().unwrap_or_else(|e| e.into_inner());
         seen.extend(rows.iter().map(|item| item.row.tenant_id.clone()));
     }
-    store::insert(pool, instance, rows.iter().map(entry), lookup).await
+    store::insert(pool, instance_id, rows.iter().map(entry), lookup, route).await
 }
 
 fn entry(item: &Pending) -> Entry<'_, bodies::Links> {

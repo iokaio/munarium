@@ -1330,6 +1330,11 @@ impl<'a> Record<'a> {
             let ticket =
                 crate::interactions::Ticket::begin(&self.state.interactions_tx, row, effect)
                     .await?;
+            if let Some(key) = ticket.effect() {
+                if !crate::interactions::client::set_effect(key) {
+                    return Err(crate::interactions::unavailable());
+                }
+            }
             *self.audit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ticket);
         }
         Ok(())

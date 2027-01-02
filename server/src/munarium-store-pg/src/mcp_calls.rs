@@ -169,9 +169,9 @@ async fn insert(
     .bind(call.tool_set_version)
     .bind(call.tool_set_source)
     .bind(&call.client_name)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
-    Ok(())
+    crate::audit_split::receipts::record(db, &call.tenant_id, &call.invocation_id, call.form).await
 }
 
 async fn lock(

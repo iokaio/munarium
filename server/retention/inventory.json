@@ -1871,14 +1871,16 @@
         "request_id": "text",
         "plane": "text",
         "method": "text",
-        "instance_id": "text"
+        "instance_id": "text",
+        "audit_generation": "bigint"
       },
       "content": "Pending request identity, caller, method, plane and Server instance. Removed on cancellation before dispatch or atomically with the result. An unresolved admission remains indefinitely with outcome unknown.",
       "json_content": {},
       "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
       "policy": "interactions",
       "origins": [
-        "src/munarium-store-pg/migrations/0140_interaction_admissions.sql"
+        "src/munarium-store-pg/migrations/0140_interaction_admissions.sql",
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
       ]
     },
     "audit_writer_generations": {
@@ -1936,7 +1938,8 @@
         "route_template": "text",
         "application_id": "text",
         "grant_subject": "text",
-        "body_links": "jsonb"
+        "body_links": "jsonb",
+        "audit_generation": "bigint"
       },
       "content": "Pre-upgrade history attached as the oldest range. Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template. Application requests carry the application and subject when the matching issuance is known. Credential bodies are omitted or redacted. Retained indefinitely unless whole-range expiry is configured. A hold or pending admission defers expiry.",
       "json_content": {
@@ -1952,7 +1955,8 @@
         "src/munarium-store-pg/migrations/0095_interactions_route_template.sql",
         "src/munarium-store-pg/migrations/0121_application_grants.sql",
         "src/munarium-store-pg/migrations/0142_interaction_ranges.sql",
-        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql",
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
       ]
     },
     "interactions": {
@@ -1976,7 +1980,8 @@
         "route_template": "text",
         "application_id": "text",
         "grant_subject": "text",
-        "body_links": "jsonb"
+        "body_links": "jsonb",
+        "audit_generation": "bigint"
       },
       "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template. Application requests carry the application and subject when the matching issuance is known. Credential bodies are omitted or redacted.",
       "json_content": {
@@ -1991,7 +1996,8 @@
         "src/munarium-store-pg/migrations/0016_interactions_instance.sql",
         "src/munarium-store-pg/migrations/0095_interactions_route_template.sql",
         "src/munarium-store-pg/migrations/0121_application_grants.sql",
-        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
+        "src/munarium-store-pg/migrations/0168_interaction_bodies.sql",
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
       ]
     },
     "collections": {
@@ -5196,6 +5202,100 @@
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0168_interaction_bodies.sql"
+      ]
+    },
+    "audit_site": {
+      "columns": {
+        "singleton": "boolean",
+        "site": "uuid",
+        "installation": "uuid",
+        "work_site": "uuid",
+        "audit_site": "uuid",
+        "epoch": "bigint",
+        "generation": "bigint",
+        "ready": "boolean",
+        "manifest": "uuid"
+      },
+      "content": "Installation and database identities, reader epoch and active generation. Empty before pairing.",
+      "json_content": {},
+      "owner": "Database operator and tenant data owners for tenant records.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
+      ]
+    },
+    "audit_generations": {
+      "columns": {
+        "generation": "bigint",
+        "writer": "uuid",
+        "owner_site": "uuid",
+        "sealed": "boolean"
+      },
+      "content": "Immutable writer identities and current owners for each generation.",
+      "json_content": {},
+      "owner": "Database operator and tenant data owners for tenant records.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
+      ]
+    },
+    "audit_copies": {
+      "columns": {
+        "generation": "bigint",
+        "lower_at": "timestamptz",
+        "upper_at": "timestamptz",
+        "target_site": "uuid",
+        "last_at": "timestamptz",
+        "last_id": "text",
+        "copied": "bigint",
+        "digest": "bytea",
+        "verified": "boolean",
+        "transferred": "boolean"
+      },
+      "content": "Time range, last copied interaction ID, verification digest and transfer state. Retain while either site needs the copy.",
+      "json_content": {},
+      "owner": "Database operator and tenant data owners for tenant records.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
+      ]
+    },
+    "audit_effect_receipts": {
+      "columns": {
+        "tenant_id": "text",
+        "interaction_id": "text",
+        "created_at": "timestamptz",
+        "generation": "bigint",
+        "effect_id": "text",
+        "decision": "text",
+        "recorded_at": "timestamptz",
+        "confirmed_at": "timestamptz"
+      },
+      "content": "Committed effect identities and idempotency decisions. Retain until confirmed and past the retry horizon.",
+      "json_content": {},
+      "owner": "Database operator and tenant data owners for tenant records.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
+      ]
+    },
+    "audit_barriers": {
+      "columns": {
+        "barrier": "uuid",
+        "installation": "uuid",
+        "epoch": "bigint",
+        "generation": "bigint",
+        "frontier": "uuid",
+        "body_counter": "bigint",
+        "recorded_at": "timestamptz",
+        "completed_at": "timestamptz"
+      },
+      "content": "Paired restore markers and counter. Keep through the backup recovery window.",
+      "json_content": {},
+      "owner": "Database operator and tenant data owners for tenant records.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0173_audit_sites.sql"
       ]
     },
     "evaluation_runs": {

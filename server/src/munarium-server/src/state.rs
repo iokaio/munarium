@@ -1341,7 +1341,7 @@ impl AppState {
         let idempotency = Arc::new(crate::idempotency::Records::new(ledger.pg_pool().cloned()));
         let interactions_tx = crate::interactions::start(
             &workers,
-            ledger.pg_pool().cloned(),
+            (ledger.pg_pool().cloned(), None),
             metrics.clone(),
             config.instance_id.clone(),
             &audit_memory,

@@ -159,6 +159,14 @@ impl Drop for Opening<'_> {
 }
 
 impl Ticket {
+    pub(crate) fn effect(&self) -> Option<munarium_store_pg::audit_split::receipts::Effect> {
+        Some(munarium_store_pg::audit_split::receipts::Effect {
+            coverage: self.queue.route.as_ref()?.active.clone(),
+            tenant: self.stamp.admitted_as.clone()?,
+            id: self.stamp.id.clone(),
+            at: self.stamp.at,
+        })
+    }
     pub(crate) async fn begin(
         queue: &InteractionSender,
         row: InteractionRecord,

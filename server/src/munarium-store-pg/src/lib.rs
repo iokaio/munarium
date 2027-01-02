@@ -69,6 +69,7 @@ pub mod attempts;
 pub mod audit_export;
 pub mod audit_reads;
 pub mod audit_refusals;
+pub mod audit_split;
 pub mod authoring_drafts;
 pub mod budget;
 pub mod bulk;
@@ -1215,6 +1216,9 @@ impl StorageBackend for PgStore {
             )
             .await?;
         }
+        audit_split::receipts::record(&mut tx, &self.tenant_id, &id, "version")
+            .await
+            .map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
         Ok(id)
     }
@@ -1258,11 +1262,16 @@ impl StorageBackend for PgStore {
         if claims.is_empty() {
             return Ok(Vec::new());
         }
-        let (tx, out) = self
+        let (mut tx, out) = self
             .append_claims_uncommitted(version_id, claims, expected_head)
             .await?;
         #[cfg(test)]
         crash_recovery::barrier("before_commit");
+        if let Some(first) = out.first() {
+            audit_split::receipts::record(&mut tx, &self.tenant_id, &first.id, "claims")
+                .await
+                .map_err(storage_err)?;
+        }
         tx.commit().await.map_err(storage_err)?;
         #[cfg(test)]
         crash_recovery::barrier("after_commit");
@@ -1276,9 +1285,14 @@ impl StorageBackend for PgStore {
         expected_head: Seq,
         findings: &[GateFinding],
     ) -> Result<Vec<Claim>> {
-        let (tx, out) = self
+        let (mut tx, out) = self
             .append_in_one_call(version_id, claims, Some(expected_head), Some(findings))
             .await?;
+        if let Some(first) = out.first() {
+            audit_split::receipts::record(&mut tx, &self.tenant_id, &first.id, "claims")
+                .await
+                .map_err(storage_err)?;
+        }
         tx.commit().await.map_err(storage_err)?;
         Ok(out)
     }

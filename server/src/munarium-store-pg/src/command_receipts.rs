@@ -104,6 +104,14 @@ impl Command<'_> {
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        crate::audit_split::receipts::record(
+            &mut tx,
+            self.tenant,
+            &format!("command-claim:{}", self.hash),
+            self.operation,
+        )
+        .await
+        .map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
         Ok(Claim::New)
     }
@@ -137,6 +145,14 @@ impl Command<'_> {
         .bind(self.hash)
         .bind(body)
         .execute(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+        crate::audit_split::receipts::record(
+            &mut tx,
+            self.tenant,
+            &format!("command-complete:{}", self.hash),
+            self.operation,
+        )
         .await
         .map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;

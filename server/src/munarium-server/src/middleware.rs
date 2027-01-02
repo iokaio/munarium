@@ -579,6 +579,11 @@ pub async fn capture(
         None
     };
     let durable = ticket.is_some();
+    let effect = if read {
+        None
+    } else {
+        ticket.as_ref().and_then(interactions::Ticket::effect)
+    };
     let dispatch = async move {
         let _decoded_reservation = _decoded;
         // latency_ms measures from middleware entry (auth sniff + body buffering
@@ -787,7 +792,7 @@ pub async fn capture(
     if durable {
         // The task owns admission and capture even after a client disconnect.
         let (client, watcher) = interactions::client::channel();
-        let response = tokio::spawn(dispatch_task(watcher.scope(dispatch)))
+        let response = tokio::spawn(dispatch_task(watcher.with_effect(effect).scope(dispatch)))
             .await
             .unwrap_or_else(|_| audit_failure(read));
         if is_event_stream(&response) {
@@ -1287,6 +1292,11 @@ where
                 None
             };
             let durable = ticket.is_some();
+            let effect = if read {
+                None
+            } else {
+                ticket.as_ref().and_then(interactions::Ticket::effect)
+            };
             let dispatch = async move {
                 let _admission = _permit;
                 let call = inner.call(req).instrument(span);
@@ -1365,7 +1375,7 @@ where
             };
             if durable {
                 let (_client, watcher) = interactions::client::channel();
-                tokio::spawn(dispatch_task(watcher.scope(dispatch)))
+                tokio::spawn(dispatch_task(watcher.with_effect(effect).scope(dispatch)))
                     .await
                     .unwrap_or_else(|_| Ok(grpc_audit_failure(read).into_http()))
             } else {

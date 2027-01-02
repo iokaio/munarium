@@ -2,6 +2,7 @@
 //! The transport owns the sender. Only reads and the Matrix wait race it.
 //! An operation with an effect keeps its task and the audit reservation.
 use super::Owner;
+use munarium_store_pg::audit_split::receipts::{self, Effect};
 use std::future::Future;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -14,6 +15,7 @@ pub(crate) struct Client {
     closed: watch::Receiver<()>,
     cancelled: Arc<AtomicBool>,
     checked: Arc<OnceLock<Checked>>,
+    effect: Arc<OnceLock<Effect>>,
 }
 
 struct Checked {
@@ -32,6 +34,7 @@ pub(crate) fn channel() -> (watch::Sender<()>, Client) {
             closed,
             cancelled: Arc::default(),
             checked: Arc::default(),
+            effect: Arc::default(),
         },
     )
 }
@@ -41,15 +44,33 @@ pub(crate) fn channel() -> (watch::Sender<()>, Client) {
 /// Calls outside middleware own a sender for their own request lifetime.
 pub(crate) fn for_tool() -> (Option<watch::Sender<()>>, Client) {
     if let Ok(client) = CLIENT.try_with(Clone::clone) {
-        return (None, client);
+        return (
+            None,
+            Client {
+                effect: Arc::default(),
+                ..client
+            },
+        );
     }
     let (sender, client) = channel();
     (Some(sender), client)
 }
 
+pub(crate) fn set_effect(effect: Effect) -> bool {
+    CLIENT
+        .try_with(|c| c.effect.set(effect).is_ok())
+        .unwrap_or(false)
+}
+
 impl Client {
+    pub(crate) fn with_effect(self, effect: Option<Effect>) -> Self {
+        if let Some(key) = effect {
+            let _ = self.effect.set(key);
+        }
+        self
+    }
     pub(crate) fn scope<F: Future>(self, f: F) -> impl Future<Output = F::Output> {
-        CLIENT.scope(self, f)
+        receipts::scope(self.effect.clone(), CLIENT.scope(self, f))
     }
 }
 
