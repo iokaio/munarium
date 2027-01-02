@@ -270,14 +270,13 @@ pub async fn run(config: &Config, args: &[String]) -> i32 {
         eprintln!("artifact-damage requires a database URL");
         return 2;
     };
-    let store =
-        match munarium_store_pg::PgStore::connect(&url, munarium_store_pg::DEFAULT_TENANT).await {
-            Ok(s) => s,
-            Err(_) => {
-                eprintln!("artifact-damage: database unavailable");
-                return 1;
-            }
-        };
+    let store = match crate::migrate::current_store(&url).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("artifact-damage: {e}");
+            return 1;
+        }
+    };
     match execute(store.pool(), args).await {
         Ok(out) => {
             println!("{out}");

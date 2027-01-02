@@ -40,6 +40,14 @@ for registry availability, digests and public signing instructions. The detailed
   every index, so an index can be larger than one machine. The results are the same
   as from one Server. See [Search Servers](docs/ops/search-servers.md).
 
+- The new command `munarium-server migrate` updates the database before the Servers are
+  replaced, and `migrate --check` shows what it would do. In the Helm chart a job runs
+  it in every upgrade, and pods now have 10 minutes to start. A migration no longer
+  waits for a table without limit while requests wait behind it. The commands
+  `artifact-damage`, `console-fleet`, `platform-enroll` and `sign-in-settings` no
+  longer update an older database without saying so. See
+  [Update the database first](docs/ops/deployment-runbook.md#update-the-database-first).
+
 - `MUNARIUM_REPLICA_URL` lets a [physical standby](docs/guides/replica-reads.md)
   serve word search candidates and direct fact reads with or without a limit.
   The primary still checks rights and sets the bounds of each read. On existing

@@ -104,6 +104,9 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
+            {{- include "munarium.startupProbe" . | nindent 12 }}
           livenessProbe:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:

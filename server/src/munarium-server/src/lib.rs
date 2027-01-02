@@ -133,6 +133,7 @@ mod memory_plan;
 mod metadata_filter;
 mod metrics;
 mod middleware;
+mod migrate;
 mod model_context;
 mod models;
 mod money_api;
@@ -302,6 +303,13 @@ async fn serve() {
         return;
     }
 
+    // It needs only the PostgreSQL settings. It starts the log itself, because
+    // `--check` prints a clean JSON stream.
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        logging::output::exit(migrate::run(&args).await);
+    }
+
     if std::env::args().nth(1).as_deref() == Some("originals") {
         let args: Vec<_> = std::env::args().skip(2).collect();
         std::process::exit(original_move::run(&args).await);
@@ -328,7 +336,7 @@ async fn serve() {
 
     if let Some(name) = std::env::args().nth(1) {
         if !ONE_SHOT_SUBCOMMANDS.contains(&name.as_str()) {
-            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, originals, document-defaults, recovery-epoch, object-check, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
+            eprintln!("Unknown command. Start without arguments or use tls-init, openapi, settings-reference, migrate, originals, document-defaults, recovery-epoch, object-check, {}.", ONE_SHOT_SUBCOMMANDS.join(", "));
             std::process::exit(2);
         }
     }
@@ -537,11 +545,9 @@ async fn run_command(config: &Config) -> bool {
                 .or(config.database_url.clone())
                 .unwrap_or_else(|| startup_failure("platform enrollment requires a database"));
             Some(
-                munarium_store_pg::PgStore::connect(&url, munarium_store_pg::DEFAULT_TENANT)
+                migrate::current_store(&url)
                     .await
-                    .unwrap_or_else(|_| {
-                        startup_failure("platform enrollment database unavailable")
-                    }),
+                    .unwrap_or_else(|e| startup_failure(format!("platform enrollment: {e}"))),
             )
         } else {
             None

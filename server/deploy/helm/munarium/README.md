@@ -64,6 +64,26 @@ For production, add the [production profile](#replica-count-and-provider-limits)
 with `-f deploy/helm/munarium/values-production.yaml` on install and on every
 upgrade. The bare chart keeps the v1.4 replica-count behavior.
 
+### The database in an upgrade
+
+`helm upgrade` first runs the job `munarium-migrate`, which brings the database to
+the schema of the new image with [`munarium-server migrate`](../../../docs/ops/deployment-runbook.md#update-the-database-first).
+Only then does it replace pods. If the job fails, the pods of the old image stay.
+Read why with `kubectl -n munarium logs job/munarium-migrate`, remove the cause and
+upgrade again.
+
+- Helm waits for the job no longer than its `--timeout`, by default 5 minutes. Set a
+  longer one for a large database. After a timeout the job goes on, so let it finish
+  before you upgrade again: the next upgrade deletes it and starts a new one.
+- The job needs an image of 1.7.0 or later. To install an older one with this chart,
+  set `migrateJob.enabled=false`.
+- Argo CD also runs the job for the first installation, when there is no database yet.
+  Turn it off for that one.
+
+Without the job, the first new pod updates the database itself. Other probes wait
+until a pod has started, for at most 10 minutes (`startupProbe`). Kubernetes then
+starts it again, and a migration that had not finished begins again.
+
 The default `image.tag` is `"1.6.0"`, the published server version — set the
 tag you mean. The current chart constructs `repository:tag` and has no separate
 digest value; use a Helm post-renderer to replace the image with
@@ -83,6 +103,9 @@ digest value; use a Helm post-renderer to replace the image with
 | `database.replicaReceiver` / `database.replicaMaxConns` | `replica_ops.receiver` / _(empty)_ | Receiver function and standby connections per Server. Empty limit inherits the primary pool limit |
 | `resources` | `{}` | container resources of the serving pods, rendered verbatim. Without a memory limit Server uses 1 GiB for large requests, with one half of the limit, but at least 1 GiB. The program and its caches come on top, so set a limit of `2Gi` or more |
 | `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
+| `migrateJob.enabled` | `true` | 1.7.0: a job that [updates the database](#the-database-in-an-upgrade) before `helm upgrade` replaces a pod |
+| `migrateJob.resources` / `migrateJob.nodeSelector` | `{}` | container resources and nodes of that job. Without resources of its own it has those of the serving pods |
+| `startupProbe.periodSeconds` / `startupProbe.failureThreshold` | `5` / `120` | 1.7.0: how long a pod may start before Kubernetes starts it again: the product of both, in seconds |
 | `podDisruptionBudget.*` | disabled | zone mode always enables this budget. Set one limit for voluntary disruptions, `maxUnavailable` (`1`) or `minAvailable` |
 | `topologySpreadConstraints` | `[]` | spread of serving pods over nodes or zones. Zone mode adds a required zone rule and refuses conflicting entries. An entry without a `labelSelector` gets the one of the serving pods |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty allows one surge pod and zero unavailable with the queue, otherwise the Kubernetes default (25% surge) |

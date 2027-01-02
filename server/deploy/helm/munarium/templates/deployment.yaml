@@ -200,6 +200,9 @@ spec:
             - { name: MUNARIUM_COMPUTE_LARGE, value: enabled }
             {{- end }}
             {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
+            {{- include "munarium.startupProbe" . | nindent 12 }}
           livenessProbe:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:

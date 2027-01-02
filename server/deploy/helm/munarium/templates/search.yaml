@@ -99,6 +99,9 @@ spec:
             {{- with $s.concurrency }}
             - { name: MUNARIUM_MAX_CONCURRENCY, value: {{ . | int64 | quote }} }
             {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: 9090 }
+            {{- include "munarium.startupProbe" . | nindent 12 }}
           livenessProbe:
             httpGet: { path: /healthz, port: 9090 }
           readinessProbe:

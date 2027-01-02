@@ -1,0 +1,46 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if dig "enabled" true (.Values.migrateJob | default dict) }}
+# Brings the database to the schema of the new image before an upgrade replaces
+# a pod. If it fails, the release keeps its old pods.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: munarium-migrate
+  labels: { app: munarium-migrate }
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  # The command itself repeats what is worth repeating.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: { app: munarium-migrate }
+    spec:
+      restartPolicy: Never
+      {{- with (.Values.migrateJob | default dict).nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: munarium-migrate
+          image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"
+          args: [migrate]
+          {{- with (.Values.migrateJob | default dict).resources | default .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          env:
+            - { name: MUNARIUM_STORE, value: postgres }
+            {{- include "munarium.databaseEnv" . | nindent 12 }}
+            - { name: MUNARIUM_LOG, value: info }
+{{- end }}

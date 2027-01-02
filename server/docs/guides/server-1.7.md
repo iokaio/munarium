@@ -103,6 +103,10 @@ apply to turns stored before the upgrade.
 
 ## Allow for blocked queries
 
+[Update the database first](../ops/deployment-runbook.md#update-the-database-first),
+with `munarium-server migrate` or the job of the Helm chart. With `--check` it shows
+which large tables the migrations read, before anything changes.
+
 Two migrations held locks for seconds in a local PostgreSQL 16.15 upgrade
 from migration 0103 through 0120. These measurements describe one run
 with synthetic data. Table size, storage and competing transactions can

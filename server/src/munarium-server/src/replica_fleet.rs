@@ -844,14 +844,13 @@ pub async fn run(config: &crate::config::Config, args: &[String]) -> i32 {
         eprintln!("console-fleet requires a database URL");
         return 2;
     };
-    let store =
-        match munarium_store_pg::PgStore::connect(&url, munarium_store_pg::DEFAULT_TENANT).await {
-            Ok(s) => s,
-            Err(_) => {
-                eprintln!("console-fleet: database unavailable");
-                return 1;
-            }
-        };
+    let store = match crate::migrate::current_store(&url).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("console-fleet: {e}");
+            return 1;
+        }
+    };
     let environment = FleetIdentity::from_env().environment();
     match execute(store.pool(), &environment, args).await {
         Ok((code, out)) => {

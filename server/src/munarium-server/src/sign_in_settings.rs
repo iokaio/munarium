@@ -848,10 +848,12 @@ pub(crate) async fn run(config: &crate::config::Config, args: &[String]) -> i32 
             return 2;
         }
     };
-    let tenant = munarium_store_pg::DEFAULT_TENANT;
-    let Ok(store) = munarium_store_pg::PgStore::connect(url, tenant).await else {
-        eprintln!("sign-in-settings: database unavailable");
-        return 1;
+    let store = match crate::migrate::current_store(url).await {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("sign-in-settings: {e}");
+            return 1;
+        }
     };
     let environment = crate::replica_fleet::FleetIdentity::from_env().environment();
     match execute(config, store.pool(), &environment, args).await {

@@ -148,8 +148,8 @@ a generated CA cannot provide; add `--ssl-no-revoke` to skip only that lookup.
 The chain and the host name are still verified against `ca.crt`.
 For a throwaway loopback run without certificates, set the explicit opt-out
 `MUNARIUM_TLS=disabled` instead of the two file settings; the server then logs
-a warning and serves plain HTTP. The one-shot subcommands (`console-fleet`,
-`artifact-damage`, `platform-enroll`) bind no listener, so they need neither
+a warning and serves plain HTTP. The one-shot subcommands (`migrate`,
+`console-fleet`, `artifact-damage`, `platform-enroll`) bind no listener, so they need neither
 a certificate nor the opt-out. On Windows, `tls-init` cannot restrict a key
 file's permissions (it has no mode bits); keep `munarium-tls/` in a folder
 only you can read.

@@ -90,11 +90,48 @@ explicitly when rehearsing an upgrade.
 Then add what the chart does not wire — the token secret and provider keys —
 as a Kubernetes Secret patched into the deployment's environment (or a
 post-render patch, which survives `helm upgrade` better); the chart README
-has the exact commands. Migrations run at server startup and are
+has the exact commands. Migrations are
 additive-only, but this does not guarantee mixed-version policy enforcement.
 Drain and upgrade every reader, writer and worker before activating 1.3 governance,
 guarded commands, source denial or provider controls; consult
 [clustering](clustering.md) and the [1.3 upgrade guide](../guides/server-1.3.md).
+
+### Update the database first
+
+From 1.7.0 on, this command of the new image updates the database while the old
+Servers still run:
+
+```bash
+docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
+  iokaio/munarium:<new-tag> migrate
+```
+
+It needs no other setting, except `MUNARIUM_DATABASE_DIRECT_URL` behind PgBouncer.
+The Helm chart [runs it in every upgrade](../../deploy/helm/munarium/README.md#the-database-in-an-upgrade).
+A Server that finds an older database still updates it at its start, so a small
+installation does not need the command.
+
+Back up the database before. After the first migration, a Server of the earlier
+release can no longer start on it, and only the backup leads back.
+
+| Argument | Effect |
+|---|---|
+| `--check` | changes nothing and prints JSON: `pending` has the missing migrations, and `tables` the tables that these read as a whole, with their size in bytes. `larger_than_cache` marks a table above `effective_cache_size`, which can take long |
+| `--lock-wait-ms <n>` | how long a migration waits for a table in use before it is undone and starts again. The default is 2000, or the `lock_timeout` of the role, the database or the connection string. 0 waits without limit. Migration 0142 always uses 2000 |
+
+- While a migration waits for a table, new requests for that table wait behind it.
+  Therefore the wait is short, and the requests pass in a pause of 5 seconds before
+  the next attempt. Attempts go on until one succeeds. A migration that has worked for
+  minutes before it must wait also starts again, so end long transactions first, such
+  as reports and `pg_dump`. The log names the migration, the attempt and the age of
+  the oldest transaction.
+- The command can run several times and beside starting Servers. One of them
+  migrates, and the others wait.
+- Exit status 0 means that the schema is complete, 1 that it is not and 2 that an
+  argument or setting is wrong. Migrations that were finished before a failure stay.
+  With `--check`, 0 means that the command succeeded, also if migrations are missing.
+- `artifact-damage`, `console-fleet`, `platform-enroll` and `sign-in-settings` no longer
+  update an older database. They stop and name `migrate`.
 
 **With the AKS module:** copy `example.tfvars` to `terraform.tfvars`, edit
 it, then `terraform init`, `plan` and `apply`. An upgrade is the image tag

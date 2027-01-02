@@ -265,6 +265,14 @@ it in the middle of an upgrade.
 {{- $v -}}
 {{- end -}}
 
+{{/* How long a pod may start. Until then no other probe stops it, for example
+while it updates the database. Values from before 1.7.0 have no such key. */}}
+{{- define "munarium.startupProbe" -}}
+{{- $probe := .Values.startupProbe | default dict -}}
+periodSeconds: {{ $probe.periodSeconds | default 5 | int64 }}
+failureThreshold: {{ $probe.failureThreshold | default 120 | int64 }}
+{{- end -}}
+
 {{/* The Secret holding Server's certificate and key. */}}
 {{- define "munarium.tlsSecretName" -}}
 {{- dig "secretName" "munarium-server-tls" (.Values.tls | default dict) -}}

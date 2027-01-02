@@ -34,6 +34,21 @@ database:
 # the live processes at `replicas`. platform-v1 requires `type: Recreate`.
 strategy: {}
 
+# A job that brings the database to the schema of the new image before
+# `helm upgrade` replaces a pod (1.7.0). See "The database in an upgrade" in the
+# README. Turn it off for the first installation with Argo CD.
+migrateJob:
+  enabled: true
+  # Empty: the resources of the serving pods.
+  resources: {}
+  nodeSelector: {}
+
+# A pod that has not started after periodSeconds x failureThreshold, here 10
+# minutes, starts again. Until then the other probes wait.
+startupProbe:
+  periodSeconds: 5
+  failureThreshold: 120
+
 # More serving pods (1.7.0). All of this is optional, and the production
 # profile sets it. See "More serving pods" in the README.
 #

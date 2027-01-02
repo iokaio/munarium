@@ -108,6 +108,7 @@ pub mod max_tokens;
 pub mod mcp_calls;
 pub mod mcp_token_attempts;
 pub mod mcp_tool_sets;
+pub mod migrate;
 pub mod money;
 pub mod object_check;
 pub mod original_moves;
@@ -218,25 +219,9 @@ fn pg_pin(pin: Option<Seq>) -> Option<i64> {
     pin.map(|value| i64::try_from(value).unwrap_or(i64::MAX))
 }
 
-/// The migration lock belongs to the session, and every start waits for it.
-/// A client that vanishes between two migrations must not keep it. Neither
-/// a long migration nor waiting for the lock counts as silence.
-async fn migrate(pool: &PgPool) -> Result<()> {
+async fn migrate_pool(pool: &PgPool) -> Result<()> {
     let mut conn = pool.acquire().await.map_err(storage_err)?;
-    session::check_version(&mut conn)
-        .await
-        .map_err(storage_err)?;
-    session::limit_idle_session(&mut conn, session::IDLE_TRANSACTION)
-        .await
-        .map_err(storage_err)?;
-    sqlx::migrate!("./migrations")
-        .run_direct(&mut *conn)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-    sqlx::query("RESET idle_session_timeout")
-        .execute(&mut *conn)
-        .await
-        .map_err(storage_err)?;
+    migrate::run(&mut conn, None).await?;
     Ok(())
 }
 
@@ -255,6 +240,30 @@ impl PgStore {
     /// server passes its configured size via `connect_with_pool_size`.
     pub async fn connect(database_url: &str, tenant_id: &str) -> Result<Self> {
         Self::connect_with_pool_size(database_url, tenant_id, 10).await
+    }
+
+    /// Connects for a command that is not meant to update the database. An
+    /// empty database gets its schema, as at the start of a Server.
+    pub async fn connect_current(database_url: &str, tenant_id: &str) -> Result<Self> {
+        let pool = session::pool_options()
+            .max_connections(10)
+            .connect(database_url)
+            .await
+            .map_err(connect_err)?;
+        let mut conn = pool.acquire().await.map_err(storage_err)?;
+        let status = migrate::status(&mut conn).await?;
+        drop(conn);
+        if status.needs_update() {
+            return Err(KernelError::InvalidInput(format!(
+                "the database is from an earlier release and lacks {} migrations; run \
+                 `munarium-server migrate` first",
+                status.pending.len()
+            )));
+        }
+        if !status.pending.is_empty() {
+            migrate_pool(&pool).await?;
+        }
+        Self::open(pool, tenant_id).await
     }
 
     /// Connects, runs pending migrations, and returns a handle scoped to
@@ -286,7 +295,7 @@ impl PgStore {
             .connect(database_url)
             .await
             .map_err(connect_err)?;
-        migrate(&pool).await?;
+        migrate_pool(&pool).await?;
         if let Some(reads) = reads {
             reads.register(&pool).await;
         }
@@ -328,7 +337,7 @@ impl PgStore {
             .map_err(connect_err)?
             .map_err(KernelError::InvalidInput)?;
         position::ReplicaReads::check_writer_pair(&direct, &pool, reads.map(AsRef::as_ref)).await?;
-        migrate(&direct).await?;
+        migrate_pool(&direct).await?;
         if let Some(reads) = reads {
             reads.register(&direct).await;
         }
