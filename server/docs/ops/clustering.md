@@ -345,9 +345,17 @@ default 10 fit comfortably under 100.
 
 ## PostgreSQL interaction history
 
-Migration 0142 attaches the existing rows as the oldest range. Without
-preparation the migration blocks audited requests while it builds a key
-and checks the history. The pause grows with the number of rows and
+Migration 0142 attaches the existing rows as the oldest range. If the
+`interactions` heap exceeds PostgreSQL's `effective_cache_size`, both
+Server startup and `munarium-server migrate` require the preparation below
+before applying any pending migration. The comparison uses
+`pg_relation_size`, excluding indexes and out-of-line bodies. A validated
+cutoff must still be in the future. To accept the blocking work during a
+maintenance window, run `munarium-server migrate --unprepared` explicitly.
+This option leaves validation and the migration lock in force.
+
+Without preparation the migration blocks audited requests while it builds
+a key and checks the history. The pause grows with the number of rows and
 depends on storage speed. We have no timing for a large installation.
 
 For a large history, run the following in the Server schema **before
@@ -381,8 +389,10 @@ before validation. If the upgrade slips, remove that check with
 `ALTER TABLE interactions DROP CONSTRAINT prior_end` before the cutoff,
 then repeat the DO block and validation with a later bound. If the cutoff
 has passed, old Servers cannot record current requests until the check is
-removed or the upgrade completes. The migration can still use the old
-bound and makes current and future ranges before readiness.
+removed or the upgrade completes. For a large table, replace and validate
+the cutoff before retrying. On a smaller table or with `--unprepared`,
+the migration can reuse the expired bound and creates current and future
+ranges before readiness.
 
 The migration reuses each valid preparation independently. A missing or
 invalid index or an unvalidated check entails work under the exclusive

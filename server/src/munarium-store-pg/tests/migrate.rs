@@ -3,7 +3,7 @@
 //! use and while two processes want to do it.
 use munarium_core::KernelError;
 use munarium_store_pg::{migrate, PgStore};
-use sqlx::{migrate::Migrator, postgres::PgConnectOptions, ConnectOptions, PgPool};
+use sqlx::{migrate::Migrator, postgres::PgConnectOptions, ConnectOptions, Executor, PgPool};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -11,6 +11,18 @@ const RELEASED: i64 = 103;
 
 #[tokio::test]
 async fn an_update_lets_requests_pass_and_only_the_command_or_a_server_starts_it() {
+    with_database(check).await;
+}
+
+#[tokio::test]
+async fn large_history_requires_preparation_or_explicit_consent_before_0104() {
+    with_database(|url| history(url, false)).await;
+    with_database(|url| history(url, true)).await;
+}
+
+async fn with_database<F: std::future::Future<Output = ()> + Send + 'static>(
+    test: impl FnOnce(String) -> F,
+) {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
         return;
@@ -22,7 +34,7 @@ async fn an_update_lets_requests_pass_and_only_the_command_or_a_server_starts_it
         .await
         .unwrap();
     let options = url.parse::<PgConnectOptions>().unwrap().database(&name);
-    let result = tokio::spawn(check(options.to_url_lossy().to_string())).await;
+    let result = tokio::spawn(test(options.to_url_lossy().to_string())).await;
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .execute(&admin)
         .await
@@ -30,14 +42,145 @@ async fn an_update_lets_requests_pass_and_only_the_command_or_a_server_starts_it
     result.unwrap();
 }
 
-async fn check(url: String) {
-    let pool = PgPool::connect(&url).await.unwrap();
+async fn released_database(url: &str) -> PgPool {
+    let pool = PgPool::connect(url).await.unwrap();
     let mut released: Migrator = sqlx::migrate!("./migrations");
     released
         .migrations
         .to_mut()
         .retain(|m| m.version <= RELEASED);
     released.run(&pool).await.unwrap();
+    pool
+}
+
+async fn history(url: String, allow: bool) {
+    let pool = released_database(&url).await;
+    let mut conn = pool.acquire().await.unwrap();
+    conn.execute(
+        "SET effective_cache_size='8kB';
+         INSERT INTO interactions(tenant_id,id,uid,plane,method,created_at)
+         SELECT 'lake', n::text, 'reader', 'rest', 'GET', now() - interval '1 day'
+           FROM generate_series(1,1000) n",
+    )
+    .await
+    .unwrap();
+    let before = migrate::status(&mut conn).await.unwrap();
+    assert_eq!(before.pending[0], RELEASED + 1);
+    let refuse = async |conn: &mut sqlx::PgConnection| {
+        let Err(KernelError::InvalidInput(reason)) = migrate::run(conn, None, false).await else {
+            panic!("large history was not refused");
+        };
+        assert_eq!(before.refusal.as_ref(), Some(&reason));
+        for text in [
+            "0142",
+            "interactions",
+            "bytes",
+            "interactions_range_key",
+            "prior_end",
+            "migrate --unprepared",
+        ] {
+            assert!(reason.contains(text), "{reason}");
+        }
+        assert_eq!(migrate::status(conn).await.unwrap(), before);
+    };
+    refuse(&mut conn).await;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let startup = format!("{url}{separator}options=-c%20effective_cache_size%3D8kB");
+    let Err(KernelError::InvalidInput(reason)) = PgStore::connect(&startup, "lake").await else {
+        panic!("automatic startup must respect the same refusal");
+    };
+    assert_eq!(before.refusal.as_ref(), Some(&reason));
+    assert_eq!(migrate::status(&mut conn).await.unwrap(), before);
+    if !allow {
+        sqlx::query("CREATE UNIQUE INDEX CONCURRENTLY interactions_range_key ON interactions(tenant_id,id,created_at)")
+            .execute(&mut *conn).await.unwrap();
+        conn.execute(
+            "DO $$ BEGIN EXECUTE format('ALTER TABLE interactions ADD CONSTRAINT prior_end
+             CHECK(created_at < %L::timestamptz)', now() - interval '1 hour'); END $$",
+        )
+        .await
+        .unwrap();
+        refuse(&mut conn).await;
+        conn.execute(
+            "ALTER TABLE interactions DROP CONSTRAINT prior_end;
+             DO $$ BEGIN EXECUTE format('ALTER TABLE interactions ADD CONSTRAINT prior_end
+             CHECK(created_at < %L::timestamptz) NOT VALID', now() + interval '1 day'); END $$",
+        )
+        .await
+        .unwrap();
+        refuse(&mut conn).await;
+        sqlx::query("ALTER TABLE interactions VALIDATE CONSTRAINT prior_end")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        // A concurrent build registers the index before waiting for writers.
+        conn.execute("DROP INDEX interactions_range_key; SET lock_timeout='200ms'")
+            .await
+            .unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE interactions IN ROW EXCLUSIVE MODE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let interrupted = sqlx::query("CREATE UNIQUE INDEX CONCURRENTLY interactions_range_key ON interactions(tenant_id,id,created_at)")
+            .execute(&mut *conn).await.unwrap_err();
+        writer.rollback().await.unwrap();
+        sqlx::query("RESET lock_timeout")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            interrupted.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        let valid: bool = sqlx::query_scalar(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid='interactions_range_key'::regclass",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(!valid);
+        refuse(&mut conn).await;
+        sqlx::query("REINDEX INDEX interactions_range_key")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // A validated bound alone must not let a different index pass.
+        for key in [r#"tenant_id COLLATE "C""#, "tenant_id text_pattern_ops"] {
+            sqlx::query("ALTER INDEX interactions_range_key RENAME TO held_key")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            sqlx::query(&format!(
+                "CREATE UNIQUE INDEX interactions_range_key ON interactions ({key}, id, created_at)"
+            ))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+            refuse(&mut conn).await;
+            conn.execute("DROP INDEX interactions_range_key; ALTER INDEX held_key RENAME TO interactions_range_key").await.unwrap();
+        }
+    }
+    let status = migrate::status(&mut conn).await.unwrap();
+    assert_eq!(status.refusal.is_some(), allow);
+    let table = status
+        .tables
+        .iter()
+        .find(|table| table.migration == 142)
+        .unwrap();
+    assert_eq!(table.prepared, !allow);
+    migrate::run(&mut conn, None, allow).await.unwrap();
+    assert!(migrate::complete(&mut conn).await.unwrap());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM interactions_prior")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1000);
+}
+
+async fn check(url: String) {
+    let pool = released_database(&url).await;
 
     let mut conn = pool.acquire().await.unwrap();
     let before = migrate::status(&mut conn).await.unwrap();

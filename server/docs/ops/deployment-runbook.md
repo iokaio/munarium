@@ -115,15 +115,19 @@ docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
 It needs no other setting, except `MUNARIUM_DATABASE_DIRECT_URL` behind PgBouncer.
 The Helm chart [runs it in every upgrade](../../deploy/helm/munarium/README.md#the-database-in-an-upgrade).
 A Server that finds an older database still updates it at its start, so a small
-installation does not need the command.
+installation does not need the command. If the `interactions` heap exceeds
+PostgreSQL's `effective_cache_size`, [prepare the history](clustering.md#postgresql-interaction-history)
+first. Otherwise both the command and Server startup refuse before applying
+any pending migration when 0142 is pending.
 
 Back up the database before. After the first migration, a Server of the earlier
 release can no longer start on it, and only the backup leads back.
 
 | Argument | Effect |
 |---|---|
-| `--check` | changes nothing and prints JSON: `pending` has the missing migrations, and `tables` the tables that these read as a whole, with their size in bytes. `larger_than_cache` marks a table above `effective_cache_size`, which can take long. `prepared` is true if the long work on it is already done, by `--prepare` or for 0142 [by hand](clustering.md#postgresql-interaction-history) |
+| `--check` | changes nothing and prints JSON: `pending` has the missing migrations, and `tables` the tables that these read as a whole, with their size in bytes. `refusal` gives the reason the upgrade would stop for unprepared history, or `null`. `larger_than_cache` marks a table above `effective_cache_size`, which can take long. `prepared` is true if the long work on it is already done, by `--prepare` or for 0142 [by hand](clustering.md#postgresql-interaction-history) |
 | `--prepare` | does the long work [before the update](#prepare-large-tables) and applies no migration |
+| `--unprepared` | allow the index build and validation under an exclusive lock during a maintenance window. Only the command accepts this option. It cannot be combined with `--check` or `--prepare` |
 | `--lock-wait-ms <n>` | how long a migration waits for a table in use before it is undone and starts again. The default is 2000, or the `lock_timeout` of the role, the database or the connection string. 0 waits without limit. Migration 0142 always uses 2000 |
 
 - While a migration waits for a table, new requests for that table wait behind it.
@@ -137,6 +141,9 @@ release can no longer start on it, and only the backup leads back.
 - Exit status 0 means that the schema is complete, 1 that it is not and 2 that an
   argument or setting is wrong. Migrations that were finished before a failure stay.
   With `--check` or `--prepare`, 0 means that the command succeeded, also if migrations are missing.
+  In the JSON from `--check`, read `refusal` before upgrading. A non-null message says why the next
+  migration run would stop and how to prepare the table. The command checks
+  again under the migration lock because the size or cutoff can change.
 - `artifact-damage`, `console-fleet`, `platform-enroll` and `sign-in-settings` no longer
   update an older database. They stop and name `migrate`.
 

@@ -39,6 +39,9 @@ strategy: {}
 # README. Turn it off for the first installation with Argo CD.
 migrateJob:
   enabled: true
+  # Allow migration 0142 without preparing a large interaction history.
+  # This can block requests for a long time. Use only in a maintenance window.
+  unprepared: false
   # Empty: the resources of the serving pods.
   resources: {}
   nodeSelector: {}

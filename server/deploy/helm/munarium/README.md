@@ -72,6 +72,13 @@ Only then does it replace pods. If the job fails, the pods of the old image stay
 Read why with `kubectl -n munarium logs job/munarium-migrate`, remove the cause and
 upgrade again.
 
+If migration 0142 is pending and `interactions` exceeds `effective_cache_size`,
+[prepare the history](../../../docs/ops/clustering.md#postgresql-interaction-history)
+before upgrading. The job refuses a large unprepared history. To allow
+the blocking work during a maintenance window, set `migrateJob.unprepared=true`
+for that upgrade only. This passes `--unprepared` and can block requests
+for a long time. The default is `false`.
+
 - Helm waits for the job no longer than its `--timeout`, by default 5 minutes. Set a
   longer one for a large database. After a timeout the job goes on, so let it finish
   before you upgrade again: the next upgrade deletes it and starts a new one.
@@ -104,6 +111,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `resources` | `{}` | container resources of the serving pods, rendered verbatim. Without a memory limit Server uses 1 GiB for large requests, with one half of the limit, but at least 1 GiB. The program and its caches come on top, so set a limit of `2Gi` or more |
 | `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
 | `migrateJob.enabled` | `true` | 1.7.0: a job that [updates the database](#the-database-in-an-upgrade) before `helm upgrade` replaces a pod |
+| `migrateJob.unprepared` | `false` | Allow 0142 without preparing a large interaction history. This can block requests for a long time. |
 | `migrateJob.resources` / `migrateJob.nodeSelector` | `{}` | container resources and nodes of that job. Without resources of its own it has those of the serving pods |
 | `startupProbe.periodSeconds` / `startupProbe.failureThreshold` | `5` / `120` | 1.7.0: how long a pod may start before Kubernetes starts it again: the product of both, in seconds |
 | `podDisruptionBudget.*` | disabled | zone mode always enables this budget. Set one limit for voluntary disruptions, `maxUnavailable` (`1`) or `minAvailable` |

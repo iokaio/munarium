@@ -116,6 +116,14 @@ const FORMER: [(i64, &str); 10] = [
     ),
 ];
 
+/// An existing table that lacks its online preparation.
+pub struct Unprepared {
+    pub version: i64,
+    pub table: &'static str,
+    pub bytes: i64,
+    pub preparation: &'static str,
+}
+
 /// A table that a pending migration reads as a whole.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Table {
@@ -135,6 +143,8 @@ pub struct Status {
     /// Migrations that it lacks, oldest first.
     pub pending: Vec<i64>,
     pub tables: Vec<Table>,
+    /// Why a migration without explicit consent would stop before it starts.
+    pub refusal: Option<String>,
 }
 
 impl Status {
@@ -148,7 +158,7 @@ fn migrate_err(error: MigrateError) -> KernelError {
     KernelError::Storage(error.to_string())
 }
 
-/// What is left to do. Changes nothing, and refuses what [`run`] refuses.
+/// Report the migration history and any refusal without changing the database.
 pub async fn status(conn: &mut PgConnection) -> Result<Status> {
     let exists: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
         .fetch_one(&mut *conn)
@@ -175,12 +185,38 @@ pub async fn status(conn: &mut PgConnection) -> Result<Status> {
         .map(|m| m.version)
         .filter(|version| applied.iter().all(|row| row.version != *version))
         .collect();
+    let mut refusal = None;
     let mut tables = Vec::new();
     for (migration, names) in GROWING {
         if !pending.contains(&migration) {
             continue;
         }
-        let prepared = prepare::done(conn, migration).await?;
+        let prepared = if migration == 142 {
+            match crate::interaction_preflight::unprepared(conn)
+                .await
+                .map_err(storage_err)?
+            {
+                Some(item) => {
+                    let cache: i64 = sqlx::query_scalar(
+                        "SELECT pg_size_bytes(current_setting('effective_cache_size'))",
+                    )
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(storage_err)?;
+                    if item.bytes > cache {
+                        refusal = Some(format!(
+                            "migration {:04} would lock {} ({} bytes, effective_cache_size {} bytes). {} \
+                             To allow the blocking upgrade, run munarium-server migrate --unprepared.",
+                            item.version, item.table, item.bytes, cache, item.preparation
+                        ));
+                    }
+                    false
+                }
+                None => prepare::done(conn, migration).await?,
+            }
+        } else {
+            prepare::done(conn, migration).await?
+        };
         for table in names {
             let (bytes, larger_than_cache) = size(conn, table).await.map_err(storage_err)?;
             tables.push(Table {
@@ -196,6 +232,7 @@ pub async fn status(conn: &mut PgConnection) -> Result<Status> {
         applied: applied.len(),
         pending,
         tables,
+        refusal,
     })
 }
 
@@ -264,10 +301,17 @@ pub async fn complete(conn: &mut PgConnection) -> Result<bool> {
 /// Applies what is pending and returns what it found at the start.
 /// `lock_wait` overrides every other limit for one wait; zero is no limit.
 ///
+/// Only the operator command can set `allow_unprepared` to accept the
+/// time under lock for a large interaction history without preparation.
+///
 /// Waiting for the other process and a long migration may take any time. Only
 /// a client that vanishes between two migrations loses the lock.
-pub async fn run(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<Status> {
-    let result = run_locked(conn, lock_wait).await;
+pub async fn run(
+    conn: &mut PgConnection,
+    lock_wait: Option<Duration>,
+    allow_unprepared: bool,
+) -> Result<Status> {
+    let result = run_locked(conn, lock_wait, allow_unprepared).await;
     let reset = conn
         .execute("RESET idle_session_timeout; RESET lock_timeout")
         .await;
@@ -276,7 +320,11 @@ pub async fn run(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result
     Ok(status)
 }
 
-async fn run_locked(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<Status> {
+async fn run_locked(
+    conn: &mut PgConnection,
+    lock_wait: Option<Duration>,
+    allow_unprepared: bool,
+) -> Result<Status> {
     session::check_version(conn).await.map_err(storage_err)?;
     session::limit_idle_session(conn, session::IDLE_TRANSACTION)
         .await
@@ -286,7 +334,7 @@ async fn run_locked(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Res
         .await
         .map_err(storage_err)?;
     lock(conn).await.map_err(migrate_err)?;
-    let result = apply_pending(conn, lock_wait).await;
+    let result = apply_pending(conn, lock_wait, allow_unprepared).await;
     let unlocked = conn.unlock().await.map_err(migrate_err);
     let status = result?;
     unlocked?;
@@ -307,7 +355,11 @@ async fn lock(conn: &mut PgConnection) -> std::result::Result<(), MigrateError> 
     }
 }
 
-async fn apply_pending(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<Status> {
+async fn apply_pending(
+    conn: &mut PgConnection,
+    lock_wait: Option<Duration>,
+    allow_unprepared: bool,
+) -> Result<Status> {
     conn.execute("RESET lock_timeout")
         .await
         .map_err(storage_err)?;
@@ -316,6 +368,11 @@ async fn apply_pending(conn: &mut PgConnection, lock_wait: Option<Duration>) -> 
     let status = status(conn).await?;
     if status.pending.is_empty() {
         return Ok(status);
+    }
+    // The lock protects the same check reported by --check. Refuse
+    // before even the first pending migration changes a 1.6 database.
+    if let Some(reason) = status.refusal.as_ref().filter(|_| !allow_unprepared) {
+        return Err(KernelError::InvalidInput(reason.clone()));
     }
     prepare::exclude(conn).await?;
     let result = update(conn, lock_wait, &status).await;

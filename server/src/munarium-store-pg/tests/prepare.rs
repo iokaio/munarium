@@ -240,7 +240,7 @@ async fn update(options: PgConnectOptions, way: Way, filled: bool) -> (Vec<Strin
             reader.rollback().await.unwrap();
         });
     }
-    migrate::run(&mut conn, None).await.unwrap();
+    migrate::run(&mut conn, None, false).await.unwrap();
     assert!(migrate::complete(&mut conn).await.unwrap());
     let schema = sqlx::query_scalar(SCHEMA).fetch_all(&pool).await.unwrap();
     let rows = sqlx::query_scalar(
@@ -257,7 +257,10 @@ async fn update(options: PgConnectOptions, way: Way, filled: bool) -> (Vec<Strin
     conn.execute("UPDATE _sqlx_migrations SET checksum = '\\x00' WHERE version = 104")
         .await
         .unwrap();
-    let refusal = migrate::run(&mut conn, None).await.unwrap_err().to_string();
+    let refusal = migrate::run(&mut conn, None, false)
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(refusal.contains("104"), "{refusal}");
     (schema, rows)
 }

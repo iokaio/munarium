@@ -104,6 +104,7 @@ pub mod inference;
 pub mod installation;
 pub mod interaction_archive;
 pub mod interaction_bodies;
+mod interaction_preflight;
 pub mod interactions;
 pub mod job_failure;
 pub mod jobs;
@@ -225,7 +226,7 @@ fn pg_pin(pin: Option<Seq>) -> Option<i64> {
 
 async fn migrate_pool(pool: &PgPool) -> Result<()> {
     let mut conn = pool.acquire().await.map_err(storage_err)?;
-    migrate::run(&mut conn, None).await?;
+    migrate::run(&mut conn, None, false).await?;
     Ok(())
 }
 

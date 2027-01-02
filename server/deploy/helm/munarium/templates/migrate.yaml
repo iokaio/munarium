@@ -30,7 +30,11 @@ spec:
       containers:
         - name: munarium-migrate
           image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"
-          args: [migrate]
+          args:
+            - migrate
+          {{- if eq (dig "unprepared" false (.Values.migrateJob | default dict)) true }}
+            - --unprepared
+          {{- end }}
           {{- with (.Values.migrateJob | default dict).resources | default .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

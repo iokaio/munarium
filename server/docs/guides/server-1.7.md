@@ -107,6 +107,10 @@ apply to turns stored before the upgrade.
 with `munarium-server migrate` or the job of the Helm chart. With `--check` it shows
 which large tables the migrations read, before anything changes, and with `--prepare`
 it does most of the long work [beside the running Servers](../ops/deployment-runbook.md#prepare-large-tables).
+If `interactions` is larger than `effective_cache_size` and 0142 is pending,
+[prepare its index and cutoff](../ops/clustering.md#postgresql-interaction-history)
+first. Otherwise the upgrade stops before the first change. Only use
+`migrate --unprepared` when the maintenance window allows the blocking work.
 
 Two migrations held locks for seconds in a local PostgreSQL 16.15 upgrade
 from migration 0103 through 0120. These measurements describe one run
