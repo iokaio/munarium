@@ -128,7 +128,7 @@ raising `builder.replicas`; drain one by lowering it. See the
 servers on 18082/18083 against the compose postgres with a fresh shared
 tenant and `MUNARIUM_REGISTRY_TTL_SECS=1`, and runs
 `mmp-conformance --cluster … --peer …`: shape convergence, provider-update
-convergence (budget window preserved for unchanged configs), cross-instance
+convergence (one request count for both servers, which a changed limit keeps), cross-instance
 idempotency (replay + mismatch), interleaved seq allocation with a stale
 `expected_head` 409, and the concurrent-approval single-executor lock.
 

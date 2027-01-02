@@ -162,26 +162,29 @@ fn provider_yaml(rpm: u32) -> String {
     )
 }
 
-/// Scenario 2 — Provider config UPDATED on A converges on B: the update drops rpm to
-/// 1, so B's SECOND completion attempt must be rate-limited — possible only
-/// if B rebuilt its entry from the shared table (the yaml-hash reload).
-/// Keyless by design: attempt #1 consumes the budget then fails
-/// provider-error (the credential env var is deliberately unset); #2 hits
-/// the budget check first.
+/// Scenario 2 — Provider config UPDATED on A converges on B, and both count one
+/// limit. The update drops rpm to 1 while the call that B made under the
+/// generous limit is still in the minute's count, so B is rate-limited at once,
+/// which is possible only if B rebuilt its entry from the shared table (the
+/// yaml-hash reload). A is rate-limited too: the count is not one per instance.
+/// Raising the limit again lets B through, so the refusal came from the limit.
+/// Keyless by design: a call that the limit admits fails provider-error (the
+/// credential env var is deliberately unset).
 async fn provider_update_converges(env: &ClusterEnv) -> R {
+    let complete = |base| {
+        env.post_json(
+            base,
+            "/v1/providers/cl-prov/complete",
+            None,
+            json!({ "prompt": "x", "max_tokens": 8 }),
+        )
+    };
     let (status, body) = env
         .post_yaml(&env.a, "/v1/providers", &provider_yaml(1000))
         .await?;
     expect!(status == 200, "apply provider on A: {status} {body}");
     // B loads the generous config (first touch).
-    let (status, _) = env
-        .post_json(
-            &env.b,
-            "/v1/providers/cl-prov/complete",
-            None,
-            json!({ "prompt": "x", "max_tokens": 8 }),
-        )
-        .await?;
+    let (status, _) = complete(&env.b).await?;
     expect!(
         status == 502,
         "B attempt under generous budget must fail on the missing credential (502), got {status}"
@@ -192,30 +195,26 @@ async fn provider_update_converges(env: &ClusterEnv) -> R {
         .await?;
     expect!(status == 200, "update provider on A: {status} {body}");
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-    let (status, _) = env
-        .post_json(
-            &env.b,
-            "/v1/providers/cl-prov/complete",
-            None,
-            json!({ "prompt": "x", "max_tokens": 8 }),
-        )
-        .await?;
-    expect!(
-        status == 502,
-        "B first post-update attempt consumes the rebuilt rpm=1 budget (502), got {status}"
-    );
-    let (status, body) = env
-        .post_json(
-            &env.b,
-            "/v1/providers/cl-prov/complete",
-            None,
-            json!({ "prompt": "x", "max_tokens": 8 }),
-        )
-        .await?;
+    let (status, body) = complete(&env.b).await?;
     expect!(
         status == 429,
-        "B second attempt must hit the UPDATED rpm=1 budget (429 rate-limited) — a stale \
+        "B must hit the UPDATED rpm=1 budget (429 rate-limited) — a stale \
          registry would 502 again: {status} {body}"
+    );
+    let (status, body) = complete(&env.a).await?;
+    expect!(
+        status == 429,
+        "A must be rate-limited by the count that it shares with B (429): {status} {body}"
+    );
+    let (status, body) = env
+        .post_yaml(&env.a, "/v1/providers", &provider_yaml(1000))
+        .await?;
+    expect!(status == 200, "raise the limit again on A: {status} {body}");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let (status, body) = complete(&env.b).await?;
+    expect!(
+        status == 502,
+        "B must pass the raised limit and fail on the missing credential (502): {status} {body}"
     );
     Ok(())
 }
