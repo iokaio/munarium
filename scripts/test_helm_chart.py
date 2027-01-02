@@ -211,22 +211,23 @@ class DatabaseAddressTests(unittest.TestCase):
     def test_a_pooler_takes_the_requests_and_the_cluster_keeps_the_migrations(self):
         cluster = "secretKeyRef: { name: munarium-cell-a-app, key: uri }"
 
-        def addresses(*args: str) -> dict[str, dict[str, str]]:
-            """For each Server group and the migrate job, its database settings and their Secrets."""
+        def addresses(*args: str) -> list[tuple[str, dict[str, str]]]:
+            """For each Server group and the migrate job, its name, database settings and their Secrets."""
             docs = [d for d in documents("--set", "builder.enabled=true", *args)
                     if "name: MUNARIUM_DATABASE_URL" in d]
             pair = re.compile(r"- name: (MUNARIUM_(?:DATABASE_\w+|REPLICA_URL))\n\s+valueFrom:\n\s+(.*\})")
-            return {re.search(r"^  name: (.+)$", d, re.MULTILINE)[1]: dict(pair.findall(d)) for d in docs}
+            found = [(re.search(r"^  name: (.+)$", d, re.MULTILINE)[1], dict(pair.findall(d))) for d in docs]
+            return sorted(found, key=lambda one: one[0])
 
         names = ["munarium-builder", "munarium-migrate", "munarium-server"]
 
         for plain in ([], ["--set", "database=null"]):
-            self.assertEqual(addresses(*plain), dict.fromkeys(names, {"MUNARIUM_DATABASE_URL": cluster}))
+            self.assertEqual(addresses(*plain), [(name, {"MUNARIUM_DATABASE_URL": cluster}) for name in names])
         pooled = addresses("--set", "database.poolerSecretName=bouncer,database.poolerSecretKey=url")
-        self.assertEqual(pooled, dict.fromkeys(names, {
+        self.assertEqual(pooled, [(name, {
             "MUNARIUM_DATABASE_URL": 'secretKeyRef: { name: "bouncer", key: "url" }',
             "MUNARIUM_DATABASE_DIRECT_URL": cluster,
-        }))
+        }) for name in names])
 
     def test_only_the_api_group_gets_the_standby_settings(self):
         for pooler in ("", "bouncer"):
