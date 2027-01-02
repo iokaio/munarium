@@ -154,6 +154,12 @@ you go back to a Server that knows only the older form, it generates once more
 for each collection between these two sizes. For a larger one it fails before it calls
 the model, and the saved terms stay.
 
+The look has a cost. For a collection with generated terms, Server reads the identity
+and hash of every bound file again at most once every ten minutes, even if nothing has
+changed. In one test with two million files on an otherwise idle PostgreSQL 16 the newer
+form took between 1.2 and 3.3 seconds, and the older one 7.5 seconds. The time grows with
+the number of files. With `auto_generate:false` Server does not read them for this purpose.
+
 ### Edit groups in parts
 
 A request still has the ordinary 2 MiB body limit. To change a larger document,
