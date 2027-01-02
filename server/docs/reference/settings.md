@@ -130,6 +130,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_IDENTITY_RETENTION_DAYS` | unsigned integer | unset | no | yes | Days that Server keeps expired access tokens, receipts of application operations and the application audit history. Unset keeps them indefinitely. |
 | `MUNARIUM_REGISTRY_TTL_SECS` | seconds | 15 | no | yes | Refresh interval for shared registries. Zero loads them once. |
 | `MUNARIUM_SESSION_IDLE_TTL_SECS` | seconds | 0 | no | yes | Idle expiration for question sessions. Zero disables idle expiration. |
+| `MUNARIUM_SESSION_RETENTION_DAYS` | unsigned integer | unset | no | yes | Days that Server keeps the turns of a session after its last turn. It also expires sessions that are idle for this time. Turns are removed in whole ranges, when no session in the range is open, newer or on hold. Unset keeps them indefinitely. |
 | `MUNARIUM_SESSION_TURN_RANGE` | choice | month | no | yes | Time that one range of the table of session turns covers: day, week or month. A change applies to ranges made later. Each range makes reads of many sessions a little slower, so choose a shorter time only if a month of turns is too large. |
 | `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` | seconds | 0 | no | yes | Interval between expired-evidence cleanup runs. Zero disables periodic cleanup. |
 

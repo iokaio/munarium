@@ -1169,6 +1169,7 @@ public final class OpenApiModels {
             @JsonProperty("layers") List<EvidenceLayerStatsDto> layers,
             @JsonProperty("legacy_turns") Long legacyTurns,
             @JsonProperty("next_cursor") String nextCursor,
+            @JsonProperty("turns_complete_from") String turnsCompleteFrom,
             @JsonProperty("window") String window) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -2656,6 +2657,27 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SessionHoldList(
+            @JsonProperty("holds") List<SessionHoldRecord> holds,
+            @JsonProperty("next") String next) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SessionHoldRecord(
+            @JsonProperty("end_reason") String endReason,
+            @JsonProperty("ended_at") String endedAt,
+            @JsonProperty("ended_by") String endedBy,
+            @JsonProperty("reason") String reason,
+            @JsonProperty("session_id") String sessionId,
+            @JsonProperty("set_at") String setAt,
+            @JsonProperty("set_by") String setBy) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SessionHoldRequest(
+            @JsonProperty("action") String action,
+            @JsonProperty("reason") String reason,
+            @JsonProperty("session_id") String sessionId) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record SessionResponse(
             @JsonProperty("access_level") Integer accessLevel,
             @JsonProperty("compartments") List<String> compartments,
@@ -3049,7 +3071,8 @@ public final class OpenApiModels {
             @JsonProperty("group_by") String groupBy,
             @JsonProperty("next_cursor") String nextCursor,
             @JsonProperty("rows") List<UsageRow> rows,
-            @JsonProperty("to") String to) {}
+            @JsonProperty("to") String to,
+            @JsonProperty("turns_complete_from") String turnsCompleteFrom) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record UsageRow(

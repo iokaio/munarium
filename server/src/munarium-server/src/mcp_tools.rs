@@ -2790,6 +2790,9 @@ pub(crate) async fn session_projection(
         .take(limit as usize)
         .map(crate::sessions_api::turn_dto)
         .collect();
+    if selected.is_empty() {
+        munarium_store_pg::session_removal::refuse_removed(pool, &access.tenant_id, id).await?;
+    }
     if exact && selected.is_empty() {
         return Err(KernelError::NotFound {
             kind: "turn",

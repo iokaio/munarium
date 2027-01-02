@@ -8,6 +8,9 @@ Management-only `GET/POST /v1/source-retention` lists durable source policy or
 applies denial, holds and optional PostgreSQL original-byte cleanup. See
 [source retention](../ops/source-retention.md) for exact scope and restore duties.
 
+Management-only `GET/POST /v1/session-holds` lists, sets and ends holds that keep the turns
+of a session beyond the [session retention](../guides/server-1.7.md#remove-old-turns).
+
 PostgreSQL management callers can inspect or activate tenant-scoped guarded
 command recovery at `GET/POST /v1/command-recovery`, and inspect claim metadata
 at `GET /v1/command-recovery/receipt?key=...`. See the

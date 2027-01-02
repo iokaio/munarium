@@ -295,6 +295,10 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ApproveStepAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ApproveStep", "POST", "/v1/runs/{run_id}/steps/{ordinal}/approve", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/search</summary>
     public Task<ApiResponse> HybridSearchAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("HybridSearch", "POST", "/v1/search", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/session-holds</summary>
+    public Task<ApiResponse> ListSessionHoldsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListSessionHolds", "GET", "/v1/session-holds", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/session-holds</summary>
+    public Task<ApiResponse> ChangeSessionHoldAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ChangeSessionHold", "POST", "/v1/session-holds", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/sessions/{id}</summary>
     public Task<ApiResponse> GetSessionAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetSession", "GET", "/v1/sessions/{id}", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/sessions/{id}/close</summary>

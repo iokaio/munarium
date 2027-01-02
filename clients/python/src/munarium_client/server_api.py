@@ -1906,6 +1906,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_session_holds(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/session-holds"""
+        return self._call(
+            "ListSessionHolds",
+            "GET",
+            "/v1/session-holds",
+            "application/json",
+            request,
+        )
+
+    def change_session_hold(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/session-holds"""
+        return self._call(
+            "ChangeSessionHold",
+            "POST",
+            "/v1/session-holds",
+            "application/json",
+            request,
+        )
+
     def get_session(
         self,
         request: ApiRequest | None = None,
@@ -4206,6 +4232,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "HybridSearch",
             "POST",
             "/v1/search",
+            "application/json",
+            request,
+        )
+
+    async def list_session_holds(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/session-holds"""
+        return await self._call(
+            "ListSessionHolds",
+            "GET",
+            "/v1/session-holds",
+            "application/json",
+            request,
+        )
+
+    async def change_session_hold(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/session-holds"""
+        return await self._call(
+            "ChangeSessionHold",
+            "POST",
+            "/v1/session-holds",
             "application/json",
             request,
         )

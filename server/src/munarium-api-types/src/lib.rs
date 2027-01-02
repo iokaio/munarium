@@ -1526,6 +1526,10 @@ pub struct UsageRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UsageResponse {
+    /// The report begins before this time, and earlier turns can be missing:
+    /// the session retention has removed some. Absent if all turns are there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns_complete_from: Option<String>,
     /// Continue with cursor and the same filters. Absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
@@ -1776,6 +1780,10 @@ pub struct EvidenceLayerStatsDto {
 /// returns 200.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EvidenceReportResponse {
+    /// The report begins before this time, and earlier turns can be missing:
+    /// the session retention has removed some. Absent if all turns are there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns_complete_from: Option<String>,
     /// Continue with cursor and the same filters. Absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
@@ -2802,6 +2810,37 @@ pub struct SourceRetentionRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SourceRetentionList {
     pub records: Vec<SourceRetentionRecord>,
+    pub next: Option<String>,
+}
+
+/// Keeps the turns of a session beyond the retention, or ends that.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionHoldRequest {
+    pub session_id: String,
+    /// set | end
+    pub action: String,
+    /// Recorded with the hold.
+    pub reason: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionHoldRecord {
+    pub session_id: String,
+    pub reason: String,
+    pub set_by: String,
+    pub set_at: String,
+    /// This and the next two are absent while the hold is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionHoldList {
+    pub holds: Vec<SessionHoldRecord>,
+    /// The value of `after` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
 }
 

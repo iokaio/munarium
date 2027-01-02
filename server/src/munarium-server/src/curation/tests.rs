@@ -942,6 +942,49 @@ async fn review_occurrences(url: Option<String>) {
     }
 }
 
+/// In an own database: a removed range is for all tenants.
+#[tokio::test]
+async fn a_flag_stays_in_both_lists_when_its_turn_is_removed() {
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let f = Fixture::new(Some(url), 20).await;
+    let (status, stored) = f.post(FLAGS, "one", flag()).await;
+    assert_eq!(status, 200, "{stored}");
+    let pool = f.state.pg_pool().unwrap();
+    let lists = async || {
+        let flags = f.list(FLAGS, "writer", "pat").await["records"].clone();
+        let queue = f
+            .list(&format!("{QUEUE}?kind=flag"), "manager", "lee")
+            .await;
+        let count = |list: &Value| list.as_array().unwrap().len();
+        (count(&flags), count(&queue["items"]))
+    };
+    assert_eq!(lists().await, (1, 1));
+    sqlx::raw_sql(
+        "DELETE FROM session_turns;
+         UPDATE sessions SET state = 'closed', last_turn_at = now();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    // Gone for another reason.
+    assert_eq!(lists().await, (0, 0));
+    sqlx::query(
+        "INSERT INTO session_range_removals (range_name, from_id, to_id, kept_days, removed_at)
+         VALUES ('first', '', 't', 1, now())",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(lists().await, (1, 1));
+    sqlx::query("UPDATE sessions SET state = 'expired'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(lists().await.1, 0);
+}
+
 #[tokio::test]
 async fn review_occurrences_memory() {
     review_occurrences(None).await;

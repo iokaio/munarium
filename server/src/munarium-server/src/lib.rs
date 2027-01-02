@@ -171,6 +171,7 @@ mod scale_diagnostics;
 mod search_servers;
 mod search_v12;
 mod service;
+mod session_holds_api;
 mod session_ranges;
 mod sessions_api;
 mod settings;
@@ -696,9 +697,11 @@ impl Listeners {
                     .start(check_claim_values(pool.clone(), direct.clone(), indexes));
                 session_ranges::before_serving(pool, direct.as_ref()).await;
                 let width = settings::values::SESSION_TURN_RANGE.read()?;
+                let days = cleanup::retention_days(settings::SESSION_RETENTION_DAYS)
+                    .map_err(|e| e.to_string())?;
                 state
                     .workers
-                    .start(session_ranges::keep(pool.clone(), direct, width));
+                    .start(session_ranges::keep(pool.clone(), direct, width, days));
             }
             if let Some(export) = export {
                 export.start(state)?;

@@ -1170,6 +1170,22 @@
       "streaming": false
     },
     {
+      "name": "list_session_holds",
+      "rpc": "ListSessionHolds",
+      "method": "GET",
+      "path": "/v1/session-holds",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "change_session_hold",
+      "rpc": "ChangeSessionHold",
+      "method": "POST",
+      "path": "/v1/session-holds",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "get_session",
       "rpc": "GetSession",
       "method": "GET",

@@ -352,6 +352,14 @@ impl Store<'_> {
                                 &r.author,
                             )
                             .await?
+                                // Feedback outlives a turn that the retention has removed.
+                                || munarium_store_pg::session_removal::removed(
+                                    &mut **tx,
+                                    tenant,
+                                    &turn.session_id,
+                                )
+                                .await?
+                                .is_some()
                         }
                     };
                     if !present {

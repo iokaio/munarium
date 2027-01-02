@@ -73,10 +73,16 @@ WITH eligible AS MATERIALIZED (
      WHERE (r.kind='vocabulary' AND EXISTS(SELECT FROM eligible WHERE id=r.collection_id))
         OR (r.kind='query' AND searched.allowed
             AND ($5::text[] IS NULL OR split_part(r.answer->>'runbook_ref','@',1)=ANY($5))
-            AND EXISTS(SELECT FROM session_turns t JOIN sessions s
-                       ON (s.tenant_id,s.id,s.uid)=(t.tenant_id,t.session_id,t.uid)
-                     WHERE t.tenant_id=$1 AND t.session_id=r.session_id AND t.ordinal=r.ordinal
-                       AND t.uid=r.author AND s.state<>'expired'
+            AND EXISTS(SELECT FROM sessions s
+                     WHERE s.tenant_id=$1 AND s.id=r.session_id AND s.uid=r.author
+                       AND (EXISTS(SELECT FROM session_turns t
+                              WHERE t.tenant_id=$1 AND t.session_id=r.session_id
+                                AND t.ordinal=r.ordinal AND t.uid=r.author)
+                         -- A flag outlives a turn that the retention has removed.
+                         OR (s.last_turn_at IS NOT NULL AND EXISTS(
+                            SELECT FROM session_range_removals m
+                             WHERE m.removed_at IS NOT NULL AND s.id>=m.from_id AND s.id<m.to_id)))
+                       AND s.state<>'expired'
                        AND (s.state<>'open' OR $15::float8=0 OR
                             COALESCE(s.last_turn_at,s.created_at)>=now()-make_interval(secs=>$15)))
             AND NOT EXISTS(

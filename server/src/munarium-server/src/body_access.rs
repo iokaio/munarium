@@ -191,6 +191,8 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("GET", "/v1/reports/sessions")
         | ("GET", "/v1/reports/timeseries")
         | ("GET", "/v1/reports/usage")
+        | ("GET", "/v1/session-holds")
+        | ("POST", "/v1/session-holds")
         | ("GET", "/v1/source-retention")
         | ("POST", "/v1/source-retention") => Management,
         ("GET", "/v1/certified-answers")

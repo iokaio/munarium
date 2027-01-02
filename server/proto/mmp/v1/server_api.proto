@@ -317,6 +317,10 @@ service ServerApiService {
   rpc ApproveStep(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/search
   rpc HybridSearch(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/session-holds
+  rpc ListSessionHolds(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/session-holds
+  rpc ChangeSessionHold(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/sessions/{id}
   rpc GetSession(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/sessions/{id}/close

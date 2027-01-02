@@ -241,22 +241,22 @@
       },
       "logical_removal": {
         "read": "Closed/expired sessions reject turns; expiry and runbook removal retain historical sessions/turns. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
-        "cleanup": "Idle janitor changes state only.",
-        "holds": "No new hold mechanism.",
+        "cleanup": "Idle expiry changes state only. With MUNARIUM_SESSION_RETENTION_DAYS it also ends sessions that are idle for this time.",
+        "holds": "A session hold keeps turns, not the state of a session.",
         "restore": "Replay independently exported source-retention holds and denials before serving restored state. An incomplete journal cannot establish the contract; this does not erase retained derived copies.",
         "coverage": "Session/platform tests cover unavailable sessions, not erasure."
       },
       "physical_erasure": {
-        "read": "No general source erasure API or deadline.",
-        "cleanup": "Future erasure must cover this surface and all derived copies.",
-        "holds": "Requires shared-owner/reference and applicable hold review.",
-        "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
-        "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
+        "read": "After the optional session retention, reading a session with removed turns is refused as session-turns-removed. No general source erasure API or deadline.",
+        "cleanup": "With MUNARIUM_SESSION_RETENTION_DAYS, Server drops whole ranges of session_turns. Sessions, audit records, feedback and exported copies stay.",
+        "holds": "An active session hold keeps the whole range of its session.",
+        "restore": "A restore brings removed turns back and loses later holds. Set the holds again before the retention.",
+        "coverage": "session_removal tests cover holds, concurrent writes and a stopped removal. Gap: no all-copy erasure or backup-restore closure fixture."
       },
       "protected_retention": {
         "read": "Retained for provenance/operations under current endpoint authority; not a general regulatory retention API.",
-        "cleanup": "No universal retention duration/expiry.",
-        "holds": "Evidence holds are separate; other surfaces have no general legal-hold API.",
+        "cleanup": "MUNARIUM_SESSION_RETENTION_DAYS sets the duration for turns. Unset keeps them indefinitely.",
+        "holds": "Session holds keep turns beyond the retention. Evidence holds are separate.",
         "restore": "Preserve identities/provenance; reconcile external bytes separately.",
         "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
       }
@@ -4928,6 +4928,43 @@
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0162_cleanup_turns.sql"
+      ]
+    },
+    "session_holds": {
+      "columns": {
+        "tenant_id": "text",
+        "hold_id": "uuid",
+        "session_id": "text",
+        "reason": "text",
+        "set_by": "text",
+        "set_at": "timestamptz",
+        "end_reason": "text",
+        "ended_by": "text",
+        "ended_at": "timestamptz"
+      },
+      "content": "Holds that keep the turns of a session beyond the session retention, with the reasons and the users who set and ended them. Ended holds stay.",
+      "json_content": {},
+      "owner": "Tenant management-token holders set and end holds; the database operator controls retained copies.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0169_session_holds.sql"
+      ]
+    },
+    "session_range_removals": {
+      "columns": {
+        "range_name": "text",
+        "from_id": "text",
+        "to_id": "text",
+        "ready_since": "timestamptz",
+        "kept_days": "integer",
+        "removed_at": "timestamptz"
+      },
+      "content": "Ranges of session turns that the session retention has removed or is about to remove, with their times. Bounds are session IDs.",
+      "json_content": {},
+      "owner": "Database operator.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0169_session_holds.sql"
       ]
     },
     "original_write_gate": {

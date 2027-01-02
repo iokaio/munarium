@@ -986,6 +986,7 @@ class EvidenceReportResponse(_Model):
     layers: list[EvidenceLayerStatsDto]
     legacy_turns: int
     next_cursor: str | None = None
+    turns_complete_from: str | None = None
     window: str
 
 
@@ -2200,6 +2201,27 @@ class ServedModel(_Model):
     stage: str | None = None
 
 
+class SessionHoldList(_Model):
+    holds: list[SessionHoldRecord]
+    next: str | None = None
+
+
+class SessionHoldRecord(_Model):
+    end_reason: str | None = None
+    ended_at: str | None = None
+    ended_by: str | None = None
+    reason: str
+    session_id: str
+    set_at: str
+    set_by: str
+
+
+class SessionHoldRequest(_Model):
+    action: str
+    reason: str
+    session_id: str
+
+
 class SessionResponse(_Model):
     access_level: int
     compartments: list[str]
@@ -2522,6 +2544,7 @@ class UsageResponse(_Model):
     next_cursor: str | None = None
     rows: list[UsageRow]
     to: str | None = None
+    turns_complete_from: str | None = None
 
 
 class UsageRow(_Model):

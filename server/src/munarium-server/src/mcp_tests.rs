@@ -2773,6 +2773,7 @@ fn the_compiled_table_is_closed() {
             "/v1/reports",
             "/admin",
             "/v1/command-recovery",
+            "/v1/session-holds",
             "/v1/source-retention",
             "/v1/platform",
             "/v1/retrieval-rollout",
@@ -10793,6 +10794,35 @@ async fn set_policy_rechecks_old_cursors_receipts_and_sessions() {
     );
     let result = tool(&r, &tok, "get_session", json!({"session_id":session})).await;
     assert_eq!(problem_slug(&result), "forbidden");
+    // The same after the retention has removed the turn that decided this.
+    let pool = f.a.pg_pool().unwrap();
+    for statement in [
+        "DELETE FROM session_turns WHERE session_id = $1",
+        "UPDATE sessions SET state = 'closed', last_turn_at = now() WHERE id = $1",
+        "INSERT INTO session_range_removals (range_name, from_id, to_id, kept_days, removed_at)
+         VALUES ($1, $1, $1 || '!', 9999, now())",
+    ] {
+        sqlx::query(statement)
+            .bind(&session)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    for (router, problem) in [(&r, "forbidden"), (&f.ra, "session-turns-removed")] {
+        for ordinal in [json!(null), json!(1)] {
+            let mut args = json!({"session_id": session});
+            if ordinal.is_u64() {
+                args["ordinal"] = ordinal;
+            }
+            let result = tool(router, &tok, "get_session", args).await;
+            assert_eq!(problem_slug(&result), problem, "{result}");
+        }
+    }
+    sqlx::query("DELETE FROM session_range_removals WHERE range_name = $1")
+        .bind(&session)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

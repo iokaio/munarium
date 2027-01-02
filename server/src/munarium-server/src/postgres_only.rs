@@ -233,6 +233,12 @@ const FEATURES: &[&Feature] = &[
         ],
     ),
     &refused(
+        "session_holds",
+        "Holds on the turns of sessions.",
+        ENDPOINT,
+        &["GET /v1/session-holds", "POST /v1/session-holds"],
+    ),
+    &refused(
         "source_retention",
         "Retention and removal of sources.",
         ENDPOINT,

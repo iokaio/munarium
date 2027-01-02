@@ -1523,6 +1523,8 @@ pub struct EvidenceReportResponse {
     pub legacy_turns: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns_complete_from: Option<String>,
     pub window: String,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
@@ -3434,6 +3436,40 @@ pub struct ServedModel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHoldList {
+    pub holds: Vec<SessionHoldRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHoldRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<String>,
+    pub reason: String,
+    pub session_id: String,
+    pub set_at: String,
+    pub set_by: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHoldRequest {
+    pub action: String,
+    pub reason: String,
+    pub session_id: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionResponse {
     pub access_level: i32,
     pub compartments: Vec<String>,
@@ -3951,6 +3987,8 @@ pub struct UsageResponse {
     pub rows: Vec<UsageRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns_complete_from: Option<String>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

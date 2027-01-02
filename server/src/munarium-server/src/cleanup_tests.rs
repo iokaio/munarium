@@ -60,6 +60,14 @@ fn identity_records_stay_unless_the_deployer_names_a_time() {
     }
 }
 
+#[test]
+fn a_retention_ends_idle_sessions() {
+    assert_eq!(idle(0, None), 0);
+    assert_eq!(idle(0, Some(2)), 2 * DAY);
+    assert_eq!(idle(3600, Some(2)), 3600);
+    assert_eq!(idle(3 * DAY, Some(2)), 2 * DAY);
+}
+
 /// The longest times still give a date that the database accepts.
 #[tokio::test]
 async fn the_longest_times_are_valid_dates() {

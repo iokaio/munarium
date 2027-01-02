@@ -109,6 +109,7 @@ With PostgreSQL, every entry reports `stored`. Without it:
 | `retrieval` | `refused` | Collections, sources, indexes, search and answers from them. |
 | `original_documents` | `refused` | Reading the original file of a source. |
 | `ingest` | `refused` | Uploads of documents, single, in batches and in bulk. |
+| `session_holds` | `refused` | Holds on the turns of sessions. |
 | `source_retention` | `refused` | Retention and removal of sources. |
 | `vocabulary_settings` | `refused` | Vocabulary settings of a tenant. |
 | `certified_answers` | `refused` | Certified answers. |

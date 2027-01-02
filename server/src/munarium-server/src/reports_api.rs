@@ -173,6 +173,18 @@ async fn usage_page(
     Ok((rows, next))
 }
 
+/// The time from which the turns of a report are complete, if the retention has
+/// removed turns and the report begins before it.
+async fn turns_complete_from(
+    state: &AppState,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<String>> {
+    let since = munarium_store_pg::session_removal::complete_since(pool(state)?).await?;
+    Ok(since
+        .filter(|since| from.is_none_or(|from| from < *since))
+        .map(|since| since.to_rfc3339()))
+}
+
 /// GET /v1/reports/usage
 #[utoipa::path(get, path = "/v1/reports/usage",
     params(PageQuery,("group_by" = Option<String>, Query, description = "uid | session | runbook | collection (default uid)"),
@@ -194,6 +206,7 @@ pub async fn usage(
         usage_page(&state, &ctx.tenant_id, &group_by, from, to, &page).await?;
     Ok(Json(dto::UsageResponse {
         next_cursor,
+        turns_complete_from: turns_complete_from(&state, from).await?,
         group_by,
         from: q.from,
         to: q.to,
@@ -1415,9 +1428,11 @@ async fn evidence_page(
     let next_cursor = page.project(&mut layers, |r: &dto::EvidenceLayerStatsDto| {
         (r.profile.clone(), r.layer.clone())
     })?;
+    let from = page.at - chrono::TimeDelta::seconds(window_secs);
     Ok((
         dto::EvidenceReportResponse {
             next_cursor,
+            turns_complete_from: turns_complete_from(state, Some(from)).await?,
             window: window.to_string(),
             hierarchy_turns,
             legacy_turns,

@@ -678,6 +678,22 @@ fn source_denied(e: &KernelError) -> Option<CustomError> {
     })
 }
 
+/// Turns that the retention has removed are not shown as an empty session.
+fn turns_removed(e: &KernelError) -> Option<CustomError> {
+    let KernelError::InvalidInput(message) = e else {
+        return None;
+    };
+    Some(CustomError {
+        slug: "session-turns-removed",
+        status: StatusCode::GONE,
+        code: tonic::Code::FailedPrecondition,
+        title: "the turns of the session are removed",
+        detail: message
+            .strip_prefix(munarium_store_pg::session_removal::REMOVED_PREFIX)?
+            .into(),
+    })
+}
+
 /// ClearView I1: a governed read refused because a required inference stage
 /// could not run (`munarium_core::inference::refusal`).
 fn inference_refusal(e: &KernelError) -> Option<CustomError> {
@@ -810,6 +826,7 @@ pub(crate) fn problem_slug(e: &KernelError) -> &'static str {
         .or_else(|| inference_refusal(e))
         .or_else(|| inference_not_qualified(e))
         .or_else(|| source_denied(e))
+        .or_else(|| turns_removed(e))
         .or_else(|| database_busy(e))
         .map(|c| c.slug)
         .or_else(|| run_locked_detail(e).map(|_| "run-locked"))
@@ -827,7 +844,10 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
     if let Some(error) = inference_refusal(e).or_else(|| inference_not_qualified(e)) {
         return error.to_problem();
     }
-    if let Some(error) = source_denied(e).or_else(|| database_busy(e)) {
+    if let Some(error) = source_denied(e)
+        .or_else(|| turns_removed(e))
+        .or_else(|| database_busy(e))
+    {
         return error.to_problem();
     }
     if let Some(detail) = run_locked_detail(e) {
@@ -994,7 +1014,10 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
     if let Some(error) = mcp_generation_error(e) {
         return error.to_status();
     }
-    if let Some(error) = source_denied(e).or_else(|| database_busy(e)) {
+    if let Some(error) = source_denied(e)
+        .or_else(|| turns_removed(e))
+        .or_else(|| database_busy(e))
+    {
         return error.to_status();
     }
     use tonic::Code;

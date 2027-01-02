@@ -213,7 +213,7 @@ rolling upgrade, older Servers go back to slow reads.
 ## Session turns in ranges
 
 Server 1.7.0 divides the table `session_turns` by the time at which a session started.
-Nothing is removed by this. It prepares a later removal of old turns, which then drops
+Nothing is removed by this. It prepares the [removal of old turns](#remove-old-turns), which drops
 a range and not single rows. All turns of a session are in one range, and requests and
 responses do not change.
 
@@ -251,6 +251,41 @@ If the table stays as it is, a warning gives the reason. Everything works as bef
 - `session_turns has additions`: your own indexes, statistics, views, triggers, publications, policies or
   rights on columns refer to the table. Remove them and create them again after the conversion.
   Storage parameters stay with the first range; later ranges have those of the server.
+
+### Remove old turns
+
+`MUNARIUM_SESSION_RETENTION_DAYS` sets for how many days after the last turn of a session its turns are
+kept. It is unset by default, and then nothing is removed. **With it, Server also expires open sessions
+that have been idle for this time**, as `MUNARIUM_SESSION_IDLE_TTL_SECS` does, because an open session
+keeps its turns. An expired session takes no more turns.
+
+Turns go in whole ranges. Server removes a range when its time is over, all its sessions have ended,
+each has had no turn for the retention, and none has a hold. All this must have stayed so for a day. One session can
+therefore keep a whole month. The log names it: `a session keeps its range of turns`. Nothing is removed while
+a Server older than 1.7.0 is running or was running less than ten minutes ago.
+
+After that the question, the answer and the evidence of these turns are gone from the database:
+
+- The session stays in the lists. Reading it returns `session-turns-removed` (HTTP 410) with the time of the removal.
+- [Certified answers](certified-answers.md) that came from these sessions are withdrawn, as when a session expires.
+- Usage and evidence reports that reach back further have `turns_complete_from`, the time from which their turns are complete.
+- Audit records and feedback keep what they have copied. They have their own retention.
+
+**A hold keeps the turns of one session**, and with them its whole range. Use a management token:
+
+```console
+curl -X POST "$SERVER/v1/session-holds" -H "authorization: Bearer $MGMT_TOKEN" \
+  -H "x-munarium-uid: records-office" -H "content-type: application/json" \
+  -d '{"session_id":"ses-...","action":"set","reason":"case 7"}'
+```
+
+`"action":"end"` ends it. Server records who set and ended it, when and why. `GET /v1/session-holds` lists the
+active holds, and with `?session_id=` all holds of one session. A hold does not stop a session from expiring. Once the
+turns are removed, a hold is refused with `session-turns-removed`.
+
+**After a restore** of a backup, holds that were set after the backup are missing, and removed turns are back. Start
+Server without `MUNARIUM_SESSION_RETENTION_DAYS`, set those holds again, and then set the retention. Backups keep
+removed turns for as long as you keep the backups.
 
 ## Going back to 1.6
 

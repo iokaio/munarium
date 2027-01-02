@@ -133,11 +133,18 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
     let db = pool(state)?;
     let row = audit_reads::turn(db, tenant, session, ordinal)
         .await
-        .map_err(storage)?
-        .ok_or_else(|| KernelError::NotFound {
+        .map_err(storage)?;
+    let Some(row) = row else {
+        // A view that hides collections must not learn of the session.
+        if !crate::mcp_set_policy::active() {
+            munarium_store_pg::session_removal::refuse_removed(db, tenant, session).await?;
+        }
+        return Err(KernelError::NotFound {
             kind: "turn",
             id: "requested".into(),
-        })?;
+        }
+        .into());
+    };
     let runbook = row.runbook_ref;
     let names = row.collections_searched;
     let hits = row.hits;

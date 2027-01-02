@@ -7250,6 +7250,93 @@
         }
       }
     },
+    "/v1/session-holds": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "GET /v1/session-holds",
+        "operationId": "list_session_holds",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "description": "All holds of this session, ended ones too. Without it, the active holds of the tenant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Last session_id from the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionHoldList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "POST /v1/session-holds",
+        "operationId": "change_session_hold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionHoldRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown session, or no hold to end"
+          },
+          "410": {
+            "description": "the turns are already removed"
+          }
+        }
+      }
+    },
     "/v1/sessions/{id}": {
       "parameters": [
         {
@@ -7319,6 +7406,9 @@
           },
           "404": {
             "description": "unknown session"
+          },
+          "410": {
+            "description": "turns removed by the retention"
           }
         }
       }
@@ -13336,6 +13426,13 @@
             ],
             "description": "Continue with cursor and the same filters. Absent on the last page."
           },
+          "turns_complete_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The report begins before this time, and earlier turns can be missing:\nthe session retention has removed some. Absent if all turns are there."
+          },
           "window": {
             "type": "string"
           }
@@ -18732,6 +18829,91 @@
           }
         }
       },
+      "SessionHoldList": {
+        "type": "object",
+        "required": [
+          "holds"
+        ],
+        "properties": {
+          "holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionHoldRecord"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value of `after` for the next page. Absent on the last page."
+          }
+        }
+      },
+      "SessionHoldRecord": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "reason",
+          "set_by",
+          "set_at"
+        ],
+        "properties": {
+          "end_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This and the next two are absent while the hold is active."
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "set_at": {
+            "type": "string"
+          },
+          "set_by": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionHoldRequest": {
+        "type": "object",
+        "description": "Keeps the turns of a session beyond the retention, or ends that.",
+        "required": [
+          "session_id",
+          "action",
+          "reason"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "set | end"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Recorded with the hold."
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      },
       "SessionResponse": {
         "type": "object",
         "required": [
@@ -20558,6 +20740,13 @@
               "string",
               "null"
             ]
+          },
+          "turns_complete_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The report begins before this time, and earlier turns can be missing:\nthe session retention has removed some. Absent if all turns are there."
           }
         }
       },

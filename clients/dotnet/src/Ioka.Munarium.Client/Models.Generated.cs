@@ -1194,6 +1194,7 @@ public sealed record EvidenceReportResponse
     [JsonPropertyName("layers")] public required List<EvidenceLayerStatsDto> Layers { get; init; }
     [JsonPropertyName("legacy_turns")] public required long LegacyTurns { get; init; }
     [JsonPropertyName("next_cursor")] public string? NextCursor { get; init; }
+    [JsonPropertyName("turns_complete_from")] public string? TurnsCompleteFrom { get; init; }
     [JsonPropertyName("window")] public required string Window { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
@@ -2707,6 +2708,33 @@ public sealed record ServedModel
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record SessionHoldList
+{
+    [JsonPropertyName("holds")] public required List<SessionHoldRecord> Holds { get; init; }
+    [JsonPropertyName("next")] public string? Next { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record SessionHoldRecord
+{
+    [JsonPropertyName("end_reason")] public string? EndReason { get; init; }
+    [JsonPropertyName("ended_at")] public string? EndedAt { get; init; }
+    [JsonPropertyName("ended_by")] public string? EndedBy { get; init; }
+    [JsonPropertyName("reason")] public required string Reason { get; init; }
+    [JsonPropertyName("session_id")] public required string SessionId { get; init; }
+    [JsonPropertyName("set_at")] public required string SetAt { get; init; }
+    [JsonPropertyName("set_by")] public required string SetBy { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record SessionHoldRequest
+{
+    [JsonPropertyName("action")] public required string Action { get; init; }
+    [JsonPropertyName("reason")] public required string Reason { get; init; }
+    [JsonPropertyName("session_id")] public required string SessionId { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record SessionResponse
 {
     [JsonPropertyName("access_level")] public required int AccessLevel { get; init; }
@@ -3100,6 +3128,7 @@ public sealed record UsageResponse
     [JsonPropertyName("next_cursor")] public string? NextCursor { get; init; }
     [JsonPropertyName("rows")] public required List<UsageRow> Rows { get; init; }
     [JsonPropertyName("to")] public string? To { get; init; }
+    [JsonPropertyName("turns_complete_from")] public string? TurnsCompleteFrom { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -3530,6 +3559,9 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(SearchStageDto))]
 [JsonSerializable(typeof(SectionDto))]
 [JsonSerializable(typeof(ServedModel))]
+[JsonSerializable(typeof(SessionHoldList))]
+[JsonSerializable(typeof(SessionHoldRecord))]
+[JsonSerializable(typeof(SessionHoldRequest))]
 [JsonSerializable(typeof(SessionResponse))]
 [JsonSerializable(typeof(SessionTurnDto))]
 [JsonSerializable(typeof(SessionsBucket))]

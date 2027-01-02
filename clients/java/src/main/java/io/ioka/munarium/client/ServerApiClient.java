@@ -447,6 +447,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/search */
     public ApiResponse hybridSearch(ApiRequest request) { return call("HybridSearch", "POST", "/v1/search", "application/json", request); }
     public CompletableFuture<ApiResponse> hybridSearchAsync(ApiRequest request) { return async(() -> hybridSearch(request)); }
+    /** GET /v1/session-holds */
+    public ApiResponse listSessionHolds(ApiRequest request) { return call("ListSessionHolds", "GET", "/v1/session-holds", "application/json", request); }
+    public CompletableFuture<ApiResponse> listSessionHoldsAsync(ApiRequest request) { return async(() -> listSessionHolds(request)); }
+    /** POST /v1/session-holds */
+    public ApiResponse changeSessionHold(ApiRequest request) { return call("ChangeSessionHold", "POST", "/v1/session-holds", "application/json", request); }
+    public CompletableFuture<ApiResponse> changeSessionHoldAsync(ApiRequest request) { return async(() -> changeSessionHold(request)); }
     /** GET /v1/sessions/{id} */
     public ApiResponse getSession(ApiRequest request) { return call("GetSession", "GET", "/v1/sessions/{id}", "application/json", request); }
     public CompletableFuture<ApiResponse> getSessionAsync(ApiRequest request) { return async(() -> getSession(request)); }

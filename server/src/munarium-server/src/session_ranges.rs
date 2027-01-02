@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Keeps the turns of sessions in ranges by time, with the next range ready.
-use munarium_store_pg::session_ranges::{prepare, remove_old_check, Ranges, Width};
+use munarium_store_pg::{
+    session_ranges::{prepare, remove_old_check, Ranges, Width},
+    session_removal::{remove_old, Found},
+};
 use sqlx::{postgres::PgConnectOptions, PgPool};
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -24,8 +27,15 @@ pub(crate) async fn before_serving(pool: &PgPool, direct: Option<&PgConnectOptio
 }
 
 /// Looks again every ten minutes, and logs only what has changed.
-pub(crate) async fn keep(pool: PgPool, direct: Option<PgConnectOptions>, width: Width) {
+/// `days` is the retention; None removes nothing.
+pub(crate) async fn keep(
+    pool: PgPool,
+    direct: Option<PgConnectOptions>,
+    width: Width,
+    days: Option<u32>,
+) {
     let mut before = None;
+    let mut seen = Ok(Vec::new());
     loop {
         let found = prepare(&pool, direct.as_ref(), width)
             .await
@@ -63,9 +73,43 @@ pub(crate) async fn keep(pool: PgPool, direct: Option<PgConnectOptions>, width: 
                 )),
                 Err(error) => warn(error),
             }
-            before = Some(found);
+            before = Some(found.clone());
+        }
+        if let (Ok(Ranges::Ready), Some(days)) = (&found, days) {
+            let look = remove_old(&pool, direct.as_ref(), days as i32)
+                .await
+                .map_err(|error| error.to_string());
+            if look != seen && look != Ok(vec![Found::Stopped(Ranges::Elsewhere)]) {
+                report(&look);
+                seen = look;
+            }
         }
         tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
+}
+
+fn report(look: &Result<Vec<Found>, String>) {
+    for found in look.iter().flatten() {
+        match found {
+            Found::Removed { range } => {
+                tracing::info!(range, "a range of session turns is removed")
+            }
+            Found::Waiting { range } => tracing::info!(
+                range,
+                "a range of session turns can go; it is removed if this stays so for a day"
+            ),
+            Found::Kept {
+                range,
+                session,
+                why,
+            } => tracing::info!(range, session, why, "a session keeps its range of turns"),
+            Found::Stopped(reason) => {
+                tracing::warn!(reason = ?reason, guide = GUIDE, "session turns are not removed now");
+            }
+        }
+    }
+    if let Err(error) = look {
+        tracing::warn!(error, guide = GUIDE, "removal of old session turns failed");
     }
 }
 

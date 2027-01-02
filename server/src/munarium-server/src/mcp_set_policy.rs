@@ -406,6 +406,13 @@ pub(crate) async fn session_visible(
     if !recorded_facts_visible(state, &access.tenant_id, id, None).await {
         return false;
     }
+    // Nothing shows any more which collections the removed turns had.
+    if !matches!(
+        munarium_store_pg::session_removal::removed(pool, &access.tenant_id, id).await,
+        Ok(None)
+    ) {
+        return false;
+    }
     !names.is_empty()
         && munarium_store_pg::session_turns::within(pool, &access.tenant_id, id, &names)
             .await

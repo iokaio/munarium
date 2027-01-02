@@ -89,7 +89,7 @@ pub enum Ranges {
 }
 
 /// A bound as it stands in the catalog and as the start of an ID.
-fn id_at(at: DateTime<Utc>) -> String {
+pub(crate) fn id_at(at: DateTime<Utc>) -> String {
     format!("ses-{}", digits(at))
 }
 
@@ -249,17 +249,21 @@ pub async fn remove_old_check(pool: &PgPool, direct: Option<&PgConnectOptions>) 
     on_own_connection(pool, direct, None).await
 }
 
+/// Its lock on the work and its settings end with this connection.
+pub(crate) async fn connect(
+    pool: &PgPool,
+    direct: Option<&PgConnectOptions>,
+) -> Result<PgConnection> {
+    let own = pool.connect_options();
+    direct.unwrap_or(&own).connect().await.map_err(storage_err)
+}
+
 async fn on_own_connection(
     pool: &PgPool,
     direct: Option<&PgConnectOptions>,
     width: Option<Width>,
 ) -> Result<Ranges> {
-    let own = pool.connect_options();
-    let mut conn = direct
-        .unwrap_or(&own)
-        .connect()
-        .await
-        .map_err(storage_err)?;
+    let mut conn = connect(pool, direct).await?;
     let result = async {
         let now = clock(&mut conn).await?;
         match width {
@@ -279,12 +283,11 @@ async fn on_own_connection(
         }
     }
     .await;
-    // Its lock and its settings end with the session.
     conn.close().await.map_err(storage_err)?;
     outcome(result)
 }
 
-fn outcome(result: sqlx::Result<Ranges>) -> Result<Ranges> {
+pub(crate) fn outcome(result: sqlx::Result<Ranges>) -> Result<Ranges> {
     match result {
         Ok(ranges) => Ok(ranges),
         Err(error) => match error.as_database_error().and_then(|e| e.code()).as_deref() {
@@ -303,7 +306,7 @@ async fn clock(conn: &mut PgConnection) -> sqlx::Result<DateTime<Utc>> {
         .await
 }
 
-async fn limit_lock(conn: &mut PgConnection, limit: &str) -> sqlx::Result<()> {
+pub(crate) async fn limit_lock(conn: &mut PgConnection, limit: &str) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT set_config('statement_timeout', '0', false), set_config('lock_timeout', $1, false)",
     )
@@ -322,17 +325,22 @@ async fn limit_statement(conn: &mut PgConnection, millis: i32) -> sqlx::Result<(
     Ok(())
 }
 
+/// Whether this connection has the work on the ranges, which one Server does
+/// at a time.
+pub(crate) async fn take_work(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('munarium:session-ranges', 0))",
+    )
+    .fetch_one(conn)
+    .await
+}
+
 async fn prepare_on(
     conn: &mut PgConnection,
     width: Width,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Ranges> {
-    let mine: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('munarium:session-ranges', 0))",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-    if !mine {
+    if !take_work(conn).await? {
         return Ok(Ranges::Elsewhere);
     }
     limit_lock(conn, "250ms").await?;
@@ -569,7 +577,7 @@ async fn owner(conn: &mut PgConnection, table: &str) -> sqlx::Result<String> {
     .await
 }
 
-async fn run(conn: &mut PgConnection, statement: String) -> sqlx::Result<()> {
+pub(crate) async fn run(conn: &mut PgConnection, statement: String) -> sqlx::Result<()> {
     sqlx::query(&statement).execute(conn).await?;
     Ok(())
 }
@@ -615,22 +623,59 @@ async fn make_parent(conn: &mut PgConnection, first: &str) -> sqlx::Result<()> {
 async fn obstacle(conn: &mut PgConnection) -> sqlx::Result<Option<Ranges>> {
     // If every Server of this version stopped in the middle of the conversion,
     // an older one would not remove the check in time.
-    let older: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM server_replica_heartbeats
-          WHERE NOT capabilities @> ARRAY[$1::text]
-            AND expires_at > now() - make_interval(secs => $2::double precision))",
-    )
-    .bind(CAPABILITY)
-    .bind(crate::fleet::UNCONFIRMED_SECS as f64)
-    .fetch_one(&mut *conn)
-    .await?;
-    if older {
+    if older_server(conn).await? {
         return Ok(Some(Ranges::OlderServer));
     }
     if !time_order(conn).await? {
         return Ok(Some(Ranges::OtherOrder));
     }
     Ok(additions(conn).await?.map(Ranges::Additions))
+}
+
+/// Whether a Server that does not know the ranges is running, or was not long ago.
+pub(crate) async fn older_server(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM server_replica_heartbeats
+          WHERE NOT capabilities @> ARRAY[$1::text]
+            AND expires_at > now() - make_interval(secs => $2::double precision))",
+    )
+    .bind(CAPABILITY)
+    .bind(crate::fleet::UNCONFIRMED_SECS as f64)
+    .fetch_one(conn)
+    .await
+}
+
+/// The name, the lower and the upper bound of each range that has an upper one.
+/// The first range has an empty lower bound.
+pub(crate) async fn closed_ranges(
+    conn: &mut PgConnection,
+) -> sqlx::Result<Vec<(String, String, String)>> {
+    let found: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, pg_get_expr(c.relpartbound, c.oid)
+           FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+          WHERE i.inhparent = 'session_turns'::regclass AND c.relname <> $1",
+    )
+    .bind(LAST)
+    .fetch_all(conn)
+    .await?;
+    found
+        .into_iter()
+        .map(|(name, bound)| {
+            bound
+                .strip_prefix("FOR VALUES FROM (")
+                .and_then(|rest| rest.strip_suffix("')"))
+                .and_then(|rest| rest.split_once(") TO ('"))
+                .map(|(from, to)| {
+                    let from = if from == "MINVALUE" {
+                        ""
+                    } else {
+                        from.trim_matches('\'')
+                    };
+                    (name.clone(), from.to_owned(), to.to_owned())
+                })
+                .ok_or_else(|| sqlx::Error::Protocol(format!("{name} has other bounds: {bound}")))
+        })
+        .collect()
 }
 
 /// Whether the order of the column is the order of time. The IDs have the same
@@ -694,4 +739,4 @@ async fn additions(conn: &mut PgConnection) -> sqlx::Result<Option<String>> {
 
 #[cfg(test)]
 #[path = "session_ranges_tests.rs"]
-mod tests;
+pub(crate) mod tests;

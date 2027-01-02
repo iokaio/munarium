@@ -1539,6 +1539,11 @@ pub(crate) fn native_routes() -> NativeRoutes {
             get(crate::source_retention_api::list_source_retention)
                 .post(crate::source_retention_api::change_source_retention),
         )
+        .route(
+            "/v1/session-holds",
+            get(crate::session_holds_api::list_session_holds)
+                .post(crate::session_holds_api::change_session_hold),
+        )
         .route("/version", get(version_info))
         .route(
             "/v1/capabilities",

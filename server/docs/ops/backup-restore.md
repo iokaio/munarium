@@ -181,7 +181,8 @@ with a delay does so too, but only until its delay has passed.
    or expired. A later restore time needs a later copy. Only versions or frequent
    snapshots cover every time.
 5. **Exports of denials, holds and command claims**, as in
-   [source retention](source-retention.md#restore-upgrade-and-rollback), at an
+   [source retention](source-retention.md#restore-upgrade-and-rollback), and the
+   list of [session holds](../guides/server-1.7.md#remove-old-turns), at an
    interval that you can afford to reconcile by hand.
 
 Keep base backups, their WAL archive and the object versions for the same time,

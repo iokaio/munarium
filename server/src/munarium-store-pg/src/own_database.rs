@@ -44,6 +44,7 @@ impl Database {
 
     pub(crate) async fn drop(self, store: PgStore) {
         store.pool.close().await;
-        self.run("DROP DATABASE", "").await;
+        // The pool can still be opening a connection when it is closed.
+        self.run("DROP DATABASE", "WITH (FORCE)").await;
     }
 }

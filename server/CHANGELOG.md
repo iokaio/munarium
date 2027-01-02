@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- You can now limit how long Server keeps the questions, answers and evidence of
+  sessions. Set [`MUNARIUM_SESSION_RETENTION_DAYS`](docs/guides/server-1.7.md#remove-old-turns).
+  It also expires sessions that are idle for this time. `POST /v1/session-holds` keeps
+  the turns of one session beyond it. Unset, Server keeps all turns as before.
+
 - The turns of sessions are now stored in ranges by time, which prepares
   the removal of old turns without deleting single rows. Nothing is removed by this. After the
   upgrade, one Server [converts the table](docs/guides/server-1.7.md#session-turns-in-ranges)

@@ -20,6 +20,7 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     // Without the quota name the caller has no authority to repeat.
     ("quota-exceeded", Some((false, "retry_later"))),
     ("session-not-open", None),
+    ("session-turns-removed", None),
     ("statement-support-refused", None),
     ("required-evidence-unavailable", None),
     ("unknown-research-profile", None),

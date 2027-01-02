@@ -1123,6 +1123,7 @@ mod pg_tests {
             [
                 CAP_VOCABULARY,
                 CAP_INDEX_PARTS,
+                munarium_store_pg::session_ranges::CAPABILITY,
                 CAP_CHANGED_ROWS,
                 CAP_VOCABULARY_FINGERPRINT,
                 CAP_BULK_PARTS,

@@ -8,17 +8,17 @@ const BYTES: &str = "LOCALE_PROVIDER libc LOCALE 'C'";
 const ENGLISH: &str = "LOCALE_PROVIDER icu ICU_LOCALE 'en-US' LOCALE 'C'";
 const DANISH: &str = "LOCALE_PROVIDER icu ICU_LOCALE 'da-DK' LOCALE 'C'";
 
-fn day(year: i32, month: u32, day: u32) -> DateTime<Utc> {
+pub(crate) fn day(year: i32, month: u32, day: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(year, month, day, 12, 0, 0).unwrap()
 }
 
 /// An ID as Server makes them, for a session that starts at `at`.
-fn id(at: DateTime<Utc>) -> String {
+pub(crate) fn id(at: DateTime<Utc>) -> String {
     let time = uuid::Timestamp::from_unix(uuid::NoContext, at.timestamp() as u64, 0);
     format!("ses-{}", uuid::Uuid::new_v7(time).simple())
 }
 
-async fn open(pool: &PgPool, session: &str) {
+pub(crate) async fn open(pool: &PgPool, session: &str) {
     sqlx::query(
         "INSERT INTO sessions (tenant_id, id, uid, runbook_ref, access_level)
          VALUES ($1, $2, 'u', 'r@1', 0)",
@@ -30,7 +30,7 @@ async fn open(pool: &PgPool, session: &str) {
     .unwrap();
 }
 
-async fn turn(pool: &PgPool, session: &str) -> sqlx::Result<Option<i32>> {
+pub(crate) async fn turn(pool: &PgPool, session: &str) -> sqlx::Result<Option<i32>> {
     let turn = session_turns::NewTurn {
         tenant: DEFAULT_TENANT,
         session,
@@ -48,7 +48,7 @@ async fn turn(pool: &PgPool, session: &str) -> sqlx::Result<Option<i32>> {
     session_turns::record(pool, &turn).await
 }
 
-async fn prepare_at(store: &PgStore, now: DateTime<Utc>) -> Result<Ranges> {
+pub(crate) async fn prepare_at(store: &PgStore, now: DateTime<Utc>) -> Result<Ranges> {
     let mut conn = store.pool().connect_options().connect().await.unwrap();
     let result = prepare_on(&mut conn, Width::Month, now).await;
     conn.close().await.unwrap();
@@ -56,7 +56,7 @@ async fn prepare_at(store: &PgStore, now: DateTime<Utc>) -> Result<Ranges> {
 }
 
 /// The ranges in the order of their bounds, with the number of their turns.
-async fn ranges(pool: &PgPool) -> Vec<(String, i64)> {
+pub(crate) async fn ranges(pool: &PgPool) -> Vec<(String, i64)> {
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
           WHERE i.inhparent = 'session_turns'::regclass

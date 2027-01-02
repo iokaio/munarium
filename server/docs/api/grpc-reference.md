@@ -1678,6 +1678,8 @@ Canonical gRPC surface for all documented REST operations. Add new RPCs here.
 | GetRun | ServerApiRequest | ServerApiResponse | GET /v1/runs/{run_id} |
 | ApproveStep | ServerApiRequest | ServerApiResponse | POST /v1/runs/{run_id}/steps/{ordinal}/approve |
 | HybridSearch | ServerApiRequest | ServerApiResponse | POST /v1/search |
+| ListSessionHolds | ServerApiRequest | ServerApiResponse | GET /v1/session-holds |
+| ChangeSessionHold | ServerApiRequest | ServerApiResponse | POST /v1/session-holds |
 | GetSession | ServerApiRequest | ServerApiResponse | GET /v1/sessions/{id} |
 | CloseSession | ServerApiRequest | ServerApiResponse | POST /v1/sessions/{id}/close |
 | Turn | ServerApiRequest | ServerApiResponse | POST /v1/sessions/{id}/turns |

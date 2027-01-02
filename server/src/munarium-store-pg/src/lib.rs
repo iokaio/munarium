@@ -130,6 +130,7 @@ pub mod runbooks;
 pub mod search_servers;
 pub mod session;
 pub mod session_ranges;
+pub mod session_removal;
 pub mod session_turns;
 pub mod sessions;
 pub mod shapes;

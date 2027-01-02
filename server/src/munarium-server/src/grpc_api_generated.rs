@@ -3,538 +3,1794 @@
 use super::*;
 #[tonic::async_trait]
 impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
-    async fn healthai(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/healthai", "application/json").await
+    async fn healthai(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/healthai", "application/json")
+            .await
     }
-    async fn healthz(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/healthz", "application/json").await
+    async fn healthz(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/healthz", "application/json")
+            .await
     }
-    async fn openapi_json(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/openapi.json", "application/json").await
+    async fn openapi_json(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/openapi.json", "application/json")
+            .await
     }
-    async fn readyz(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/readyz", "application/json").await
+    async fn readyz(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/readyz", "application/json")
+            .await
     }
-    async fn compose_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1.2/answers", "application/json").await
+    async fn compose_answer(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1.2/answers", "application/json")
+            .await
     }
-    async fn set_certified_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1.2/collections/{id}/certified-answers", "application/json").await
+    async fn set_certified_answers(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1.2/collections/{id}/certified-answers",
+            "application/json",
+        )
+        .await
     }
-    async fn get_collection_governance(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1.2/collections/{id}/governance", "application/json").await
+    async fn get_collection_governance(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1.2/collections/{id}/governance",
+            "application/json",
+        )
+        .await
     }
-    async fn replace_collection_governance(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1.2/collections/{id}/governance", "application/json").await
+    async fn replace_collection_governance(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1.2/collections/{id}/governance",
+            "application/json",
+        )
+        .await
     }
     type DownloadOriginalStream = ApiStream;
-    async fn download_original(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<Self::DownloadOriginalStream>, Status> {
-        self.stream(request, "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json").await
-    }
-    async fn authorize_publication(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json").await
-    }
-    async fn get_collection_vocabulary(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1.2/collections/{id}/vocabulary", "application/json").await
-    }
-    async fn update_collection_vocabulary(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PATCH", "/v1.2/collections/{id}/vocabulary", "application/json").await
-    }
-    async fn replace_collection_vocabulary(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1.2/collections/{id}/vocabulary", "application/json").await
-    }
-    async fn refresh_collection_vocabulary(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1.2/collections/{id}/vocabulary/refresh", "application/json").await
-    }
-    async fn get_vocabulary_revision(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1.2/collections/{id}/vocabulary/revision", "application/json").await
-    }
-    async fn query_collections(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1.2/query", "application/json").await
-    }
-    async fn search_collection(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1.2/search", "application/json").await
-    }
-    async fn get_vocabulary_settings(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1.2/vocabulary-settings", "application/json").await
-    }
-    async fn replace_vocabulary_settings(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1.2/vocabulary-settings", "application/json").await
-    }
-    async fn list_tokens(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/access-tokens", "application/json").await
-    }
-    async fn issue_access_token(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/access-tokens", "application/json").await
-    }
-    async fn revoke_token(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/access-tokens/{jti}/revoke", "application/json").await
-    }
-    async fn list_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/answer-feedback", "application/json").await
-    }
-    async fn create_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/answer-feedback", "application/json").await
-    }
-    async fn manage_application_grants(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/application-grants", "application/json").await
-    }
-    async fn exchange_application_key(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/application-tokens", "application/json").await
-    }
-    async fn manage_application(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/applications", "application/json").await
-    }
-    async fn trace_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json").await
-    }
-    async fn list_drafts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/authoring/drafts", "application/json").await
-    }
-    async fn create_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/authoring/drafts", "application/json").await
-    }
-    async fn delete_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "DELETE", "/v1/authoring/drafts/{draft_id}", "application/json").await
-    }
-    async fn get_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/authoring/drafts/{draft_id}", "application/json").await
-    }
-    async fn update_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/authoring/drafts/{draft_id}/answers", "application/json").await
-    }
-    async fn apply_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/authoring/drafts/{draft_id}/apply", "application/json").await
-    }
-    async fn assist_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/authoring/drafts/{draft_id}/assist", "application/json").await
-    }
-    async fn export_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/authoring/drafts/{draft_id}/export", "application/json").await
-    }
-    async fn validate_draft(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/authoring/drafts/{draft_id}/validate", "application/json").await
-    }
-    async fn list_patterns(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/authoring/patterns", "application/json").await
-    }
-    async fn get_pattern(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/authoring/patterns/{id}", "application/json").await
-    }
-    async fn budget_adjustments(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/budgets/{id}/adjustments", "application/json").await
-    }
-    async fn reconcile_budget(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/budgets/{id}/adjustments", "application/json").await
-    }
-    async fn budget_evidence(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/budgets/{id}/evidence", "application/json").await
-    }
-    async fn get_capabilities(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/capabilities", "application/json").await
-    }
-    async fn list_certified_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/certified-answers", "application/json").await
-    }
-    async fn certify_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/certified-answers", "application/json").await
-    }
-    async fn get_certified_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/certified-answers/{id}", "application/json").await
-    }
-    async fn withdraw_certified_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/certified-answers/{id}/withdraw", "application/json").await
-    }
-    async fn apply_rules(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/chronology-rules", "text/yaml").await
-    }
-    async fn get_rules(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/chronology-rules/{name}", "application/json").await
-    }
-    async fn get_claim(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/claims/{claim_id}", "application/json").await
-    }
-    async fn list_collections(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/collections", "application/json").await
-    }
-    async fn create_collection(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/collections", "application/json").await
-    }
-    async fn activate_collection_index(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/collections/{collection_id}/activate-index", "application/json").await
-    }
-    async fn get_collection(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/collections/{id}", "application/json").await
-    }
-    async fn get_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/collections/{id}/inference", "application/json").await
-    }
-    async fn put_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/collections/{id}/inference", "application/json").await
-    }
-    async fn enroll_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/collections/{id}/inference/enroll", "application/json").await
-    }
-    async fn rollback_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/collections/{id}/inference/rollback", "application/json").await
-    }
-    async fn command_recovery_policy(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/command-recovery", "application/json").await
-    }
-    async fn enable_command_recovery(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/command-recovery", "application/json").await
-    }
-    async fn command_recovery_receipt(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/command-recovery/receipt", "application/json").await
-    }
-    async fn seal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/evidence", "application/json").await
-    }
-    async fn purge(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "DELETE", "/v1/evidence/{evidence_id}", "application/json").await
-    }
-    async fn get_manifest(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/evidence/{evidence_id}", "application/json").await
-    }
-    async fn get_accesses(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/evidence/{evidence_id}/accesses", "application/json").await
-    }
-    async fn put_bytes(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/evidence/{evidence_id}/bytes", "application/octet-stream").await
-    }
-    async fn commit(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/evidence/{evidence_id}/commit", "application/json").await
-    }
-    async fn legal_hold(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/evidence/{evidence_id}/legal-hold", "application/json").await
-    }
-    async fn get_rows(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/evidence/{evidence_id}/rows", "application/json").await
-    }
-    async fn backfill(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-artifacts/backfill", "application/json").await
-    }
-    async fn artifact_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/index-artifacts/{index_version_id}", "application/json").await
-    }
-    async fn bind_artifact(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-artifacts/{index_version_id}/bind", "application/json").await
-    }
-    async fn promote_artifact(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-artifacts/{index_version_id}/promote", "application/json").await
-    }
-    async fn rebuild_artifact(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-artifacts/{index_version_id}/rebuild", "application/json").await
-    }
-    async fn verify_artifacts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-artifacts/{index_version_id}/verify", "application/json").await
-    }
-    async fn list_jobs(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/index-build-jobs", "application/json").await
-    }
-    async fn enqueue_job(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-build-jobs", "application/json").await
-    }
-    async fn get_job(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}", "application/json").await
-    }
-    async fn cancel_job(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/index-build-jobs/{job_id}/cancel", "application/json").await
-    }
-    async fn list_job_events(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}/events", "application/json").await
-    }
-    async fn get_job_progress(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}/progress", "application/json").await
-    }
-    async fn list_job_versions(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}/versions", "application/json").await
-    }
-    async fn get_index(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/indexes/{shape_ref}", "application/json").await
-    }
-    async fn build_index(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/indexes/{shape_ref}/build", "application/json").await
-    }
-    async fn ingest_file(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest", "application/json").await
-    }
-    async fn ingest_batch(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/batch", "application/json").await
-    }
-    async fn bulk_open(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk", "application/json").await
-    }
-    async fn bulk_manifest(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk/manifest", "application/json").await
-    }
-    async fn bulk_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/ingest/bulk/{bulk_id}", "application/json").await
-    }
-    async fn bulk_cancel(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json").await
-    }
-    async fn bulk_chunk(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json").await
-    }
-    async fn bulk_complete(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json").await
-    }
-    async fn bulk_needed(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json").await
-    }
-    async fn bulk_parts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json").await
-    }
-    async fn bulk_seal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json").await
-    }
-    async fn get_limits(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/limits", "application/json").await
-    }
-    async fn get_max_tokens(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/max-tokens", "application/json").await
-    }
-    async fn replace_max_tokens(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/max-tokens", "application/json").await
-    }
-    async fn add_monetary_observation(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/monetary/observations", "application/json").await
-    }
-    async fn monetary_prices(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/monetary/prices", "application/json").await
-    }
-    async fn add_monetary_price(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/monetary/prices", "application/json").await
-    }
-    async fn platform_activation(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/platform/{tenant}/activation", "application/json").await
-    }
-    async fn get_platform_authority(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/platform/{tenant}/authority", "application/json").await
-    }
-    async fn transition_platform_authority(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/platform/{tenant}/authority", "application/json").await
-    }
-    async fn platform_records(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/platform/{tenant}/records", "application/json").await
-    }
-    async fn list_providers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/providers", "application/json").await
-    }
-    async fn apply_provider(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/providers", "text/yaml").await
-    }
-    async fn provider_complete(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/providers/{name}/complete", "application/json").await
-    }
-    async fn provider_diagnostics(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/providers/{name}/diagnostics", "application/json").await
-    }
-    async fn provider_embed(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/providers/{name}/embed", "application/json").await
-    }
-    async fn provider_health(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/providers/{name}/health", "application/json").await
-    }
-    async fn probe_provider(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/providers/{name}/inference-probe", "application/json").await
-    }
-    async fn inference_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/providers/{name}/inference-status", "application/json").await
-    }
-    async fn get_quotas(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/quotas", "application/json").await
-    }
-    async fn set_quota(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/quotas", "application/json").await
-    }
-    async fn audit(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/audit", "application/json").await
-    }
-    async fn budget_usage_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/budget-usage", "application/json").await
-    }
-    async fn budgets(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/budgets", "application/json").await
-    }
-    async fn console_actions_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/console-actions", "application/json").await
-    }
-    async fn cost(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/cost", "application/json").await
-    }
-    async fn endpoints(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/endpoints", "application/json").await
-    }
-    async fn evidence_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/evidence", "application/json").await
-    }
-    async fn inference_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/inference", "application/json").await
-    }
-    async fn matrix_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/matrix", "application/json").await
-    }
-    async fn monetary_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/money", "application/json").await
-    }
-    async fn runbook_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/runbooks", "application/json").await
-    }
-    async fn scale_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/scale", "application/json").await
-    }
-    async fn sessions_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/sessions", "application/json").await
-    }
-    async fn timeseries(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/timeseries", "application/json").await
-    }
-    async fn usage(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reports/usage", "application/json").await
-    }
-    async fn rollout_set(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/retrieval-rollout", "application/json").await
-    }
-    async fn rollout_get(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json").await
-    }
-    async fn list_reviews(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reviews", "application/json").await
-    }
-    async fn get_review(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/reviews/{id}", "application/json").await
-    }
-    async fn change_review(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/reviews/{id}", "application/json").await
-    }
-    async fn list_runbooks(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/runbooks", "application/json").await
-    }
-    async fn apply_runbook(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runbooks", "text/yaml").await
-    }
-    async fn validate_runbook(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runbooks/validate", "text/yaml").await
-    }
-    async fn get_runbook_info(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/runbooks/{name}", "application/json").await
-    }
-    async fn remove_confirm(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runbooks/{name}/remove-confirm", "application/json").await
-    }
-    async fn remove_request(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runbooks/{name}/remove-request", "application/json").await
-    }
-    async fn run_runbook(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runbooks/{name}/runs", "application/json").await
-    }
-    async fn create_session(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runbooks/{name}/sessions", "application/json").await
-    }
-    async fn get_run(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/runs/{run_id}", "application/json").await
-    }
-    async fn approve_step(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/runs/{run_id}/steps/{ordinal}/approve", "application/json").await
-    }
-    async fn hybrid_search(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/search", "application/json").await
-    }
-    async fn get_session(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/sessions/{id}", "application/json").await
-    }
-    async fn close_session(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/sessions/{id}/close", "application/json").await
-    }
-    async fn turn(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/sessions/{id}/turns", "application/json").await
+    async fn download_original(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<Self::DownloadOriginalStream>, Status> {
+        self.stream(
+            request,
+            "GET",
+            "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+            "application/json",
+        )
+        .await
+    }
+    async fn authorize_publication(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1.2/collections/{id}/publications/{publication_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_collection_vocabulary(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1.2/collections/{id}/vocabulary",
+            "application/json",
+        )
+        .await
+    }
+    async fn update_collection_vocabulary(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PATCH",
+            "/v1.2/collections/{id}/vocabulary",
+            "application/json",
+        )
+        .await
+    }
+    async fn replace_collection_vocabulary(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1.2/collections/{id}/vocabulary",
+            "application/json",
+        )
+        .await
+    }
+    async fn refresh_collection_vocabulary(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1.2/collections/{id}/vocabulary/refresh",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_vocabulary_revision(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1.2/collections/{id}/vocabulary/revision",
+            "application/json",
+        )
+        .await
+    }
+    async fn query_collections(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1.2/query", "application/json")
+            .await
+    }
+    async fn search_collection(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1.2/search", "application/json")
+            .await
+    }
+    async fn get_vocabulary_settings(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1.2/vocabulary-settings",
+            "application/json",
+        )
+        .await
+    }
+    async fn replace_vocabulary_settings(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1.2/vocabulary-settings",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_tokens(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/access-tokens", "application/json")
+            .await
+    }
+    async fn issue_access_token(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/access-tokens", "application/json")
+            .await
+    }
+    async fn revoke_token(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/access-tokens/{jti}/revoke",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_answer_feedback(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/answer-feedback", "application/json")
+            .await
+    }
+    async fn create_answer_feedback(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/answer-feedback", "application/json")
+            .await
+    }
+    async fn manage_application_grants(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/application-grants",
+            "application/json",
+        )
+        .await
+    }
+    async fn exchange_application_key(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/application-tokens",
+            "application/json",
+        )
+        .await
+    }
+    async fn manage_application(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/applications", "application/json")
+            .await
+    }
+    async fn trace_answer(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_drafts(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/authoring/drafts", "application/json")
+            .await
+    }
+    async fn create_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/authoring/drafts", "application/json")
+            .await
+    }
+    async fn delete_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "DELETE",
+            "/v1/authoring/drafts/{draft_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/authoring/drafts/{draft_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn update_answers(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1/authoring/drafts/{draft_id}/answers",
+            "application/json",
+        )
+        .await
+    }
+    async fn apply_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/authoring/drafts/{draft_id}/apply",
+            "application/json",
+        )
+        .await
+    }
+    async fn assist_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/authoring/drafts/{draft_id}/assist",
+            "application/json",
+        )
+        .await
+    }
+    async fn export_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/authoring/drafts/{draft_id}/export",
+            "application/json",
+        )
+        .await
+    }
+    async fn validate_draft(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/authoring/drafts/{draft_id}/validate",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_patterns(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/authoring/patterns", "application/json")
+            .await
+    }
+    async fn get_pattern(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/authoring/patterns/{id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn budget_adjustments(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/budgets/{id}/adjustments",
+            "application/json",
+        )
+        .await
+    }
+    async fn reconcile_budget(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/budgets/{id}/adjustments",
+            "application/json",
+        )
+        .await
+    }
+    async fn budget_evidence(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/budgets/{id}/evidence",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_capabilities(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/capabilities", "application/json")
+            .await
+    }
+    async fn list_certified_answers(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/certified-answers", "application/json")
+            .await
+    }
+    async fn certify_answer(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/certified-answers", "application/json")
+            .await
+    }
+    async fn get_certified_answer(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/certified-answers/{id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn withdraw_certified_answer(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/certified-answers/{id}/withdraw",
+            "application/json",
+        )
+        .await
+    }
+    async fn apply_rules(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/chronology-rules", "text/yaml")
+            .await
+    }
+    async fn get_rules(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/chronology-rules/{name}",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_claim(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/claims/{claim_id}", "application/json")
+            .await
+    }
+    async fn list_collections(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/collections", "application/json")
+            .await
+    }
+    async fn create_collection(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/collections", "application/json")
+            .await
+    }
+    async fn activate_collection_index(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/collections/{collection_id}/activate-index",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_collection(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/collections/{id}", "application/json")
+            .await
+    }
+    async fn get_inference(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/collections/{id}/inference",
+            "application/json",
+        )
+        .await
+    }
+    async fn put_inference(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1/collections/{id}/inference",
+            "application/json",
+        )
+        .await
+    }
+    async fn enroll_inference(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/collections/{id}/inference/enroll",
+            "application/json",
+        )
+        .await
+    }
+    async fn rollback_inference(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/collections/{id}/inference/rollback",
+            "application/json",
+        )
+        .await
+    }
+    async fn command_recovery_policy(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/command-recovery", "application/json")
+            .await
+    }
+    async fn enable_command_recovery(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/command-recovery", "application/json")
+            .await
+    }
+    async fn command_recovery_receipt(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/command-recovery/receipt",
+            "application/json",
+        )
+        .await
+    }
+    async fn seal(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/evidence", "application/json")
+            .await
+    }
+    async fn purge(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "DELETE",
+            "/v1/evidence/{evidence_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_manifest(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/evidence/{evidence_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_accesses(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/evidence/{evidence_id}/accesses",
+            "application/json",
+        )
+        .await
+    }
+    async fn put_bytes(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1/evidence/{evidence_id}/bytes",
+            "application/octet-stream",
+        )
+        .await
+    }
+    async fn commit(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/evidence/{evidence_id}/commit",
+            "application/json",
+        )
+        .await
+    }
+    async fn legal_hold(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/evidence/{evidence_id}/legal-hold",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_rows(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/evidence/{evidence_id}/rows",
+            "application/json",
+        )
+        .await
+    }
+    async fn backfill(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/index-artifacts/backfill",
+            "application/json",
+        )
+        .await
+    }
+    async fn artifact_status(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/index-artifacts/{index_version_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn bind_artifact(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/index-artifacts/{index_version_id}/bind",
+            "application/json",
+        )
+        .await
+    }
+    async fn promote_artifact(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/index-artifacts/{index_version_id}/promote",
+            "application/json",
+        )
+        .await
+    }
+    async fn rebuild_artifact(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/index-artifacts/{index_version_id}/rebuild",
+            "application/json",
+        )
+        .await
+    }
+    async fn verify_artifacts(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/index-artifacts/{index_version_id}/verify",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_jobs(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/index-build-jobs", "application/json")
+            .await
+    }
+    async fn enqueue_job(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/index-build-jobs", "application/json")
+            .await
+    }
+    async fn get_job(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/index-build-jobs/{job_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn cancel_job(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/index-build-jobs/{job_id}/cancel",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_job_events(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/index-build-jobs/{job_id}/events",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_job_progress(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/index-build-jobs/{job_id}/progress",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_job_versions(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/index-build-jobs/{job_id}/versions",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_index(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/indexes/{shape_ref}",
+            "application/json",
+        )
+        .await
+    }
+    async fn build_index(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/indexes/{shape_ref}/build",
+            "application/json",
+        )
+        .await
+    }
+    async fn ingest_file(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest", "application/json")
+            .await
+    }
+    async fn ingest_batch(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/batch", "application/json")
+            .await
+    }
+    async fn bulk_open(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk", "application/json")
+            .await
+    }
+    async fn bulk_manifest(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/ingest/bulk/manifest",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_status(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/ingest/bulk/{bulk_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_cancel(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/cancel",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_chunk(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/chunk",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_complete(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/complete",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_needed(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_parts(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            "application/json",
+        )
+        .await
+    }
+    async fn bulk_seal(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/seal",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_limits(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/limits", "application/json")
+            .await
+    }
+    async fn get_max_tokens(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/max-tokens", "application/json")
+            .await
+    }
+    async fn replace_max_tokens(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/max-tokens", "application/json")
+            .await
+    }
+    async fn add_monetary_observation(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/monetary/observations",
+            "application/json",
+        )
+        .await
+    }
+    async fn monetary_prices(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/monetary/prices", "application/json")
+            .await
+    }
+    async fn add_monetary_price(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/monetary/prices", "application/json")
+            .await
+    }
+    async fn platform_activation(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/platform/{tenant}/activation",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_platform_authority(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/platform/{tenant}/authority",
+            "application/json",
+        )
+        .await
+    }
+    async fn transition_platform_authority(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/platform/{tenant}/authority",
+            "application/json",
+        )
+        .await
+    }
+    async fn platform_records(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/platform/{tenant}/records",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_providers(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/providers", "application/json")
+            .await
+    }
+    async fn apply_provider(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/providers", "text/yaml")
+            .await
+    }
+    async fn provider_complete(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/providers/{name}/complete",
+            "application/json",
+        )
+        .await
+    }
+    async fn provider_diagnostics(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/providers/{name}/diagnostics",
+            "application/json",
+        )
+        .await
+    }
+    async fn provider_embed(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/providers/{name}/embed",
+            "application/json",
+        )
+        .await
+    }
+    async fn provider_health(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/providers/{name}/health",
+            "application/json",
+        )
+        .await
+    }
+    async fn probe_provider(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/providers/{name}/inference-probe",
+            "application/json",
+        )
+        .await
+    }
+    async fn inference_status(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/providers/{name}/inference-status",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_quotas(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/quotas", "application/json")
+            .await
+    }
+    async fn set_quota(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1/quotas", "application/json")
+            .await
+    }
+    async fn audit(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/audit", "application/json")
+            .await
+    }
+    async fn budget_usage_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/reports/budget-usage",
+            "application/json",
+        )
+        .await
+    }
+    async fn budgets(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/budgets", "application/json")
+            .await
+    }
+    async fn console_actions_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/reports/console-actions",
+            "application/json",
+        )
+        .await
+    }
+    async fn cost(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/cost", "application/json")
+            .await
+    }
+    async fn endpoints(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/endpoints", "application/json")
+            .await
+    }
+    async fn evidence_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/evidence", "application/json")
+            .await
+    }
+    async fn inference_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/inference", "application/json")
+            .await
+    }
+    async fn matrix_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/matrix", "application/json")
+            .await
+    }
+    async fn monetary_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/money", "application/json")
+            .await
+    }
+    async fn runbook_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/runbooks", "application/json")
+            .await
+    }
+    async fn scale_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/scale", "application/json")
+            .await
+    }
+    async fn sessions_report(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/sessions", "application/json")
+            .await
+    }
+    async fn timeseries(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/timeseries", "application/json")
+            .await
+    }
+    async fn usage(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/usage", "application/json")
+            .await
+    }
+    async fn rollout_set(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1/retrieval-rollout", "application/json")
+            .await
+    }
+    async fn rollout_get(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/retrieval-rollout/{scope_kind}/{scope_id}",
+            "application/json",
+        )
+        .await
+    }
+    async fn list_reviews(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reviews", "application/json")
+            .await
+    }
+    async fn get_review(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reviews/{id}", "application/json")
+            .await
+    }
+    async fn change_review(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/reviews/{id}", "application/json")
+            .await
+    }
+    async fn list_runbooks(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/runbooks", "application/json")
+            .await
+    }
+    async fn apply_runbook(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/runbooks", "text/yaml")
+            .await
+    }
+    async fn validate_runbook(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/runbooks/validate", "text/yaml")
+            .await
+    }
+    async fn get_runbook_info(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/runbooks/{name}", "application/json")
+            .await
+    }
+    async fn remove_confirm(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/runbooks/{name}/remove-confirm",
+            "application/json",
+        )
+        .await
+    }
+    async fn remove_request(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/runbooks/{name}/remove-request",
+            "application/json",
+        )
+        .await
+    }
+    async fn run_runbook(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/runbooks/{name}/runs",
+            "application/json",
+        )
+        .await
+    }
+    async fn create_session(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/runbooks/{name}/sessions",
+            "application/json",
+        )
+        .await
+    }
+    async fn get_run(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/runs/{run_id}", "application/json")
+            .await
+    }
+    async fn approve_step(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/runs/{run_id}/steps/{ordinal}/approve",
+            "application/json",
+        )
+        .await
+    }
+    async fn hybrid_search(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/search", "application/json")
+            .await
+    }
+    async fn list_session_holds(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/session-holds", "application/json")
+            .await
+    }
+    async fn change_session_hold(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/session-holds", "application/json")
+            .await
+    }
+    async fn get_session(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/sessions/{id}", "application/json")
+            .await
+    }
+    async fn close_session(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/sessions/{id}/close",
+            "application/json",
+        )
+        .await
+    }
+    async fn turn(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/sessions/{id}/turns",
+            "application/json",
+        )
+        .await
     }
     type TurnStreamStream = ApiStream;
-    async fn turn_stream(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<Self::TurnStreamStream>, Status> {
-        self.stream(request, "POST", "/v1/sessions/{id}/turns/stream", "application/json").await
+    async fn turn_stream(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<Self::TurnStreamStream>, Status> {
+        self.stream(
+            request,
+            "POST",
+            "/v1/sessions/{id}/turns/stream",
+            "application/json",
+        )
+        .await
     }
-    async fn apply_shape(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+    async fn apply_shape(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/shapes", "text/yaml").await
     }
-    async fn list_source_retention(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/source-retention", "application/json").await
+    async fn list_source_retention(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/source-retention", "application/json")
+            .await
     }
-    async fn change_source_retention(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/source-retention", "application/json").await
+    async fn change_source_retention(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/source-retention", "application/json")
+            .await
     }
-    async fn put_source(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/sources", "application/octet-stream").await
+    async fn put_source(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1/sources", "application/octet-stream")
+            .await
     }
-    async fn get_source(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/sources/{source_id}", "application/json").await
+    async fn get_source(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/sources/{source_id}",
+            "application/json",
+        )
+        .await
     }
-    async fn create_version(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions", "application/json").await
+    async fn create_version(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/versions", "application/json")
+            .await
     }
-    async fn get_anchors(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/anchors", "application/json").await
+    async fn get_anchors(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/anchors",
+            "application/json",
+        )
+        .await
     }
-    async fn lock_anchor(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/anchors", "application/json").await
+    async fn lock_anchor(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/anchors",
+            "application/json",
+        )
+        .await
     }
-    async fn propose_claim(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/claims", "application/json").await
+    async fn propose_claim(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/claims",
+            "application/json",
+        )
+        .await
     }
-    async fn get_context(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/context", "application/json").await
+    async fn get_context(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/context",
+            "application/json",
+        )
+        .await
     }
-    async fn get_counters(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/counters", "application/json").await
+    async fn get_counters(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/counters",
+            "application/json",
+        )
+        .await
     }
-    async fn record_counts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/counters", "application/json").await
+    async fn record_counts(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/counters",
+            "application/json",
+        )
+        .await
     }
-    async fn get_digests(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/digests", "application/json").await
+    async fn get_digests(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/digests",
+            "application/json",
+        )
+        .await
     }
-    async fn upsert_digest(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "PUT", "/v1/versions/{version_id}/digests", "application/json").await
+    async fn upsert_digest(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "PUT",
+            "/v1/versions/{version_id}/digests",
+            "application/json",
+        )
+        .await
     }
-    async fn append_events(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/events", "application/json").await
+    async fn append_events(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/events",
+            "application/json",
+        )
+        .await
     }
-    async fn get_facts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/facts", "application/json").await
+    async fn get_facts(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/facts",
+            "application/json",
+        )
+        .await
     }
-    async fn get_findings(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/findings", "application/json").await
+    async fn get_findings(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/findings",
+            "application/json",
+        )
+        .await
     }
-    async fn record_findings(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/findings", "application/json").await
+    async fn record_findings(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/findings",
+            "application/json",
+        )
+        .await
     }
-    async fn get_head(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/head", "application/json").await
+    async fn get_head(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/head",
+            "application/json",
+        )
+        .await
     }
-    async fn record_ingest(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/ingests", "application/json").await
+    async fn record_ingest(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/ingests",
+            "application/json",
+        )
+        .await
     }
-    async fn get_lineage(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/lineage", "application/json").await
+    async fn get_lineage(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/lineage",
+            "application/json",
+        )
+        .await
     }
-    async fn get_promises(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/versions/{version_id}/promises", "application/json").await
+    async fn get_promises(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/versions/{version_id}/promises",
+            "application/json",
+        )
+        .await
     }
-    async fn open_promise(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/promises", "application/json").await
+    async fn open_promise(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/promises",
+            "application/json",
+        )
+        .await
     }
-    async fn fulfill_promise(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/versions/{version_id}/promises/{key}/fulfill", "application/json").await
+    async fn fulfill_promise(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/versions/{version_id}/promises/{key}/fulfill",
+            "application/json",
+        )
+        .await
     }
-    async fn list_vocabulary_proposals(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/v1/vocabulary-proposals", "application/json").await
+    async fn list_vocabulary_proposals(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "GET",
+            "/v1/vocabulary-proposals",
+            "application/json",
+        )
+        .await
     }
-    async fn create_vocabulary_proposal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "POST", "/v1/vocabulary-proposals", "application/json").await
+    async fn create_vocabulary_proposal(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(
+            request,
+            "POST",
+            "/v1/vocabulary-proposals",
+            "application/json",
+        )
+        .await
     }
-    async fn version_info(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
-        self.unary(request, "GET", "/version", "application/json").await
+    async fn version_info(
+        &self,
+        request: Request<pb::ServerApiRequest>,
+    ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/version", "application/json")
+            .await
     }
 }
 pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
@@ -547,12 +1803,20 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "SetCertifiedAnswers" => Some(("PUT", "/v1.2/collections/{id}/certified-answers")),
         "GetCollectionGovernance" => Some(("GET", "/v1.2/collections/{id}/governance")),
         "ReplaceCollectionGovernance" => Some(("PUT", "/v1.2/collections/{id}/governance")),
-        "DownloadOriginal" => Some(("GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}")),
-        "AuthorizePublication" => Some(("GET", "/v1.2/collections/{id}/publications/{publication_id}")),
+        "DownloadOriginal" => Some((
+            "GET",
+            "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+        )),
+        "AuthorizePublication" => Some((
+            "GET",
+            "/v1.2/collections/{id}/publications/{publication_id}",
+        )),
         "GetCollectionVocabulary" => Some(("GET", "/v1.2/collections/{id}/vocabulary")),
         "UpdateCollectionVocabulary" => Some(("PATCH", "/v1.2/collections/{id}/vocabulary")),
         "ReplaceCollectionVocabulary" => Some(("PUT", "/v1.2/collections/{id}/vocabulary")),
-        "RefreshCollectionVocabulary" => Some(("POST", "/v1.2/collections/{id}/vocabulary/refresh")),
+        "RefreshCollectionVocabulary" => {
+            Some(("POST", "/v1.2/collections/{id}/vocabulary/refresh"))
+        }
         "GetVocabularyRevision" => Some(("GET", "/v1.2/collections/{id}/vocabulary/revision")),
         "QueryCollections" => Some(("POST", "/v1.2/query")),
         "SearchCollection" => Some(("POST", "/v1.2/search")),
@@ -591,7 +1855,9 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "GetClaim" => Some(("GET", "/v1/claims/{claim_id}")),
         "ListCollections" => Some(("GET", "/v1/collections")),
         "CreateCollection" => Some(("POST", "/v1/collections")),
-        "ActivateCollectionIndex" => Some(("POST", "/v1/collections/{collection_id}/activate-index")),
+        "ActivateCollectionIndex" => {
+            Some(("POST", "/v1/collections/{collection_id}/activate-index"))
+        }
         "GetCollection" => Some(("GET", "/v1/collections/{id}")),
         "GetInference" => Some(("GET", "/v1/collections/{id}/inference")),
         "PutInference" => Some(("PUT", "/v1/collections/{id}/inference")),
@@ -685,6 +1951,8 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "GetRun" => Some(("GET", "/v1/runs/{run_id}")),
         "ApproveStep" => Some(("POST", "/v1/runs/{run_id}/steps/{ordinal}/approve")),
         "HybridSearch" => Some(("POST", "/v1/search")),
+        "ListSessionHolds" => Some(("GET", "/v1/session-holds")),
+        "ChangeSessionHold" => Some(("POST", "/v1/session-holds")),
         "GetSession" => Some(("GET", "/v1/sessions/{id}")),
         "CloseSession" => Some(("POST", "/v1/sessions/{id}/close")),
         "Turn" => Some(("POST", "/v1/sessions/{id}/turns")),

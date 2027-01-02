@@ -22,6 +22,26 @@ pub(crate) struct Plan {
     every: Duration,
 }
 
+/// The days that the setting names, or None if it is unset.
+pub(crate) fn retention_days(setting: crate::settings::Spec) -> Result<Option<u32>> {
+    days_of(setting.name, &setting.text())
+}
+
+fn days_of(name: &str, days: &str) -> Result<Option<u32>> {
+    if days == crate::settings::UNSET {
+        return Ok(None);
+    }
+    let days = days
+        .parse()
+        .ok()
+        .filter(|days| (1..=MAX_DAYS).contains(days));
+    days.map(|days| Some(days as u32)).ok_or_else(|| {
+        KernelError::InvalidInput(format!(
+            "{name} must be a number of days from 1 to {MAX_DAYS}. Leave it unset to keep these records"
+        ))
+    })
+}
+
 /// `days` is `MUNARIUM_IDENTITY_RETENTION_DAYS`, `ttl` is
 /// `MUNARIUM_IDEMPOTENCY_TTL_SECS`, `idle` is `MUNARIUM_SESSION_IDLE_TTL_SECS`,
 /// and `mcp` says that the MCP endpoint is enabled.
@@ -48,25 +68,15 @@ fn plans(ttl: u64, days: &str, idle: u64, mcp: bool) -> Result<Vec<Plan>> {
     if mcp {
         add(Records::McpOperationKeys, Duration::from_secs(DAY), HOUR);
     }
-    if days != crate::settings::UNSET {
-        // A day is far longer than an identity token counts as new, so a
-        // token that was used once cannot be used again after its record.
-        let days = days
-            .parse()
-            .ok()
-            .filter(|days| (1..=MAX_DAYS).contains(days));
-        let days = days.ok_or_else(|| {
-            KernelError::InvalidInput(format!(
-                "{} must be a number of days from 1 to {MAX_DAYS}. Leave it unset to keep these records",
-                crate::settings::IDENTITY_RETENTION_DAYS.name
-            ))
-        })?;
+    // A day is far longer than an identity token counts as new, so a token that
+    // was used once cannot be used again after its record.
+    if let Some(days) = days_of(crate::settings::IDENTITY_RETENTION_DAYS.name, days)? {
         for records in [
             Records::AccessTokens,
             Records::ApplicationOperations,
             Records::ApplicationAudit,
         ] {
-            add(records, Duration::from_secs(days * DAY), HOUR);
+            add(records, Duration::from_secs(u64::from(days) * DAY), HOUR);
         }
     }
     Ok(plans)
@@ -76,9 +86,21 @@ pub(crate) fn plans_from_env(config: &crate::config::Config, mcp: bool) -> Resul
     plans(
         config.idempotency_ttl_secs,
         &crate::settings::IDENTITY_RETENTION_DAYS.text(),
-        config.session_idle_ttl_secs,
+        idle(
+            config.session_idle_ttl_secs,
+            retention_days(crate::settings::SESSION_RETENTION_DAYS)?,
+        ),
         mcp,
     )
+}
+
+/// An open session keeps its turns, so a retention ends those that are idle for
+/// its time. A shorter time of `MUNARIUM_SESSION_IDLE_TTL_SECS` still applies.
+fn idle(ttl: u64, retention: Option<u32>) -> u64 {
+    match retention.map(|days| u64::from(days) * DAY) {
+        Some(days) if ttl == 0 || ttl > days => days,
+        _ => ttl,
+    }
 }
 
 /// One pass over one kind of record, if it is due. After each batch the

@@ -2473,7 +2473,21 @@ pub(crate) async fn authorized_history(
             &response.runbook_ref,
         )?;
     }
+    refuse_removed(state, tenant, &response).await?;
     Ok(response)
+}
+
+/// After the access check: a session without turns may have had some.
+async fn refuse_removed(
+    state: &AppState,
+    tenant: &str,
+    session: &dto::SessionResponse,
+) -> Result<()> {
+    if !session.turns.is_empty() {
+        return Ok(());
+    }
+    let pool = crate::runbooks_api::pool(state)?;
+    munarium_store_pg::session_removal::refuse_removed(pool, tenant, &session.session_id).await
 }
 
 pub async fn op_get_session(
@@ -2481,7 +2495,9 @@ pub async fn op_get_session(
     tenant: &str,
     session_id: &str,
 ) -> Result<dto::SessionResponse> {
-    session_page(state, tenant, session_id, TurnPage::default()).await
+    let session = session_page(state, tenant, session_id, TurnPage::default()).await?;
+    refuse_removed(state, tenant, &session).await?;
+    Ok(session)
 }
 
 async fn session_page(
@@ -2841,7 +2857,8 @@ pub async fn op_close_session(
     responses((status = 200, body = dto::SessionResponse),
               (status = 400, description = "limit 0"),
               (status = 403, description = "not your session"),
-              (status = 404, description = "unknown session")),
+              (status = 404, description = "unknown session"),
+              (status = 410, description = "turns removed by the retention")),
     tag = "sessions")]
 pub async fn get_session(
     State(state): State<Arc<AppState>>,
