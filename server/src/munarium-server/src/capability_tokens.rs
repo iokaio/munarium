@@ -9,6 +9,7 @@ use crate::state::TOKEN_REVOKED_DETAIL;
 use munarium_access::{AccessClaims, AccessCtx, AccessError, CapabilityKeys};
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::access_tokens;
 
 pub(crate) struct CapabilityTokens {
     keys: CapabilityKeys,
@@ -113,28 +114,22 @@ impl CapabilityTokens {
 
         // Issuance audit (pg mode). The memory store keeps dev friction-free.
         if let Some(pool) = &self.records {
-            let insert = sqlx::query(
-                "INSERT INTO access_tokens
-               (tenant_id, jti, uid, access_level, compartments, scopes,
-                runbook_refs, mcp_sets, issued_by, expires_at, signing_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-            )
-            .bind(tenant_id)
-            .bind(&jti)
-            .bind(&claims.sub)
-            .bind(claims.lvl)
-            .bind(&claims.cmp)
-            .bind(&claims.scopes)
-            .bind(&claims.rb)
-            .bind(&claims.mcp_sets)
-            .bind(issued_by)
-            .bind(expires_at)
-            .bind(keys.signing_id());
+            let issued = access_tokens::Issued {
+                jti: &jti,
+                uid: &claims.sub,
+                access_level: claims.lvl,
+                compartments: &claims.cmp,
+                scopes: &claims.scopes,
+                runbook_refs: claims.rb.as_deref(),
+                mcp_sets: claims.mcp_sets.as_deref(),
+                issued_by,
+                expires_at,
+                signing_id: keys.signing_id(),
+            };
             match db {
-                Some(db) => insert.execute(db).await,
-                None => insert.execute(pool).await,
+                Some(db) => access_tokens::record(db, tenant_id, &issued).await?,
+                None => access_tokens::record(pool, tenant_id, &issued).await?,
             }
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
         }
 
         Ok(dto::IssueTokenResponse {

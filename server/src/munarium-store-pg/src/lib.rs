@@ -61,6 +61,7 @@ mod own_database;
 #[cfg(test)]
 mod tenant_rows;
 
+pub mod access_tokens;
 pub mod application_workloads;
 pub mod artifact_damage;
 pub mod artifacts;
