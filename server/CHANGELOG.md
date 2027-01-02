@@ -7,6 +7,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Restarts and updates behind a load balancer no longer lose requests while a
+  Server ends: `MUNARIUM_SHUTDOWN_DELAY_SECS` keeps the listeners open after the
+  stop signal while `/readyz` reports 503. It is 0 unless set. The Helm chart
+  sets 10 seconds for serving and search pods (`shutdownDelaySecs`) and adds it
+  to their termination grace.
+  [Details](docs/ops/clustering.md)
+
 - Server supports PostgreSQL 16 only. At startup it now logs
   [a warning](docs/guides/server-1.7.md#check-the-version-of-postgresql) if the
   database has another major version, and continues.

@@ -34,6 +34,14 @@ database:
 # the live processes at `replicas`. platform-v1 requires `type: Recreate`.
 strategy: {}
 
+# Seconds between the stop signal of a serving or search pod and the close of
+# its listeners. /readyz reports 503 from the signal on. Kubernetes needs a few
+# seconds to stop sending requests to a pod that it ends, and the default is one
+# period of the readiness probe. The pod's termination grace grows by the same
+# time. 0 closes the listeners at once. The builders answer no requests and
+# have no delay.
+shutdownDelaySecs: 10
+
 # A job that brings the database to the schema of the new image before
 # `helm upgrade` replaces a pod (1.7.0). See "The database in an upgrade" in the
 # README. Turn it off for the first installation with Argo CD.

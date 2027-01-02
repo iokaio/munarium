@@ -78,8 +78,12 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
     spec:
+      {{- /* The delay comes before the drain, so both fit into the grace. */}}
+      {{- $delay := include "munarium.shutdownDelaySecs" . | int64 }}
       {{- if $q }}
-      terminationGracePeriodSeconds: {{ add $q.grace 15 }}
+      terminationGracePeriodSeconds: {{ add $q.grace 15 $delay }}
+      {{- else }}
+      terminationGracePeriodSeconds: {{ add 30 $delay }}
       {{- end }}
       {{- if .Values.workloadIdentity.clientId }}
       serviceAccountName: munarium
@@ -142,6 +146,7 @@ spec:
             - { name: ops, containerPort: 9090 }
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
+            - { name: MUNARIUM_SHUTDOWN_DELAY_SECS, value: {{ include "munarium.shutdownDelaySecs" . | quote }} }
             {{- $database := .Values.database | default dict }}
             {{- with $database.replicaSecretName }}
             - name: MUNARIUM_REPLICA_URL

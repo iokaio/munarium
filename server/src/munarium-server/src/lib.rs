@@ -433,6 +433,13 @@ fn configure() -> (Config, Listeners) {
             logging::output::exit(2);
         }
     };
+    let shutdown_delay = match settings::values::SHUTDOWN_DELAY_SECS.read() {
+        Ok(seconds) => std::time::Duration::from_secs(seconds),
+        Err(e) => {
+            eprintln!("config error: {e}");
+            logging::output::exit(2);
+        }
+    };
     let bootstrap = if transport.is_some() {
         config
             .console_bootstrap_enabled()
@@ -516,6 +523,7 @@ fn configure() -> (Config, Listeners) {
             bootstrap,
             listener_tls,
             serves_tls,
+            shutdown_delay,
         },
     )
 }
@@ -574,6 +582,7 @@ struct Listeners {
     bootstrap: bool,
     listener_tls: Option<listener_tls::LoadedTls>,
     serves_tls: bool,
+    shutdown_delay: std::time::Duration,
 }
 
 impl Listeners {
@@ -673,8 +682,9 @@ impl Listeners {
         // One signal listener for the whole process, installed before any
         // listener binds: a platform that cannot deliver SIGTERM (or the Windows
         // equivalent) is a startup failure, not a panic inside a serving task.
-        let shutdown = Shutdown::install(&state.workers)
+        let mut shutdown = Shutdown::install(&state.workers)
             .map_err(|e| format!("shutdown signal handler: {e}"))?;
+        shutdown.delay = self.shutdown_delay;
 
         let mut grpc_server = tonic::transport::Server::builder();
         if let Some(settings) = &config.platform {
@@ -731,8 +741,9 @@ impl Listeners {
         }
 
         // Drain visibility: the moment a shutdown signal fires, both planes'
-        // /readyz flip to 503 "draining" so load balancers stop routing here
-        // while in-flight requests finish under the grace window.
+        // /readyz flip to 503 "draining" so load balancers stop routing here.
+        // The listeners stay open for MUNARIUM_SHUTDOWN_DELAY_SECS, then
+        // in-flight requests finish under the grace window.
         state.workers.start({
             let draining = state.draining.clone();
             let shutdown = shutdown.clone();
@@ -747,7 +758,7 @@ impl Listeners {
                 .datastore_parts()
                 .ok_or("a search Server needs its local indexes")?;
             let stopping = shutdown.clone();
-            let stop = move || stopping.clone().wait();
+            let stop = move || stopping.clone().closing();
             let (addr, server) =
                 search_servers::listen(state, listener, parts.held(), config.max_concurrency, stop)
                     .await?;
@@ -787,7 +798,7 @@ impl Listeners {
                     listener,
                     app.into_make_service_with_connect_info::<platform_tls::PeerInfo>(),
                 )
-                .with_graceful_shutdown(shutdown.wait())
+                .with_graceful_shutdown(shutdown.closing())
                 .await;
                 ("REST", result.map_err(|e| e.to_string()))
             });
@@ -796,7 +807,7 @@ impl Listeners {
             tracing::info!(%addr, tls = true, "REST plane listening");
             tasks.spawn(async move {
                 let result = axum::serve(listener, app)
-                    .with_graceful_shutdown(shutdown.wait())
+                    .with_graceful_shutdown(shutdown.closing())
                     .await;
                 ("REST", result.map_err(|e| e.to_string()))
             });
@@ -804,7 +815,7 @@ impl Listeners {
             tracing::info!(%addr, tls = false, "REST plane listening");
             tasks.spawn(async move {
                 let result = axum::serve(rest_socket::RestListener(listener), app)
-                    .with_graceful_shutdown(shutdown.wait())
+                    .with_graceful_shutdown(shutdown.closing())
                     .await;
                 ("REST", result.map_err(|e| e.to_string()))
             });
@@ -908,7 +919,7 @@ impl Listeners {
                 .add_service(api)
                 .serve_with_incoming_shutdown(
                     tokio_stream::wrappers::TcpListenerStream::new(listener),
-                    shutdown.wait(),
+                    shutdown.closing(),
                 )
                 .await;
             ("gRPC", result.map_err(|e| e.to_string()))
@@ -924,7 +935,7 @@ impl Listeners {
             let shutdown = shutdown.clone();
             tasks.spawn(async move {
                 let result = axum::serve(listener, app)
-                    .with_graceful_shutdown(shutdown.wait())
+                    .with_graceful_shutdown(shutdown.closing())
                     .await;
                 ("ops", result.map_err(|e| e.to_string()))
             });
@@ -1060,6 +1071,10 @@ fn startup_failure(message: impl std::fmt::Display) -> ! {
 struct Shutdown {
     receiver: tokio::sync::watch::Receiver<bool>,
     sender: tokio::sync::watch::Sender<bool>,
+    /// Fired when the listeners stop accepting.
+    closing: tokio::sync::watch::Sender<bool>,
+    /// Time from a platform signal to `closing`.
+    delay: std::time::Duration,
 }
 
 impl Shutdown {
@@ -1086,15 +1101,25 @@ impl Shutdown {
         Ok(Self {
             receiver: rx,
             sender,
+            closing: Default::default(),
+            delay: std::time::Duration::ZERO,
         })
     }
 
+    /// Requests shutdown and closes the listeners, without a delay.
     fn request(&self) {
         self.sender.send_replace(true);
+        self.closing.send_replace(true);
     }
 
     /// Resolves once a platform signal or the serving supervisor requests shutdown.
     async fn wait(mut self) {
         let _ = self.receiver.wait_for(|fired| *fired).await;
+    }
+
+    /// Resolves once the listeners must stop accepting: after a platform
+    /// signal and its delay, or at once when a plane failed.
+    async fn closing(self) {
+        let _ = self.closing.subscribe().wait_for(|closed| *closed).await;
     }
 }

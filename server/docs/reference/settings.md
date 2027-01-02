@@ -38,6 +38,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_HTTP_ADDR` | address | 0.0.0.0:8080 | no | yes | Bind address for REST and the console. |
 | `MUNARIUM_GRPC_ADDR` | address | 0.0.0.0:50051 | no | yes | Bind address for direct gRPC. The value disabled turns off the listener. |
 | `MUNARIUM_OPS_ADDR` | address | 0.0.0.0:9090 | no | yes | Plain HTTP bind address for the operations listener. |
+| `MUNARIUM_SHUTDOWN_DELAY_SECS` | seconds | 0 | no | yes | Time after a stop signal during which Server reports /readyz 503 and still accepts requests. Set it where a load balancer needs time to stop sending, as on Kubernetes. The grace period starts after it. |
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | seconds | 20 | no | yes | Maximum time to drain requests on shutdown. |
 
 ## Transport

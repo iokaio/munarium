@@ -895,7 +895,12 @@ fn interaction(tenant: &str, index: usize) -> crate::interactions::InteractionRe
 
 fn stop_signal() -> crate::Shutdown {
     let (sender, receiver) = tokio::sync::watch::channel(false);
-    crate::Shutdown { sender, receiver }
+    crate::Shutdown {
+        sender,
+        receiver,
+        closing: Default::default(),
+        delay: Default::default(),
+    }
 }
 
 #[tokio::test]

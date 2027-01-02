@@ -352,6 +352,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DEPLOYMENT_REVISION` | `local` | deployment revision label in serving-node snapshots, matched by fleet promotion expectations |
 | `MUNARIUM_SESSION_IDLE_TTL_SECS` | `0` (off) | idle-session expiry: open sessions idle longer than this are stamped `expired` by the janitor; further turns answer 409 `session-not-open` |
 | `MUNARIUM_INSTANCE_ID` | `HOSTNAME`→`COMPUTERNAME`→random | this instance's identity in logs and interaction rows |
+| `MUNARIUM_SHUTDOWN_DELAY_SECS` | `0` | time after SIGTERM/SIGINT during which /readyz reports 503 and requests are still accepted; for load balancers |
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | `20` | drain window on SIGTERM/SIGINT (/readyz flips to 503 "draining" the moment the signal fires) |
 | `MUNARIUM_SECRET_ANTHROPIC` / `MUNARIUM_SECRET_OPENAI` / `MUNARIUM_SECRET_OPENROUTER` | unset | default BYOK provider keys (inject them from your secret store in a deployed environment) — power the default-provider rule (config name `default`: anthropic → openai → openrouter) and `GET /healthai` (live probe of the nine built-in tier models: haiku/sonnet/fable-5-1, gpt-5.4-mini/gpt-5.4/gpt-5.6-sol, deepseek-v4-flash/glm-5.2/glm-5.3) |
 

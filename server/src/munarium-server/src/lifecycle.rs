@@ -112,6 +112,7 @@ pub(crate) mod tests {
             bootstrap: false,
             listener_tls: None,
             serves_tls: false,
+            shutdown_delay: Duration::ZERO,
         }
     }
 

@@ -75,7 +75,7 @@ spec:
       {{- if .Values.workloadIdentity.clientId }}
       serviceAccountName: munarium
       {{- end }}
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: {{ add 45 (include "munarium.shutdownDelaySecs" . | int64) }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -136,6 +136,7 @@ spec:
             - { name: MUNARIUM_LOG, value: info }
             - { name: MUNARIUM_SERVER_ROLE, value: search }
             - { name: MUNARIUM_DEPLOYMENT_PLANE, value: search }
+            - { name: MUNARIUM_SHUTDOWN_DELAY_SECS, value: {{ include "munarium.shutdownDelaySecs" . | quote }} }
             # Kubernetes 1.35 and later copies the zone of the node to the pod.
             # Where it does not, the zone stays empty.
             - name: MUNARIUM_SERVER_ZONE

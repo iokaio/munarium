@@ -311,6 +311,8 @@ class BuilderGroupTests(unittest.TestCase):
         builder = env_lines(named(docs, "Deployment", "munarium-builder"))
         serving = env_lines(named(docs, "Deployment", "munarium-server"))
         self.assertIn(SERVER_DISK, serving)
+        # Builders answer no requests, so they have no delay before they close.
+        serving = [line for line in serving if "MUNARIUM_SHUTDOWN_DELAY_SECS" not in line]
         self.assertEqual(builder[: len(serving)], serving, "the builder shares the serving environment")
         self.assertEqual(builder[len(serving):], ROLE_ENV)
         # The serving group never gains the builder role from the chart.
@@ -417,6 +419,32 @@ def v14_chart(dest: Path) -> Path | None:
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class ShutdownDelayTests(unittest.TestCase):
+    def test_serving_and_search_pods_stay_open_before_they_end(self):
+        on = [*SearchServerTests.ON, *BUILDER]
+        for extra, delay, serving, search in (([], "10", 40, 55),
+                                              (["--set", "shutdownDelaySecs=0"], "0", 30, 45)):
+            docs = documents(*on, *extra)
+            line = f'MUNARIUM_SHUTDOWN_DELAY_SECS, value: "{delay}"'
+            for kind, name, grace in (("Deployment", "munarium-server", serving),
+                                      ("StatefulSet", "munarium-search", search)):
+                pod = named(docs, kind, name)
+                self.assertIn(line, pod, name)
+                self.assertIn(f"terminationGracePeriodSeconds: {grace}\n", pod + "\n", name)
+            self.assertNotIn("SHUTDOWN_DELAY", named(docs, "Deployment", "munarium-builder"))
+
+    def test_reused_values_keep_the_default_and_other_values_are_refused(self):
+        # `helm upgrade --reuse-values` from an earlier release has no key.
+        reused = deployment("--set", "shutdownDelaySecs=null")
+        self.assertIn('MUNARIUM_SHUTDOWN_DELAY_SECS, value: "10"', reused)
+        self.assertIn("terminationGracePeriodSeconds: 40", reused)
+        for bad in ("-1", "10s", "1.5"):
+            out = render("--set", f"shutdownDelaySecs={bad}")
+            self.assertNotEqual(out.returncode, 0, bad)
+            self.assertIn("shutdownDelaySecs must be", out.stderr, bad)
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class LegacyUpgradeTests(unittest.TestCase):
     def test_enable_builder_with_reused_v14_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -476,7 +504,7 @@ class LegacyUpgradeTests(unittest.TestCase):
                 expected = without_startup_probe(without_migrate_job(after.stdout))
                 expected = without_dropped_capabilities(without_tls_opt_out(expected))
                 expected = without_replica_count(without_temporary_disk(expected))
-                expected = without_http2_name(expected)
+                expected = without_shutdown_delay(without_http2_name(expected))
                 self.assertEqual(without_routes(expected), without_routes(before.stdout), extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
 
@@ -532,6 +560,16 @@ def without_replica_count(rendered: str) -> str:
         r" *- \{ name: MUNARIUM_REPLICA_COUNT, value: \"\d+\" \}\n", "", rendered)
     if found != 1:
         raise AssertionError("expected one MUNARIUM_REPLICA_COUNT in the render")
+    return rendered
+
+
+def without_shutdown_delay(rendered: str) -> str:
+    """The render without the time a serving pod stays open after its stop signal (1.7)."""
+    for line in ("      terminationGracePeriodSeconds: 40\n",
+                 '            - { name: MUNARIUM_SHUTDOWN_DELAY_SECS, value: "10" }\n'):
+        if rendered.count(line) != 1:
+            raise AssertionError(f"expected one {line!r} in the render")
+        rendered = rendered.replace(line, "", 1)
     return rendered
 
 
@@ -775,7 +813,7 @@ class ComputeWorkerTests(unittest.TestCase):
         self.assertNotIn("MUNARIUM_COMPUTE_", builder)
         self.assertIn('COMPUTE_PARALLELISM, value: "1"', worker)
         self.assertIn('MUNARIUM_SHUTDOWN_GRACE_SECS, value: "86"', server)
-        self.assertIn("terminationGracePeriodSeconds: 101", server)
+        self.assertIn("terminationGracePeriodSeconds: 111", server)
         self.assertIn("terminationGracePeriodSeconds: 60", worker)
         self.assertIn("clusterIP: None", named(docs, "Service", "munarium-compute"))
         route = named(docs, "HTTPRoute", "munarium-rest")

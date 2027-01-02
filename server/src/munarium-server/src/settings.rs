@@ -379,6 +379,7 @@ pub(crate) mod values {
         REGISTRY_TTL_SECS: u64,
         REPLICA_COUNT: u32,
         SESSION_IDLE_TTL_SECS: u64,
+        SHUTDOWN_DELAY_SECS: u64,
         SHUTDOWN_GRACE_SECS: u64,
         TOKEN_TTL_SECS: u64,
     }

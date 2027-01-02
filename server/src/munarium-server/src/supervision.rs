@@ -24,6 +24,22 @@ pub(crate) async fn supervise(
         }
     };
     draining.store(true, Ordering::Release);
+    // The sender of requests may not know yet that this Server is leaving, so
+    // the listeners stay open for a time. A failed plane does not wait.
+    // A request through `Shutdown::request` has closed them already.
+    if !failed && !shutdown.delay.is_zero() && !*shutdown.closing.borrow() {
+        tracing::info!(
+            delay_secs = shutdown.delay.as_secs(),
+            "not ready; the listeners stay open for the shutdown delay"
+        );
+        tokio::select! {
+            () = tokio::time::sleep(shutdown.delay) => {}
+            ended = tasks.join_next() => {
+                tracing::error!(?ended, "serving plane exited during the shutdown delay");
+                failed = true;
+            }
+        }
+    }
     shutdown.request();
     tracing::info!(failed, "draining serving planes");
     let drained = tokio::time::timeout(grace, async {
@@ -107,19 +123,86 @@ mod tests {
 
     fn shutdown() -> Shutdown {
         let (sender, receiver) = tokio::sync::watch::channel(false);
-        Shutdown { sender, receiver }
+        Shutdown {
+            sender,
+            receiver,
+            closing: Default::default(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_signal_keeps_the_listeners_open_for_the_delay() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut shutdown = shutdown();
+        shutdown.delay = Duration::from_secs(2);
+        let sibling = shutdown.clone();
+        let signal = shutdown.sender.clone();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let result = axum::serve(listener, axum::Router::new())
+                .with_graceful_shutdown(sibling.closing())
+                .await;
+            ("REST", result.map_err(|e| e.to_string()))
+        });
+        let draining = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = draining.clone();
+        let started = tokio::time::Instant::now();
+        let supervised =
+            tokio::spawn(
+                async move { supervise(tasks, shutdown, &flag, Duration::from_secs(1)).await },
+            );
+        // What a platform signal does.
+        signal.send_replace(true);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            draining.load(Ordering::Acquire),
+            "not yet reported as leaving"
+        );
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nhost: t\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+        assert!(!supervised.await.unwrap());
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_request_to_shut_down_does_not_wait_for_the_delay() {
+        let mut shutdown = shutdown();
+        shutdown.delay = Duration::from_secs(60);
+        let sibling = shutdown.clone();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            sibling.closing().await;
+            ("REST", Ok(()))
+        });
+        shutdown.request();
+        let draining = AtomicBool::new(false);
+        let supervised = supervise(tasks, shutdown, &draining, Duration::from_secs(1));
+        let failed = tokio::time::timeout(Duration::from_secs(2), supervised).await;
+        assert!(!failed.unwrap());
     }
 
     #[tokio::test]
     async fn either_successful_or_failed_early_exit_drains_the_other_plane() {
         for outcome in [Ok(()), Err("fixture listener failure".into())] {
-            let shutdown = shutdown();
+            let mut shutdown = shutdown();
+            // A failed plane does not wait for the delay of a stop signal.
+            shutdown.delay = Duration::from_secs(60);
             let sibling = shutdown.clone();
             let draining = AtomicBool::new(false);
             let mut tasks = JoinSet::new();
             tasks.spawn(async move { ("REST", outcome) });
             tasks.spawn(async move {
-                sibling.wait().await;
+                sibling.closing().await;
                 ("gRPC", Ok(()))
             });
             assert!(tokio::time::timeout(

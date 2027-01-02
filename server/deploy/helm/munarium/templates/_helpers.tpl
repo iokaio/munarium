@@ -134,6 +134,25 @@ from a values file arrives as a float.
 {{- $n -}}
 {{- end -}}
 
+{{/*
+MUNARIUM_SHUTDOWN_DELAY_SECS of the serving and search pods, with the default of
+values.yaml repeated for reused values, as above.
+*/}}
+{{- define "munarium.shutdownDelaySecs" -}}
+{{- $v := .Values.shutdownDelaySecs -}}
+{{- if kindIs "invalid" $v -}}
+{{- $v = 10 -}}
+{{- end -}}
+{{- $n := toString $v -}}
+{{- if kindIs "float64" $v -}}
+{{- $n = eq $v (floor $v) | ternary (printf "%.0f" $v) $n -}}
+{{- end -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,14})$" $n) -}}
+{{- fail (printf "shutdownDelaySecs must be a whole number of seconds, 0 or more; got %v" $v) -}}
+{{- end -}}
+{{- $n -}}
+{{- end -}}
+
 {{/* A Kubernetes amount of storage in bytes: 64Gi, 1.5T or 8589934592. */}}
 {{- define "munarium.storageBytes" -}}
 {{- $v := toString . -}}

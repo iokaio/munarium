@@ -46,6 +46,7 @@ settings! {
         HTTP_ADDR: Address, "0.0.0.0:8080", Value, "Bind address for REST and the console.";
         GRPC_ADDR: Address, "0.0.0.0:50051", Value, "Bind address for direct gRPC. The value disabled turns off the listener.";
         OPS_ADDR: Address, "0.0.0.0:9090", Value, "Plain HTTP bind address for the operations listener.", console = "0.0.0.0:9090 (HTTP only)";
+        SHUTDOWN_DELAY_SECS: Seconds, "0", Value, "Time after a stop signal during which Server reports /readyz 503 and still accepts requests. Set it where a load balancer needs time to stop sending, as on Kubernetes. The grace period starts after it.";
         SHUTDOWN_GRACE_SECS: Seconds, "20", Value, "Maximum time to drain requests on shutdown.";
     }
     "Transport" => {

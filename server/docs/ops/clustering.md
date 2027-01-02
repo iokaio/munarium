@@ -134,12 +134,25 @@ idempotency (replay + mismatch), interleaved seq allocation with a stale
 
 **Rolling restarts**: the server handles SIGTERM (not just SIGINT) since
 2026-08-17 — on any stop signal both planes' `/readyz` flip to 503
-"draining" immediately and in-flight work gets `MUNARIUM_SHUTDOWN_GRACE_SECS`
-(default 20) to finish. Allow another 500 ms for interaction writes, plus
-time for process exit and any Kubernetes `preStop` hook. The default 30-second
-pod termination window leaves 9.5 seconds for that overhead even if requests
-use the entire 20 seconds. Include any sleep for endpoint deregistration in
-that overhead.
+"draining" immediately. The listeners for REST, gRPC, search and operations then
+stay open for `MUNARIUM_SHUTDOWN_DELAY_SECS` (default 0) and answer as before.
+After that, no new connection is accepted and in-flight work gets
+`MUNARIUM_SHUTDOWN_GRACE_SECS` (default 20) to finish.
+
+A load balancer goes on sending requests to a Server for some seconds after the
+stop signal. Without a delay those requests get no connection: the caller sees a
+refused connection or waits until its own timeout. Set the delay to the time
+your load balancer needs to stop sending. The Helm chart sets 10 seconds
+(`shutdownDelaySecs`), one period of its readiness probe, and adds it to the
+termination grace of the serving and search pods. A single Server without a load
+balancer needs no delay. Builders answer no requests and have none. The gRPC
+health service does not change during the delay, so a balancer must use
+`/readyz`. A Server that stops because one of its listeners failed does not wait.
+
+Allow another 500 ms for interaction writes, plus time for process exit and any
+Kubernetes `preStop` hook. Without a delay, the default 30-second pod
+termination window leaves 9.5 seconds for that overhead even if requests use the
+entire 20 seconds. Add the delay to the window.
 
 A PostgreSQL replica reserves audit space from
 `MUNARIUM_AUDIT_MEMORY_BYTES` before dispatch. The default is one eighth of
