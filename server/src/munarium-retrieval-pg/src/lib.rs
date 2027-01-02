@@ -67,6 +67,7 @@ pub mod export;
 mod extraction_cache;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
+mod passages;
 mod search_waits;
 mod shape_activation;
 pub use filter_sources::{DocumentDates, FilterSource, SourceFilter};

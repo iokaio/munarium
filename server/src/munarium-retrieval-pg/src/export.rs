@@ -73,10 +73,10 @@ pub struct ExportStats {
 pub struct DocumentSpan {
     pub source_id: String,
     pub passages: i64,
-    first: String,
+    pub(crate) first: String,
     /// The last chunk of this document and of all before it, in the order of
     /// the database.
-    last: String,
+    pub(crate) last: String,
 }
 
 /// How many rows one page pulls. Large enough that the round trips do not
@@ -111,26 +111,9 @@ impl PgRetrieval {
         collection_id: &str,
         index_version_id: &str,
     ) -> Result<Vec<DocumentSpan>> {
-        sqlx::query_as(
-            "SELECT c.source_id, count(*) AS passages, min(c.chunk_id) AS first,
-                    max(max(c.chunk_id)) OVER (ORDER BY min(c.chunk_id)) AS last
-               FROM collection_chunks c
-              WHERE c.tenant_id = $1 AND c.collection_id = $2
-                AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
-                AND NOT EXISTS (
-                    SELECT FROM index_version_replaced r
-                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
-                       AND c.index_version_id <> $3)
-              GROUP BY c.source_id
-              ORDER BY min(c.chunk_id)",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_version_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)
+        self.passages(collection_id, index_version_id)
+            .documents()
+            .await
     }
 
     /// [`Self::export_collection_chunks`] for the documents `only`, in the
@@ -147,60 +130,8 @@ impl PgRetrieval {
     {
         self.assert_collection_version_readable(collection_id, index_version_id)
             .await?;
-        let sources: Option<Vec<&str>> =
-            only.map(|only| only.iter().map(|d| d.source_id.as_str()).collect());
-        let first = only.and_then(|only| only.first()).map(|d| &d.first);
-        let last = only.and_then(|only| only.last()).map(|d| &d.last);
-        // A semantic index is searched by its learned vectors, so these go
-        // into the artifact. Its hash vectors stay behind.
-        let table = match self.semantic_identity(index_version_id).await? {
-            None => None,
-            Some((_, crate::semantic::SEMANTIC_DIMS)) => Some("semantic_chunk_vectors"),
-            Some(_) => Some("semantic_chunk_vectors_any"),
-        };
-        let (embedding, vectors) = match table {
-            None => ("c.embedding", String::new()),
-            Some(table) => (
-                "v.embedding",
-                format!(
-                    "LEFT JOIN {table} v
-                       ON v.tenant_id = $1 AND v.collection_id = c.collection_id
-                      AND v.index_version_id = c.index_version_id AND v.chunk_id = c.chunk_id"
-                ),
-            ),
-        };
-        // The rows of the version and of its base are two ordered index scans.
-        let rows = |stored: &str| {
-            format!(
-            "(SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
-                    {embedding} AS embedding,
-                    COALESCE(p.source_path, s.filename, c.source_id) AS source_path, p.metadata
-               FROM collection_chunks c
-               LEFT JOIN chunk_provenance p ON p.tenant_id=c.tenant_id AND p.index_version_id=c.index_version_id AND p.chunk_id=c.chunk_id
-               LEFT JOIN sources s
-                 ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
-               {vectors}
-              WHERE c.tenant_id = $1 AND c.collection_id = $2
-                AND {stored} AND c.chunk_id > $4
-                AND ($6::text[] IS NULL
-                     OR (c.chunk_id >= $7 AND c.chunk_id <= $8 AND c.source_id = ANY($6)))
-              ORDER BY c.chunk_id
-              LIMIT $5)"
-        )
-        };
-        let page = format!(
-            "{} UNION ALL {} ORDER BY chunk_id LIMIT $5",
-            rows("c.index_version_id = $3"),
-            rows(
-                "c.index_version_id = (
-                     SELECT b.base_index_version_id FROM index_version_bases b
-                      WHERE b.tenant_id = $1 AND b.index_version_id = $3)
-                 AND NOT EXISTS (
-                     SELECT FROM index_version_replaced r
-                      WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id)"
-            ),
-        );
-        let mut after = String::new();
+        let passages = self.passages(collection_id, index_version_id);
+        let mut walk = passages.walk(only).await?;
         let mut stats = ExportStats {
             chunks: 0,
             sources: 0,
@@ -210,67 +141,24 @@ impl PgRetrieval {
         let mut seen_sources: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         loop {
-            // LEFT JOIN, not INNER: a chunk whose source row has been deleted
-            // still belongs to this immutable version, and dropping it here
-            // would silently shrink the artifact relative to the index it
-            // mirrors. The path falls back to the source id, which is at least
-            // a true statement about where the text came from.
-            let rows = sqlx::query(&page)
-                .persistent(munarium_store_pg::session::named())
-                .bind(&self.tenant_id)
-                .bind(collection_id)
-                .bind(index_version_id)
-                .bind(&after)
-                .bind(EXPORT_PAGE)
-                .bind(&sources)
-                .bind(first)
-                .bind(last)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(storage_err)?;
-
-            if rows.is_empty() {
+            let chunks = walk.next().await?;
+            if chunks.is_empty() {
                 break;
             }
             self.assert_sources_readable(
-                &rows
+                &chunks
                     .iter()
-                    .map(|r| r.get::<String, _>("source_id"))
+                    .map(|c| c.source_id.clone())
                     .collect::<Vec<_>>(),
             )
             .await?;
-            for row in rows {
-                let chunk_id: String = row.get("chunk_id");
-                let text: String = row.get("text");
-                let embedding: Option<pgvector::Vector> = row.get("embedding");
-                let ordinal: i32 = row.get("ordinal");
-                let source_id: String = row.get("source_id");
-
-                if embedding.is_some() {
-                    stats.with_embedding += 1;
-                }
-                if seen_sources.insert(source_id.clone()) {
+            for chunk in chunks {
+                stats.with_embedding += u64::from(chunk.embedding.is_some());
+                if seen_sources.insert(chunk.source_id.clone()) {
                     stats.sources += 1;
                 }
-
-                let chunk = ExportedChunk {
-                    text_sha256: sha2::Sha256::digest(text.as_bytes()).into(),
-                    chunk_id: chunk_id.clone(),
-                    source_id,
-                    source_path: row.get("source_path"),
-                    source_hash: row.get("source_hash"),
-                    ordinal: u32::try_from(ordinal).map_err(|_| {
-                        KernelError::Storage(format!("chunk {chunk_id} has a negative ordinal"))
-                    })?,
-                    text,
-                    embedding: embedding.map(|v| v.to_vec()),
-                    metadata: row
-                        .get::<Option<serde_json::Value>, _>("metadata")
-                        .unwrap_or(serde_json::Value::Null),
-                };
                 on_chunk(chunk)?;
                 stats.chunks += 1;
-                after = chunk_id;
             }
         }
 
@@ -518,45 +406,18 @@ impl PgRetrieval {
     ) -> Result<Vec<ExportedSource>> {
         self.assert_collection_version_readable(collection_id, index_version_id)
             .await?;
-        let rows = sqlx::query(
-            "SELECT DISTINCT c.source_id, c.source_hash,
-                    COALESCE(s.filename, c.source_id) AS logical_path,
-                    s.media_type
-               FROM collection_chunks c
-               LEFT JOIN sources s
-                 ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
-              WHERE c.tenant_id = $1 AND c.collection_id = $2
-                AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
-                AND NOT EXISTS (
-                    SELECT FROM index_version_replaced r
-                     WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
-                       AND c.index_version_id <> $3)
-              ORDER BY c.source_id",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_version_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-
+        let sources = self
+            .passages(collection_id, index_version_id)
+            .sources()
+            .await?;
         self.assert_sources_readable(
-            &rows
+            &sources
                 .iter()
-                .map(|r| r.get::<String, _>("source_id"))
+                .map(|s| s.source_id.clone())
                 .collect::<Vec<_>>(),
         )
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| ExportedSource {
-                source_id: r.get("source_id"),
-                logical_path: r.get("logical_path"),
-                content_sha256: r.get("source_hash"),
-                media_type: r.get("media_type"),
-            })
-            .collect())
+        Ok(sources)
     }
 
     /// The legacy shape-scoped twin.
@@ -667,22 +528,11 @@ impl PgRetrieval {
         let watermark: i64 = row.get("watermark_seq");
 
         let (chunks, embedded): (i64, bool) = match &collection_id {
-            Some(cid) => sqlx::query_as(
-                "SELECT count(*), count(c.embedding) > 0 FROM collection_chunks c
-                  WHERE c.tenant_id = $1 AND c.collection_id = $2
-                    AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
-                    AND NOT EXISTS (
-                        SELECT FROM index_version_replaced r
-                         WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
-                           AND c.index_version_id <> $3)",
-            )
-            .persistent(munarium_store_pg::session::named())
-            .bind(&self.tenant_id)
-            .bind(cid)
-            .bind(index_version_id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(storage_err)?,
+            Some(cid) => {
+                self.passages(cid, index_version_id)
+                    .count_and_vectors()
+                    .await?
+            }
             None => sqlx::query_as(
                 "SELECT count(*), count(embedding) > 0 FROM index_chunks
                   WHERE tenant_id = $1 AND index_version_id = $2",

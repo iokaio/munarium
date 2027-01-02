@@ -1337,22 +1337,9 @@ impl PgRetrieval {
     /// Deterministic verification over the partitioned store.
     pub async fn verify_collection_index(&self, index_id: &str) -> Result<serde_json::Value> {
         let (collection, coverage) = self.coverage_with_collection(index_id).await?;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks c
-              WHERE c.tenant_id = $1 AND c.collection_id = $3
-                AND c.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
-                AND NOT EXISTS (
-                    SELECT FROM index_version_replaced r
-                     WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id
-                       AND c.index_version_id <> $2)",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .bind(&collection)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        // No version has a collection with the empty name.
+        let passages = self.passages(collection.as_deref().unwrap_or_default(), index_id);
+        let count = passages.count().await?;
         if count == 0 {
             if self
                 .retention_empty_exclusions(index_id, None)
@@ -1367,52 +1354,13 @@ impl PgRetrieval {
                 "index {index_id} has zero chunks"
             )));
         }
-        let first: String = sqlx::query_scalar(
-            "(SELECT c.text, c.chunk_id FROM collection_chunks c
-               WHERE c.tenant_id = $1 AND c.index_version_id = $2 AND c.collection_id = $3
-               ORDER BY c.chunk_id LIMIT 1)
-             UNION ALL
-             (SELECT c.text, c.chunk_id FROM collection_chunks c
-               WHERE c.tenant_id = $1 AND c.collection_id = $3
-                 AND c.index_version_id = (
-                     SELECT b.base_index_version_id FROM index_version_bases b
-                      WHERE b.tenant_id = $1 AND b.index_version_id = $2)
-                 AND NOT EXISTS (
-                     SELECT FROM index_version_replaced r
-                      WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id)
-               ORDER BY c.chunk_id LIMIT 1)
-             ORDER BY chunk_id LIMIT 1",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .bind(&collection)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        let first = passages.first_text().await?;
         let probe: String = first
             .split_whitespace()
             .take(5)
             .collect::<Vec<_>>()
             .join(" ");
-        let hits: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks c
-              WHERE c.tenant_id = $1 AND c.collection_id = $4
-                AND c.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
-                AND NOT EXISTS (
-                    SELECT FROM index_version_replaced r
-                     WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id
-                       AND c.index_version_id <> $2)
-                AND c.ts @@ plainto_tsquery('english', $3)",
-        )
-        .persistent(munarium_store_pg::session::named())
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .bind(&probe)
-        .bind(&collection)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        let hits = passages.found_by_words(&probe).await?;
         Ok(
             serde_json::json!({ "chunks": count, "self_probe_hits": hits,
             "location_coverage": coverage }),

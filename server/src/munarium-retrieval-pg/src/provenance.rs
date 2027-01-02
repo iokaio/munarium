@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Locations describe the exact extracted text of a pinned index, not mutable files.
+use crate::passages::{placed, Placed, PLACED_PAGE};
 use crate::{chunk_text, storage_err, PgRetrieval, EXACT_CHUNKER_VERSION};
 use munarium_core::{retrieval::SearchHit, KernelError, Result};
 use munarium_extract::{CellSpan, Coordinates, Extracted, ExtractionMethod, Located};
@@ -405,30 +406,6 @@ impl PgRetrieval {
             .collect();
         self.assert_sources_readable(&source_ids).await?;
 
-        // Table names are constants chosen by the registered version's scope.
-        // A document of a collection has all its rows in one version: in its
-        // own, or in the base if it did not change.
-        let (table, version, collection_filter) = if collection.is_some() {
-            (
-                "collection_chunks",
-                "(SELECT CASE WHEN b.base_index_version_id IS NULL OR EXISTS (
-                             SELECT FROM index_version_replaced r
-                              WHERE r.tenant_id=$1 AND r.index_version_id=$2 AND r.source_id=$3)
-                         THEN $2 ELSE b.base_index_version_id END
-                    FROM (SELECT) one LEFT JOIN index_version_bases b
-                      ON b.tenant_id=$1 AND b.index_version_id=$2)",
-                "AND c.collection_id=$5",
-            )
-        } else {
-            ("index_chunks", "$2", "")
-        };
-        let query = format!(
-            "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
-             FROM {table} c
-             LEFT JOIN chunk_provenance p USING (tenant_id, index_version_id, chunk_id)
-             WHERE c.tenant_id=$1 AND c.index_version_id={version} AND c.source_id=$3 AND c.ordinal>$4
-             {collection_filter} ORDER BY c.ordinal LIMIT 256"
-        );
         let mut extraction_gaps = 0;
         let mut extraction_gap_reasons = BTreeMap::new();
         let mut invalid_sources = 0;
@@ -443,29 +420,23 @@ impl PgRetrieval {
             let mut valid = true;
             let mut after = -1i32;
             loop {
-                let mut page = sqlx::query(&query)
-                    .bind(&self.tenant_id)
-                    .bind(index)
-                    .bind(source)
-                    .bind(after);
-                if let Some(collection) = &collection {
-                    page = page
-                        .persistent(munarium_store_pg::session::named())
-                        .bind(collection);
+                let page = match &collection {
+                    Some(collection) => {
+                        self.passages(collection, index)
+                            .of_document(source, after)
+                            .await?
+                    }
+                    None => self.legacy_of_document(index, source, after).await?,
+                };
+                for chunk in &page {
+                    valid &= i64::from(chunk.ordinal) == audit.chunks
+                        && chunk.chunk_id == format!("{source}#{}", chunk.ordinal)
+                        && chunk.source_hash == hash
+                        && chunk.source_path.as_deref() == Some(path);
+                    audit.add(&chunk.text, &chunk.metadata);
+                    after = chunk.ordinal;
                 }
-                let rows = page.fetch_all(self.pool()).await.map_err(storage_err)?;
-                for chunk in &rows {
-                    let ordinal: i32 = chunk.get("ordinal");
-                    let id: &str = chunk.get("chunk_id");
-                    valid &= i64::from(ordinal) == audit.chunks
-                        && id == format!("{source}#{ordinal}")
-                        && chunk.get::<&str, _>("source_hash") == hash
-                        && chunk.get::<Option<&str>, _>("source_path") == Some(path);
-                    let metadata: Option<Value> = chunk.get("metadata");
-                    audit.add(chunk.get("text"), &metadata.unwrap_or(Value::Null));
-                    after = ordinal;
-                }
-                if rows.len() < 256 {
+                if page.len() < PLACED_PAGE {
                     break;
                 }
             }
@@ -483,27 +454,17 @@ impl PgRetrieval {
                 located += row.get::<i64, _>("located_count");
             }
         }
-        let total_query = format!(
-            "SELECT count(*) FROM {table} c WHERE c.tenant_id=$1 AND {}",
-            if collection.is_some() {
-                "c.collection_id=$3 AND c.index_version_id = ANY(ARRAY[$2, (SELECT passage_base($1, $2))])
-                 AND NOT EXISTS (
-                     SELECT FROM index_version_replaced r
-                      WHERE r.tenant_id = $1 AND r.index_version_id = $2 AND r.source_id = c.source_id
-                        AND c.index_version_id <> $2)"
-            } else {
-                "c.index_version_id=$2"
-            }
-        );
-        let mut total = sqlx::query_scalar(&total_query)
+        let total: i64 = match &collection {
+            Some(collection) => self.passages(collection, index).count().await?,
+            None => sqlx::query_scalar(
+                "SELECT count(*) FROM index_chunks WHERE tenant_id = $1 AND index_version_id = $2",
+            )
             .bind(&self.tenant_id)
-            .bind(index);
-        if let Some(collection) = &collection {
-            total = total
-                .persistent(munarium_store_pg::session::named())
-                .bind(collection);
-        }
-        let total: i64 = total.fetch_one(self.pool()).await.map_err(storage_err)?;
+            .bind(index)
+            .fetch_one(self.pool())
+            .await
+            .map_err(storage_err)?,
+        };
         let missing_outcomes = intended.saturating_sub(outcomes.len() as u64);
         let complete = intended == outcomes.len() as u64
             && extraction_gaps == 0
@@ -521,6 +482,31 @@ impl PgRetrieval {
                 "chunks_without_outcome": total.saturating_sub(chunks).max(0),
             }),
         ))
+    }
+
+    async fn legacy_of_document(
+        &self,
+        index: &str,
+        source: &str,
+        after: i32,
+    ) -> Result<Vec<Placed>> {
+        let rows = sqlx::query(
+            "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
+               FROM index_chunks c
+               LEFT JOIN chunk_provenance p USING (tenant_id, index_version_id, chunk_id)
+              WHERE c.tenant_id = $1 AND c.index_version_id = $2 AND c.source_id = $3
+                AND c.ordinal > $4
+              ORDER BY c.ordinal LIMIT $5",
+        )
+        .bind(&self.tenant_id)
+        .bind(index)
+        .bind(source)
+        .bind(after)
+        .bind(PLACED_PAGE as i64)
+        .fetch_all(self.pool())
+        .await
+        .map_err(storage_err)?;
+        Ok(rows.into_iter().map(placed).collect())
     }
 
     pub(crate) async fn record_chunk_provenance(
@@ -591,18 +577,11 @@ impl PgRetrieval {
         ids: &[String],
     ) -> Result<HashMap<String, String>> {
         let rows: Vec<(String, String)> = if let Some(collection) = collection {
-            sqlx::query_as("SELECT DISTINCT c.source_id, c.source_hash FROM collection_chunks c
-                WHERE c.tenant_id=$1 AND c.collection_id=$2 AND c.source_id=ANY($4)
-                  AND c.index_version_id = ANY(ARRAY[$3, (SELECT passage_base($1, $3))])
-                  AND NOT EXISTS (
-                      SELECT FROM index_version_replaced r
-                       WHERE r.tenant_id = $1 AND r.index_version_id = $3 AND r.source_id = c.source_id
-                         AND c.index_version_id <> $3)")
-                .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
+            self.passages(collection, index).source_hashes(ids).await?
         } else {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM index_chunks WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=ANY($3)")
-                .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(self.pool()).await
-        }.map_err(storage_err)?;
+                .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(self.pool()).await.map_err(storage_err)?
+        };
         let mut hashes = HashMap::new();
         for (id, hash) in rows {
             if hashes
