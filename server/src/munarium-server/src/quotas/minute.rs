@@ -12,8 +12,10 @@ use axum::{
     Json,
 };
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::quota::{Held, Refill};
-use sqlx::PgConnection;
+use munarium_store_pg::{
+    quota::{Held, Refill},
+    quota_policies::{self, Policy},
+};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -130,7 +132,7 @@ impl Cache {
         let mut balances = self.of(tenant);
         let mut spent = Spent::Yes;
         for policy in policies {
-            match policy.balance(&balances.held, tenant) {
+            match balance(policy, &balances.held, tenant) {
                 Some(b) if b.held.left > 0 => {}
                 Some(b) if b.exhausted => return Spent::Refused(until_next(policy.seconds)),
                 _ => spent = Spent::No,
@@ -267,38 +269,13 @@ impl Drop for Reserved<'_> {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct Policy {
-    application_id: String,
-    revision: i64,
-    /// The time of the database at this read.
-    seconds: i64,
-}
-
-impl Policy {
-    fn balance<'a>(
-        &self,
-        held: &'a HashMap<(String, String), Balance>,
-        tenant: &str,
-    ) -> Option<&'a Balance> {
-        held.get(&(tenant.to_owned(), self.application_id.clone()))
-            .filter(|b| (b.held.minute, b.held.revision) == (self.seconds / 60, self.revision))
-    }
-}
-
-async fn policies(db: &mut PgConnection, tenant: &str, app: &str) -> Result<Vec<Policy>> {
-    sqlx::query_as(
-        "SELECT application_id,revision,
-        floor(extract(epoch FROM statement_timestamp()))::bigint AS seconds
-        FROM quota_policies WHERE tenant_id=$1 AND application_id IN ('',$2)
-        AND quota=$3 AND ceiling IS NOT NULL ORDER BY application_id",
-    )
-    .bind(tenant)
-    .bind(app)
-    .bind(MINUTE)
-    .fetch_all(db)
-    .await
-    .map_err(storage)
+fn balance<'a>(
+    policy: &Policy,
+    held: &'a HashMap<(String, String), Balance>,
+    tenant: &str,
+) -> Option<&'a Balance> {
+    held.get(&(tenant.to_owned(), policy.application_id.clone()))
+        .filter(|b| (b.held.minute, b.held.revision) == (policy.seconds / 60, policy.revision))
 }
 
 fn refill_error(error: sqlx::Error) -> KernelError {
@@ -323,7 +300,9 @@ impl Quotas {
         let connection = || async { crate::waits::DATABASE.checkout(pool).await.map_err(storage) };
         // No lock is held while this waits. Requests with units left do not
         // wait for each other or for a refill.
-        let policies = policies(&mut *connection().await?, tenant, app).await?;
+        let policies = quota_policies::per_minute(&mut *connection().await?, tenant, app)
+            .await
+            .map_err(storage)?;
         let spend = || match self.cache.spend(tenant, &policies) {
             Spent::Yes => Some(Ok(())),
             Spent::Refused(wait) => Some(Err(Refusal::Limit(MINUTE, wait))),

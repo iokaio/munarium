@@ -63,9 +63,9 @@ Give each feature a narrow context instead of the whole `AppState`.
 
 ### 2. SQL lives in the HTTP crate, and memory and PostgreSQL modes fork everywhere
 
-**Current state.** The HTTP crate still queries tables whose migrations
-live in `munarium-store-pg`. Feature code chooses the storage backend
-and supplies its own tenant conditions. The
+**Current state.** The queries of the HTTP crate are in `munarium-store-pg`,
+beside the migrations of their tables and with the tenant as a parameter.
+The HTTP crate has none left. The
 [SQL inventory](../../server/src/munarium-server/src/test_support/sql_inventory.txt)
 records the allowed number of production SQLx query sites in each file.
 The [Server test](../../server/src/munarium-server/src/test_support/sql_inventory.rs)
@@ -189,7 +189,7 @@ is. The `RetrievalBackend` trait had one implementation and covered only the
 older search by shape, so it is gone. `munarium-retrieval` coordinates the
 PostgreSQL and datastore engines by name. [Metadata
 filters](core.md#work-units) extend the collection search there and do not
-need a trait. The server still names `munarium-store-pg` in 24 files;
+need a trait. Most features of the server name `munarium-store-pg`;
 [item 2](#2-sql-lives-in-the-http-crate-and-memory-and-postgresql-modes-fork-everywhere)
 covers that.
 

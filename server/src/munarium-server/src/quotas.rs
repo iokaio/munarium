@@ -27,9 +27,8 @@ pub(crate) mod bytes;
 pub(crate) mod wire;
 pub(crate) use minute::Refusal;
 mod minute;
-pub(crate) const DAY: &str = "ingested_bytes_per_day";
-pub(crate) const STORED: &str = "stored_bytes";
 pub(crate) use minute::principal;
+pub(crate) use munarium_store_pg::quota::{DAY, MINUTE, STORED};
 
 pub(crate) fn counted(method: &str, route: &str) -> bool {
     (route.starts_with("/v1/") || route.starts_with("/v1.2/"))
@@ -43,7 +42,6 @@ pub(crate) fn counted(method: &str, route: &str) -> bool {
 
 /// Followed by the digest of the tenants that have an operator.
 pub(crate) const CAPABILITY: &str = "quotas-v1/";
-pub(crate) const MINUTE: &str = "requests_per_minute";
 
 pub(crate) struct Quotas {
     /// Absent with the memory store, which has no quotas.
@@ -214,7 +212,7 @@ pub(crate) struct Subject {
     application_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct Usage {
     /// requests_per_minute, ingested_bytes_per_day or stored_bytes.
     pub quota: String,
@@ -224,11 +222,12 @@ pub(crate) struct Usage {
     pub used: i64,
 }
 
-use munarium_store_pg::quota::lock;
+use munarium_store_pg::{quota::lock, quota_policies as policies};
 
 async fn registered(db: &mut PgConnection, tenant: &str, app: &str) -> Result<()> {
-    let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM application_registrations WHERE tenant_id=$1 AND application_id=$2)")
-        .bind(tenant).bind(app).fetch_one(db).await.map_err(storage)?;
+    let found = policies::is_registered(db, tenant, app)
+        .await
+        .map_err(storage)?;
     if !found {
         return Err(forbidden());
     }
@@ -245,15 +244,18 @@ fn empty(name: &str) -> Usage {
 }
 
 async fn read(db: &mut PgConnection, tenant: &str, app: &str, name: &str) -> Result<Usage> {
-    let row=sqlx::query_as::<_,Usage>("SELECT p.quota,p.ceiling AS value,p.revision,
-        CASE WHEN p.quota=$4 THEN
-            CASE WHEN p.window_id=floor(extract(epoch FROM statement_timestamp())/60)::bigint THEN p.issued ELSE 0 END
-            ELSE COALESCE(b.used,0) END AS used
-        FROM quota_policies p LEFT JOIN quota_bytes b ON b.tenant_id=p.tenant_id AND b.application_id=p.application_id
-            AND b.bucket=CASE WHEN p.quota=$5 THEN -1 ELSE floor(extract(epoch FROM statement_timestamp())/86400)::bigint END
-        WHERE p.tenant_id=$1 AND p.application_id=$2 AND p.quota=$3")
-        .bind(tenant).bind(app).bind(name).bind(MINUTE).bind(STORED).fetch_optional(db).await.map_err(storage)?;
-    Ok(row.unwrap_or_else(|| empty(name)))
+    let row = policies::usage(db, tenant, app, name)
+        .await
+        .map_err(storage)?;
+    Ok(row.map_or_else(
+        || empty(name),
+        |row| Usage {
+            quota: row.quota,
+            value: row.value,
+            revision: row.revision,
+            used: row.used,
+        },
+    ))
 }
 
 #[utoipa::path(get,path="/v1/quotas",tag="settings",
@@ -344,23 +346,18 @@ pub(crate) async fn set_quota(
         }
     }
     let revision = change.revision.checked_add(1).ok_or_else(invalid)?;
-    sqlx::query(
-        "INSERT INTO quota_policies (tenant_id,application_id,quota,revision,ceiling)
-        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,application_id,quota)
-        DO UPDATE SET revision=excluded.revision,ceiling=excluded.ceiling",
-    )
-    .bind(tenant)
-    .bind(app)
-    .bind(name)
-    .bind(revision)
-    .bind(change.value)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage)?;
-    sqlx::query("INSERT INTO quota_changes(tenant_id,application_id,quota,revision,actor,operator_change,previous_ceiling,ceiling)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(tenant).bind(app).bind(name).bind(revision).bind(crate::middleware::uid_or_anonymous(uid.as_ref()))
-        .bind(operator).bind(before.value).bind(change.value).execute(&mut *tx).await.map_err(storage)?;
+    let change = policies::Change {
+        app,
+        quota: name,
+        revision,
+        actor: &crate::middleware::uid_or_anonymous(uid.as_ref()),
+        by_operator: operator,
+        before: before.value,
+        ceiling: change.value,
+    };
+    policies::set(&mut tx, tenant, &change)
+        .await
+        .map_err(storage)?;
     let result = read(&mut tx, tenant, app, name).await?;
     tx.commit().await.map_err(storage)?;
     Ok(Json(result))

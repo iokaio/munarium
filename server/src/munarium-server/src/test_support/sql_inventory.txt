@@ -1,3 +1,0 @@
-quotas.rs 4
-quotas/bytes.rs 20
-quotas/minute.rs 1

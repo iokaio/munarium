@@ -6,6 +6,11 @@ use munarium_core::{KernelError, Result};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// The names of the quotas.
+pub const MINUTE: &str = "requests_per_minute";
+pub const DAY: &str = "ingested_bytes_per_day";
+pub const STORED: &str = "stored_bytes";
+
 tokio::task_local! {
     /// Set by the transport for the lifetime of a checked upload. The
     /// tenant is matched again in SQL before the ticket can be spent.

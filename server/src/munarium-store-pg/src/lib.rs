@@ -119,6 +119,8 @@ pub mod position;
 pub mod provider_configs;
 pub mod provider_rate;
 pub mod quota;
+pub mod quota_holds;
+pub mod quota_policies;
 pub mod report_windows;
 pub mod reports;
 pub mod rollout;
