@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Archiving is a prerequisite for retention only when explicitly registered.
 //! This worker never waits for network I/O inside a database transaction.
+use crate::table_work::Tables;
 use munarium_core::{
     sources::{SourceKey, SourceStore},
     KernelError, Result,
@@ -13,13 +14,15 @@ use std::{sync::Arc, time::Duration};
 pub(crate) fn start(
     workers: &crate::lifecycle::Workers,
     pool: PgPool,
+    direct: Option<String>,
     days: u32,
     store: Arc<dyn SourceStore>,
     bodies: Option<super::bodies::Storage>,
 ) {
     workers.start(async move {
         loop {
-            let wait = match export_next(&pool, days, store.as_ref(), bodies.as_deref()).await {
+            let (direct, bodies) = (direct.as_deref(), bodies.as_deref());
+            let wait = match look(&pool, direct, days, store.as_ref(), bodies).await {
                 Ok(true) => continue,
                 Ok(false) => 300,
                 Err(_) => {
@@ -52,6 +55,23 @@ async fn put(store: &dyn SourceStore, path: &str, media_type: &str, bytes: &[u8]
     })
     .await
     .map_err(|_| KernelError::Storage("audit archive timed out".into()))?
+}
+
+/// One look for a range to export. Claiming a range puts a trigger on it,
+/// retiring it changes tables, and a new range is the owner's: see `table_work`.
+async fn look(
+    requests: &PgPool,
+    direct: Option<&str>,
+    days: u32,
+    store: &dyn SourceStore,
+    bodies: Option<&munarium_store_objects::audit_bodies::AuditBodies>,
+) -> Result<bool> {
+    let tables = Tables::open(requests, direct)
+        .await
+        .map_err(|_| KernelError::Storage("no connection for the owner".into()))?;
+    let next = export_next(tables.pool(), days, store, bodies).await;
+    tables.close().await;
+    next
 }
 
 async fn export_next(
@@ -149,6 +169,65 @@ pub(super) async fn archive_row(
     row["request"] = request.unwrap_or_default();
     row["response"] = response.unwrap_or_default();
     Ok(row.to_string())
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn audit_archive_retires_for_a_role_that_does_not_own_the_tables() {
+    let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+        .await
+        .unwrap();
+    let url = cfg.database_url.unwrap();
+    let pg = munarium_store_pg::PgStore::connect(&url, "example")
+        .await
+        .unwrap();
+    let owner = pg.pool();
+    let role = format!("archive_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'throwaway';
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role};
+         GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {role};
+         -- As for a range that the owner makes later: the role may not read it.
+         REVOKE SELECT ON interactions_prior FROM {role}"
+    ))
+    .execute(owner)
+    .await
+    .unwrap();
+    let mut address = reqwest::Url::parse(&url).unwrap();
+    address.set_username(&role).unwrap();
+    address.set_password(Some("throwaway")).unwrap();
+    let requests = PgPool::connect(address.as_str()).await.unwrap();
+    let store = munarium_store_mem::MemSourceStore::new();
+    munarium_store_pg::interaction_archive::register(&requests, "test")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO interactions(tenant_id,id,created_at,uid,method,plane)
+        VALUES('example','first',now()-interval '10 days','sample','GET','rest')",
+    )
+    .execute(&requests)
+    .await
+    .unwrap();
+
+    // The range is detached, and dropped at the next look.
+    assert!(look(&requests, Some(&url), 0, &store, None).await.unwrap());
+    assert!(!look(&requests, Some(&url), 365, &store, None)
+        .await
+        .unwrap());
+    let removed: bool = sqlx::query_scalar(
+        "SELECT count(*) = 1 AND bool_and(to_regclass(relation_name::text) IS NULL)
+           FROM interaction_archives",
+    )
+    .fetch_one(owner)
+    .await
+    .unwrap();
+    assert!(removed);
+    requests.close().await;
+    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
+        .execute(owner)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]

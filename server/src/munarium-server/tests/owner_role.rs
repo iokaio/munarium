@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A Server role that does not own the database, with the owner's address in
 //! MUNARIUM_DATABASE_DIRECT_URL. At the same host, port and database there is
-//! no pooler. Under another host name Server takes it that there is one.
+//! no pooler. Under another host name Server takes it that there is one. Work
+//! that changes tables uses the owner's address in both cases.
 
 use sqlx::{Connection, PgConnection};
 use std::io::{BufRead, BufReader, Read};
@@ -62,15 +63,15 @@ async fn check(base: String, database: String, role: String) {
     .unwrap();
 
     // Another name for the same PostgreSQL: a pooler, and the role lacks its values.
-    let mut server = Server::start(requests.as_str(), elsewhere.as_str());
+    let mut server = Server::start(requests.as_str(), Some(elsewhere.as_str()));
     let refusal = server.refusal();
     for expected in ["plan_cache_mode", "write the same host, port and database"] {
         assert!(refusal.contains(expected), "{refusal}");
     }
 
     // The same endpoint: no pooler, and the owner's work is done.
-    let mut server = Server::start(requests.as_str(), owner.as_str());
-    server.listening();
+    let server = Server::start(requests.as_str(), Some(owner.as_str()));
+    server.says("new collections cannot be created");
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let (parts, turns, users): (i64, String, Vec<String>) = sqlx::query_as(
@@ -95,6 +96,13 @@ async fn check(base: String, database: String, role: String) {
     }
     drop(server);
 
+    // New partitions are due: the ledger is near the top of its range, and the
+    // audit has no ranges ahead. Without a pooler first.
+    make_due(&mut db, 9_000_000).await;
+    let mut server = Server::start(requests.as_str(), Some(owner.as_str()));
+    added(&mut db, &mut server, 3).await;
+    drop(server);
+
     // Through the other name again, now with the two values on the role.
     sqlx::raw_sql(&format!(
         "ALTER ROLE {role} SET idle_in_transaction_session_timeout = '60s';
@@ -103,30 +111,90 @@ async fn check(base: String, database: String, role: String) {
     .execute(&mut db)
     .await
     .unwrap();
-    Server::start(requests.as_str(), elsewhere.as_str()).listening();
+    make_due(&mut db, 19_000_000).await;
+    let mut server = Server::start(requests.as_str(), Some(elsewhere.as_str()));
+    added(&mut db, &mut server, 4).await;
+    drop(server);
+
+    // Without the owner's address, Server says early what to set. The role may
+    // create tables here, which the start needs without that address.
+    sqlx::raw_sql(&format!("GRANT CREATE ON SCHEMA public TO {role}"))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    Server::start(requests.as_str(), None).says("set MUNARIUM_DATABASE_DIRECT_URL with the role");
 }
 
-struct Server(Child);
+async fn make_due(db: &mut PgConnection, ledger: i64) {
+    sqlx::raw_sql(&format!(
+        "INSERT INTO ledger_events (tenant_seq, tenant_id, version_id, seq, event_type, body)
+           OVERRIDING SYSTEM VALUE VALUES ({ledger}, 'test', 'test', 1, 'test', '{{}}');
+         DO $$ DECLARE r record; BEGIN
+           FOR r IN SELECT relation_name FROM interaction_ranges
+                    WHERE lower_at > clock_timestamp() + interval '1 day' LOOP
+             EXECUTE format('ALTER TABLE interactions DETACH PARTITION %I', r.relation_name);
+             EXECUTE format('DROP TABLE %I', r.relation_name);
+             DELETE FROM interaction_ranges WHERE relation_name = r.relation_name;
+           END LOOP;
+         END $$"
+    ))
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// Waits for the partitions of the ledger, `ledger` of them with the default
+/// one, and for the audit ranges of the week ahead.
+async fn added(db: &mut PgConnection, server: &mut Server, ledger: i64) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (parts, ahead): (i64, bool) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pg_inherits WHERE inhparent = 'ledger_events'::regclass),
+                    (SELECT max(upper_at) > clock_timestamp() + interval '6 days'
+                       FROM interaction_ranges)",
+        )
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+        if parts == ledger && ahead {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ledger partitions: {parts}, audit ranges ahead: {ahead}
+{}",
+            server.log()
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+struct Server {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+}
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
 impl Server {
-    fn start(url: &str, direct: &str) -> Self {
+    fn start(url: &str, direct: Option<&str>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_munarium-server"));
         for (key, _) in std::env::vars() {
             if key.starts_with("MUNARIUM_") {
                 command.env_remove(key);
             }
         }
-        let child = command
+        if let Some(direct) = direct {
+            command.env("MUNARIUM_DATABASE_DIRECT_URL", direct);
+        }
+        let mut child = command
             .env("MUNARIUM_STORE", "postgres")
             .env("MUNARIUM_DATABASE_URL", url)
-            .env("MUNARIUM_DATABASE_DIRECT_URL", direct)
             .env("MUNARIUM_AUTH_MODE", "disabled")
             .env("MUNARIUM_TLS", "disabled")
             .env("MUNARIUM_SOURCE_STORE", "pg")
@@ -137,37 +205,56 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        Self(child)
-    }
-
-    fn listening(&mut self) {
-        let stdout = self.0.stdout.take().unwrap();
-        let mut stderr = self.0.stderr.take().unwrap();
-        std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
-        let (tx, rx) = mpsc::channel();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
         // Reads to the end, so that a full pipe never stops the Server.
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.contains("REST plane listening") {
-                    let _ = tx.send(());
-                }
+                let _ = tx.send(line);
             }
         });
-        assert!(
-            rx.recv_timeout(Duration::from_secs(60)).is_ok(),
-            "Server did not start"
-        );
+        Self { child, lines }
+    }
+
+    /// Waits for a line of the log.
+    fn says(&self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(line) = self.lines.recv_timeout(left) else {
+                panic!("Server did not say {text}");
+            };
+            if line.contains(text) {
+                return;
+            }
+        }
+    }
+
+    /// Stops the Server and gives what it warned of.
+    fn log(&mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let mut log: String = self
+            .lines
+            .iter()
+            .filter(|line| line.contains("WARN") || line.contains("ERROR"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(mut error) = self.child.stderr.take() {
+            let _ = error.read_to_string(&mut log);
+        }
+        log
     }
 
     /// The error output of a Server that does not start.
     fn refusal(&mut self) -> String {
         let deadline = Instant::now() + Duration::from_secs(60);
-        while self.0.try_wait().unwrap().is_none() {
+        while self.child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "Server started");
             std::thread::sleep(Duration::from_millis(100));
         }
         let mut refusal = String::new();
-        self.0
+        self.child
             .stderr
             .take()
             .unwrap()

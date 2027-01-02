@@ -67,8 +67,13 @@ before migrations, even when the standby is disabled.
 Server role does not own the database. Write the same host or socket, port and
 database in both addresses; only the role and its password differ. Server then
 connects as without a pooler and needs no value on its role. Migrations, the
-division of the table `claims`, the ranges of session turns and the commands above
-use the owner's role. Requests never do.
+division of the table `claims`, the ranges of session turns, the partitions of the
+ledger and of the audit and the commands above use the owner's role. Requests never
+do.
+
+One thing still needs a Server role that owns the table `collection_chunks`:
+creating a collection, which adds its partition inside the request. Without it,
+Server warns at start and a new collection is refused.
 
 Server compares the two addresses and not what they lead to. If they name one
 PostgreSQL in two ways, such as by name and by IP address, it takes it that there

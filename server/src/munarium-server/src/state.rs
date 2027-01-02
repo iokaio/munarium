@@ -826,12 +826,33 @@ impl Ledger {
         // inside the sweep, so N instances are safe; must run BEFORE overflow
         // into the default partition (the module header in
         // munarium-store-pg/src/partitions.rs has the story).
+        // Both this and the audit ranges change tables; see `table_work`.
         if let StoreRegistry::Pg(base) = &self.stores {
-            let pool = base.pool().clone();
+            let requests = base.pool().clone();
+            let direct = crate::settings::direct_database_url();
             workers.start(async move {
+                let mut warned = false;
                 loop {
                     let mut pause = 86_400;
-                    match munarium_store_pg::partitions::ensure_ledger_partitions(&pool).await {
+                    let Ok(tables) =
+                        crate::table_work::Tables::open(&requests, direct.as_deref()).await
+                    else {
+                        tracing::error!(
+                            "partition maintenance cannot connect with MUNARIUM_DATABASE_DIRECT_URL"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                        continue;
+                    };
+                    if !warned {
+                        warned = crate::table_work::warn_of_missing_ownership(
+                            tables.pool(),
+                            &requests,
+                        )
+                        .await
+                        .is_ok();
+                    }
+                    let pool = tables.pool();
+                    match munarium_store_pg::partitions::ensure_ledger_partitions(pool).await {
                         Ok(Some(name)) => {
                             tracing::info!(partition = %name, "created next ledger_events partition")
                         }
@@ -841,11 +862,12 @@ impl Ledger {
                             pause = 300;
                         }
                     }
-                    if let Err(error)=crate::interactions::ranges::sweep(&pool,&metrics,retention).await {
+                    if let Err(error)=crate::interactions::ranges::sweep(pool,&metrics,retention).await {
                         tracing::warn!(%error,"audit range maintenance will retry");
                         metrics.audit_retries.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
                         pause=5+u64::from(uuid::Uuid::new_v4().as_bytes()[0]%26);
                     }
+                    tables.close().await;
                     tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                 }
             });
@@ -887,7 +909,8 @@ async fn start_audit_archive(
         &request_hash(identity.as_bytes()),
     )
     .await?;
-    crate::interactions::archive::start(workers, base.pool().clone(), days, store, bodies);
+    let direct = crate::settings::direct_database_url();
+    crate::interactions::archive::start(workers, base.pool().clone(), direct, days, store, bodies);
     Ok(())
 }
 
@@ -1338,7 +1361,7 @@ impl AppState {
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
         let retention = match ledger.pg_pool() {
-            Some(pool) => crate::interactions::ranges::startup(pool, &metrics).await?,
+            Some(pool) => crate::table_work::start_audit(pool, &metrics).await?,
             None => None,
         };
         let (matrix, memory) = Matrix::initialize(&config)?;

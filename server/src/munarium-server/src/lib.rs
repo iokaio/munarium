@@ -186,6 +186,7 @@ mod state;
 mod statement_support;
 mod storage_api;
 mod supervision;
+mod table_work;
 #[cfg(test)]
 mod telemetry_profile;
 #[cfg(test)]
