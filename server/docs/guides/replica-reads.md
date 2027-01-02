@@ -23,6 +23,8 @@ after reservations, the database and read role limits, and any pooler
 limits. Allow for other clients. Server opens this pool on demand and
 cannot assume a direct connection to PostgreSQL, so it starts without
 probing the standby. The primary fit check excludes these connections.
+With the Helm chart, the reported total is an upper bound because only API
+pods open standby connections.
 
 Word candidates for a primary-approved tenant, collection and index
 version can move. The request must have a lexical plan, no semantic leg
