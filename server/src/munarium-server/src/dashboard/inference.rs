@@ -20,6 +20,7 @@ use munarium_providers::{
     openai_compatible::{compose_base, endpoint_fingerprint},
     ProviderSpec,
 };
+use munarium_store_pg::inference::{self as store, BindingSummary, Probe};
 use serde::Deserialize;
 use sqlx::PgPool;
 
@@ -256,14 +257,6 @@ fn operation_error(admin: &AdminCtx, error: &KernelError) -> Response {
     (status, render(admin, ACTIVE, TITLE, &body)).into_response()
 }
 
-#[derive(sqlx::FromRow)]
-struct Probe {
-    probed_at: DateTime<Utc>,
-    probed_by: String,
-    passed: bool,
-    config_hash: String,
-}
-
 fn probe_summary(probe: Option<&Probe>, config: &LoadedConfig) -> String {
     let Some(probe) = probe else {
         return "No probe recorded".into();
@@ -358,35 +351,12 @@ async fn endpoint_rows(state: &AppState, pool: &PgPool, tenant: &str) -> Result<
         }
         .render());
     }
-    let probes: Vec<(String, DateTime<Utc>, String, bool, String)> = sqlx::query_as(
-        "SELECT DISTINCT ON (provider_config) provider_config, probed_at, probed_by, passed, config_hash
-         FROM inference_probes WHERE tenant_id = $1
-         ORDER BY provider_config, probed_at DESC, probe_id DESC"
-    ).bind(tenant).fetch_all(pool).await.map_err(crate::inference::storage)?;
-    let probes: HashMap<_, _> = probes
+    let probes: HashMap<_, _> = store::last_probes(pool, tenant)
+        .await?
         .into_iter()
-        .map(|(name, probed_at, probed_by, passed, config_hash)| {
-            (
-                name,
-                Probe {
-                    probed_at,
-                    probed_by,
-                    passed,
-                    config_hash,
-                },
-            )
-        })
+        .map(|probe| (probe.provider_config.clone(), probe))
         .collect();
-    let enrolled: HashMap<String, i64> = sqlx::query_as(
-        "SELECT provider_config, count(*) FROM collection_inference_bindings
-         WHERE tenant_id = $1 AND state = 'enrolled' GROUP BY provider_config",
-    )
-    .bind(tenant)
-    .fetch_all(pool)
-    .await
-    .map_err(crate::inference::storage)?
-    .into_iter()
-    .collect();
+    let enrolled: HashMap<_, _> = store::enrolled(pool, tenant).await?.into_iter().collect();
     let stats: HashMap<_, _> = report(state, tenant)
         .await?
         .into_iter()
@@ -439,37 +409,6 @@ async fn endpoint_rows(state: &AppState, pool: &PgPool, tenant: &str) -> Result<
     Ok(format!("{invalid}{table}"))
 }
 
-#[derive(sqlx::FromRow)]
-struct BindingRow {
-    collection_id: String,
-    provider_config: String,
-    embed_model: Option<String>,
-    provider_yaml: Option<String>,
-    rerank_model: Option<String>,
-    state: String,
-    revision: i64,
-    last_action: Option<String>,
-    last_actor: Option<String>,
-    last_change: Option<DateTime<Utc>>,
-}
-
-async fn binding_rows(pool: &PgPool, tenant: &str, name: Option<&str>) -> Result<Vec<BindingRow>> {
-    sqlx::query_as(
-        "SELECT b.collection_id, b.provider_config, b.embedding->>'model' AS embed_model,
-                p.yaml AS provider_yaml, b.rerank->>'model' AS rerank_model,
-                b.state, b.revision, h.action AS last_action, h.actor AS last_actor, h.recorded_at AS last_change
-           FROM collection_inference_bindings b
-           LEFT JOIN provider_configs p ON p.tenant_id = b.tenant_id AND p.name = b.provider_config
-           LEFT JOIN LATERAL (
-               SELECT action, actor, recorded_at FROM collection_inference_binding_history
-                WHERE tenant_id = b.tenant_id AND collection_id = b.collection_id
-                ORDER BY revision DESC LIMIT 1
-           ) h ON true
-          WHERE b.tenant_id = $1 AND ($2::text IS NULL OR b.provider_config = $2)
-          ORDER BY b.collection_id"
-    ).bind(tenant).bind(name).fetch_all(pool).await.map_err(crate::inference::storage)
-}
-
 fn collection_link(id: &str) -> String {
     format!(
         r#"<a href="/admin/collections/{}">{}</a>"#,
@@ -478,7 +417,7 @@ fn collection_link(id: &str) -> String {
     )
 }
 
-fn render_bindings(rows: &[BindingRow]) -> String {
+fn render_bindings(rows: &[BindingSummary]) -> String {
     if rows.is_empty() {
         return Panel::Empty {
             appears: "Collection inference bindings",
@@ -539,7 +478,7 @@ async fn bindings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         Err(response) => return response,
     };
     let body = match state.pg_pool() {
-        Some(pool) => match binding_rows(pool, &admin.tenant.tenant_id, None).await {
+        Some(pool) => match store::bindings(pool, &admin.tenant.tenant_id, None).await {
             Ok(rows) => render_bindings(&rows),
             Err(_) => error_panel("Could not read the collection bindings."),
         },
@@ -709,17 +648,6 @@ async fn detail_as(state: &AppState, admin: &AdminCtx, name: &str) -> Response {
     render(admin, ACTIVE, &format!("Inference endpoint: {name}"), &body)
 }
 
-#[derive(sqlx::FromRow)]
-struct RecentAttempt {
-    started_at: DateTime<Utc>,
-    purpose: String,
-    stage: String,
-    model: String,
-    outcome: String,
-    reason: Option<String>,
-    latency_ms: Option<i64>,
-}
-
 async fn detail_storage(
     state: &AppState,
     pool: &PgPool,
@@ -727,40 +655,18 @@ async fn detail_storage(
     config: &LoadedConfig,
 ) -> Result<String> {
     let name = &config.doc.metadata.name;
-    let probe: Option<Probe> = sqlx::query_as(
-        "SELECT probed_at, probed_by, passed, config_hash FROM inference_probes
-          WHERE tenant_id = $1 AND provider_config = $2
-          ORDER BY probed_at DESC, probe_id DESC LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(name)
-    .fetch_optional(pool)
-    .await
-    .map_err(crate::inference::storage)?;
+    let probe = store::last_probe(pool, tenant, name).await?;
     let summary = report(state, tenant)
         .await?
         .into_iter()
         .find(|entry| &entry.provider_config == name);
-    let attempts: Vec<RecentAttempt> = sqlx::query_as(
-        "SELECT started_at, purpose, stage, model, outcome, reason, latency_ms FROM inference_attempts
-          WHERE tenant_id = $1 AND provider_config = $2 ORDER BY started_at DESC, attempt_id DESC LIMIT 20"
-    ).bind(tenant).bind(name).fetch_all(pool).await.map_err(crate::inference::storage)?;
-    let bindings = binding_rows(pool, tenant, Some(name)).await?;
+    let attempts = store::recent_attempts(pool, tenant, name, 20).await?;
+    let bindings = store::bindings(pool, tenant, Some(name)).await?;
     let collections: Vec<_> = bindings
         .iter()
         .map(|binding| binding.collection_id.as_str())
         .collect();
-    let shadow: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT outcome, count(*) FROM inference_shadow_comparisons
-          WHERE tenant_id = $1 AND collection_id = ANY($2)
-            AND recorded_at >= now() - interval '24 hours'
-          GROUP BY outcome ORDER BY outcome",
-    )
-    .bind(tenant)
-    .bind(&collections)
-    .fetch_all(pool)
-    .await
-    .map_err(crate::inference::storage)?;
+    let shadow = store::shadow_outcomes(pool, tenant, &collections).await?;
 
     let last_probe = if probe.is_some() {
         Panel::Ok(format!("<p>{}</p>", probe_summary(probe.as_ref(), config))).render()

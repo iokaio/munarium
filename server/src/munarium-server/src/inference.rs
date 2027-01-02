@@ -45,8 +45,9 @@ use munarium_retrieval::inference::{
     RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
 };
 use munarium_retrieval::{Retrieval, SemanticSpace, SEMANTIC_DIMENSIONS};
+use munarium_store_pg::inference as store;
 use munarium_store_pg::provider_configs::PgProviderConfigs;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
@@ -368,7 +369,7 @@ impl InferenceRuntime {
     }
 }
 
-pub(crate) fn storage(e: sqlx::Error) -> KernelError {
+fn storage(e: sqlx::Error) -> KernelError {
     KernelError::Storage(e.to_string())
 }
 
@@ -665,32 +666,22 @@ impl Metered {
         estimate: u64,
         reservation: Option<&BudgetReservation>,
     ) -> std::result::Result<String, InferenceFailure> {
-        let attempt = uuid::Uuid::new_v4().simple().to_string();
-        let pool = self
-            .runtime
-            .pool()
-            .map_err(|_| InferenceFailure::new(FailureKind::Unavailable, "audit_store"))?;
-        sqlx::query(
-            "INSERT INTO inference_attempts
-                 (tenant_id, attempt_id, purpose, stage, provider_config, model, caller,
-                  collection_ids, job_id, reservation_id, estimate_units)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-        )
-        .bind(&self.tenant)
-        .bind(&attempt)
-        .bind(self.purpose.as_str())
-        .bind(stage.as_str())
-        .bind(&self.config)
-        .bind(model)
-        .bind(&self.caller)
-        .bind(&self.collection_ids)
-        .bind(&self.job_id)
-        .bind(reservation.map(|r| r.id.clone()))
-        .bind(i64::try_from(estimate).unwrap_or(i64::MAX))
-        .execute(pool)
-        .await
-        .map_err(|_| InferenceFailure::new(FailureKind::Unavailable, "audit_store"))?;
-        Ok(attempt)
+        let unavailable = |_| InferenceFailure::new(FailureKind::Unavailable, "audit_store");
+        let pool = self.runtime.pool().map_err(unavailable)?;
+        let new = store::NewAttempt {
+            purpose: self.purpose.as_str(),
+            stage: stage.as_str(),
+            provider_config: &self.config,
+            model,
+            caller: &self.caller,
+            collections: &self.collection_ids,
+            job: self.job_id.as_deref(),
+            reservation: reservation.map(|r| r.id.as_str()),
+            estimate,
+        };
+        store::start_attempt(pool, &self.tenant, new)
+            .await
+            .map_err(unavailable)
     }
 
     /// Reconcile one attempt exactly once: settle what may have run, release
@@ -722,21 +713,14 @@ impl Metered {
             }
         }
         if let Ok(pool) = self.runtime.pool() {
-            let updated = sqlx::query(
-                "UPDATE inference_attempts
-                    SET outcome = $3, reason = $4, accounted_units = $5, usage_source = $6,
-                        finished_at = now(), latency_ms = $7
-                  WHERE tenant_id = $1 AND attempt_id = $2 AND finished_at IS NULL",
-            )
-            .bind(&self.tenant)
-            .bind(attempt)
-            .bind(label)
-            .bind(reason)
-            .bind(accounted.map(|u| i64::try_from(u).unwrap_or(i64::MAX)))
-            .bind(source)
-            .bind(latency_ms)
-            .execute(pool)
-            .await;
+            let end = store::AttemptOutcome {
+                outcome: label,
+                reason,
+                accounted,
+                usage_source: source,
+                latency_ms,
+            };
+            let updated = store::finish_attempt(pool, &self.tenant, attempt, end).await;
             if updated.is_err() {
                 tracing::warn!("inference attempt outcome not persisted");
             }
@@ -932,25 +916,25 @@ fn json_field<T: serde::de::DeserializeOwned>(v: Option<serde_json::Value>) -> R
         .transpose()
 }
 
-fn binding_from_row(row: &sqlx::postgres::PgRow) -> Result<Binding> {
-    Ok(Binding {
-        collection_id: row.get("collection_id"),
-        revision: row.get::<i64, _>("revision").max(0) as u64,
-        state: row.get("state"),
-        provider_config: row.get("provider_config"),
-        embedding: json_field(row.get("embedding"))?,
-        rerank: json_field(row.get("rerank"))?,
-        shadow: json_field(Some(row.get("shadow")))?.unwrap_or_default(),
-        timeout_ms: row.get::<i32, _>("timeout_ms").max(0) as u64,
-        semantic_index_id: row.get("semantic_index_id"),
-        prior_index_id: row.get("prior_index_id"),
-        placement: json_field(row.get("placement"))?,
-    })
-}
+impl TryFrom<store::Binding> for Binding {
+    type Error = KernelError;
 
-const BINDING_COLUMNS: &str =
-    "collection_id, revision, state, provider_config, embedding, rerank, \
-     shadow, timeout_ms, semantic_index_id, prior_index_id, placement";
+    fn try_from(row: store::Binding) -> Result<Self> {
+        Ok(Self {
+            collection_id: row.collection_id,
+            revision: row.revision.max(0) as u64,
+            state: row.state,
+            provider_config: row.provider_config,
+            embedding: json_field(row.embedding)?,
+            rerank: json_field(row.rerank)?,
+            shadow: json_field(Some(row.shadow))?.unwrap_or_default(),
+            timeout_ms: row.timeout_ms.max(0) as u64,
+            semantic_index_id: row.semantic_index_id,
+            prior_index_id: row.prior_index_id,
+            placement: json_field(row.placement)?,
+        })
+    }
+}
 
 async fn load_binding(
     conn: impl sqlx::PgExecutor<'_>,
@@ -958,18 +942,9 @@ async fn load_binding(
     collection_id: &str,
     lock: bool,
 ) -> Result<Option<Binding>> {
-    let sql = format!(
-        "SELECT {BINDING_COLUMNS} FROM collection_inference_bindings
-          WHERE tenant_id = $1 AND collection_id = $2{}",
-        if lock { " FOR UPDATE" } else { "" }
-    );
-    sqlx::query(&sql)
-        .bind(tenant)
-        .bind(collection_id)
-        .fetch_optional(conn)
-        .await
-        .map_err(storage)?
-        .map(|r| binding_from_row(&r))
+    store::binding(conn, tenant, collection_id, lock)
+        .await?
+        .map(Binding::try_from)
         .transpose()
 }
 
@@ -981,69 +956,23 @@ async fn write_binding(
     action: &str,
     actor: &str,
 ) -> Result<()> {
-    let embedding = crate::error::to_json(&b.embedding, "embedding settings")?;
-    let rerank = crate::error::to_json(&b.rerank, "rerank settings")?;
-    let shadow = crate::error::to_json(&b.shadow, "shadow settings")?;
-    let placement = crate::error::to_json(&b.placement, "placement requirement")?;
-    sqlx::query(
-        "INSERT INTO collection_inference_bindings
-             (tenant_id, collection_id, revision, state, provider_config, embedding, rerank,
-              shadow, timeout_ms, semantic_index_id, prior_index_id, updated_by, updated_at,
-              placement)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now(), $13)
-         ON CONFLICT (tenant_id, collection_id) DO UPDATE SET
-             revision = EXCLUDED.revision, state = EXCLUDED.state,
-             provider_config = EXCLUDED.provider_config, embedding = EXCLUDED.embedding,
-             rerank = EXCLUDED.rerank, shadow = EXCLUDED.shadow,
-             timeout_ms = EXCLUDED.timeout_ms, semantic_index_id = EXCLUDED.semantic_index_id,
-             prior_index_id = EXCLUDED.prior_index_id, updated_by = EXCLUDED.updated_by,
-             updated_at = now(), placement = EXCLUDED.placement",
-    )
-    .bind(tenant)
-    .bind(&b.collection_id)
-    .bind(b.revision as i64)
-    .bind(&b.state)
-    .bind(&b.provider_config)
-    .bind(&embedding)
-    .bind(&rerank)
-    .bind(&shadow)
-    .bind(b.timeout_ms as i32)
-    .bind(&b.semantic_index_id)
-    .bind(&b.prior_index_id)
-    .bind(actor)
-    .bind(&placement)
-    .execute(&mut **tx)
-    .await
-    .map_err(storage)?;
-    let mut snapshot = serde_json::json!({
-        "provider_config": b.provider_config,
-        "embedding": embedding,
-        "rerank": rerank,
-        "shadow": shadow,
-        "timeout_ms": b.timeout_ms,
-        "semantic_index_id": b.semantic_index_id,
-        "prior_index_id": b.prior_index_id,
-    });
-    // A Phase 6 binding's history snapshot keeps its Phase 6 members.
-    if b.placement.is_some() {
-        snapshot["placement"] = placement;
-    }
-    sqlx::query(
-        "INSERT INTO collection_inference_binding_history
-             (tenant_id, collection_id, revision, action, state, binding, actor)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
-    )
-    .bind(tenant)
-    .bind(&b.collection_id)
-    .bind(b.revision as i64)
-    .bind(action)
-    .bind(&b.state)
-    .bind(&snapshot)
-    .bind(actor)
-    .execute(&mut **tx)
-    .await
-    .map_err(storage)?;
-    Ok(())
+    let row = store::Binding {
+        collection_id: b.collection_id.clone(),
+        revision: b.revision as i64,
+        state: b.state.clone(),
+        provider_config: b.provider_config.clone(),
+        embedding: Some(crate::error::to_json(&b.embedding, "embedding settings")?),
+        rerank: Some(crate::error::to_json(&b.rerank, "rerank settings")?),
+        shadow: crate::error::to_json(&b.shadow, "shadow settings")?,
+        timeout_ms: b.timeout_ms as i32,
+        semantic_index_id: b.semantic_index_id.clone(),
+        prior_index_id: b.prior_index_id.clone(),
+        placement: Some(crate::error::to_json(
+            &b.placement,
+            "placement requirement",
+        )?),
+    };
+    store::put_binding(tx, tenant, &row, action, actor).await
 }
 
 /// The semantic space a binding's embedding stage defines on a configuration.
@@ -1298,53 +1227,38 @@ struct Recorder {
 #[async_trait::async_trait]
 impl InferenceRecorder for Recorder {
     async fn stage_event(&self, e: StageEvent) {
-        let written = sqlx::query(
-            "INSERT INTO inference_stage_events
-                 (tenant_id, event_id, collection_id, stage, policy, policy_revision, outcome,
-                  state, reason, caller)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        )
-        .bind(&self.tenant)
-        .bind(uuid::Uuid::new_v4().simple().to_string())
-        .bind(&e.collection_id)
-        .bind(e.stage.as_str())
-        .bind(e.policy.as_str())
-        .bind(e.policy_revision as i64)
-        .bind(e.outcome)
-        .bind(e.failure.kind.state())
-        .bind(e.failure.reason)
-        .bind(&self.caller)
-        .execute(&self.pool)
-        .await;
+        let event = store::StageEvent {
+            collection: &e.collection_id,
+            stage: e.stage.as_str(),
+            policy: e.policy.as_str(),
+            policy_revision: e.policy_revision as i64,
+            outcome: e.outcome,
+            state: e.failure.kind.state(),
+            reason: e.failure.reason,
+            caller: &self.caller,
+        };
+        let written = store::record_stage_event(&self.pool, &self.tenant, event).await;
         if written.is_err() {
             tracing::warn!("inference stage event not persisted");
         }
     }
 
     async fn shadow(&self, c: ShadowComparison) {
-        let written = sqlx::query(
-            "INSERT INTO inference_shadow_comparisons
-                 (tenant_id, comparison_id, collection_id, kind, query_fingerprint,
-                  served_index_id, candidate_index_id, outcome, reason, k, overlap_at_k,
-                  top1_agrees, moved_positions, caller)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
-        )
-        .bind(&self.tenant)
-        .bind(uuid::Uuid::new_v4().simple().to_string())
-        .bind(&c.collection_id)
-        .bind(c.kind)
-        .bind(&c.query_fingerprint)
-        .bind(&c.served_index_id)
-        .bind(&c.candidate_index_id)
-        .bind(c.outcome)
-        .bind(c.reason)
-        .bind(c.k as i32)
-        .bind(c.overlap_at_k.map(|v| v as i32))
-        .bind(c.top1_agrees)
-        .bind(c.moved_positions.map(|v| v as i32))
-        .bind(&self.caller)
-        .execute(&self.pool)
-        .await;
+        let comparison = store::ShadowComparison {
+            collection: &c.collection_id,
+            kind: c.kind,
+            query_fingerprint: &c.query_fingerprint,
+            served_index: &c.served_index_id,
+            candidate_index: c.candidate_index_id.as_deref(),
+            outcome: c.outcome,
+            reason: c.reason,
+            k: c.k as i32,
+            overlap_at_k: c.overlap_at_k.map(|v| v as i32),
+            top1_agrees: c.top1_agrees,
+            moved_positions: c.moved_positions.map(|v| v as i32),
+            caller: &self.caller,
+        };
+        let written = store::record_shadow(&self.pool, &self.tenant, comparison).await;
         if written.is_err() {
             tracing::warn!("inference shadow comparison not persisted");
         }
@@ -1780,10 +1694,7 @@ pub(crate) async fn op_probe_with_review(
         .map_err(|f| KernelError::InvalidInput(format!("configuration unusable: {f}")))?;
     // The probe's time is when it STARTED, on the store clock: a text change
     // while it runs leaves it older than that change, so it never counts.
-    let started: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
-        .fetch_one(pool)
-        .await
-        .map_err(storage)?;
+    let started = store::now(pool).await?;
     let spec = &config.doc.spec;
     let profile = spec.inference.clone().unwrap_or_default();
     let dims = profile.embed_dimensions;
@@ -1859,30 +1770,20 @@ pub(crate) async fn op_probe_with_review(
         check("reranking", outcome.map(|_| ()).map_err(|f| f.reason));
     }
     let passed = !checks.is_empty() && checks.iter().all(|c| c.passed);
-    let probe_id = uuid::Uuid::new_v4().simple().to_string();
     let fingerprint = client.fingerprint();
-    sqlx::query(
-        "INSERT INTO inference_probes
-             (tenant_id, probe_id, provider_config, config_hash, endpoint_fingerprint,
-              embed_model, rerank_model, embed_dimensions, passed, checks, probed_by,
-              probed_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-    )
-    .bind(tenant)
-    .bind(&probe_id)
-    .bind(name)
-    .bind(&config.hash)
-    .bind(&fingerprint)
-    .bind(&embed_model)
-    .bind(&rerank_model)
-    .bind(dims.map(|d| d as i32))
-    .bind(passed)
-    .bind(crate::error::to_json(&checks, "probe checks")?)
-    .bind(caller)
-    .bind(started)
-    .execute(pool)
-    .await
-    .map_err(storage)?;
+    let new = store::NewProbe {
+        provider_config: name,
+        config_hash: &config.hash,
+        endpoint_fingerprint: &fingerprint,
+        embed_model: embed_model.as_deref(),
+        rerank_model: rerank_model.as_deref(),
+        embed_dimensions: dims.map(|d| d as i32),
+        passed,
+        checks: crate::error::to_json(&checks, "probe checks")?,
+        probed_by: caller,
+        probed_at: started,
+    };
+    let probe_id = store::record_probe(pool, tenant, new).await?;
     Ok(dto::InferenceProbeResponse {
         probe_id,
         provider_config: name.to_string(),
@@ -2234,19 +2135,7 @@ async fn current_probe(
     name: &str,
     config: &LoadedConfig,
 ) -> Result<Option<(chrono::DateTime<chrono::Utc>, bool)>> {
-    sqlx::query_as(
-        "SELECT probed_at, passed FROM inference_probes
-          WHERE tenant_id = $1 AND provider_config = $2 AND config_hash = $3
-            AND probed_at > $4
-          ORDER BY probed_at DESC, probe_id DESC LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(name)
-    .bind(&config.hash)
-    .bind(config.text_changed_at)
-    .fetch_optional(pool)
-    .await
-    .map_err(storage)
+    store::current_probe(pool, tenant, name, &config.hash, config.text_changed_at).await
 }
 
 /// Metadata for the same current probe the inference readiness check uses.
@@ -2342,33 +2231,21 @@ pub async fn describe(
         Some(index) => Some(retrieval.semantic_coverage(collection, index).await?),
         None => None,
     };
-    let usage = sqlx::query(
-        "SELECT purpose, count(*)::bigint AS attempts,
-                COALESCE(sum(accounted_units), 0)::text AS units,
-                count(*) FILTER (WHERE usage_source = 'missing')::bigint AS missing
-           FROM inference_attempts
-          WHERE tenant_id = $1 AND $2 = ANY(collection_ids)
-            AND started_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
-          GROUP BY purpose ORDER BY purpose",
-    )
-    .bind(tenant)
-    .bind(collection)
-    .fetch_all(pool)
-    .await
-    .map_err(storage)?
-    .into_iter()
-    .map(|r| {
-        let total = munarium_store_pg::budget::token_total(r.get("units"))?;
-        let (units, accounted_units_exact) = munarium_core::budget::reported_tokens(total);
-        Ok(dto::InferenceUsageDto {
-            purpose: r.get("purpose"),
-            attempts: r.get::<i64, _>("attempts").max(0) as u64,
-            accounted_units: units as u64,
-            accounted_units_exact,
-            missing_usage: r.get::<i64, _>("missing").max(0) as u64,
+    let usage = store::usage_today(pool, tenant, collection)
+        .await?
+        .into_iter()
+        .map(|used| {
+            let total = munarium_store_pg::budget::token_total(&used.units)?;
+            let (units, accounted_units_exact) = munarium_core::budget::reported_tokens(total);
+            Ok(dto::InferenceUsageDto {
+                purpose: used.purpose,
+                attempts: used.attempts.max(0) as u64,
+                accounted_units: units as u64,
+                accounted_units_exact,
+                missing_usage: used.missing.max(0) as u64,
+            })
         })
-    })
-    .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?;
     Ok(dto::CollectionInferenceDto {
         collection_id: collection.to_string(),
         state: b.state.clone(),

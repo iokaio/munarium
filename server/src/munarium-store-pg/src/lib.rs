@@ -86,6 +86,7 @@ pub mod fleet;
 pub mod form_key;
 pub mod gate_reads;
 pub mod governance;
+pub mod inference;
 pub mod job_failure;
 pub mod jobs;
 pub mod max_tokens;
