@@ -1464,7 +1464,9 @@ async fn a_silent_group_holds_a_new_server_back_only_for_the_given_time() {
     let asking = Arc::new(divided(&files, &[&origin, &origin], vec![list.clone()]));
     let readiness = DatastoreReadiness::default();
     let live = || std::future::ready(Ok(vec![live_server(Some("b"), Some(&list))]));
-    let wait = Duration::from_millis(400);
+    // Longer than the client's connection timeout of 2 s: Windows reports a
+    // refused connection only after about that long.
+    let wait = Duration::from_secs(5);
     let started = std::time::Instant::now();
     let silent = first_answers(Arc::clone(&asking), live, &readiness, wait).await;
     assert!(started.elapsed() >= wait);
