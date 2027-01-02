@@ -734,10 +734,20 @@ impl Ledger {
                         PgStore::connect_with_replica(&url, tenant, connections, replicas.as_ref())
                             .await?
                     }
-                    Some(direct) => {
+                    Some(direct) if crate::settings::through_pooler(&url, &direct) => {
                         PgStore::connect_through_pooler_with_replica(
                             &url,
                             &direct,
+                            tenant,
+                            connections,
+                            replicas.as_ref(),
+                        )
+                        .await?
+                    }
+                    Some(owner) => {
+                        PgStore::connect_beside_owner(
+                            &url,
+                            &owner,
                             tenant,
                             connections,
                             replicas.as_ref(),

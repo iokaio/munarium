@@ -32,7 +32,7 @@ settings! {
     "Store" => {
         STORE: Choice, "memory", Value, "Selects the PostgreSQL or in-memory ledger store.";
         DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
-        DATABASE_DIRECT_URL: ConnectionString, UNSET, Secret, "Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it.";
+        DATABASE_DIRECT_URL: ConnectionString, UNSET, Secret, "Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer, or if its role does not own the database. With the same host, port and database in both addresses there is no pooler. Migrations and maintenance commands use it.";
         REPLICA_URL: ConnectionString, UNSET, Secret, "Optional physical standby URI with a read-only role for word search candidates and direct fact reads. Grant the rights in the guide to an existing read role. All reads fall back to the primary if the standby cannot serve them.";
         REPLICA_RECEIVER: Text, UNSET, Value, "Schema-qualified function exposing limited WAL receiver state on the standby.";
         REPLICA_MAX_CONNS: UnsignedInteger, UNSET, Value, "Separate standby pool limit per Server. Defaults to the primary pool limit.";

@@ -61,6 +61,20 @@ instead. It sets both addresses. For a separate read pool, see
 Server checks that both primary addresses reach the same writable database
 before migrations, even when the standby is disabled.
 
+## The owner's address without a pooler
+
+`MUNARIUM_DATABASE_DIRECT_URL` also serves an installation without a pooler whose
+Server role does not own the database. Write the same host or socket, port and
+database in both addresses; only the role and its password differ. Server then
+connects as without a pooler and needs no value on its role. Migrations, the
+division of the table `claims`, the ranges of session turns and the commands above
+use the owner's role. Requests never do.
+
+Server compares the two addresses and not what they lead to. If they name one
+PostgreSQL in two ways, such as by name and by IP address, it takes it that there
+is a pooler and asks for the two values of step 3. Both addresses of one pooler
+count as no pooler, so give the second one the address of PostgreSQL itself.
+
 ## Choose the sizes
 
 At each deployment level, count the [request and seal budget](clustering.md#pool-math)

@@ -344,8 +344,19 @@ impl Sizing {
             StoreKind::Memory => None,
             StoreKind::Postgres => {
                 let direct = crate::settings::direct_database_url();
-                let through_pooler = direct.is_some();
-                let permitted = match direct.or_else(|| config.database_url.clone()) {
+                let through_pooler = direct.as_deref().is_some_and(|direct| {
+                    config
+                        .database_url
+                        .as_deref()
+                        .is_none_or(|url| crate::settings::through_pooler(url, direct))
+                });
+                // Without a pooler, requests come with the role of their own address.
+                let asked = if through_pooler {
+                    direct
+                } else {
+                    config.database_url.clone()
+                };
+                let permitted = match asked {
                     Some(url) => permitted(&url).await?,
                     None => None,
                 };

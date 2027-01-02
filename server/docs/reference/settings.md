@@ -21,7 +21,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 |---|---|---|---|---|---|
 | `MUNARIUM_STORE` | choice | memory | no | yes | Selects the PostgreSQL or in-memory ledger store. |
 | `MUNARIUM_DATABASE_URL` | connection string | unset | yes | yes | Connection URI for the PostgreSQL store. |
-| `MUNARIUM_DATABASE_DIRECT_URL` | connection string | unset | yes | yes | Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it. |
+| `MUNARIUM_DATABASE_DIRECT_URL` | connection string | unset | yes | yes | Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer, or if its role does not own the database. With the same host, port and database in both addresses there is no pooler. Migrations and maintenance commands use it. |
 | `MUNARIUM_REPLICA_URL` | connection string | unset | yes | yes | Optional physical standby URI with a read-only role for word search candidates and direct fact reads. Grant the rights in the guide to an existing read role. All reads fall back to the primary if the standby cannot serve them. |
 | `MUNARIUM_REPLICA_RECEIVER` | text | unset | no | yes | Schema-qualified function exposing limited WAL receiver state on the standby. |
 | `MUNARIUM_REPLICA_MAX_CONNS` | unsigned integer | unset | no | yes | Separate standby pool limit per Server. Defaults to the primary pool limit. |

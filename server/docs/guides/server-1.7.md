@@ -261,7 +261,8 @@ After that:
 If the table stays as it is, a warning gives the reason. Everything works as before:
 
 - `the database role may not change the table claims`: set `MUNARIUM_DATABASE_DIRECT_URL` with the role of
-  its owner.
+  its owner. Without a pooler, [write the same host, port and database](../ops/connection-pooler.md#the-owners-address-without-a-pooler)
+  in it as in `MUNARIUM_DATABASE_URL`.
 - `the ID of claim ... has the form that is reserved`: a program wrote its own claim with an ID that looks like one
   of a new part. Nothing was changed. Server looks again after six hours, or when it starts.
 - `claims has additions`: your own indexes, statistics, views, triggers, publications, policies or rights on
@@ -301,7 +302,8 @@ check that `max_locks_per_transaction` leaves room for them.
 If the table stays as it is, a warning gives the reason. Everything works as before:
 
 - `the database role may not change the table session_turns`: Server needs the owner's role
-  for each new range. Set `MUNARIUM_DATABASE_DIRECT_URL` with that role.
+  for each new range. Set `MUNARIUM_DATABASE_DIRECT_URL` with that role, without a pooler at
+  [the same host, port and database](../ops/connection-pooler.md#the-owners-address-without-a-pooler).
 - `a session ID that Server did not make`: a program has written its own rows.
 - `the sort order of the database`: the IDs begin with their time in hexadecimal digits. Most sort orders keep
   that order, among them `C`, `en_US.utf8` and ICU `en-US`. Danish and Norwegian do not, because they sort `aa` after `z`.

@@ -103,7 +103,9 @@ async fn role_lacks(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
         format!(
             "the database role of Server needs other values for {} behind a connection pooler. \
              Run ALTER ROLE ... SET idle_in_transaction_session_timeout = '60s' and ALTER ROLE ... \
-             SET plan_cache_mode = 'force_custom_plan', then reconnect the pooler",
+             SET plan_cache_mode = 'force_custom_plan', then reconnect the pooler. If there is no \
+             pooler, write the same host, port and database in MUNARIUM_DATABASE_URL and \
+             MUNARIUM_DATABASE_DIRECT_URL",
             missing.join(" and ")
         )
     }))

@@ -112,7 +112,8 @@ docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
   iokaio/munarium:<new-tag> migrate
 ```
 
-It needs no other setting, except `MUNARIUM_DATABASE_DIRECT_URL` behind PgBouncer.
+It needs no other setting, except `MUNARIUM_DATABASE_DIRECT_URL` behind PgBouncer
+or where the role of the first address does not own the database.
 The Helm chart [runs it in every upgrade](../../deploy/helm/munarium/README.md#the-database-in-an-upgrade).
 A Server that finds an older database still updates it at its start, so a small
 installation does not need the command. If the `interactions` heap exceeds

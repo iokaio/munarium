@@ -188,7 +188,7 @@ fn connect_err(error: sqlx::Error) -> KernelError {
         sqlx::Error::Tls(_) => "PostgreSQL TLS connection failed",
         sqlx::Error::Database(e) if e.message().contains("startup parameter") => {
             "a connection pooler refused the connection; a transaction pooler needs \
-             MUNARIUM_DATABASE_DIRECT_URL"
+             MUNARIUM_DATABASE_DIRECT_URL with the address of PostgreSQL itself"
         }
         sqlx::Error::Database(_) => "PostgreSQL rejected the connection",
         sqlx::Error::Io(_) => "PostgreSQL connection I/O failed",
@@ -292,6 +292,37 @@ impl PgStore {
         max_conns: u32,
         reads: Option<&std::sync::Arc<position::ReplicaReads>>,
     ) -> Result<Self> {
+        Self::connect_primary(database_url, tenant_id, max_conns, reads, true).await
+    }
+
+    /// The same where the role of `database_url` does not own the database and
+    /// no pooler stands between: migrations run at `owner_url`, which leads to
+    /// the same PostgreSQL. That connection is closed before the pool opens, so
+    /// no request runs with the owner's role.
+    pub async fn connect_beside_owner(
+        database_url: &str,
+        owner_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+    ) -> Result<Self> {
+        let owner = session::pool_options()
+            .max_connections(1)
+            .connect(owner_url)
+            .await
+            .map_err(connect_err)?;
+        migrate_pool(&owner).await?;
+        owner.close().await;
+        Self::connect_primary(database_url, tenant_id, max_conns, reads, false).await
+    }
+
+    async fn connect_primary(
+        database_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+        migrate: bool,
+    ) -> Result<Self> {
         let options = reads.map_or_else(
             session::pool_options,
             position::ReplicaReads::primary_options,
@@ -301,7 +332,9 @@ impl PgStore {
             .connect(database_url)
             .await
             .map_err(connect_err)?;
-        migrate_pool(&pool).await?;
+        if migrate {
+            migrate_pool(&pool).await?;
+        }
         if let Some(reads) = reads {
             reads.register(&pool).await;
         }

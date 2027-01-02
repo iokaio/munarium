@@ -13,9 +13,88 @@ use std::{env, fmt, str::FromStr};
 
 pub(crate) const UNSET: &str = "unset";
 
-/// The address of PostgreSQL itself, if requests go through a pooler.
+/// The address of PostgreSQL itself, for the work that needs it: migrations,
+/// maintenance and everything that only the owner of the tables may do.
 pub(crate) fn direct_database_url() -> Option<String> {
     Some(DATABASE_DIRECT_URL.text()).filter(|url| url != UNSET && !url.trim().is_empty())
+}
+
+/// Whether a connection pooler stands between Server and PostgreSQL, which it
+/// does if the direct address leads to another endpoint than `url`, the address
+/// for requests. With the same host or socket, port and database there is none,
+/// and only the role differs.
+pub(crate) fn through_pooler(url: &str, direct: &str) -> bool {
+    match (endpoint(url), endpoint(direct)) {
+        (Some(url), Some(direct)) => url != direct,
+        _ => true,
+    }
+}
+
+/// Where a connection URI leads, as sqlx reads it.
+fn endpoint(url: &str) -> Option<(String, u16, String)> {
+    let options: sqlx::postgres::PgConnectOptions = url.parse().ok()?;
+    let place = match options.get_socket() {
+        Some(socket) => socket.to_string_lossy().into_owned(),
+        None if options.get_host().starts_with('/') => options.get_host().to_owned(),
+        // An IPv6 address has brackets in a URI and none in a parameter.
+        None => options
+            .get_host()
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase(),
+    };
+    // Without a database, PostgreSQL takes the one named like the role.
+    let database = options
+        .get_database()
+        .unwrap_or_else(|| options.get_username());
+    Some((place, options.get_port(), database.to_owned()))
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::through_pooler;
+
+    #[test]
+    fn only_another_host_port_or_database_means_a_pooler() {
+        let url = "postgres://app:a@db.example:5432/lake";
+        for same in [
+            "postgres://owner:o@db.example:5432/lake",
+            "postgresql://owner@DB.example/lake?sslmode=require",
+            "postgres://owner@ignored:1/other?dbname=lake&port=5432&host=db.example",
+        ] {
+            assert!(!through_pooler(url, same), "{same}");
+        }
+        for other in [
+            "postgres://owner@pooler.example:5432/lake",
+            "postgres://owner@db.example:6432/lake",
+            "postgres://owner@db.example:5432/other",
+            // The database named like the owner.
+            "postgres://owner@db.example:5432",
+            "not a connection URI",
+        ] {
+            assert!(through_pooler(url, other), "{other}");
+        }
+        for (url, direct, pooler) in [
+            ("postgres://app@db/app", "postgres://app@db", false),
+            ("postgres://app@db", "postgres://owner@db", true),
+            (
+                "postgres://app@%2Frun%2Fpg/lake",
+                "postgres://owner@localhost/lake?host=/run/pg",
+                false,
+            ),
+            (
+                "postgres://app@%2Frun%2Fpg/lake",
+                "postgres://owner@localhost/lake",
+                true,
+            ),
+            (
+                "postgres://app@[::1]/lake",
+                "postgres://owner@localhost/lake?host=::1",
+                false,
+            ),
+        ] {
+            assert_eq!(through_pooler(url, direct), pooler, "{url} {direct}");
+        }
+    }
 }
 
 pub(crate) fn console_groups() -> impl Iterator<Item = (&'static str, &'static [Spec])> {
