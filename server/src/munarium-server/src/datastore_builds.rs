@@ -969,7 +969,7 @@ mod tests {
     async fn only_a_build_needs_the_staging_directory() {
         const CHILD: &str = "NO_STAGING_TEST_CHILD";
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
-            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            eprintln!("UNAVAILABLE: requires MUNARIUM_TEST_DATABASE_URL");
             return;
         };
         if std::env::var_os(CHILD).is_none() {
