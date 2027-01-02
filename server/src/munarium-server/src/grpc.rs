@@ -560,13 +560,16 @@ impl pb::query_service_server::QueryService for QuerySvc {
             )
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::SliceFactsResponse {
+        let reply = pb::SliceFactsResponse {
             slice: Some(pb::FactSlice {
                 facts: facts.into_iter().map(|c| convert(c).into()).collect(),
                 as_of_seq: inner.as_of_seq,
                 head_seq: head,
             }),
-        }))
+        };
+        self.state
+            .memory
+            .message(reply, crate::body_budget::FEWER_ROWS)
     }
 
     async fn get_lineage(
@@ -580,9 +583,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .lineage(&inner.version_id)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::GetLineageResponse {
+        let reply = pb::GetLineageResponse {
             lineage: Some(pb::Lineage { version_ids: ids }),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn list_anchors(
@@ -601,9 +605,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .anchors(&inner.version_id, as_of)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListAnchorsResponse {
+        let reply = pb::ListAnchorsResponse {
             anchors: anchors.into_values().map(|a| convert(a).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn list_promises(
@@ -633,9 +638,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
                 )
             });
         }
-        Ok(Response::new(pb::ListPromisesResponse {
+        let reply = pb::ListPromisesResponse {
             promises: promises.into_iter().map(|p| convert(p).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn counter_totals(
@@ -654,9 +660,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .counter_totals(&inner.version_id, as_of)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::CounterTotalsResponse {
+        let reply = pb::CounterTotalsResponse {
             counters: counters.into_iter().map(|c| convert(c).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn list_digests(
@@ -670,9 +677,10 @@ impl pb::query_service_server::QueryService for QuerySvc {
             .digests(&inner.version_id)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListDigestsResponse {
+        let reply = pb::ListDigestsResponse {
             digests: digests.into_iter().map(|d| convert(d).into()).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn compose_context(
@@ -705,8 +713,11 @@ impl pb::query_service_server::QueryService for QuerySvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ComposeContextResponse {
+        let reply = pb::ComposeContextResponse {
             context: Some(d.into()),
-        }))
+        };
+        self.state
+            .memory
+            .message(reply, crate::body_budget::FEWER_FACTS)
     }
 }

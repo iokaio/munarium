@@ -158,6 +158,9 @@ impl ServerApiSvc {
                     .grow_reply(size.saturating_mul(copies));
             }
         };
+        // A reply in pieces is joined, so the block for it is counted first.
+        let known = http_body::Body::size_hint(response.body()).lower();
+        charge(usize::try_from(known).unwrap_or(usize::MAX), 1);
         let body = axum::body::to_bytes(response.into_body(), rest::MAX_SOURCE_BYTES)
             .await
             .map_err(|_| Status::resource_exhausted("response exceeds unary payload budget"))?;

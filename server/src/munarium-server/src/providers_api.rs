@@ -1155,11 +1155,12 @@ fn tier_models(
 pub async fn list_providers(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::ProviderListResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (ctx, _store) = rest_auth(&state, &headers).await?;
-    Ok(Json(dto::ProviderListResponse {
+    let reply = dto::ProviderListResponse {
         providers: op_list_providers(&state.providers, &ctx.tenant_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 /// Free operator disclosure. Aliases are explicitly configured labels, never

@@ -431,7 +431,8 @@ impl pb::session_service_server::SessionService for SessionSvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(session_to_pb(resp)))
+        let reply = session_to_pb(resp);
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn close_session(
@@ -555,7 +556,7 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListAccessTokensResponse {
+        let reply = pb::ListAccessTokensResponse {
             truncated: list.truncated,
             tokens: list
                 .tokens
@@ -574,7 +575,8 @@ impl pb::admin_service_server::AdminService for AdminSvc {
                     mcp_sets: t.mcp_sets.unwrap_or_default(),
                 })
                 .collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn revoke_access_token(

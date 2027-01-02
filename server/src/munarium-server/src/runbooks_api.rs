@@ -1442,11 +1442,12 @@ pub async fn list_runbooks(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListRunbooksQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::RunbooksResponse>> {
+) -> ApiResult<axum::response::Response> {
     let ctx = rest_auth(&state, &headers)?;
-    Ok(Json(dto::RunbooksResponse {
+    let reply = dto::RunbooksResponse {
         runbooks: op_list_runbooks(&state, &ctx.tenant_id, q.include_removed).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 /// GET /v1/runbooks/{name} — the indexes (collections) a runbook reaches and

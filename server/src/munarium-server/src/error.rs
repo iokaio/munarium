@@ -521,7 +521,7 @@ impl CustomError {
     /// memory of one Server, so waiting does not help.
     pub fn reply_above_memory(pool: u64, size: usize, smaller: &str) -> Self {
         Self::mcp_result_too_large(format!(
-            "the reply may need {size} bytes of memory: {}. {smaller}, or raise {}",
+            "the reply may need {size} bytes of memory: {}. {smaller} {}",
             munarium_limits::Limit::RequestMemory.refusal(pool, Some(size as u64)),
             crate::settings::REQUEST_MEMORY_BYTES.name,
         ))

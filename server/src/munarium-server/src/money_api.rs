@@ -385,17 +385,12 @@ pub(crate) async fn capture<T>(
 pub async fn monetary_prices(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> std::result::Result<Json<Vec<dto::MonetaryPrice>>, ApiError> {
+) -> std::result::Result<axum::response::Response, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        store(&state)?
-            .prices(&ctx.tenant_id)
-            .await?
-            .into_iter()
-            .map(convert)
-            .collect(),
-    ))
+    let prices = store(&state)?.prices(&ctx.tenant_id).await?;
+    let reply: Vec<dto::MonetaryPrice> = prices.into_iter().map(convert).collect();
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[utoipa::path(post, path = "/v1/monetary/prices", request_body = dto::MonetaryPrice, responses((status = 200, body = dto::MonetaryPriceReceipt)), tag = "reports")]

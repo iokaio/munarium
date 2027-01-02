@@ -246,7 +246,9 @@ for registry availability, digests and public signing instructions. The detailed
   Before, Server went above its limit. If the largest reply does not fit even
   into the whole request memory, these calls get 413 `result-too-large`. Then
   ask for fewer rows with `limit`, raise `MUNARIUM_REQUEST_MEMORY_BYTES`, or for
-  MCP lower the result size. Replies of writes are never refused. See
+  MCP lower the result size. Reads without a known largest reply, such as facts,
+  sessions and whole lists, reserve it in steps while it is written and can get
+  the same answers. Replies of writes are never refused. See
   [memory for large requests and replies](docs/ops/admission.md#memory-for-large-requests-and-replies).
   `GET /v1/reports/scale` also shows what small requests can take beside it.
 

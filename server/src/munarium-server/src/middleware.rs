@@ -370,7 +370,9 @@ pub async fn capture(
         let room = parts.extensions.remove();
         return axum::response::Response::from_parts(
             parts,
-            Body::from(crate::body_budget::finished(&state.memory, room, body, 0).await),
+            crate::body_budget::finished(&state.memory, room, body, 0)
+                .await
+                .into_body(),
         );
     }
 
@@ -769,7 +771,7 @@ pub async fn capture(
         } else {
             0
         };
-        let res_bytes = crate::body_budget::finished(&state.memory, room, res_body, covered).await;
+        let reply = crate::body_budget::finished(&state.memory, room, res_body, covered).await;
         if let Some(record) = &mut audit.record {
             record.response = if res_parts
                 .extensions
@@ -780,7 +782,7 @@ pub async fn capture(
             } else if redact {
                 Some(interactions::redacted())
             } else {
-                interactions::capture(&res_bytes, cap, &mut record.captured[1])
+                interactions::reply_json(&reply, cap, &mut record.captured[1])
             };
         }
         record_http_metrics(
@@ -795,7 +797,7 @@ pub async fn capture(
                 return audit_failure(read);
             }
         }
-        axum::response::Response::from_parts(res_parts, Body::from(res_bytes))
+        axum::response::Response::from_parts(res_parts, reply.into_body())
     };
     if durable {
         // The task owns admission and capture even after a client disconnect.
@@ -1362,8 +1364,9 @@ where
                     status: header_status,
                     latency_ms: 0, // measured at stream end by the wrapper
                 };
-                let (parts, inner) = response.into_parts();
+                let (mut parts, inner) = response.into_parts();
                 let capture = GrpcStatusCapture {
+                    room: parts.extensions.remove(),
                     inner,
                     state,
                     record: Some(record),
@@ -1400,6 +1403,8 @@ where
 /// legacy calls, including clients that leave before the trailers.
 struct GrpcStatusCapture {
     _hold: crate::grpc_body::Hold,
+    /// Reserved for the reply before it was encoded.
+    room: Option<crate::body_budget::Room>,
     inner: tonic::body::BoxBody,
     state: Arc<AppState>,
     record: Option<InteractionRecord>,
@@ -1433,7 +1438,7 @@ impl http_body::Body for GrpcStatusCapture {
             frame.map(|result| {
                 result.map(|frame| {
                     frame.map_data(|bytes| {
-                        crate::body_budget::delivered(&this.state.memory, None, bytes)
+                        crate::body_budget::delivered(&this.state.memory, this.room.take(), bytes)
                     })
                 })
             })

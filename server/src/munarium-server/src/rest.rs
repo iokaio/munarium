@@ -546,7 +546,7 @@ async fn get_facts(
     Path(version_id): Path<String>,
     Query(q): Query<FactsQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::FactsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let statuses = q
         .statuses
@@ -560,17 +560,16 @@ async fn get_facts(
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Json(
-        service::slice_facts(
-            store.as_ref(),
-            &version_id,
-            q.scope_prefix,
-            q.as_of_seq,
-            statuses,
-            q.limit,
-        )
-        .await?,
-    ))
+    let reply = service::slice_facts(
+        store.as_ref(),
+        &version_id,
+        q.scope_prefix,
+        q.as_of_seq,
+        statuses,
+        q.limit,
+    )
+    .await?;
+    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
 }
 
 #[utoipa::path(get, path = "/v1/versions/{version_id}/head",
@@ -603,11 +602,12 @@ async fn get_lineage(
     State(state): State<Arc<AppState>>,
     Path(version_id): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::LineageResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
-    Ok(Json(dto::LineageResponse {
+    let reply = dto::LineageResponse {
         version_ids: store.lineage(&version_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -631,12 +631,13 @@ async fn get_anchors(
     Path(version_id): Path<String>,
     Query(q): Query<PinQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::AnchorsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let anchors = store.anchors(&version_id, q.as_of_seq).await?;
-    Ok(Json(dto::AnchorsResponse {
+    let reply = dto::AnchorsResponse {
         anchors: anchors.into_values().map(convert).collect(),
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[utoipa::path(get, path = "/v1/versions/{version_id}/promises",
@@ -649,7 +650,7 @@ async fn get_promises(
     Path(version_id): Path<String>,
     Query(q): Query<PinQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::PromisesResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let mut promises = store.promises(&version_id, q.as_of_seq).await?;
     // The overdue view (2026-08-17, §13 entry 14): the kernel's ported
@@ -676,10 +677,11 @@ async fn get_promises(
             )
         });
     }
-    Ok(Json(dto::PromisesResponse {
+    let reply = dto::PromisesResponse {
         promises: promises.into_iter().map(convert).collect(),
         overdue_findings,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -706,7 +708,7 @@ pub(crate) async fn get_findings(
     Path(version_id): Path<String>,
     Query(q): Query<FindingsParams>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::FindingsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let severity = match q.severity.as_deref() {
         None => None,
@@ -719,20 +721,19 @@ pub(crate) async fn get_findings(
             ))))
         }
     };
-    Ok(Json(
-        service::get_findings(
-            store.as_ref(),
-            &version_id,
-            &munarium_core::storage::FindingsQuery {
-                as_of_seq: q.as_of_seq,
-                severity,
-                rule_id: q.rule_id,
-                rule_prefix: q.rule_prefix,
-                limit: q.limit,
-            },
-        )
-        .await?,
-    ))
+    let reply = service::get_findings(
+        store.as_ref(),
+        &version_id,
+        &munarium_core::storage::FindingsQuery {
+            as_of_seq: q.as_of_seq,
+            severity,
+            rule_id: q.rule_id,
+            rule_prefix: q.rule_prefix,
+            limit: q.limit,
+        },
+    )
+    .await?;
+    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
 }
 
 /// POST /v1/versions/{version_id}/findings — file findings computed OUTSIDE
@@ -927,20 +928,19 @@ async fn get_context(
     Path(version_id): Path<String>,
     Query(q): Query<ContextQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::ComposedContextDto>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
-    Ok(Json(
-        service::compose_context(
-            store.as_ref(),
-            &version_id,
-            q.scope.as_deref(),
-            q.budget_tokens,
-            q.fact_limit,
-            q.as_of_seq,
-            q.as_of_date.as_deref().filter(|s| !s.is_empty()),
-        )
-        .await?,
-    ))
+    let reply = service::compose_context(
+        store.as_ref(),
+        &version_id,
+        q.scope.as_deref(),
+        q.budget_tokens,
+        q.fact_limit,
+        q.as_of_seq,
+        q.as_of_date.as_deref().filter(|s| !s.is_empty()),
+    )
+    .await?;
+    state.memory.json(&reply, crate::body_budget::FEWER_FACTS)
 }
 
 #[utoipa::path(post, path = "/v1/versions/{version_id}/counters",
@@ -983,12 +983,13 @@ async fn get_counters(
     Path(version_id): Path<String>,
     Query(q): Query<PinQuery>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::CountersResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let counters = store.counter_totals(&version_id, q.as_of_seq).await?;
-    Ok(Json(dto::CountersResponse {
+    let reply = dto::CountersResponse {
         counters: counters.into_iter().map(convert).collect(),
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[utoipa::path(put, path = "/v1/versions/{version_id}/digests",
@@ -1022,12 +1023,13 @@ async fn get_digests(
     State(state): State<Arc<AppState>>,
     Path(version_id): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::DigestsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let (_ctx, store) = auth(&state, &headers).await?;
     let digests = store.digests(&version_id).await?;
-    Ok(Json(dto::DigestsResponse {
+    let reply = dto::DigestsResponse {
         digests: digests.into_iter().map(convert).collect(),
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 // ---------------------------------------------------------------------------

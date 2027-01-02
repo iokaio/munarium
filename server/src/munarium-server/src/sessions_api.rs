@@ -2866,7 +2866,7 @@ pub async fn get_session(
     axum::extract::Query(page): axum::extract::Query<TurnPage>,
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
-) -> ApiResult<Json<dto::SessionResponse>> {
+) -> ApiResult<axum::response::Response> {
     // Reading a transcript is a data-plane read: a capability token must
     // carry the query scope and pass the revocation check exactly like a
     // turn does (a revoked token must not keep reading history). Static
@@ -2880,14 +2880,14 @@ pub async fn get_session(
     } else {
         None
     };
-    let resp = authorized_history(&state, &tenant, &id, page, access.as_ref()).await?;
+    let reply = authorized_history(&state, &tenant, &id, page, access.as_ref()).await?;
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(&state)?,
         &tenant,
         &id,
     )
     .await?;
-    Ok(Json(resp))
+    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
 }
 
 #[cfg(test)]

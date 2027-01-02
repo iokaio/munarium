@@ -398,9 +398,10 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
         let collections = crate::collections_api::op_list_collections(&self.state, &ctx.tenant_id)
             .await
             .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListCollectionsResponse {
+        let reply = pb::ListCollectionsResponse {
             collections: collections.into_iter().map(collection_info_pb).collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn get_collection(
@@ -567,7 +568,7 @@ impl pb::runbook_service_server::RunbookService for RunbookSvc {
         )
         .await
         .map_err(|e| to_status(&e))?;
-        Ok(Response::new(pb::ListRunbooksResponse {
+        let reply = pb::ListRunbooksResponse {
             runbooks: runbooks
                 .into_iter()
                 .map(|r| pb::RunbookSummary {
@@ -584,7 +585,8 @@ impl pb::runbook_service_server::RunbookService for RunbookSvc {
                     created_at: r.created_at,
                 })
                 .collect(),
-        }))
+        };
+        self.state.memory.message(reply, crate::body_budget::WHOLE)
     }
 
     async fn get_runbook_info(

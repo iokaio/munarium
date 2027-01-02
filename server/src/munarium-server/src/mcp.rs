@@ -1197,7 +1197,7 @@ async fn handle(
         "tools/call" => state.mcp.settings.reserved(),
         _ => 0,
     };
-    let smaller = "Lower MUNARIUM_MCP_RESULT_MAX_BYTES";
+    let smaller = "Lower MUNARIUM_MCP_RESULT_MAX_BYTES, or raise";
     let room = match state.memory.room(most, smaller) {
         Ok(room) => room,
         Err(e) => {

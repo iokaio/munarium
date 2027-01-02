@@ -67,6 +67,22 @@ pub fn body_summary(sha256: &str, bytes_len: usize) -> serde_json::Value {
     json!({ "sha256": sha256, "bytes_len": bytes_len })
 }
 
+/// The same for a reply that is kept in pieces.
+pub(crate) fn reply_json(
+    reply: &crate::body_budget::pieces::Pieces,
+    cap: usize,
+    captured: &mut bool,
+) -> Option<serde_json::Value> {
+    use sha2::Digest;
+    if reply.len() <= cap {
+        return capture(&reply.iter().collect::<Vec<_>>().concat(), cap, captured);
+    }
+    *captured = false;
+    let mut hash = sha2::Sha256::new();
+    reply.iter().for_each(|piece| hash.update(piece));
+    Some(body_summary(&hex::encode(hash.finalize()), reply.len()))
+}
+
 /// The application that a token was issued to, and the subject of its grant.
 /// Without a grant the subject is the application itself.
 #[derive(Debug, Clone, PartialEq, Eq)]

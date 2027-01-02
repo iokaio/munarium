@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Each process has separate buffer and temporary disk pools. Only memory
 //! reservations have a small working allowance outside their pool.
+pub(crate) mod pieces;
 pub(crate) mod staged;
 use crate::error::{ApiError, CustomError};
 use axum::{
@@ -43,8 +44,11 @@ pub struct Budget {
     pub above: AtomicU64,
 }
 
-/// What a caller can do when a page can never fit.
-pub const FEWER_ROWS: &str = "Ask for fewer rows with limit";
+/// What to do about a reply that can never fit, before the name of the setting
+/// that makes the pool larger.
+pub const FEWER_ROWS: &str = "Ask for fewer rows with limit, or raise";
+pub const FEWER_FACTS: &str = "Ask for fewer facts with fact_limit, or raise";
+pub const WHOLE: &str = "Server returns this list as a whole, so raise";
 
 /// Memory for one reply, reserved before the work that produces it. A handler
 /// returns it as an `Extension` of the response, and the reply takes it over.
@@ -52,6 +56,10 @@ pub const FEWER_ROWS: &str = "Ask for fewer rows with limit";
 pub struct Room(Arc<Mutex<Option<(Reservation, usize)>>>);
 
 impl Room {
+    fn new(reservation: Reservation, size: usize) -> Self {
+        Self(Arc::new(Mutex::new(Some((reservation, size)))))
+    }
+
     /// More room for a reply that turned out larger than it was expected to
     /// be. As for the first room, only work that changed nothing may ask.
     pub fn at_least(&self, size: usize, smaller: &str) -> Result<(), CustomError> {
@@ -61,12 +69,7 @@ impl Room {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((reservation, reserved)) = held.as_mut() {
             if size > *reserved {
-                let pool = &reservation.pool;
-                if size > SMALL && size as u64 > pool.limit {
-                    pool.count_refusal();
-                    return Err(CustomError::reply_above_memory(pool.limit, size, smaller));
-                }
-                reservation.grow_to(size)?;
+                reservation.grow_or_never(size, smaller)?;
                 *reserved = size;
             }
         }
@@ -193,12 +196,23 @@ impl Budget {
     /// nothing yet, because a full pool refuses it. `smaller` says how the
     /// caller gets a reply that fits, if the pool can never hold this one.
     pub fn room(self: &Arc<Self>, size: usize, smaller: &str) -> Result<Room, CustomError> {
-        if size > SMALL && size as u64 > self.limit {
-            self.count_refusal();
-            return Err(CustomError::reply_above_memory(self.limit, size, smaller));
-        }
-        let reserved = (self.reserve(size)?, size);
-        Ok(Room(Arc::new(Mutex::new(Some(reserved)))))
+        let mut reservation = self.reserve(0)?;
+        reservation.grow_or_never(size, smaller)?;
+        Ok(Room::new(reservation, size))
+    }
+
+    /// A gRPC reply whose largest size was not known before the read. Its
+    /// encoded size is reserved before it is encoded, beside the message.
+    pub fn message<T: prost::Message>(
+        self: &Arc<Self>,
+        message: T,
+        smaller: &str,
+    ) -> Result<tonic::Response<T>, tonic::Status> {
+        let size = message.encoded_len().saturating_mul(2);
+        let room = self.room(size, smaller).map_err(|e| e.to_status())?;
+        let mut response = tonic::Response::new(message);
+        response.extensions_mut().insert(room);
+        Ok(response)
     }
 
     fn count_refusal(&self) {
@@ -392,6 +406,17 @@ impl Reservation {
         self.grow_exact(size)
     }
 
+    /// Like `grow_to`, and tells a size that the whole pool cannot hold from
+    /// one that fits later.
+    fn grow_or_never(&mut self, size: usize, smaller: &str) -> Result<(), CustomError> {
+        let pool = &self.pool;
+        if size > SMALL && size as u64 > pool.limit {
+            pool.count_refusal();
+            return Err(CustomError::reply_above_memory(pool.limit, size, smaller));
+        }
+        self.grow_to(size)
+    }
+
     fn grow_exact(&mut self, size: usize) -> Result<(), CustomError> {
         if size as u64 <= self.held {
             return Ok(());
@@ -462,7 +487,7 @@ impl Drop for Reservation {
 
 struct HeldBytes {
     bytes: Bytes,
-    _reservation: Reservation,
+    _reservation: Arc<Reservation>,
 }
 impl AsRef<[u8]> for HeldBytes {
     fn as_ref(&self) -> &[u8] {
@@ -473,7 +498,7 @@ impl AsRef<[u8]> for HeldBytes {
 pub(crate) fn held(bytes: Vec<u8>, reservation: Reservation) -> Bytes {
     Bytes::from_owner(HeldBytes {
         bytes: bytes.into(),
-        _reservation: reservation,
+        _reservation: reservation.into(),
     })
 }
 
@@ -638,7 +663,7 @@ pub(crate) async fn collect_upload(
     } else {
         Ok(Bytes::from_owner(HeldBytes {
             bytes,
-            _reservation: reservation,
+            _reservation: reservation.into(),
         }))
     }
 }
@@ -652,7 +677,7 @@ pub fn delivered(pool: &Arc<Budget>, room: Option<Room>, bytes: Bytes) -> Bytes 
     }
     Bytes::from_owner(HeldBytes {
         bytes,
-        _reservation: charge,
+        _reservation: charge.into(),
     })
 }
 
@@ -660,34 +685,30 @@ pub fn delivered(pool: &Arc<Budget>, room: Option<Room>, bytes: Bytes) -> Bytes 
 /// Preserve the previous empty body on a transport read failure. SSE
 /// and original downloads never enter this collector. `covered` bytes of the
 /// reply are in a reservation that the caller holds already.
-pub async fn finished(pool: &Arc<Budget>, room: Option<Room>, body: Body, covered: usize) -> Bytes {
+pub async fn finished(
+    pool: &Arc<Budget>,
+    room: Option<Room>,
+    mut body: Body,
+    covered: usize,
+) -> pieces::Pieces {
     // Room for this reply is held already, so only a reply without one is
     // counted while it arrives.
     let mut arriving = room.is_none().then(|| pool.reply(0));
-    let mut len = 0usize;
-    let collected = body
-        .map_frame(|frame| {
-            if let Some(bytes) = frame.data_ref() {
-                len = len.saturating_add(bytes.len());
-                if let Some(charge) = &mut arriving {
-                    charge.grow_reply(len.saturating_sub(covered));
-                }
+    let mut reply = pieces::Pieces::default();
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return pieces::Pieces::default();
+        };
+        if let Ok(bytes) = frame.into_data() {
+            reply.push(bytes);
+            if let Some(charge) = &mut arriving {
+                charge.grow_reply(reply.len().saturating_sub(covered));
             }
-            frame
-        })
-        .collect()
-        .await;
-    let bytes = collected.map(|data| data.to_bytes()).unwrap_or_default();
-    let counted = bytes.len().saturating_sub(covered);
-    let charge = arriving.unwrap_or_else(|| pool.settle(room, counted));
-    if bytes.len() <= SMALL {
-        bytes
-    } else {
-        Bytes::from_owner(HeldBytes {
-            bytes,
-            _reservation: charge,
-        })
+        }
     }
+    let counted = reply.len().saturating_sub(covered);
+    let charge = arriving.unwrap_or_else(|| pool.settle(room, counted));
+    reply.held_by(charge)
 }
 
 // Keep a finite bound on external JSON regardless of the operator's
@@ -726,7 +747,7 @@ pub async fn remote(
     }
     Ok(Bytes::from_owner(HeldBytes {
         bytes: data.into(),
-        _reservation: reservation,
+        _reservation: reservation.into(),
     }))
 }
 

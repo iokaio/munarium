@@ -512,11 +512,12 @@ pub async fn create_draft(
 pub async fn list_drafts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::DraftsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let ctx = rest_auth(&state, &headers)?;
-    Ok(Json(dto::DraftsResponse {
+    let reply = dto::DraftsResponse {
         drafts: op_list_drafts(&state, &ctx.tenant_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 pub(crate) async fn op_list_drafts(

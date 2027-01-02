@@ -136,22 +136,19 @@ pub async fn budget_adjustments(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> std::result::Result<Json<Vec<dto::BudgetAdjustment>>, ApiError> {
+) -> std::result::Result<axum::response::Response, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        state
-            .budgets()
-            .adjustments(&ctx.tenant_id, &id)
-            .await?
-            .into_iter()
-            .map(|a| dto::BudgetAdjustment {
-                correction: correction(a.correction),
-                previous: evidence(a.previous),
-                result: evidence(a.result),
-            })
-            .collect(),
-    ))
+    let rows = state.budgets().adjustments(&ctx.tenant_id, &id).await?;
+    let reply: Vec<_> = rows
+        .into_iter()
+        .map(|a| dto::BudgetAdjustment {
+            correction: correction(a.correction),
+            previous: evidence(a.previous),
+            result: evidence(a.result),
+        })
+        .collect();
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 #[derive(serde::Deserialize)]

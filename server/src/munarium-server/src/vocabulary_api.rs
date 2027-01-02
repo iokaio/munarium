@@ -387,7 +387,7 @@ pub async fn get(
     headers: HeaderMap,
     Path(id): Path<String>,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
-) -> std::result::Result<Json<Vocabulary>, ApiError> {
+) -> std::result::Result<axum::response::Response, ApiError> {
     let uid = crate::middleware::uid_or_anonymous(uid.as_ref());
     let (tenant, collection) = authorized(
         &state,
@@ -397,7 +397,8 @@ pub async fn get(
         munarium_access::SCOPE_VOCABULARY,
     )
     .await?;
-    Ok(Json(load(&state, &tenant, &collection).await?))
+    let reply = load(&state, &tenant, &collection).await?;
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 #[utoipa::path(put, path="/v1.2/collections/{id}/vocabulary", params(("id"=String,Path)), request_body=VocabularyUpdate, responses((status=200, body=Vocabulary)), tag="vocabulary")]
 pub async fn put(

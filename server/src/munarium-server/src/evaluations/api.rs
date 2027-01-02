@@ -5,7 +5,7 @@ use crate::{error::ApiError, state::AppState};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
-    Json,
+    response::Response,
 };
 use munarium_core::{KernelError, Result};
 use munarium_limits::Limit;
@@ -217,10 +217,11 @@ pub(crate) async fn list_evaluations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
-) -> std::result::Result<Json<EvaluationList>, ApiError> {
+) -> std::result::Result<Response, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(list(&state, &ctx.tenant_id, q).await?))
+    let reply = list(&state, &ctx.tenant_id, q).await?;
+    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
 }
 
 #[utoipa::path(get, path = "/v1/evaluations/{id}", params(("id" = String, Path), RowsQuery), responses(
@@ -234,8 +235,9 @@ pub(crate) async fn get_evaluation(
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<RowsQuery>,
-) -> std::result::Result<Json<EvaluationResult>, ApiError> {
+) -> std::result::Result<Response, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(result(&state, &ctx.tenant_id, &id, q, true).await?))
+    let reply = result(&state, &ctx.tenant_id, &id, q, true).await?;
+    state.memory.json(&reply, crate::body_budget::FEWER_ROWS)
 }

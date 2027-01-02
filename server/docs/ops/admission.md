@@ -102,6 +102,14 @@ counts replies that were larger than their reservation. It should stay at zero.
 Records that were stored while `MUNARIUM_INTERACTION_BODY_MAX` or
 `MUNARIUM_CURATION_MAX_RECORD_BYTES` was larger can raise it.
 
+Other reads return as much as there is, for example facts, findings or digests
+of a version, a session with its turns, a vocabulary, or the lists of
+collections, runbooks, drafts, providers and prices. Server reserves their memory in
+steps of 1 MiB while it writes the reply, twice each step, because the rows are
+still in memory. If a step does not fit, the read ends with the same 503
+`overloaded` and everything is released. Nothing of the reply has been sent
+then. A native gRPC reply reserves twice its encoded size before it is encoded.
+
 Every other finished reply, and the reply of every write, is charged even when
 it takes the total above the limit. Server delivers that reply and records the
 interaction. New large requests must fit in the remaining space.

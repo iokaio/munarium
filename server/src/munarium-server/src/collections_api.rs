@@ -152,11 +152,12 @@ pub async fn create_collection(
 pub async fn list_collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> ApiResult<Json<dto::CollectionsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    Ok(Json(dto::CollectionsResponse {
+    let reply = dto::CollectionsResponse {
         collections: op_list_collections(&state, &ctx.tenant_id).await?,
-    }))
+    };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }
 
 /// GET /v1/collections/{id}

@@ -63,7 +63,7 @@ pub async fn list_source_retention(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
-) -> Result<Json<dto::SourceRetentionList>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let ctx = auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let after = query.after.unwrap_or_default();
@@ -76,5 +76,6 @@ pub async fn list_source_retention(
     } else {
         None
     };
-    Ok(Json(dto::SourceRetentionList { records, next }))
+    let reply = dto::SourceRetentionList { records, next };
+    state.memory.json(&reply, crate::body_budget::WHOLE)
 }

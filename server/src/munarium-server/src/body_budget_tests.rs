@@ -1006,3 +1006,83 @@ async fn a_full_pool_refuses_lists_before_their_query() {
         assert_eq!(state.memory.current.load(Ordering::Relaxed), 0, "{path}");
     }
 }
+
+#[tokio::test]
+async fn a_reply_of_unknown_size_reserves_each_piece_before_it_grows() {
+    use crate::body_budget::{finished, response, Budget, FEWER_ROWS, SMALL};
+    let pool = Budget::new(None, Some(&(8 * SMALL).to_string())).unwrap();
+    let held = || pool.current.load(Ordering::Relaxed);
+    let rows = |mib: usize| vec!["a\"b".repeat(1 << 18); mib];
+    for mib in [0, 1, 4] {
+        let whole = serde_json::to_vec(&rows(mib)).unwrap();
+        let reply = pool.json(&rows(mib), FEWER_ROWS).unwrap();
+        assert_eq!(reply.headers()["content-type"], "application/json");
+        let (mut parts, body) = reply.into_parts();
+        let reply = finished(&pool, parts.extensions.remove(), body, 0).await;
+        // No piece is larger than the step, whatever the whole reply is.
+        assert!(reply.iter().all(|piece| piece.len() <= 1 << 20));
+        assert_eq!(reply.iter().collect::<Vec<_>>().concat(), whole);
+        let counted = if whole.len() > SMALL { whole.len() } else { 0 };
+        assert_eq!(held(), counted as u64);
+        let stored = crate::interactions::reply_json(&reply, 1000, &mut false).unwrap();
+        assert_eq!(Some(stored), crate::interactions::body_json(&whole, 1000));
+        let body = reply.into_body();
+        let length = http_body::Body::size_hint(&body).exact();
+        assert_eq!(length, Some(whole.len() as u64));
+        assert_eq!(axum::body::to_bytes(body, usize::MAX).await.unwrap(), whole);
+        assert_eq!(held(), 0);
+    }
+    assert_eq!(pool.above.load(Ordering::Relaxed), 0);
+
+    // A full pool refuses the next step, and nothing stays reserved.
+    let busy = pool.reserve(5 * SMALL).unwrap();
+    let full = pool.json(&rows(4), FEWER_ROWS).unwrap_err();
+    assert_eq!(response(full).status(), 503);
+    assert_eq!(held(), 5 * SMALL as u64);
+    drop(busy);
+    let never = pool.json(&rows(16), FEWER_ROWS).unwrap_err();
+    assert_eq!(response(never).status(), 413);
+    assert_eq!(held(), 0);
+}
+
+#[tokio::test]
+async fn a_large_list_is_refused_while_the_pool_is_full() {
+    let state = state_with(8, 0, 0, static_auth()).await;
+    let router = crate::rest::router(state.clone());
+    let ask = |method: &str, path: &str, body: serde_json::Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer w")
+            .header("x-munarium-uid", "tester")
+            .header("idempotency-key", method)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        router.clone().oneshot(request)
+    };
+    let none = serde_json::Value::Null;
+    let made = ask("POST", "/v1/versions", serde_json::json!({})).await;
+    let made = axum::body::to_bytes(made.unwrap().into_body(), 4096).await;
+    let made: serde_json::Value = serde_json::from_slice(&made.unwrap()).unwrap();
+    let version = made["version_id"].as_str().unwrap();
+    let path = format!("/v1/versions/{version}/digests");
+    for scope in ["a", "b", "c"] {
+        let digest = serde_json::json!({
+            "version_id": version, "tier": 1, "scope_path": scope, "content": "d".repeat(1 << 20),
+            "content_hash": "h", "built_from_seq": 0,
+        });
+        let written = ask("PUT", &path, digest).await.unwrap();
+        assert_eq!(written.status(), 200);
+    }
+    let busy = state.memory.reserve(state.memory.limit as usize).unwrap();
+    let refused = ask("GET", &path, none.clone()).await.unwrap();
+    assert_eq!(refused.status(), 503);
+    assert_eq!(refused.headers()["retry-after"], "1");
+    drop(busy);
+    let reply = ask("GET", &path, none).await.unwrap();
+    assert_eq!(reply.status(), 200);
+    let bytes = axum::body::to_bytes(reply.into_body(), 4 << 20).await;
+    assert!(bytes.unwrap().len() > 3 << 20);
+    assert_eq!(state.memory.current.load(Ordering::Relaxed), 0);
+}

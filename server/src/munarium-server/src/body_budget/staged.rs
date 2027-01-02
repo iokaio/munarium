@@ -85,7 +85,7 @@ impl Staged {
             self.file.read_exact(&mut data)?;
             Ok(Bytes::from_owner(HeldBytes {
                 bytes: data.into(),
-                _reservation: memory,
+                _reservation: memory.into(),
             }))
         })
         .await?
