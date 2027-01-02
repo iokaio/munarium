@@ -114,7 +114,11 @@ fn ann_sparse_generation_records_recall_and_actual_distance_work() {
                 assert!(ids.len() <= 10);
                 overlap += exact.iter().filter(|id| ids.contains(id)).count();
                 computations += batch.diagnostics.distance_computations.unwrap();
-                assert_eq!(batch.diagnostics.search_list, Some(search_list as usize));
+                // A list longer than the index is cut to its length.
+                assert_eq!(
+                    batch.diagnostics.search_list,
+                    Some((search_list as usize).min(rows.len()))
+                );
                 assert_eq!(batch.diagnostics.work_limit, None);
                 assert_eq!(batch.diagnostics.visited, None);
                 assert_eq!(batch.diagnostics.exhausted, None);
