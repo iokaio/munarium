@@ -327,11 +327,7 @@ impl Client {
     pub async fn welcome(&self) -> Result<Welcome, Box<tonic::Status>> {
         let mut lock = self.session.lock().await;
         if let Some(owner) = lock.as_mut() {
-            owner
-                .capacity
-                .changed()
-                .await
-                .map_err(|_| tonic::Status::unavailable("control closed"))?;
+            owner.idle_capacity().await?;
             return Ok(owner.welcome.clone());
         }
         let owner = self.register().await?;

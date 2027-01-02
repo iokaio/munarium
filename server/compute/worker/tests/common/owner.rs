@@ -178,6 +178,29 @@ impl Owner {
             _requests: tx,
         })
     }
+    /// Only for a held connection with no pending bind or cleanup assertion.
+    /// The stream reader forwards queue events before reading the next
+    /// capacity report. Leaving them queued eventually blocks that reader.
+    pub async fn idle_capacity(&mut self) -> Result<(), Box<tonic::Status>> {
+        let closed = || Box::new(tonic::Status::unavailable("control closed"));
+        timeout(GUARD, async {
+            loop {
+                tokio::select! {
+                    biased;
+                    event = self.events.recv() => { event.ok_or_else(closed)?; }
+                    report = self.capacity.changed() => return report.map_err(|_| closed()),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "held connection received no capacity report within 30 seconds, events {}/{}",
+                self.events.len(),
+                self.events.max_capacity()
+            )
+        })
+    }
     pub async fn event(&mut self) -> Event {
         timeout(GUARD, self.events.recv()).await.unwrap().unwrap()
     }
