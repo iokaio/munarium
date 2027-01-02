@@ -2283,7 +2283,7 @@
         "scope_path": "text",
         "detail": "jsonb",
         "recorded_at": "timestamptz",
-        "finding_id": "bigserial"
+        "finding_id": "bigint"
       },
       "content": "Rule/severity/message/scope/detail preserve blocked/disputed evidence and may repeat values.",
       "json_content": {

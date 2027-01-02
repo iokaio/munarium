@@ -2,23 +2,35 @@
 -- 0104 (Server 1.7.0-A2, MCP tool sets): additive storage for per-tenant
 -- versioned MCP tool sets, built-in enablement, audited store actions,
 -- token set-claim audit, invocation set identity, and replica file digest.
+-- `munarium-server migrate --prepare` can have made parts of this before.
 
 ALTER TABLE server_replica_heartbeats
     ADD COLUMN mcp_tool_sets_file_sha256 text
     CHECK (mcp_tool_sets_file_sha256 ~ '^[0-9a-f]{64}$');
 
 ALTER TABLE access_tokens
-    ADD COLUMN mcp_sets text[];
+    ADD COLUMN IF NOT EXISTS mcp_sets text[];
 
 ALTER TABLE mcp_invocations
-    ADD COLUMN tool_set text;
+    ADD COLUMN IF NOT EXISTS tool_set text;
 
 ALTER TABLE mcp_invocations
-    ADD COLUMN tool_set_version bigint;
+    ADD COLUMN IF NOT EXISTS tool_set_version bigint;
 
 ALTER TABLE mcp_invocations
-    ADD COLUMN tool_set_source text
-    CHECK (tool_set_source IS NULL OR tool_set_source IN ('builtin', 'console', 'file'));
+    ADD COLUMN IF NOT EXISTS tool_set_source text;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_constraint
+                WHERE conrelid = 'mcp_invocations'::regclass
+                  AND conname = 'mcp_invocations_tool_set_source_check') THEN
+        -- Reads the rows only if the preparation did not finish.
+        ALTER TABLE mcp_invocations VALIDATE CONSTRAINT mcp_invocations_tool_set_source_check;
+    ELSE
+        ALTER TABLE mcp_invocations ADD CONSTRAINT mcp_invocations_tool_set_source_check
+            CHECK (tool_set_source IS NULL OR tool_set_source IN ('builtin', 'console', 'file'));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS mcp_tool_sets (
     tenant_id       text NOT NULL,

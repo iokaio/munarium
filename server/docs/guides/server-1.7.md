@@ -105,12 +105,14 @@ apply to turns stored before the upgrade.
 
 [Update the database first](../ops/deployment-runbook.md#update-the-database-first),
 with `munarium-server migrate` or the job of the Helm chart. With `--check` it shows
-which large tables the migrations read, before anything changes.
+which large tables the migrations read, before anything changes, and with `--prepare`
+it does most of the long work [beside the running Servers](../ops/deployment-runbook.md#prepare-large-tables).
 
 Two migrations held locks for seconds in a local PostgreSQL 16.15 upgrade
 from migration 0103 through 0120. These measurements describe one run
 with synthetic data. Table size, storage and competing transactions can
-change both the duration and how long callers wait.
+change both the duration and how long callers wait. They were made without the
+preparation, which takes the long work out of both.
 
 - **0116 took 4.3 seconds.** It builds indexes on `runbook_runs`
   (1,000,001 rows), `index_build_jobs`, `command_receipts` and

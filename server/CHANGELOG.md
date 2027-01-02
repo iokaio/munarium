@@ -56,6 +56,15 @@ for registry availability, digests and public signing instructions. The detailed
   longer update an older database without saying so. See
   [Update the database first](docs/ops/deployment-runbook.md#update-the-database-first).
 
+- `munarium-server migrate --prepare` does the long work of nine migrations while 1.6
+  Servers still run, so that large tables are locked only for moments. See
+  [Prepare large tables](docs/ops/deployment-runbook.md#prepare-large-tables).
+
+- For this, the migrations 0104, 0109, 0114, 0116 and 0118 changed after they had been
+  on `main`. They make the same schema, and a
+  [database from a build of `main`](docs/ops/deployment-runbook.md#a-database-from-a-build-of-main)
+  keeps working.
+
 - `MUNARIUM_REPLICA_URL` lets a [physical standby](docs/guides/replica-reads.md)
   serve word search candidates and direct fact reads with or without a limit.
   The primary still checks rights and sets the bounds of each read. On existing

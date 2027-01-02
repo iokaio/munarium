@@ -9,7 +9,7 @@
 //! later request for that table waits behind it. So each wait is short, and
 //! the migration starts again after a pause in which those requests pass.
 
-use crate::{session, storage_err};
+use crate::{prepare, session, storage_err};
 use munarium_core::{KernelError, Result};
 use sqlx::{
     migrate::{Migrate, MigrateError, Migration, Migrator},
@@ -57,6 +57,65 @@ const GROWING: [(i64, &[&str]); 13] = [
     (162, &["access_tokens", "idempotency_keys"]),
 ];
 
+/// Checksums of files that changed before 1.7.0. Somebody who built a Server
+/// between two releases can have a database with the former files. Nine of them
+/// changed to accept work of [`prepare`] and make the same schema as before.
+/// 142 did not: with its former file the audit records keep their former keys
+/// and the former function `finish_interaction_retirement`. No statement names
+/// these keys, and the caller of the function works with both forms.
+const FORMER: [(i64, &str); 10] = [
+    (
+        104,
+        "1ce790546de9689f8013053e952d8b4ffe855e0c060a47c0\
+         5a3c8c04f2350d47ecb26187a8f5cd7519f4be4fb5b975e7",
+    ),
+    (
+        109,
+        "9ade92e923ab26ab689272588766026d7e35cc81102217bc\
+         7c0f99b171d27454b4aa72d5e2898e6e1209cdb54b7cb0b6",
+    ),
+    (
+        114,
+        "9bc8d66b59a8962bc83aae7d52bc86eb47f938497b5279a5\
+         6a72c9e1211610ca9883be3be200ca23df87bca1b2e25d36",
+    ),
+    (
+        116,
+        "d623a0f73a246536085da8fca7a9e53b59f362123af4c917\
+         ce76907e7888f5e7a24644e40fe2d1ae14b1082db5b3ce5d",
+    ),
+    (
+        118,
+        "bfecf1d27ec6a7e2bf5d302c2988c332bf3e5cced52bfda6\
+         9b28a72fced93316b0e676415dc4575bce7e2f9be28e831a",
+    ),
+    (
+        121,
+        "bdf4c9f5f0cfda794225892105f608836e201777fbb35b3c\
+         3350a37e11b081ca38f5950fc3edcd24f179b94d6606ce64",
+    ),
+    (
+        138,
+        "6ad9ab2ffb0cd3e5df48f6bcfb26ee0a0bebd146b721caa7\
+         920da72bf515ccea39360260a5e10c91ef1e4acf78f76bc0",
+    ),
+    (
+        142,
+        "ad97eb98346083799a8c66357c23862a4fa53059536edea0\
+         50bcf294eab878f7436bac21095923c083b2b4a574c73eb6",
+    ),
+    (
+        145,
+        "2f77118b49d9179b4f6ff97a30c74699b5daa2d21c06d47c\
+         7e14f8e4ca350965bbee94b94102c203e82630c09f1cfccd",
+    ),
+    (
+        162,
+        "6c48c2734e8b292bb7a0e28fe4610aae437680e6311380e9\
+         88ad3dfa89b532cbba97eb9034e0037c0fbaa815dd677827",
+    ),
+];
+
 /// A table that a pending migration reads as a whole.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Table {
@@ -65,6 +124,8 @@ pub struct Table {
     pub bytes: i64,
     /// More than `effective_cache_size`, so most of it comes from the disk.
     pub larger_than_cache: bool,
+    /// The long work of this migration is done, so it does not read the table.
+    pub prepared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -105,7 +166,7 @@ pub async fn status(conn: &mut PgConnection) -> Result<Status> {
         let Some(known) = MIGRATIONS.iter().find(|m| m.version == row.version) else {
             return Err(migrate_err(MigrateError::VersionMissing(row.version)));
         };
-        if known.checksum != row.checksum {
+        if known.checksum != row.checksum && !is_former(row.version, &row.checksum) {
             return Err(migrate_err(MigrateError::VersionMismatch(row.version)));
         }
     }
@@ -119,6 +180,7 @@ pub async fn status(conn: &mut PgConnection) -> Result<Status> {
         if !pending.contains(&migration) {
             continue;
         }
+        let prepared = prepare::done(conn, migration).await?;
         for table in names {
             let (bytes, larger_than_cache) = size(conn, table).await.map_err(storage_err)?;
             tables.push(Table {
@@ -126,6 +188,7 @@ pub async fn status(conn: &mut PgConnection) -> Result<Status> {
                 table,
                 bytes,
                 larger_than_cache,
+                prepared,
             });
         }
     }
@@ -134,6 +197,49 @@ pub async fn status(conn: &mut PgConnection) -> Result<Status> {
         pending,
         tables,
     })
+}
+
+fn is_former(version: i64, checksum: &[u8]) -> bool {
+    let checksum: String = checksum.iter().map(|byte| format!("{byte:02x}")).collect();
+    FORMER.contains(&(version, checksum.as_str()))
+}
+
+/// Records the present file where a database has the former one. Any other
+/// checksum stays and is refused by [`status`].
+async fn adopt_former(conn: &mut PgConnection) -> Result<()> {
+    for (version, former) in FORMER {
+        let known = migration(version)?;
+        let adopted = sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum = $3
+              WHERE version = $1 AND checksum = decode($2, 'hex')
+                AND checksum <> $3 AND success",
+        )
+        .bind(version)
+        .bind(former)
+        .bind(known.checksum.as_ref())
+        .execute(&mut *conn)
+        .await
+        .map_err(storage_err)?;
+        if adopted.rows_affected() > 0 {
+            tracing::info!(
+                migration = version,
+                "this database has the former file of this migration, which is known to be \
+                 compatible; recorded the present file"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn sql(version: i64) -> Result<&'static str> {
+    Ok(migration(version)?.sql.as_ref())
+}
+
+fn migration(version: i64) -> Result<&'static Migration> {
+    MIGRATIONS
+        .iter()
+        .find(|m| m.version == version)
+        .ok_or_else(|| migrate_err(MigrateError::VersionNotPresent(version)))
 }
 
 /// The rows of a table without indexes and values stored apart, as a scan
@@ -206,11 +312,16 @@ async fn apply_pending(conn: &mut PgConnection, lock_wait: Option<Duration>) -> 
         .await
         .map_err(storage_err)?;
     conn.ensure_migrations_table().await.map_err(migrate_err)?;
+    adopt_former(conn).await?;
     let status = status(conn).await?;
     if status.pending.is_empty() {
         return Ok(status);
     }
-    update(conn, lock_wait, &status).await?;
+    prepare::exclude(conn).await?;
+    let result = update(conn, lock_wait, &status).await;
+    let released = prepare::release(conn).await;
+    result?;
+    released?;
     Ok(status)
 }
 
@@ -227,7 +338,13 @@ async fn update(
              Servers of that release can no longer start on it"
         );
         for t in &status.tables {
-            if t.larger_than_cache {
+            if t.prepared {
+                tracing::info!(
+                    migration = t.migration,
+                    table = t.table,
+                    "this table is prepared"
+                );
+            } else if t.larger_than_cache {
                 tracing::warn!(
                     migration = t.migration,
                     table = t.table,
@@ -245,6 +362,14 @@ async fn update(
             }
         }
     }
+    // No request waits behind the removal of an index, so it can wait.
+    conn.execute("SET lock_timeout = 0")
+        .await
+        .map_err(storage_err)?;
+    prepare::discard_invalid(conn).await?;
+    conn.execute("RESET lock_timeout")
+        .await
+        .map_err(storage_err)?;
     limit_wait(conn, lock_wait).await?;
     for migration in MIGRATIONS.iter() {
         if status.pending.contains(&migration.version) {
@@ -256,7 +381,7 @@ async fn update(
 
 /// Sets the longest wait for a lock in this session: that of the caller, or
 /// that of the role, the database or the connection string, or [`LOCK_WAIT`].
-async fn limit_wait(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<()> {
+pub(crate) async fn limit_wait(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Result<()> {
     if let Some(wait) = lock_wait {
         return set_lock_timeout(conn, wait).await.map_err(storage_err);
     }
@@ -271,7 +396,7 @@ async fn limit_wait(conn: &mut PgConnection, lock_wait: Option<Duration>) -> Res
     Ok(())
 }
 
-async fn set_lock_timeout(conn: &mut PgConnection, wait: Duration) -> sqlx::Result<()> {
+pub(crate) async fn set_lock_timeout(conn: &mut PgConnection, wait: Duration) -> sqlx::Result<()> {
     sqlx::query("SELECT set_config('lock_timeout', $1, false)")
         .bind(wait.as_millis().to_string())
         .execute(conn)
@@ -329,7 +454,7 @@ async fn recorded(conn: &mut PgConnection, version: i64) -> sqlx::Result<bool> {
 }
 
 /// A statement, because an idle session can have a shorter limit.
-async fn pause(conn: &mut PgConnection) -> sqlx::Result<()> {
+pub(crate) async fn pause(conn: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_sleep($1)")
         .bind(PAUSE.as_secs_f64())
         .execute(conn)
@@ -363,7 +488,7 @@ fn busy(error: &MigrateError) -> bool {
 }
 
 /// A wait for a lock that was too long, or a deadlock.
-fn is_busy(error: &sqlx::Error) -> bool {
+pub(crate) fn is_busy(error: &sqlx::Error) -> bool {
     error
         .as_database_error()
         .and_then(|e| e.code())
@@ -371,7 +496,7 @@ fn is_busy(error: &sqlx::Error) -> bool {
 }
 
 /// In seconds, as far as this role may see it.
-async fn oldest_transaction(conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+pub(crate) async fn oldest_transaction(conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar(
         "SELECT extract(epoch FROM max(clock_timestamp() - xact_start))::bigint
            FROM pg_stat_activity

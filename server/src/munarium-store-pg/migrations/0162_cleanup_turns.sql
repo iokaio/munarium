@@ -18,7 +18,8 @@ CREATE TABLE cleanup_turns (
 ALTER TABLE application_operations ADD COLUMN recorded_at timestamptz NOT NULL DEFAULT now();
 
 -- A batch reads only the records that it removes.
-CREATE INDEX idempotency_keys_age ON idempotency_keys (created_at);
-CREATE INDEX access_tokens_age ON access_tokens (expires_at);
-CREATE INDEX application_operations_age ON application_operations (recorded_at);
-CREATE INDEX application_audit_age ON application_audit (recorded_at);
+-- `munarium-server migrate --prepare` can have made parts of this before.
+CREATE INDEX IF NOT EXISTS idempotency_keys_age ON idempotency_keys (created_at);
+CREATE INDEX IF NOT EXISTS access_tokens_age ON access_tokens (expires_at);
+CREATE INDEX IF NOT EXISTS application_operations_age ON application_operations (recorded_at);
+CREATE INDEX IF NOT EXISTS application_audit_age ON application_audit (recorded_at);

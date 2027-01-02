@@ -96,6 +96,12 @@ Drain and upgrade every reader, writer and worker before activating 1.3 governan
 guarded commands, source denial or provider controls; consult
 [clustering](clustering.md) and the [1.3 upgrade guide](../guides/server-1.3.md).
 
+**With the AKS module:** copy `example.tfvars` to `terraform.tfvars`, edit
+it, then `terraform init`, `plan` and `apply`. An upgrade is the image tag
+changed in your tfvars and another `plan` → `apply`; read the plan, and treat
+any proposed destroy as a stop — infrastructure deletion belongs in an
+explicit teardown, never in a deploy.
+
 ### Update the database first
 
 From 1.7.0 on, this command of the new image updates the database while the old
@@ -116,7 +122,8 @@ release can no longer start on it, and only the backup leads back.
 
 | Argument | Effect |
 |---|---|
-| `--check` | changes nothing and prints JSON: `pending` has the missing migrations, and `tables` the tables that these read as a whole, with their size in bytes. `larger_than_cache` marks a table above `effective_cache_size`, which can take long |
+| `--check` | changes nothing and prints JSON: `pending` has the missing migrations, and `tables` the tables that these read as a whole, with their size in bytes. `larger_than_cache` marks a table above `effective_cache_size`, which can take long. `prepared` is true if the long work on it is already done, by `--prepare` or for 0142 [by hand](clustering.md#postgresql-interaction-history) |
+| `--prepare` | does the long work [before the update](#prepare-large-tables) and applies no migration |
 | `--lock-wait-ms <n>` | how long a migration waits for a table in use before it is undone and starts again. The default is 2000, or the `lock_timeout` of the role, the database or the connection string. 0 waits without limit. Migration 0142 always uses 2000 |
 
 - While a migration waits for a table, new requests for that table wait behind it.
@@ -129,15 +136,48 @@ release can no longer start on it, and only the backup leads back.
   migrates, and the others wait.
 - Exit status 0 means that the schema is complete, 1 that it is not and 2 that an
   argument or setting is wrong. Migrations that were finished before a failure stay.
-  With `--check`, 0 means that the command succeeded, also if migrations are missing.
+  With `--check` or `--prepare`, 0 means that the command succeeded, also if migrations are missing.
 - `artifact-damage`, `console-fleet`, `platform-enroll` and `sign-in-settings` no longer
   update an older database. They stop and name `migrate`.
 
-**With the AKS module:** copy `example.tfvars` to `terraform.tfvars`, edit
-it, then `terraform init`, `plan` and `apply`. An upgrade is the image tag
-changed in your tfvars and another `plan` → `apply`; read the plan, and treat
-any proposed destroy as a stop — infrastructure deletion belongs in an
-explicit teardown, never in a deploy.
+### Prepare large tables
+
+A migration keeps its tables locked until it ends, and with large tables that can
+take long. From 1.6.0 on, do this work before the update, while the old Servers go
+on working:
+
+```bash
+docker run --rm -e MUNARIUM_STORE=postgres -e MUNARIUM_DATABASE_URL \
+  iokaio/munarium:<new-tag> migrate --prepare
+```
+
+It adds the columns, checks and indexes of the migrations 0104, 0109, 0114, 0116,
+0118, 0121, 0138, 0145 and 0162 to the tables that 1.6 fills. It changes rows in small
+parts and builds indexes beside the writers. A table is locked only for a moment, and
+if it is in use, the command tries again after a pause of 5 seconds. Then `migrate`
+finds the work done.
+
+- Back up the database before. Servers of 1.6 can run and start on a prepared
+  database. The additions stay, and there is no command that removes them.
+- It needs free disk space. Every row of `gate_findings` is written again, so allow
+  for that table once more and for the same amount of WAL, and in addition for the new
+  indexes. Replicas receive the same amount.
+- An index build waits for every older transaction of the database. End long ones,
+  such as reports and `pg_dump`.
+- If it is interrupted, start it again. It goes on with what is missing.
+- While it runs, `migrate` and a Server of the new release refuse to update the
+  database. So start neither before it has ended.
+- It does not prepare 0125, 0127, 0157 and 0161. `migrate --check` shows how large their
+  tables are. 0142 has [its own preparation](clustering.md#postgresql-interaction-history).
+
+### A database from a build of `main`
+
+The migrations 0104, 0109, 0114, 0116 and 0118 changed before 1.7.0, after they had
+been on the public branch `main`. The former and the present files make the same
+schema. If a Server that you built from `main` has applied a former file, 1.7.0
+recognizes its checksum, records the present one and goes on. It refuses every other
+difference, as before. The older build can then no longer start on the database. The
+release 1.6.0 has none of these migrations.
 
 ## 4. Verify the rollout, not the hostname
 

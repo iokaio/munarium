@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `munarium-server migrate`: brings the database to the schema of this
 //! release before its Servers start. It needs only the PostgreSQL settings.
-use munarium_store_pg::{migrate, session};
+use munarium_store_pg::{migrate, prepare, session};
 use std::time::Duration;
 
-const USAGE: &str = "usage: migrate [--check] [--lock-wait-ms MILLISECONDS]";
+const USAGE: &str = "usage: migrate [--check | --prepare] [--lock-wait-ms MILLISECONDS]";
 
 #[derive(Default)]
 struct Request {
     check: bool,
+    prepare: bool,
     lock_wait: Option<Duration>,
 }
 
@@ -18,6 +19,7 @@ fn parse(args: &[String]) -> Option<Request> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--check" => request.check = true,
+            "--prepare" => request.prepare = true,
             "--lock-wait-ms" => {
                 // PostgreSQL keeps the limit in a 32-bit integer.
                 let millis = args.next()?.parse::<i32>().ok()?;
@@ -26,7 +28,7 @@ fn parse(args: &[String]) -> Option<Request> {
             _ => return None,
         }
     }
-    Some(request)
+    (!(request.check && request.prepare)).then_some(request)
 }
 
 pub(crate) async fn run(args: &[String]) -> i32 {
@@ -54,6 +56,7 @@ pub(crate) async fn run(args: &[String]) -> i32 {
     };
     let result = match pool.acquire().await {
         Ok(mut conn) if request.check => migrate::status(&mut conn).await,
+        Ok(mut conn) if request.prepare => prepare::run(&mut conn, request.lock_wait).await,
         Ok(mut conn) => migrate::run(&mut conn, request.lock_wait).await,
         Err(_) => {
             eprintln!("migrate: database unavailable");
@@ -63,6 +66,13 @@ pub(crate) async fn run(args: &[String]) -> i32 {
     match result {
         Ok(status) if request.check => {
             println!("{:#}", serde_json::json!(status));
+            0
+        }
+        Ok(status) if request.prepare => {
+            println!(
+                "Prepared for {} migrations. None is applied.",
+                status.pending.len()
+            );
             0
         }
         Ok(status) => {
@@ -106,6 +116,7 @@ mod tests {
         assert!(request.check && request.lock_wait == Some(Duration::ZERO));
         for refused in [
             "--chek",
+            "--check --prepare",
             "--lock-wait-ms",
             "--lock-wait-ms -1",
             "--lock-wait-ms 2s",

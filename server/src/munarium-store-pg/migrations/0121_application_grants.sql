@@ -8,17 +8,18 @@ CREATE TABLE application_grant_policies (
 
 -- A grant is an issuance, with the same tenant key, revocation and expiry.
 -- UID identifies the application-specific principal, never the account owner.
-ALTER TABLE access_tokens ADD COLUMN grant_kind TEXT;
-ALTER TABLE access_tokens ADD COLUMN grant_subject TEXT;
-ALTER TABLE access_tokens ADD COLUMN grant_issuer TEXT;
-ALTER TABLE access_tokens ADD COLUMN grant_owner TEXT;
-ALTER TABLE access_tokens ADD COLUMN grant_purpose TEXT;
-ALTER TABLE access_tokens ADD COLUMN grant_rule TEXT;
-ALTER TABLE access_tokens ADD COLUMN grant_revision BIGINT;
-ALTER TABLE access_tokens ADD COLUMN grant_proof_digest TEXT;
-CREATE UNIQUE INDEX access_tokens_consumed_assertion
+-- `munarium-server migrate --prepare` can have made parts of this before.
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_kind TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_subject TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_issuer TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_owner TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_purpose TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_rule TEXT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_revision BIGINT;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS grant_proof_digest TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS access_tokens_consumed_assertion
     ON access_tokens(grant_proof_digest) WHERE grant_proof_digest IS NOT NULL;
-CREATE INDEX access_tokens_own_grants
+CREATE INDEX IF NOT EXISTS access_tokens_own_grants
     ON access_tokens(tenant_id, application_id, jti) WHERE grant_kind IS NOT NULL;
 
 ALTER TABLE application_audit ADD COLUMN request_id TEXT;
