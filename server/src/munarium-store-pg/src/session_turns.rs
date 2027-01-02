@@ -48,7 +48,21 @@ fn insert<'q>(sql: &'q str, turn: &'q NewTurn<'q>) -> Query<'q, Postgres, PgArgu
 /// other here and each one continues from the number of the one before it. The
 /// recorded turns count as well: an older Server or a session from before the
 /// column does not keep `last_ordinal`.
+///
+/// A 1.6 Server does not take that lock, so it can take the same number while
+/// both versions run. The turn then tries again with the next one.
 pub async fn record(pool: &PgPool, turn: &NewTurn<'_>) -> sqlx::Result<Option<i32>> {
+    const RETRIES: u32 = 9;
+    for _ in 0..RETRIES {
+        match record_once(pool, turn).await {
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {}
+            result => return result,
+        }
+    }
+    record_once(pool, turn).await
+}
+
+async fn record_once(pool: &PgPool, turn: &NewTurn<'_>) -> sqlx::Result<Option<i32>> {
     let row = insert(
         "WITH numbered AS (
              UPDATE sessions
