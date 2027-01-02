@@ -527,10 +527,10 @@ window. Older Servers may omit `RetryInfo`. Older clients ignore the extra
 detail. Rate limits, daily caps and held locks always return to the caller.
 Turns, provider calls and the complete `ServerApiClient` remain single-send.
 
-Upload ceiling: `PUT /v1/sources` accepts up to **256 MiB** (the handler
-buffers, so the cap is the memory guard) and the gRPC `PutSource` decoder is
-raised to match; the chunk helpers frame at 1 MiB so no single message
-approaches the gRPC limit. The file/batch/bulk ingest planes cap at **500
+Upload ceiling: `PUT /v1/sources` and the gRPC `PutSource` accept one document
+up to `document.bytes` of `GET /v1/limits`: **256 MiB** before Server 1.7.3 and
+with the PostgreSQL store, otherwise **1 GiB** by default. The chunk helpers
+frame at 1 MiB so no single message approaches the gRPC limit. The file/batch/bulk ingest planes cap at **500
 files per request** — the clients reject an over-cap list locally, before it
 ships a body the server would refuse.
 

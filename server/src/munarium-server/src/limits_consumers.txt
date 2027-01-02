@@ -2,6 +2,7 @@ server/capability_tokens.rs TokenTtl
 server/quotas/minute.rs QuotaRequests QuotaDay QuotaStored
 server/body_budget.rs DownloadDisk RequestMemory SmallBody WorkingBytes RequestIdle
 server/evidence_api/upload.rs UploadBytes UploadIdle UploadTime
+server/evidence_api/upload/document.rs DocumentBytes
 server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
 server/limit_notice.rs SearchTopK TopK
 server/evidence_api.rs EvidenceRows

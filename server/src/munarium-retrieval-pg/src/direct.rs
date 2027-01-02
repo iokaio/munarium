@@ -54,6 +54,7 @@ pub struct PreparedSource {
     pub filename: String,
     pub content_hash: String,
     pub media_type: String,
+    pub bytes_len: i64,
     /// The calendar date stated at upload, as `YYYY-MM-DD`.
     pub document_date: Option<String>,
 }
@@ -883,6 +884,7 @@ impl PgRetrieval {
                     filename: r.get("filename"),
                     content_hash: r.get("content_hash"),
                     media_type: r.get("media_type"),
+                    bytes_len: r.get("bytes_len"),
                     document_date: r.get("document_date"),
                 },
             })

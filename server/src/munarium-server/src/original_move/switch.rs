@@ -141,6 +141,9 @@ impl Destination {
                 .await
                 .map(|_| ())
                 .map_err(|_| "destination write failed"),
+            Self::Pg(_) if bytes.len() as u64 > munarium_core::sources::POSTGRES_SOURCE_LIMIT => {
+                Err("PostgreSQL keeps originals of at most 256 MiB")
+            }
             Self::Pg(_) => db::put_pg(c, item, bytes).await,
         }
     }

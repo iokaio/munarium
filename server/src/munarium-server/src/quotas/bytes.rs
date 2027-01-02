@@ -171,6 +171,7 @@ pub(crate) struct Upload {
     app: String,
     day: Option<i64>,
     granted: i64,
+    renewed: tokio::time::Instant,
     done: bool,
 }
 #[derive(sqlx::FromRow)]
@@ -197,6 +198,7 @@ impl Upload {
             app,
             day: None,
             granted: 0,
+            renewed: tokio::time::Instant::now(),
             done: false,
         };
         upload.reserve(declared.unwrap_or_default(), true).await?;
@@ -265,11 +267,17 @@ impl Upload {
         }
         tx.commit().await.map_err(storage)?;
         self.granted += grant;
+        self.renewed = tokio::time::Instant::now();
         self.day = Some(day);
         Ok(())
     }
 
     pub(crate) async fn grow(&mut self, needed: usize) -> std::result::Result<(), Refusal> {
+        if self.renewed.elapsed() >= quota::RENEWAL {
+            let Ticket { quotas, tenant, id } = &self.ticket;
+            quota::extend(quotas.database()?, tenant, *id, 0).await?;
+            self.renewed = tokio::time::Instant::now();
+        }
         self.reserve(needed as u64, false).await
     }
 

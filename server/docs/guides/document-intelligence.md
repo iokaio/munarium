@@ -187,7 +187,8 @@ cell records, including records with duplicate positions. The limits are:
 | `workbook.xls_bytes` | 128 MiB per XLS file or workbook stream |
 | `workbook.archive_bytes` | 1 GiB across unpacked XLSX or ODS archive entries |
 
-The 256 MiB upload limit still applies to the stored input. The worker
+A stored input above 256 MiB also needs [room for itself](../ops/admission.md#large-documents)
+in the memory pool. The worker
 checks declared and observed dimensions. A workbook over a bound reports
 `spreadsheet_grid_limit` with the limit name and received size. XLSX
 rejects duplicate sheet targets and budgets worksheet XML reads across

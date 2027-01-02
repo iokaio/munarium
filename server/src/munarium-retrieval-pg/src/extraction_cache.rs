@@ -100,9 +100,16 @@ impl PgRetrieval {
 
         timer.fetch();
         let key = SourceKey::new(&self.tenant_id, &source.filename, &source.content_hash)?;
+        let _room;
         let bytes = match budget {
             Some(budget) => self.sources.get_bounded(&key, budget.read_limit()).await?,
-            None => self.sources.get(&key).await?,
+            None => {
+                _room = match self.room_for(source.bytes_len, stop).await {
+                    Ok(room) => room,
+                    Err(refused) => return Ok(Located::unknown(refused)),
+                };
+                self.sources.get(&key).await?
+            }
         };
         timer.fetched(bytes.len());
         if let Some(budget) = budget {
@@ -722,6 +729,7 @@ mod tests {
                         .put_source("", media, &filename, Some("para"), &input)
                         .await
                         .unwrap();
+                    let length = input.len();
                     drop(input);
                     pg.bind_source(&collection, &source_id, None).await.unwrap();
                     let source = PreparedSource {
@@ -729,6 +737,7 @@ mod tests {
                         filename,
                         content_hash,
                         media_type: media.into(),
+                        bytes_len: length as i64,
                         document_date: None,
                     };
                     for pass in 1..=2 {
@@ -797,6 +806,7 @@ mod tests {
             filename: "pier.txt".into(),
             content_hash: hex::encode(content),
             media_type: "text/plain".into(),
+            bytes_len: 4,
             document_date: None,
         };
         let mut key = CacheKey {

@@ -139,7 +139,7 @@ mark limits that need a decision as well as code:
 
 | Limit | 1.6 today | Proposed default | Proposed ceiling | Needed first |
 |---|---|---|---|---|
-| One uploaded document, or one upload request | 256 MiB, fixed | 1 GiB | 5 GiB | SL2, SL3. The PostgreSQL source store keeps 256 MiB until it stores files in parts |
+| One uploaded document, or one upload request | 256 MiB, fixed | 1 GiB | 5 GiB | Done in 1.7.3 for one document sent to `PUT /v1/sources` or `PutSource` (`MUNARIUM_DOCUMENT_BYTES`). The PostgreSQL store keeps 256 MiB. Requests to the JSON routes also keep it, because they hold the whole request in memory |
 | Files in one batch or bulk chunk | 500, fixed | 5,000 | 10,000 | SL3 |
 | Documents in one bulk session | 100,000, fixed | 1,000,000 | 10,000,000 | Send the manifest in parts |
 | Other JSON request bodies | 2 MiB, fixed | 8 MiB | 64 MiB | SL2 |

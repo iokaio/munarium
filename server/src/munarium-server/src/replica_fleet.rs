@@ -76,6 +76,8 @@ const CAP_CHANGED_ROWS: &str = "index-changed-rows";
 const CAP_VOCABULARY_FINGERPRINT: &str = "vocabulary-fingerprint-2";
 /// This build finds bulk upload sessions whose manifest arrived in parts.
 const CAP_BULK_PARTS: &str = "bulk-manifest-parts";
+/// This build limits the memory for documents above the size of one request.
+const CAP_LARGE_DOCUMENTS: &str = "large-documents";
 /// Reported when a tenant has a quota and this replica runs without the
 /// setting that names its operator.
 pub(crate) const QUOTA_SETTING_MISSING: &str = "quota-setting-missing";
@@ -179,6 +181,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         CAP_CHANGED_ROWS.to_owned(),
         CAP_VOCABULARY_FINGERPRINT.to_owned(),
         CAP_BULK_PARTS.to_owned(),
+        CAP_LARGE_DOCUMENTS.to_owned(),
         crate::document_adoption::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::CAPABILITY.to_owned(),
         munarium_store_pg::original_writers::TRACKING.to_owned(),
@@ -304,6 +307,12 @@ impl KnownReplicas {
 pub(crate) async fn without_bulk_parts(state: &AppState) -> Result<Option<LiveReplica>> {
     let known = known(state).await?;
     Ok(known.without(CAP_BULK_PARTS).cloned())
+}
+
+/// As above, for a Server that would load a large document without a limit.
+pub(crate) async fn without_large_documents(state: &AppState) -> Result<Option<LiveReplica>> {
+    let known = known(state).await?;
+    Ok(known.without(CAP_LARGE_DOCUMENTS).cloned())
 }
 
 /// Reads the live and the unconfirmed replicas of `environment`. Inside a
@@ -1117,6 +1126,7 @@ mod pg_tests {
                 CAP_CHANGED_ROWS,
                 CAP_VOCABULARY_FINGERPRINT,
                 CAP_BULK_PARTS,
+                CAP_LARGE_DOCUMENTS,
                 crate::document_adoption::CAPABILITY,
                 munarium_store_pg::original_writers::CAPABILITY,
                 munarium_store_pg::original_writers::TRACKING,

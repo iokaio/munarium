@@ -328,7 +328,7 @@ class NegativeControls(unittest.TestCase):
             (
                 413,
                 "invalid-input",
-            ): "request.small_bytes request.working_bytes request.bytes upload.bytes evidence.request_bytes",
+            ): "request.small_bytes request.working_bytes request.bytes upload.bytes document.bytes evidence.request_bytes",
             (413, "result-too-large"): "evidence.seal_bytes mcp.output_bytes",
             (403, "evidence-grant-invalid"): "evidence.grant_seconds",
             (

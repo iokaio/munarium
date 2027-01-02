@@ -48,6 +48,7 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
             ApiError::Mesh(e) => to_status(&e),
             ApiError::Custom(e) => e.to_status(),
         };
+        let most = self.state.document_limit() as usize;
         let mut document = Document::new(&self.state, None).map_err(status)?;
         while let Some(msg) = stream.message().await? {
             match msg.msg {
@@ -58,10 +59,10 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                     // total is bounded here to the same ceiling the REST twin
                     // (`PUT /v1/sources`) enforces, or an rw token could grow
                     // this buffer without limit.
-                    if document.len().saturating_add(c.len()) > crate::rest::MAX_SOURCE_BYTES {
+                    if document.len().saturating_add(c.len()) > most {
                         return Err(Status::resource_exhausted(
-                            munarium_limits::Limit::UploadBytes.refusal(
-                                crate::rest::MAX_SOURCE_BYTES as u64,
+                            munarium_limits::Limit::DocumentBytes.refusal(
+                                most as u64,
                                 Some(document.len().saturating_add(c.len()) as u64),
                             ),
                         ));

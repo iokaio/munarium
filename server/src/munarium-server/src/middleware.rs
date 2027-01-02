@@ -161,7 +161,21 @@ pub async fn capture(
     // length is never evidence that the body is empty.
     let declared = crate::body_budget::declared(req.headers(), req.body());
     let has_body = !http_body::Body::is_end_stream(req.body()) || !matches!(declared, Ok(Some(0)));
-    let (limit, body_cap) = if path.starts_with("/v1/platform/") {
+    // A bridged or MCP request already holds its whole body in memory.
+    let document = http_method == "PUT"
+        && route == "/v1/sources"
+        && req.extensions().get::<crate::mcp::McpInner>().is_none()
+        && req
+            .extensions()
+            .get::<crate::grpc_api::BridgeAdmission>()
+            .is_none()
+        && crate::evidence_api::upload::document::threshold(&state).is_some();
+    let (limit, body_cap) = if document {
+        (
+            munarium_limits::Limit::DocumentBytes,
+            state.document_limit() as usize,
+        )
+    } else if path.starts_with("/v1/platform/") {
         (
             munarium_limits::Limit::RequestBytes,
             match route.as_str() {
@@ -449,11 +463,6 @@ pub async fn capture(
         };
     // A verified file stays outside the request. Its summary replaces the body.
     let mut file_summary = None;
-    let document = http_method == "PUT"
-        && route == "/v1/sources"
-        && !bridge
-        && !mcp_inner
-        && crate::evidence_api::upload::document::threshold(&state).is_some();
     let req_bytes = if incoming.is_some() || upload.is_some() || document {
         let collected = match incoming {
             Some(manifest) => {

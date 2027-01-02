@@ -11,15 +11,33 @@ use crate::{
 use axum::body::Body;
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use munarium_core::sources::{SourceDigest, SourceHasher};
+use munarium_core::{
+    sources::{SourceDigest, SourceHasher},
+    KernelError,
+};
 use munarium_limits::Limit;
 use std::io::Write;
 use tokio::time::{timeout_at, Instant};
 
+/// What fits into one request of any kind. Servers up to 1.6 take no larger
+/// document and load every stored one without a limit.
+const REQUEST: usize = Limit::UploadBytes.max() as usize;
+
+pub(crate) fn configured() -> munarium_core::Result<u64> {
+    let name = crate::settings::DOCUMENT_BYTES.name;
+    let value = crate::settings::values::DOCUMENT_BYTES
+        .read()
+        .map_err(KernelError::InvalidInput)?;
+    Limit::DocumentBytes
+        .check(value)
+        .map_err(|e| KernelError::InvalidInput(format!("{name}: {e}")))?;
+    Ok(value)
+}
+
 /// The size above which a document goes to a file, or `None` if the store
 /// needs the whole document in memory anyway.
 pub(crate) fn threshold(state: &AppState) -> Option<usize> {
-    let largest = Limit::UploadBytes.max() as usize;
+    let largest = state.document_limit() as usize;
     let piece = state.source_store().write_piece(largest);
     // The audit record can hold a whole JSON document up to this size.
     (piece < largest).then(|| piece.max(state.config.interaction_body_max))
@@ -32,6 +50,8 @@ pub(crate) struct Document {
     len: usize,
     declared: usize,
     threshold: usize,
+    /// Every Server can work with a document of this size.
+    permitted: usize,
 }
 
 impl Document {
@@ -46,7 +66,24 @@ impl Document {
             len: 0,
             declared,
             threshold,
+            permitted: REQUEST,
         })
+    }
+
+    /// An older Server would later read this document whole into its memory.
+    async fn permit(&mut self, state: &AppState) -> Result<(), ApiError> {
+        if self.len.max(self.declared) <= self.permitted {
+            return Ok(());
+        }
+        if let Some(old) = crate::replica_fleet::without_large_documents(state).await? {
+            return Err(KernelError::InvalidInput(format!(
+                "a document above {REQUEST} bytes needs a Server that supports it on every replica. Replica {}, version {}, does not. Finish the update first",
+                old.replica_id, old.version
+            ))
+            .into());
+        }
+        self.permitted = usize::MAX;
+        Ok(())
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -55,6 +92,7 @@ impl Document {
 
     pub(crate) async fn push(&mut self, state: &AppState, bytes: Bytes) -> Result<(), ApiError> {
         self.len = self.len.saturating_add(bytes.len());
+        self.permit(state).await?;
         if self.file.is_none() && self.len.max(self.declared) <= self.threshold {
             if self.head.capacity() < self.len {
                 // Without a declared length, double the space so that many
@@ -114,8 +152,8 @@ pub(crate) async fn receive(
     declared: Option<u64>,
     mut upload: Option<&mut quotas::bytes::Upload>,
 ) -> Result<Received, Refusal> {
-    let (limit, idle) = (Limit::UploadBytes, state.request_idle);
-    let cap = limit.max() as usize;
+    let (limit, idle) = (Limit::DocumentBytes, state.request_idle);
+    let cap = state.document_limit() as usize;
     body_budget::check_length(declared, limit, cap)?;
     let mut document = Document::new(state, declared)?;
     let stopped = || body_budget::timed_out(Limit::RequestIdle, idle.as_secs());

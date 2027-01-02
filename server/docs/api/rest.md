@@ -666,6 +666,7 @@ traversal after the update. An explicit deployment setting still applies.
 | Ordinary JSON | `request.bytes`, 8 MiB | Entire body. Upload routes and public sign-in keep their own limits. |
 | Inline seal | `evidence.seal_bytes`, 8 MiB | Decoded artifact bytes. |
 | `POST /v1/evidence` or `ServerApiService.Seal` | `evidence.request_bytes`, 13,281,964 bytes | Entire JSON body, including up to 11,184,812 bytes for base64 of an 8 MiB artifact and 2 MiB for the manifest and framing. |
+| `PUT /v1/sources` or `PutSource` | `document.bytes`, 1 GiB by default with the file store or an object store | The document. Above 256 MiB every Server must [support it](../ops/admission.md#large-documents). |
 | MCP | `mcp.input_bytes`, 4 MiB by default | Entire JSON-RPC request. See [MCP settings](../ops/mcp.md). |
 
 The seal envelope and the decoded limit both apply. Direct Server callers
@@ -1094,7 +1095,8 @@ record claims before execution. Unknown outcomes remain `command-unresolved`
 instead of permitting duplicate execution; client retry policies are unchanged.
 
 `PUT /v1/sources` and the gRPC stream `PutSource` accept documents up to
-256 MiB. A large document waits in a temporary file and not in memory. See
+`document.bytes`: 1 GiB by default with the file store or an object store, and
+256 MiB with PostgreSQL. Other upload routes accept requests up to 256 MiB. A large document waits in a temporary file and not in memory. See
 [large documents](../ops/admission.md#large-documents).
 
 **`X-Filename` is required** on `PUT /v1/sources`, as is `filename` on

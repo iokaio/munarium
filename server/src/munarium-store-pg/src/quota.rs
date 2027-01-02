@@ -88,9 +88,14 @@ pub async fn outside(db: &mut PgConnection, configured: &[String]) -> Result<boo
 /// complete stream fit the original reservation. The metadata transaction
 /// still validates the ticket on conversion.
 pub async fn renew(pool: &sqlx::PgPool, tenant: &str, bytes: usize) -> Result<()> {
-    let Some(ticket) = current() else {
-        return Ok(());
-    };
+    match current() {
+        Some(ticket) => extend(pool, tenant, ticket, bytes).await,
+        None => Ok(()),
+    }
+}
+
+/// Keep the hold of an upload that takes longer than its lease.
+pub async fn extend(pool: &sqlx::PgPool, tenant: &str, ticket: Uuid, bytes: usize) -> Result<()> {
     let n =
         i64::try_from(bytes).map_err(|_| KernelError::InvalidInput("upload too large".into()))?;
     let result = sqlx::query(
@@ -107,6 +112,29 @@ pub async fn renew(pool: &sqlx::PgPool, tenant: &str, bytes: usize) -> Result<()
         return Err(KernelError::Storage("upload reservation expired".into()));
     }
     Ok(())
+}
+
+/// Well below the ten minutes of a hold.
+pub const RENEWAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keep the hold while a large original is copied to its store. The metadata
+/// transaction checks the hold again, so a failed renewal decides nothing.
+pub async fn during<T>(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    bytes: usize,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    renew(pool, tenant, bytes).await?;
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            () = tokio::time::sleep(RENEWAL) => {
+                let _ = renew(pool, tenant, bytes).await;
+            }
+        }
+    }
 }
 
 async fn adjust(

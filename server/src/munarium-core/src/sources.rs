@@ -158,6 +158,8 @@ pub async fn digest_windows(
 /// Maximum size of an expanded PostgreSQL original. Larger originals need
 /// an object store even when the upload protocol grows.
 pub const POSTGRES_SOURCE_LIMIT: u64 = munarium_limits::Limit::UploadBytes.max();
+/// The largest document that an operator can permit.
+pub const DOCUMENT_LIMIT: u64 = munarium_limits::Limit::DocumentBytes.max();
 // A future upload increase must keep the PostgreSQL ceiling independent.
 const _: () = assert!(POSTGRES_SOURCE_LIMIT == 256 * 1024 * 1024);
 
@@ -235,6 +237,11 @@ pub trait SourceStore: Send + Sync {
     /// and never needs the whole value.
     fn write_piece(&self, len: usize) -> usize {
         len
+    }
+
+    /// The size of the largest original that this store takes.
+    fn largest(&self) -> u64 {
+        POSTGRES_SOURCE_LIMIT
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;

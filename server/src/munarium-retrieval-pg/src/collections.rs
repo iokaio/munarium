@@ -1157,6 +1157,7 @@ impl PgRetrieval {
                     filename: row.get("filename"),
                     content_hash: row.get("content_hash"),
                     media_type: row.get("media_type"),
+                    bytes_len: row.get("bytes_len"),
                     document_date: row.get("document_date"),
                 };
                 let sid = &source.source_id;

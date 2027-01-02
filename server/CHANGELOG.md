@@ -87,6 +87,13 @@ for registry availability, digests and public signing instructions. The detailed
   Downloads of originals already need one. See
   [large documents](docs/ops/admission.md#large-documents).
 
+- With the file store, Azure Blob, S3 or GCS, one document can now have up to
+  1 GiB, and up to 5 GiB with the new setting `MUNARIUM_DOCUMENT_BYTES`. This
+  applies to `PUT /v1/sources` and the gRPC stream `PutSource`. PostgreSQL and
+  requests to the JSON routes stay at 256 MiB. A document above 256 MiB is
+  accepted only when every Server supports it. Read
+  [what to check first](docs/ops/admission.md#large-documents).
+
 - A bulk upload with its manifest in parts can no longer start while a Server of an
   earlier release runs. That Server could not find the session, so a long upload
   could fail in the middle. The refusal names it. See

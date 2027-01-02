@@ -185,6 +185,7 @@ pub struct AppState {
     /// generated again.
     pub(crate) vocabulary_change_percent: f64,
     pub(crate) bulk_session_documents: u64,
+    pub(crate) document_bytes: u64,
     pub(crate) bulk_writers: tokio::sync::Semaphore,
     pub(crate) answer_limits: crate::answers_api::AnswerLimits,
     pub(crate) curation: crate::curation::Records,
@@ -1465,6 +1466,7 @@ impl AppState {
                 .read()
                 .map_err(KernelError::InvalidInput)?,
             bulk_session_documents: crate::ingest_api::manifest::configured_total()?,
+            document_bytes: crate::evidence_api::upload::document::configured()?,
             bulk_writers: tokio::sync::Semaphore::new((config.db_max_conns as usize / 2).max(1)),
             settings,
             config,
@@ -1578,6 +1580,12 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn set_test_sources(&mut self, store: Arc<dyn SourceStore>) {
         self.documents.sources = store;
+    }
+
+    /// The largest document that this Server takes: the setting, or what the
+    /// store can keep if that is less.
+    pub(crate) fn document_limit(&self) -> u64 {
+        self.document_bytes.min(self.source_store().largest())
     }
 
     /// The bytes store, for artifact blobs under the reserved keyspace.

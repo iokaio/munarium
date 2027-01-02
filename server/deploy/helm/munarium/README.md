@@ -497,8 +497,8 @@ all files.
   and other workloads. The chart requests no ephemeral storage for it, and the
   budget does not reserve any. Keep the sum of the budgets on a node below its
   free disk.
-- **The default is 16 GiB**, room for 64 transfers of the largest size,
-  256 MiB. Server's own default of 128 GiB is more than an ordinary node has
+- **The default is 16 GiB**, room for 64 evidence transfers of the largest size,
+  256 MiB, or for 16 documents of 1 GiB. Server's own default of 128 GiB is more than an ordinary node has
   free.
 - **Raise it** when `munarium_download_disk_refusals_total` grows or clients get
   `overloaded` for `download.disk_bytes`, and the nodes have the space. Below

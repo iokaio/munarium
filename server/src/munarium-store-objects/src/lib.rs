@@ -438,6 +438,10 @@ impl SourceStore for ObjectSourceStore {
         len.min(self.piece)
     }
 
+    fn largest(&self) -> u64 {
+        munarium_core::sources::DOCUMENT_LIMIT
+    }
+
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
         Ok(self
             .read_blob(key)

@@ -327,9 +327,10 @@ Deadline expiry arrives as `CANCELLED` ("Timeout expired", from the client's own
 timeout layer) or `DEADLINE_EXCEEDED` (server-side); both are transport
 faults, and neither makes a command safe to re-send.
 
-`IngestService.PutSource` raises its max decoding message size to 256 MiB to
-match the REST body limit; the clients' chunk helpers frame at 1 MiB, so a
-single message never approaches tonic's 4 MiB default.
+`IngestService.PutSource` takes messages of up to 256 MiB. The whole document can
+be larger, up to [`document.bytes`](../ops/admission.md#large-documents). The
+clients' chunk helpers frame at 1 MiB, so a single message never approaches
+tonic's 4 MiB default.
 
 ## Client libraries
 

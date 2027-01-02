@@ -354,3 +354,27 @@ async fn spreadsheet_wait_stops_on_cancellation_and_retries_on_release() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_large_document_needs_room_before_it_is_loaded() {
+    let limit = munarium_core::sources::POSTGRES_SOURCE_LIMIT as i64;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pg = retrieval(Extracted::empty(ExtractionMethod::Text, ""), None).with_extraction_pool(
+        munarium_extract::ExtractionMemory::new(2 * limit as usize, {
+            let asked = asked.clone();
+            move |size, _| {
+                asked.lock().unwrap().push(size as i64);
+                Ok(())
+            }
+        }),
+    );
+    assert!(matches!(pg.room_for(limit, None).await, Ok(None)));
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(matches!(pg.room_for(limit + 1, None).await, Ok(Some(_))));
+    assert_eq!(*asked.lock().unwrap(), [limit + 1]);
+    let Err(refused) = pg.room_for(2 * limit + 1, None).await else {
+        panic!("loaded a document larger than the whole pool")
+    };
+    assert_eq!(refused.failure, Some(FailureClass::Deferred));
+    assert!(refused.note.unwrap().contains("request.memory_bytes"));
+}

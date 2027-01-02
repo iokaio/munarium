@@ -771,6 +771,39 @@ impl PgRetrieval {
         }
     }
 
+    /// Wait until the memory for extraction has room for the whole of a large
+    /// document, and keep that room as long as the result lives. The extractor
+    /// reserves for its own work. Smaller documents are loaded as before.
+    pub(crate) async fn room_for(
+        &self,
+        bytes: i64,
+        stop: Option<&Cancellation>,
+    ) -> std::result::Result<Option<Box<dyn Send>>, munarium_extract::Extracted> {
+        let Some(memory) = self
+            .extraction_budget
+            .clone()
+            .filter(|_| bytes as u64 > munarium_core::sources::POSTGRES_SOURCE_LIMIT)
+        else {
+            return Ok(None);
+        };
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        let method = munarium_extract::ExtractionMethod::Text;
+        let stop = stop.cloned().unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            memory.acquire(bytes, method, std::time::Duration::from_secs(120), &stop)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            let reason = format!("waiting for extraction memory failed: {e}");
+            Err(munarium_extract::Extracted::failed(
+                method,
+                munarium_extract::FailureClass::Deferred,
+                reason,
+            ))
+        })
+        .map(Some)
+    }
+
     async fn extract_build_source(
         &self,
         media_type: &str,
@@ -1029,10 +1062,13 @@ impl PgRetrieval {
         // Bytes first, metadata second. If the metadata write fails, an
         // orphaned blob is inert (nothing reads a source that has no row);
         // the reverse would leave a row pointing at bytes that never landed.
-        munarium_store_pg::quota::renew(&self.pool, &self.tenant_id, size).await?;
-        let blob_uri = content
-            .store(self.sources.as_ref(), &key, media_type)
-            .await?;
+        let blob_uri = munarium_store_pg::quota::during(
+            &self.pool,
+            &self.tenant_id,
+            size,
+            content.store(self.sources.as_ref(), &key, media_type),
+        )
+        .await?;
 
         let metadata = sqlx::query(
             "INSERT INTO sources (tenant_id, source_id, filename, content_hash, media_type,
@@ -1130,6 +1166,11 @@ impl PgRetrieval {
     ) -> Result<(String, String)> {
         let info = self.source_info(source_id).await?;
         let key = SourceKey::new(&self.tenant_id, &info.filename, &info.content_hash)?;
+        let size = i64::try_from(info.bytes_len).unwrap_or(i64::MAX);
+        let _room = self
+            .room_for(size, None)
+            .await
+            .map_err(|refused| KernelError::Storage(refused.note.unwrap_or_default()))?;
         let bytes = self.source_store().get(&key).await?;
         if hex::encode(sha2::Sha256::digest(&bytes)) != info.content_hash {
             return Err(KernelError::Storage(
@@ -1394,7 +1435,7 @@ impl PgRetrieval {
         self.assert_scope_readable("shape", shape_ref).await?;
         let watermark_seq = pg_watermark(watermark_seq)?;
         let sources = sqlx::query(
-            "SELECT source_id, filename, content_hash, media_type FROM sources
+            "SELECT source_id, filename, content_hash, media_type, bytes_len FROM sources
               WHERE tenant_id = $1 AND shape_ref = $2 ORDER BY source_id",
         )
         .bind(&self.tenant_id)
@@ -1480,12 +1521,16 @@ impl PgRetrieval {
                 let hash: String = row.get("content_hash");
                 let media_type: String = row.get("media_type");
                 let key = SourceKey::new(&self.tenant_id, &path, &hash)?;
-                let bytes = self.sources.get(&key).await?;
-                timer.source_fetched(bytes.len());
-                self.assert_build_bytes(&bytes, &hash)?;
-                let extracted = self
-                    .extract_build_source(&media_type, &path, Arc::new(bytes), None)
-                    .await;
+                let extracted = match self.room_for(row.get("bytes_len"), None).await {
+                    Ok(_room) => {
+                        let bytes = self.sources.get(&key).await?;
+                        timer.source_fetched(bytes.len());
+                        self.assert_build_bytes(&bytes, &hash)?;
+                        self.extract_build_source(&media_type, &path, Arc::new(bytes), None)
+                            .await
+                    }
+                    Err(refused) => munarium_extract::Located::unknown(refused),
+                };
                 deferred.observe(&sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = self.prepare_index_chunks(&extracted, max_chars)?;

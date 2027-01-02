@@ -350,9 +350,13 @@ inline seals, the unary bridge and gRPC keep their existing buffering and limits
 
 ## Large documents
 
-`PUT /v1/sources` and the gRPC stream `IngestService.PutSource` take documents
-of up to 256 MiB. Where a document waits while it arrives depends on the store
-of originals:
+With the file store, Azure Blob, S3 or GCS, `PUT /v1/sources` and the gRPC
+stream `IngestService.PutSource` take documents of up to 1 GiB. Set
+`MUNARIUM_DOCUMENT_BYTES` to a value from 268435456 (256 MiB) to 5368709120 (5
+GiB) to change this. PostgreSQL and the memory store take up to 256 MiB.
+`document.bytes` in `GET /v1/limits` shows the value in effect.
+
+Where a document waits while it arrives depends on the store of originals:
 
 - **File store, Azure Blob, S3, GCS and PostgreSQL.** A document that fits into
   one piece of the store stays in memory: 1 MiB for the file store and 8 MiB
@@ -371,6 +375,26 @@ still needs memory for itself, so send a large document in many small chunks.
 
 The JSON routes `POST /v1/ingest`, `/v1/ingest/batch` and `/v1/ingest/bulk`,
 `IngestService.IngestFiles` and the unary bridge keep whole documents in memory.
+Their requests stay at `upload.bytes`, 256 MiB.
+
+Before you send documents above 256 MiB:
+
+- **Update every Server.** As long as one runs that does not support them,
+  Server refuses such a document with 400 `invalid-input` and names that Server.
+  Before you go back to an earlier release, remove these documents, or make sure
+  that its Servers have the memory to load each of them whole.
+- **Check the disk and the time limits.** The temporary volume needs room for all
+  large documents that arrive at once. The client gets its answer only after
+  Server has copied the document to the store, so a proxy must allow that time.
+- **Check the memory for index builds.** A build loads a document as a whole.
+  Above 256 MiB it first waits until `MUNARIUM_REQUEST_MEMORY_BYTES`
+  has room for the document, and then needs the memory for its
+  [extraction](../guides/document-intelligence.md#large-document-jobs). If it
+  never fits, the build treats it as a deferred document: it is stored and can
+  be downloaded, but it is not in the index.
+- **Check a [spooled direct build](../guides/datastore.md#postgresql-direct-build-preparation).**
+  If you turned it on, it fails for a document above half of the memory of one
+  source slot, as it already does for smaller ones.
 
 ## Large originals in PostgreSQL
 

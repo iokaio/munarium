@@ -62,7 +62,9 @@ curl localhost:8080/v1/sources/src-1a2b3c4d5e6f7890 "${H[@]}"
 ```
 
 Batches take up to 500 files. Both ingest routes accept bodies up to 256 MiB
-(base64 is 4/3, so budget ~190 MB of document bytes per request).
+(base64 is 4/3, so budget ~190 MB of document bytes per request). Send a larger
+document with `PUT /v1/sources`, which needs no base64 and takes up to
+[1 GiB or more](../ops/admission.md#large-documents).
 
 ## Bulk upload sessions — the recommended path for anything over a few hundred files
 

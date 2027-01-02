@@ -129,7 +129,8 @@ Notes:
   be exhausted by the first attempt, so the retry would upload zero bytes —
   and without a declared hash the server would store the empty content and
   report `already_existed: true`. Pass bytes or a factory.
-- Size: REST accepts up to 256 MiB per source; the helpers frame at 1 MiB so
+- Size: Server accepts up to `document.bytes` of `GET /v1/limits` per source,
+  256 MiB before Server 1.7.3; the helpers frame at 1 MiB so
   no single gRPC message approaches the transport's message limit.
 - gRPC-specific: the Python sync stubs can't drive an async iterator — pass
   bytes or a callable returning a sync iterable there (typed error, never a

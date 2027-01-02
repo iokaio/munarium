@@ -261,6 +261,9 @@ impl SourceStore for GuardedSources {
     fn write_piece(&self, len: usize) -> usize {
         self.inner.write_piece(len)
     }
+    fn largest(&self) -> u64 {
+        self.inner.largest()
+    }
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
         self.check(key).await?;
         let bytes = self.inner.get(key).await?;

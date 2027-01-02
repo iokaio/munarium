@@ -107,6 +107,79 @@ async fn a_refused_document_releases_its_memory_and_file() {
     assert_eq!(st.download_disk.current.load(Relaxed), 0);
 }
 
+#[tokio::test]
+async fn the_document_limit_is_checked_before_the_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = Arc::into_inner(state().await).unwrap();
+    st.set_test_sources(local(&dir));
+    assert_eq!(st.document_limit(), 1 << 30);
+    st.document_bytes = 5 << 30;
+    let st = Arc::new(st);
+    let put = |declared: u64| {
+        let request = axum::http::Request::put("/v1/sources")
+            .header("authorization", "Bearer rw-token")
+            .header("content-length", declared)
+            .header("x-filename", "fictional/large.txt")
+            .body(Body::from("short"))
+            .unwrap();
+        crate::rest::router(st.clone()).oneshot(request)
+    };
+    let refused = put((5 << 30) + 1).await.unwrap();
+    assert_eq!(refused.status(), 413);
+    let text = body_json(refused).await["detail"].to_string();
+    for part in ["document.bytes", "5368709120", "5368709121"] {
+        assert!(text.contains(part), "{text}");
+    }
+    // At the limit Server reads the body and finds that it is short.
+    let read = put(5 << 30).await.unwrap();
+    assert_eq!(read.status(), 400);
+    assert_eq!(st.download_disk.current.load(Relaxed), 0);
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn a_large_document_waits_for_the_last_older_server() {
+    let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable PostgreSQL");
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config();
+    config.store = crate::config::StoreKind::Postgres;
+    config.source_store = crate::config::SourceStoreConfig::Pg;
+    config.database_url = Some(url);
+    let mut st = Arc::into_inner(AppState::new(config).await.expect("state")).unwrap();
+    assert_eq!(st.document_limit(), 256 * MIB as u64);
+    st.set_test_sources(local(&dir));
+    let environment = format!("documents-{}", uuid::Uuid::new_v4().simple());
+    st.fleet.set_environment(&environment);
+    let pool = st.pg_pool().unwrap().clone();
+    sqlx::query(
+        "INSERT INTO server_replica_heartbeats(environment_id,replica_id,instance_id,version,plane,replica_count,expires_at)
+         VALUES ($1,'r-old','node-7','1.6.0','rest',2,now()+interval '1 hour')",
+    )
+    .bind(&environment)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The body ends early, which shows that Server began to read it.
+    let declared = 256 * MIB as u64 + 1;
+    let send = |len| document::receive(&st, Body::from("short"), Some(len), None);
+    let (status, text) = refused(send(declared).await).await;
+    assert_eq!(status, 400);
+    assert!(text.contains("r-old, version 1.6.0"), "{text}");
+    let (_, text) = refused(send(declared - 1).await).await;
+    assert!(text.contains("Content-Length"), "{text}");
+    sqlx::query("DELETE FROM server_replica_heartbeats WHERE environment_id=$1")
+        .bind(&environment)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, text) = refused(send(declared).await).await;
+    assert!(text.contains("Content-Length"), "{text}");
+    assert_eq!(st.download_disk.current.load(Relaxed), 0);
+}
+
 // Both planes store the same document with memory for one piece.
 #[tokio::test]
 #[cfg_attr(

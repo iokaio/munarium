@@ -38,7 +38,8 @@ def cases(names, action, slug=None, status=None, *, reason=None):
 cases("request.small_bytes", "application grant JSON", "invalid-input", 413)
 cases("request.working_bytes", "unmatched route body", "invalid-input", 413)
 cases("request.bytes", "ordinary JSON", "invalid-input", 413)
-cases("upload.bytes", "PUT source", "invalid-input", 413)
+cases("upload.bytes", "POST ingest", "invalid-input", 413)
+cases("document.bytes", "PUT source to a file or object store", "invalid-input", 413)
 cases(
     "upload.batch_files upload.bulk_documents",
     "batch or manifest length",
@@ -933,6 +934,10 @@ PLAN_ONLY = {
         (
             "quota.ingested_bytes_per_day quota.stored_bytes quota.requests_per_minute",
             "storage width, not a load volume",
+        ),
+        (
+            "document.bytes",
+            "load documents are small, and the PostgreSQL store takes at most 256 MiB",
         ),
         (
             "vocabulary.generated_groups vocabulary.sample_documents vocabulary.document_chars",

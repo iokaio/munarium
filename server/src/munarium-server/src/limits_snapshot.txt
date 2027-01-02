@@ -5,6 +5,7 @@ quota.requests_per_minute requests 0 0 9223372036854775807
 request.memory_bytes bytes 1 1073741824 none
 request.small_bytes bytes 0 65536 65536
 upload.bytes bytes 0 268435456 268435456
+document.bytes bytes 268435456 1073741824 5368709120
 audit.memory_bytes bytes 16777216 134217728 none
 request.working_bytes bytes 0 2097152 2097152
 request.idle_seconds seconds 1 60 none

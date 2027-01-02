@@ -143,6 +143,10 @@ fn proof(limit: Limit) -> Proof {
             "server/src/body_budget_tests.rs",
             "exact_budget_growth_disconnect_error_and_unwind",
         ),
+        DocumentBytes => Test(
+            "server/src/evidence_routes/tests/document_upload.rs",
+            "the_document_limit_is_checked_before_the_body",
+        ),
         RequestBytes => Test(
             "server/src/limits_tests.rs",
             "limits_table_reports_the_body_limit_the_handler_enforces",

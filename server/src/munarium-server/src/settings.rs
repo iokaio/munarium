@@ -284,6 +284,7 @@ pub(crate) mod values {
         CURATION_MAX_TEXT_BYTES: usize,
         CURATION_MAX_RECORD_BYTES: usize,
         DB_MAX_CONNS: u32,
+        DOCUMENT_BYTES: u64,
         DOCINTEL_MAX_BYTES: usize,
         DOCINTEL_TIMEOUT_SECS: u64,
         EVIDENCE_PURGE_INTERVAL_SECS: u64,

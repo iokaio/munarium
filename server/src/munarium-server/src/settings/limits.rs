@@ -261,6 +261,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 FilterValueBytes => Some(filter_bytes as u64),
                 AuditBytes => Some(state.audit_bytes as u64),
                 RequestIdle => Some(state.request_idle.as_secs()),
+                DocumentBytes => Some(state.document_limit()),
                 BulkSessionDocuments => Some(state.bulk_session_documents),
                 AnswerSources => Some(state.answer_limits.sources),
                 AnswerSourceBytes => Some(state.answer_limits.source_bytes),
