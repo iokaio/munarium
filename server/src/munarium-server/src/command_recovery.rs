@@ -10,7 +10,7 @@ use axum::{
 };
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
-use sqlx::Row;
+use munarium_store_pg::command_receipts::{self as receipts, Claim, Command};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -21,10 +21,6 @@ pub(crate) enum Admission {
     Legacy,
     Claimed,
     Replay(String),
-}
-
-fn storage(e: sqlx::Error) -> KernelError {
-    KernelError::Storage(e.to_string())
 }
 
 pub(crate) fn unresolved() -> KernelError {
@@ -41,14 +37,7 @@ pub(crate) async fn begin(
     let Some(pool) = state.pg_pool() else {
         return Ok(Admission::Legacy);
     };
-    let enabled: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM command_recovery_policies WHERE tenant_id = $1)",
-    )
-    .bind(tenant)
-    .fetch_one(pool)
-    .await
-    .map_err(storage)?;
-    if !enabled {
+    if !receipts::enabled(pool, tenant).await? {
         return Ok(Admission::Legacy);
     }
     if key.is_empty() || key.len() > 256 {
@@ -56,48 +45,17 @@ pub(crate) async fn begin(
             "guarded command keys must be 1-256 bytes".into(),
         ));
     }
-    let mut tx = pool.begin().await.map_err(storage)?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('command-recovery/' || $1 || '/' || $2, 0))",
-    )
-    .bind(tenant)
-    .bind(key)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage)?;
-    let row = sqlx::query("SELECT operation, request_hash, response_body FROM command_receipts WHERE tenant_id=$1 AND key=$2")
-        .bind(tenant).bind(key).fetch_optional(&mut *tx).await.map_err(storage)?;
-    if let Some(row) = row {
-        if row.get::<String, _>("operation") != operation
-            || row.get::<String, _>("request_hash") != hash
-        {
-            return Err(KernelError::IdempotencyMismatch);
-        }
-        return row
-            .get::<Option<String>, _>("response_body")
-            .map(Admission::Replay)
-            .ok_or_else(unresolved);
+    let command = Command {
+        tenant,
+        key,
+        operation,
+        hash,
+    };
+    match command.claim(pool).await? {
+        Claim::New => {}
+        Claim::Completed(body) => return Ok(Admission::Replay(body)),
+        Claim::Unresolved => return Err(unresolved()),
     }
-    // Completed legacy receipts remain readable. They are not promoted into
-    // evidence that their execution had a durable pre-dispatch claim.
-    let legacy: Option<(String, String)> = sqlx::query_as(
-        "SELECT request_hash, response_body FROM idempotency_keys WHERE tenant_id=$1 AND key=$2",
-    )
-    .bind(tenant)
-    .bind(key)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(storage)?;
-    if let Some((prior, body)) = legacy {
-        return if prior == hash {
-            Ok(Admission::Replay(body))
-        } else {
-            Err(KernelError::IdempotencyMismatch)
-        };
-    }
-    sqlx::query("INSERT INTO command_receipts (tenant_id,key,operation,request_hash,state) VALUES ($1,$2,$3,$4,'unresolved')")
-        .bind(tenant).bind(key).bind(operation).bind(hash).execute(&mut *tx).await.map_err(storage)?;
-    tx.commit().await.map_err(storage)?;
     #[cfg(test)]
     crate::crash_recovery::barrier("command_claimed");
     Ok(Admission::Claimed)
@@ -114,15 +72,15 @@ pub(crate) async fn finish(
     #[cfg(test)]
     crate::crash_recovery::receipt_barrier(hash, body);
     let pool = crate::runbooks_api::pool(state)?;
-    let mut tx = pool.begin().await.map_err(storage)?;
-    let updated = sqlx::query("UPDATE command_receipts SET state='completed', response_body=$5, completed_at=now() WHERE tenant_id=$1 AND key=$2 AND operation=$3 AND request_hash=$4 AND state='unresolved'")
-        .bind(tenant).bind(key).bind(operation).bind(hash).bind(body).execute(&mut *tx).await.map_err(storage)?;
-    if updated.rows_affected() != 1 {
+    let command = Command {
+        tenant,
+        key,
+        operation,
+        hash,
+    };
+    if !command.complete(pool, body).await? {
         return Err(unresolved());
     }
-    sqlx::query("INSERT INTO idempotency_keys (tenant_id,key,request_hash,response_body,status_code) VALUES ($1,$2,$3,$4,200) ON CONFLICT (tenant_id,key) DO NOTHING")
-        .bind(tenant).bind(key).bind(hash).bind(body).execute(&mut *tx).await.map_err(storage)?;
-    tx.commit().await.map_err(storage)?;
     #[cfg(test)]
     crate::crash_recovery::barrier("receipt_persisted");
     Ok(())
@@ -136,13 +94,7 @@ pub async fn policy(
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let pool = crate::runbooks_api::pool(&state)?;
-    let enabled: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM command_recovery_policies WHERE tenant_id=$1)",
-    )
-    .bind(&ctx.tenant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(storage)?;
+    let enabled = receipts::enabled(pool, &ctx.tenant_id).await?;
     Ok(Json(dto::CommandRecoveryPolicy {
         mode: if enabled { "guarded-v1" } else { "legacy" }.into(),
     }))
@@ -163,13 +115,7 @@ pub async fn enable(
         )
         .into());
     }
-    sqlx::query(
-        "INSERT INTO command_recovery_policies (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING",
-    )
-    .bind(&ctx.tenant_id)
-    .execute(crate::runbooks_api::pool(&state)?)
-    .await
-    .map_err(storage)?;
+    receipts::enable(crate::runbooks_api::pool(&state)?, &ctx.tenant_id).await?;
     Ok(Json(request))
 }
 
@@ -186,18 +132,18 @@ pub async fn receipt(
 ) -> std::result::Result<Json<dto::CommandRecoveryReceipt>, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let row = sqlx::query("SELECT operation,state,created_at,completed_at FROM command_receipts WHERE tenant_id=$1 AND key=$2")
-        .bind(&ctx.tenant_id).bind(&query.key).fetch_optional(crate::runbooks_api::pool(&state)?).await.map_err(storage)?
-        .ok_or_else(|| KernelError::NotFound {kind:"command-receipt",id:query.key.clone()})?;
+    let pool = crate::runbooks_api::pool(&state)?;
+    let receipt = receipts::find(pool, &ctx.tenant_id, &query.key)
+        .await?
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "command-receipt",
+            id: query.key.clone(),
+        })?;
     Ok(Json(dto::CommandRecoveryReceipt {
         key: query.key,
-        operation: row.get("operation"),
-        state: row.get("state"),
-        created_at: row
-            .get::<chrono::DateTime<chrono::Utc>, _>("created_at")
-            .to_rfc3339(),
-        completed_at: row
-            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("completed_at")
-            .map(|t| t.to_rfc3339()),
+        operation: receipt.operation,
+        state: receipt.state,
+        created_at: receipt.created_at.to_rfc3339(),
+        completed_at: receipt.completed_at.map(|t| t.to_rfc3339()),
     }))
 }

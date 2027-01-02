@@ -73,6 +73,7 @@ pub mod capacity;
 pub mod chronology_rules;
 pub mod claim_values;
 pub mod cleanup;
+pub mod command_receipts;
 pub mod compute;
 pub mod console_approvals;
 pub mod console_audit;

@@ -11,7 +11,6 @@ certified/api.rs 8
 certified/evidence.rs 6
 certified/reuse.rs 3
 collections_api.rs 1
-command_recovery.rs 10
 console_bootstrap.rs 3
 console_oidc/direct.rs 4
 dashboard/attention.rs 3

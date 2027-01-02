@@ -9,6 +9,7 @@ use munarium_proto::mmp::v1::{
     self as pb, command_service_server::CommandService, server_api_service_server::ServerApiService,
 };
 use serde_json::{json, Value};
+use sqlx::Row as _;
 use tonic_types::StatusExt;
 use tower::ServiceExt;
 
