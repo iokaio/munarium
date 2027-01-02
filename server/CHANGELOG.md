@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A Server could fail to start with `duplicate key value violates unique
+  constraint "tenants_slug_key"` when another process added the same new tenant
+  at that moment. It now finds the row that the other process added. 1.6.0 has
+  the same fault.
+
 - A new version of an index could not come into use on a collection served from
   the datastore beside search Servers: a promotion waited until every search
   Server had the version open, and they open only a version that is or was in

@@ -392,11 +392,22 @@ impl PgStore {
     }
 
     async fn open(pool: PgPool, tenant_id: &str) -> Result<Self> {
-        sqlx::query("INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING")
+        let add = || {
+            sqlx::query(
+                "INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING",
+            )
             .bind(tenant_id)
             .execute(&pool)
-            .await
-            .map_err(storage_err)?;
+        };
+        // Where two processes add a new tenant at the same moment, the unique
+        // slug can refuse one of them. The other has committed by then, so the
+        // same statement finds the id. An id that is the slug of another tenant
+        // is refused again: the start fails here and not at the first fact.
+        let added = match add().await {
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => add().await,
+            added => added,
+        };
+        added.map_err(storage_err)?;
         let claims = claim_buckets::ClaimParts::default();
         claims.learn(&pool).await?;
         Ok(Self {
@@ -1861,5 +1872,58 @@ mod connect_error_tests {
                 "connection error must omit driver detail"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod new_tenant_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn database() -> Option<String> {
+        let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").ok();
+        if url.is_none() {
+            eprintln!("UNAVAILABLE: requires a disposable MUNARIUM_TEST_DATABASE_URL");
+        }
+        url
+    }
+
+    #[tokio::test]
+    async fn new_tenants_open_from_several_connections_at_once() {
+        let Some(url) = database() else { return };
+        PgStore::connect(&url, DEFAULT_TENANT).await.unwrap();
+        // Connected before the rounds, so that the opens of a round reach
+        // PostgreSQL at the same moment.
+        let mut pools = Vec::new();
+        for _ in 0..8 {
+            let options = session::pool_options().max_connections(1);
+            pools.push(options.connect(&url).await.unwrap());
+        }
+        for _ in 0..200 {
+            let tenant = format!("new-{}", uuid::Uuid::new_v4());
+            let start = Arc::new(tokio::sync::Barrier::new(pools.len()));
+            let mut opens = tokio::task::JoinSet::new();
+            for pool in &pools {
+                let (pool, tenant, start) = (pool.clone(), tenant.clone(), start.clone());
+                opens.spawn(async move {
+                    start.wait().await;
+                    PgStore::open(pool, &tenant).await.map(drop)
+                });
+            }
+            while let Some(opened) = opens.join_next().await {
+                opened.unwrap().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_that_is_the_slug_of_another_tenant_fails_the_start() {
+        let Some(url) = database() else { return };
+        // The first migration adds `tenant-default` with the slug `default`.
+        PgStore::connect(&url, DEFAULT_TENANT).await.unwrap();
+        let Err(error) = PgStore::connect(&url, "default").await else {
+            panic!("a tenant without a row of its own must not open");
+        };
+        assert!(error.to_string().contains("tenants_slug_key"), "{error}");
     }
 }
