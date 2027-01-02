@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A role that does not own the tables creates collections only by the function
-//! of migration 0183, with the rights that the guide gives it. Skips when
-//! MUNARIUM_TEST_DATABASE_URL is unset, like the other store tests.
+//! of migration 0183, with the rights that the guide gives it. Reports itself
+//! unavailable when MUNARIUM_TEST_DATABASE_URL is unset.
 
 use munarium_retrieval_pg::{PgRetrieval, SearchParams};
 use munarium_store_pg::PgStore;
@@ -13,6 +13,7 @@ const PARTITIONS: &str =
 #[tokio::test]
 async fn a_role_that_does_not_own_the_tables_creates_collections_by_the_function_only() {
     let Ok(base) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("UNAVAILABLE: requires MUNARIUM_TEST_DATABASE_URL");
         return;
     };
     let nanos = std::time::SystemTime::now()
