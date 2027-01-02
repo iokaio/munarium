@@ -292,12 +292,12 @@ async fn a_comparing_question_keeps_the_access_rules() {
     )
     .await;
     sqlx::query(
-        "INSERT INTO collection_governance(tenant_id,collection_id,revision,policy)
-         SELECT tenant_id,id,1,$2 FROM collections WHERE tenant_id=$1 AND name='delta'",
+        "INSERT INTO collection_governance(tenant_id,collection_id,revision,policy,actor_uid)
+         SELECT tenant_id,id,1,$2,'curator' FROM collections WHERE tenant_id=$1 AND name='delta'",
     )
     .bind(&f.tenant)
-    .bind(json!({"revision":1,"publications":[],"relations":[],
-        "query":{"provider":"fixture"}}))
+    // Without a provider of its own, as alpha: different ones are refused.
+    .bind(json!({"revision":1,"publications":[],"relations":[],"query":{}}))
     .execute(pool)
     .await
     .unwrap();

@@ -79,15 +79,17 @@ async fn fixture_with_window(url: String, window: Option<u32>) -> Fixture {
         .map(|tokens| format!("  contextWindows: {{fixture: {tokens}}}\n"))
         .unwrap_or_default();
     let tenant = format!("c1-{}", uuid::Uuid::new_v4().simple());
-    let state = crate::providers_api::usage_tests::test_state_with_auth(
+    let mut config = crate::providers_api::usage_tests::test_config(
         Some(url),
         AuthMode::Static(vec![(
             TOKEN.into(),
             tenant.clone(),
             crate::config::StaticRole::Rw,
         )]),
-    )
-    .await;
+        false,
+    );
+    config.token_secret = Some(uuid::Uuid::new_v4().simple().to_string().into_bytes());
+    let state = AppState::new(config).await.unwrap();
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = prompts.clone();
     let reply = Arc::new(Mutex::new(None::<String>));
